@@ -157,6 +157,21 @@ local = { path = "../local/src" }
   belong to its graph: their git dependencies are resolved and locked
   with the project's (the `tests/` mini-project, a project of its own,
   has its own `pat.lock`).
+- **Local replacement.** A path dependency of the project's own graph
+  (the project's, or one of its path dependencies') replaces every git
+  dependency of the same name, wherever in the graph it is required: the
+  replaced package is neither fetched nor locked, and its requirements
+  drop out with it. This is how a library is worked on locally inside an
+  application that also receives it through a fetched package:
+
+  ```toml
+  [dependencies]
+  patapi = { github = "pat-language/patapi", tag = "v0.1.0" }  # requires patdyn by tag
+  patdyn = { path = "../patdyn/src" }                          # this copy is used
+  ```
+
+  Two path dependencies of one name that name different directories
+  remain an error.
 
 #### Version selection
 

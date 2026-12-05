@@ -528,9 +528,10 @@ fn local_requirements(top: &Project) -> Result<Vec<Req>, ProjectError> {
     let mut out = Vec::new();
     let mut seen: HashSet<PathBuf> = HashSet::new();
     seen.insert(top.root.clone());
+    let replaced = local_path_names(top)?;
     let mut pending = vec![(top.clone(), true)];
     while let Some((p, is_top)) = pending.pop() {
-        for g in &p.git_deps {
+        for g in p.git_deps.iter().filter(|g| !replaced.contains(&g.name)) {
             out.push(Req { dep: g.clone(), top: is_top, from: format!("`{}`", p.name) });
         }
         for (_, dir) in &p.deps {
@@ -542,6 +543,27 @@ fn local_requirements(top: &Project) -> Result<Vec<Req>, ProjectError> {
         }
     }
     Ok(out)
+}
+
+/// The names the project's own graph (the project and its path
+/// dependencies, transitively) binds by path: a git dependency of one of
+/// these names is replaced, neither fetched nor locked.
+fn local_path_names(top: &Project) -> Result<HashSet<String>, ProjectError> {
+    let mut names = HashSet::new();
+    let mut seen: HashSet<PathBuf> = HashSet::new();
+    seen.insert(top.root.clone());
+    let mut pending = vec![top.clone()];
+    while let Some(p) = pending.pop() {
+        for (name, dir) in &p.deps {
+            names.insert(name.clone());
+            if let Some(sub) = project::package_of(dir)? {
+                if seen.insert(sub.root.clone()) {
+                    pending.push(sub);
+                }
+            }
+        }
+    }
+    Ok(names)
 }
 
 /// The git requirements of a fetched package (its manifest at
@@ -626,6 +648,7 @@ fn select<'a>(id: &str, rs: &[&'a Req], commits: &HashMap<(String, GitRef, Strin
 fn resolve_graph(ctx: &Ctx, top: &Project, old: Option<&Lock>, refresh_branches: bool) -> Result<Lock, ProjectError> {
     let err = |message: String| ProjectError { path: top.root.join(MANIFEST), message };
     let local = local_requirements(top)?;
+    let replaced = local_path_names(top)?;
     let mut all: Vec<Req> = Vec::new();
     let mut queue: Vec<Req> = local.clone();
     let mut commits: HashMap<(String, GitRef, String), String> = HashMap::new();
@@ -649,6 +672,7 @@ fn resolve_graph(ctx: &Ctx, top: &Project, old: Option<&Lock>, refresh_branches:
         let co = ctx.checkout(&r.dep.id, &url, &commit, &r.dep.name, &r.dep.at).map_err(|m| err(m))?;
         let from = format!("{} {}", r.dep.id, r.dep.at.label(&commit));
         let sub = package_requirements(&co, &co.join(&r.dep.dir), &from).map_err(|m| err(m))?;
+        let sub: Vec<Req> = sub.into_iter().filter(|q| !replaced.contains(&q.dep.name)).collect();
         queue.extend(sub.iter().cloned());
         reqs_of.insert(key.clone(), sub);
         checkouts.insert(commit.clone(), co);

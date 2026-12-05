@@ -870,7 +870,9 @@ pub fn check_pat_version(p: &Project) -> Result<(), ProjectError> {
 }
 
 /// The import roots of a project: its dependencies and, transitively,
-/// theirs (a name bound to two different directories is an error). A
+/// theirs (a name bound to two different directories is an error; a
+/// path dependency of the project or of its path dependencies replaces
+/// a git dependency of the same name anywhere in the graph). A
 /// git dependency is the package pat.lock names, in the cache; one
 /// missing from the lock or the cache is an error saying to fetch it.
 pub fn dependency_roots(project: &Project) -> Result<Vec<(String, PathBuf)>, ProjectError> {
@@ -892,6 +894,9 @@ pub fn dependency_roots_lenient(project: &Project) -> Result<(Vec<(String, PathB
     let mut pending: Vec<(String, PathBuf, Option<PathBuf>)> = project.deps.iter().map(|(n, d)| (n.clone(), d.clone(), None)).collect();
     let mut git_pending: Vec<GitDep> = project.git_deps.clone();
     let mut lock: Option<Option<crate::deps::Lock>> = None;
+    // the names the project's own graph binds by path (all bound before
+    // the first git dependency is looked at)
+    let mut local: std::collections::HashSet<String> = std::collections::HashSet::new();
     let bound = |roots: &Vec<(String, PathBuf)>, name: &str, dir: &Path| -> Result<bool, ProjectError> {
         match roots.iter().find(|(n, _)| n == name) {
             Some((_, prev)) if prev != dir => Err(ProjectError {
@@ -915,6 +920,9 @@ pub fn dependency_roots_lenient(project: &Project) -> Result<(Vec<(String, PathB
             if bound(&roots, &name, &dir)? {
                 continue;
             }
+            if repo.is_none() {
+                local.insert(name.clone());
+            }
             if let Some(sub) = package_of(&dir)? {
                 check_pat_version(&sub)?;
                 pending.extend(sub.deps.into_iter().map(|(n, d)| (n, d, repo.clone())));
@@ -922,7 +930,8 @@ pub fn dependency_roots_lenient(project: &Project) -> Result<(Vec<(String, PathB
             }
             roots.push((name, dir));
         } else if let Some(g) = git_pending.pop() {
-            if missing.iter().any(|(n, _)| *n == g.name) {
+            // a path dependency of the project's own graph replaces it
+            if missing.iter().any(|(n, _)| *n == g.name) || local.contains(&g.name) {
                 continue;
             }
             let lock = match &lock {

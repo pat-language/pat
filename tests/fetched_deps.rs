@@ -241,3 +241,67 @@ fn check_fetches_for_a_nested_project() {
     assert!(!app.join("pat.lock").exists());
     let _ = std::fs::remove_dir_all(&d);
 }
+
+#[test]
+fn a_path_dependency_of_the_project_replaces_a_fetched_one() {
+    // lib depends on json by tag; app takes lib by tag and its own
+    // working copy of json by path: app's json replaces lib's, which is
+    // neither fetched nor locked
+    let d = base("replace");
+    let cache = d.join("cache");
+    let json = d.join("json");
+    repo(&json);
+    write_pkg(&json, "json", "", "json", "", "\"fetched\"");
+    commit(&json, "json");
+    vcs(&json, &["tag", "v1.0.0"]);
+    let lib = d.join("lib");
+    repo(&lib);
+    write_pkg(
+        &lib,
+        "lib",
+        &format!("json = {{ git = \"{}\", tag = \"v1.0.0\" }}\n", json.display()),
+        "lib",
+        "from json.json import f as jf\n",
+        "jf()",
+    );
+    commit(&lib, "lib");
+    vcs(&lib, &["tag", "v1.0.0"]);
+    let local = d.join("json-local");
+    write_pkg(&local, "json", "", "json", "", "\"local\"");
+    let app = d.join("app");
+    write_app(
+        &app,
+        &format!("lib = {{ git = \"{}\", tag = \"v1.0.0\" }}\njson = {{ path = \"{}\" }}\n", lib.display(), local.join("src").display()),
+        "from lib.lib import f\n",
+        "f()",
+    );
+    let (ok, out, err) = pat(&app, &cache, &["run", "main.pat"], &[]);
+    assert!(ok, "{}{}", out, err);
+    assert_eq!(out.trim(), "local", "{}", err);
+    assert!(err.contains("fetching lib v1.0.0"), "{}", err);
+    assert!(!err.contains("fetching json"), "{}", err);
+    let lock = std::fs::read_to_string(app.join("pat.lock")).unwrap();
+    assert!(!lock.contains("name = \"json\""), "{}", lock);
+    // offline, from the lock
+    let (ok, out, err) = pat(&app, &cache, &["run", "main.pat"], &[("PAT_OFFLINE", "1")]);
+    assert!(ok && out.trim() == "local", "{}{}", out, err);
+    // one level down: top takes mid by path, and mid's path dependency on
+    // json replaces lib's fetched one
+    let mid = d.join("mid");
+    write_pkg(
+        &mid,
+        "mid",
+        &format!("lib = {{ git = \"{}\", tag = \"v1.0.0\" }}\njson = {{ path = \"{}\" }}\n", lib.display(), local.join("src").display()),
+        "mid",
+        "from lib.lib import f as lf\n",
+        "lf()",
+    );
+    let top = d.join("top");
+    write_app(&top, &format!("mid = {{ path = \"{}\" }}\n", mid.join("src").display()), "from mid.mid import f\n", "f()");
+    let (ok, out, err) = pat(&top, &cache, &["run", "main.pat"], &[]);
+    assert!(ok, "{}{}", out, err);
+    assert_eq!(out.trim(), "local", "{}", err);
+    let lock = std::fs::read_to_string(top.join("pat.lock")).unwrap();
+    assert!(lock.contains("name = \"lib\"") && !lock.contains("name = \"json\""), "{}", lock);
+    let _ = std::fs::remove_dir_all(&d);
+}
