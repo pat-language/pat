@@ -603,6 +603,30 @@ v0.1.0 and v0.3.0:
   all inputs; read_df on one thread is about 2 times slower than
   pandas' C engine.
 
+- **v0.7.3** (2026-12-05, tag `v0.7.3`): prebuilt binaries.
+  - *Relocatable installation*: pat, patc, patfmt and pat-lsp find
+    their support files in `$PAT_HOME`, then in `<exe>/../lib/pat`
+    (symbolic links to the executable followed), then in the source
+    tree of a `cargo build`; an installation caches compiled objects
+    in `$XDG_CACHE_HOME/pat` (`~/.cache/pat`) and never writes into
+    its own directory. Release builds carry no build-machine path.
+  - *Release archives*: `pat-<version>-aarch64-apple-darwin.tar.gz`
+    (macOS 11 and later) and
+    `pat-<version>-x86_64-unknown-linux-gnu.tar.gz` (glibc 2.30 and
+    later, built in a Debian 11 container), with `bin/` and
+    `lib/pat/` (runtime sources, vendored C, the GPU and Parquet
+    shims); `tools/dist.sh`, `tools/dist_docker.sh` and
+    `tools/dist_check.sh`, which checks an extracted archive with the
+    source tree out of reach (every mode, wasm, std.gpu, std.parquet,
+    patfmt, pat-lsp).
+  - *Requirements*: none for `pat run`, the interpreter, the REPL,
+    `pat test`, patfmt and pat-lsp; `cc` (and zlib's headers on Linux)
+    for patc and `pat build`; clang for `--release`; `wasm-ld` and a
+    WASI sysroot for `--target wasm`; a Metal or Vulkan driver for
+    std.gpu. patc compiles the C runtime on first use and caches it
+    (fizzbuzz: 8.9 s the first time, 0.26 s after).
+  - *Fixed*: the C runtime compiles against glibc 2.31.
+
 - **v0.7.2** (2026-12-05, tag `v0.7.2`): the first public release,
   licensed MIT OR Apache-2.0; module initialization order, constants,
   and the GPU's kernels, buffers and sort.

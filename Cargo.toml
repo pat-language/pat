@@ -1,6 +1,6 @@
 [package]
 name = "patc"
-version = "0.7.2"
+version = "0.7.3"
 edition = "2021"
 description = "pat language compiler and interpreter"
 license = "MIT OR Apache-2.0"
