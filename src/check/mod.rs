@@ -3183,6 +3183,14 @@ impl Checker {
             HirStmtKind::TraitDef(t) => {
                 self.traits.push(t.name.clone());
                 self.trait_defs.insert(t.name.clone(), t.clone());
+                // a trait method's parameters, keyed "Trait.method": the
+                // keywords and defaults of a call on a bounded receiver
+                for item in &t.items {
+                    if let crate::ast::TraitItem::FuncSig { name, params, .. } = item {
+                        self.param_names.insert(format!("{}.{}", t.name, name), normal_param_names(params));
+                        self.param_defaults.insert(format!("{}.{}", t.name, name), normal_param_defaults(params));
+                    }
+                }
             }
             HirStmtKind::FuncDef(f) => {
                 for d in &f.decorators {

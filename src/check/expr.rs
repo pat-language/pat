@@ -1534,20 +1534,42 @@ impl Checker {
                 let local = self.scopes.iter().skip(1).any(|s| s.contains_key(n));
                 (!local && self.param_names.contains_key(n)).then(|| n.clone())
             }
-            HirExprKind::Attr { value, name } => {
-                let t = self.expr_types.get(value).map(|t| self.resolve(t))?;
-                let tn = match t {
-                    Type::Class(n, _) | Type::Enum(n, _) => n,
-                    Type::Ref(x) | Type::MutRef(x) | Type::Own(x) => match self.resolve(&x) {
-                        Type::Class(n, _) | Type::Enum(n, _) => n,
-                        _ => return None,
-                    },
-                    _ => return None,
-                };
-                let key = format!("{}.{}", tn, name);
-                self.param_names.contains_key(&key).then_some(key)
-            }
+            HirExprKind::Attr { value, name } => self.method_param_key(value, name),
             _ => None,
+        }
+    }
+
+    /// The key of method `name` called on `value` ("Type.method"): the
+    /// receiver's class or enum, seen through references and through an
+    /// Arc/Rc or a lock guard (the std.sync deref `check_attr` applies,
+    /// after the wrapper's own methods); a receiver of a bounded type
+    /// parameter's type takes the bound trait's declaration
+    /// ("Trait.method").
+    fn method_param_key(&self, value: &HirExpr, name: &str) -> Option<String> {
+        let mut t = self.expr_types.get(value).map(|t| self.resolve(t))?;
+        loop {
+            while let Type::Ref(x) | Type::MutRef(x) | Type::Own(x) = t {
+                t = self.resolve(&x);
+            }
+            match &t {
+                Type::Class(n, _) | Type::Enum(n, _) => {
+                    let key = format!("{}.{}", n, name);
+                    if self.param_names.contains_key(&key) {
+                        return Some(key);
+                    }
+                }
+                Type::TypeParam(tp) => {
+                    return self.current_bounds.get(tp)?.iter().find_map(|(tn, _)| {
+                        let key = format!("{}.{}", tn, name);
+                        self.param_names.contains_key(&key).then_some(key)
+                    });
+                }
+                _ => {}
+            }
+            if crate::check::sigs::builtin_method(&t, name).is_some() {
+                return None;
+            }
+            t = self.resolve(&sync_deref(&t)?.0);
         }
     }
 
@@ -1575,18 +1597,7 @@ impl Checker {
                 }
                 self.param_names.get(n).cloned()
             }
-            HirExprKind::Attr { value, name } => {
-                let t = self.expr_types.get(value).map(|t| self.resolve(t))?;
-                let tn = match t {
-                    Type::Class(n, _) | Type::Enum(n, _) => n,
-                    Type::Ref(x) | Type::MutRef(x) | Type::Own(x) => match self.resolve(&x) {
-                        Type::Class(n, _) | Type::Enum(n, _) => n,
-                        _ => return None,
-                    },
-                    _ => return None,
-                };
-                self.param_names.get(&format!("{}.{}", tn, name)).cloned()
-            }
+            HirExprKind::Attr { value, name } => self.param_names.get(&self.method_param_key(value, name)?).cloned(),
             _ => None,
         }
     }

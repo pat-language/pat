@@ -2964,16 +2964,8 @@ impl Lowerer<'_> {
         let HirExprKind::Attr { value, name } = &expr.kind else { return None };
         let types = self.types?;
         let crate::check::Type::Function(ps, _) = types.get(expr)? else { return None };
-        let mut t = types.get(value)?;
-        while let crate::check::Type::Ref(i) | crate::check::Type::MutRef(i) | crate::check::Type::Own(i) = t {
-            t = i;
-        }
-        let owner = match t {
-            crate::check::Type::Class(c, _) | crate::check::Type::Enum(c, _) => c,
-            _ => return None,
-        };
-        let key = format!("{}.{}", owner, name);
-        if !matches!(types.generic_sig(&key).or_else(|| types.name_type(&key)), Some(crate::check::Type::Function(..))) {
+        let is_method = |key: &str| matches!(types.generic_sig(key).or_else(|| types.name_type(key)), Some(crate::check::Type::Function(..)));
+        if !self.method_key(value, name, is_method).is_some_and(|k| is_method(&k)) {
             return None;
         }
         Some(((**value).clone(), name.clone(), ps.clone()))
@@ -3032,17 +3024,36 @@ impl Lowerer<'_> {
     fn callee_key(&self, func: &HirExpr) -> Option<String> {
         match &func.kind {
             HirExprKind::Name(n) if !self.in_any_scope(n) => Some(n.clone()),
-            HirExprKind::Attr { value, name } => {
-                let mut t = self.types?.get(value)?;
-                while let crate::check::Type::Ref(i) | crate::check::Type::MutRef(i) | crate::check::Type::Own(i) = t {
-                    t = i;
-                }
-                match t {
-                    crate::check::Type::Class(c, _) | crate::check::Type::Enum(c, _) => Some(format!("{}.{}", c, name)),
-                    _ => None,
-                }
-            }
+            HirExprKind::Attr { value, name } => self.method_key(value, name, |k| self.func_params.contains_key(k)),
             _ => None,
+        }
+    }
+
+    /// The "Type.method" key of method `name` called on `value`: the
+    /// receiver's class or enum, seen through references and, until
+    /// `known` accepts the key, through an Arc/Rc or a lock guard (the
+    /// checker's std.sync deref: the method is the inner value's). In a
+    /// generic function's instance, a receiver of a type parameter's type
+    /// is the argument's. The last key tried when none is known.
+    fn method_key(&self, value: &HirExpr, name: &str, known: impl Fn(&str) -> bool) -> Option<String> {
+        let mut t = crate::mir_typer::subst(self.types?.get(value)?, &self.type_env);
+        loop {
+            while let crate::check::Type::Ref(i) | crate::check::Type::MutRef(i) | crate::check::Type::Own(i) = t {
+                t = *i;
+            }
+            let key = match &t {
+                crate::check::Type::Class(c, _) | crate::check::Type::Enum(c, _) => Some(format!("{}.{}", c, name)),
+                _ => None,
+            };
+            // the wrapper's own methods (`clone`, a guard's `get`/`set`)
+            // come first, as in the checker
+            if key.as_deref().is_some_and(&known) || crate::check::sigs::builtin_method(&t, name).is_some() {
+                return key;
+            }
+            match crate::check::sigs::sync_deref(&t) {
+                Some((inner, _)) => t = inner,
+                None => return key,
+            }
         }
     }
 

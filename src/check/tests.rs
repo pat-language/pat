@@ -1637,6 +1637,16 @@ fn keyword_arguments_take_their_parameters_types() {
     let e = check_src("class C:\n    a: int\n\n    def f(self, k: float = 0.0) -> float:\n        return k\n\ndef main():\n    var c = C(1)\n    print(c.f(k = \"s\"))\n").unwrap_err();
     assert!(e.contains("expected float, found str"), "{}", e);
     assert!(check_src("def g(x: int = 0, y: str = \"\") -> int:\n    return x\n\ndef main():\n    print(g(y = \"a\", x = 2))\n").is_ok());
+    // a method called on a bounded type parameter: the trait's
+    // declaration names the parameters and their defaults
+    let tr = "trait T:\n    def f(self, a: int, by: int = 2) -> int\n\ndef h[X: T](x: X) -> int:\n    return ";
+    let e = check_src(&format!("{}x.f(1, by = \"s\")\n", tr)).unwrap_err();
+    assert!(e.contains("expected int, found str"), "{}", e);
+    let e = check_src(&format!("{}x.f(1, z = 2)\n", tr)).unwrap_err();
+    assert!(e.contains("no parameter `z`"), "{}", e);
+    let e = check_src(&format!("{}x.f(by = 3)\n", tr)).unwrap_err();
+    assert!(e.contains("missing argument `a` to `T.f`"), "{}", e);
+    assert!(check_src(&format!("{}x.f(1) + x.f(1, by = 3)\n", tr)).is_ok());
 }
 
 /// Generators: a function whose body yields declares `-> Iterator[T]`,

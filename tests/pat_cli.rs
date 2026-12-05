@@ -7354,6 +7354,44 @@ fn a_method_value_runs_in_every_mode() {
     same_in_every_mode("classes/method_values.pat", &want);
 }
 
+/// A method's omitted, keyword and explicit arguments reach it through
+/// every receiver (tests/data/classes/receiver_defaults.pat): a Mutex
+/// guard, RwLock read and write guards, an Arc, an Rc, an Arc of a
+/// Mutex's guard, a borrowed `var` or shared parameter, a bounded type
+/// parameter (a function's, a generic class field's), and a method value
+/// taken through a guard (fixed bug: through a guard or an Arc/Rc the
+/// compiled modes passed no defaults, and segfaulted or read garbage;
+/// every mode dropped keyword arguments there and on a bounded type
+/// parameter; a method value through a guard panicked with
+/// "AttributeError: no such field").
+#[test]
+fn method_defaults_and_keywords_through_every_receiver_in_every_mode() {
+    let want = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/classes/receiver_defaults.out")).unwrap();
+    same_in_every_mode("classes/receiver_defaults.pat", &want);
+}
+
+/// A call through a lock guard has its arguments checked against the
+/// inner value's method, as on the value itself: a keyword's type, an
+/// unknown keyword, a missing argument, one given twice.
+#[test]
+fn a_call_through_a_guard_checks_its_keywords() {
+    let dir = std::env::temp_dir().join(format!("pat_cli_guard_kw_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let head = "\"\"\"G.\"\"\"\n\nfrom std.sync import Mutex\n\nclass S:\n    \"\"\"S.\n\n    k: k.\n    \"\"\"\n\n    k: int\n\n    def g(self, a: int, bits: int = 32) -> int:\n        \"\"\"G.\n\n        a: a.\n        bits: b.\n        returns: r.\n        \"\"\"\n        return a + bits\n\ndef main():\n    \"\"\"M.\"\"\"\n    var m = Mutex(S(1))\n    var g = m.lock()\n    print(";
+    for (call, want) in [
+        ("g.g(5, bits = \"x\")", "expected int, found str"),
+        ("g.g(5, nope = 1)", "no parameter `nope`"),
+        ("g.g(bits = 1)", "missing argument `a` to `S.g`"),
+        ("g.g(5, a = 1)", "`a` is given twice"),
+    ] {
+        std::fs::write(dir.join("t.pat"), format!("{}{})\n", head, call)).unwrap();
+        let (ok, _, err) = pat(&dir, &["run", "--interp", "t.pat"]);
+        assert!(!ok && err.contains(want), "{}: {}", call, err);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A `ptr[simd[T, N]]` over a type parameter T compiles: a function with
 /// value parameters whose body needs T concrete is instanced at T's type
 /// as well as at its values, the need followed through a call of another
