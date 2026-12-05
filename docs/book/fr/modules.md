@@ -100,6 +100,35 @@ Trois formes d'import :
 
 On lit bien dans la sortie que les modules s'initialisent **dans l'ordre des dépendances** : `prices` (importé par `cart`) s'exécute avant `cart`, et l'entrée s'exécute en dernier — chaque module exactement une fois, même importé par deux chemins (`prices` est importé par `cart` et par l'entrée : « prices loaded » n'apparaît qu'une fois). Seul le `main` de l'entrée s'exécute : celui de `prices.pat` est ignoré.
 
+Les modules de `std` qu'un programme importe s'initialisent **avant ceux du programme** : une instruction de haut niveau qui appelle dans `std` trouve les liaisons de niveau module de `std` déjà en place. Une **conversion numérique d'un littéral** — `uint64(0x8000000000000000)`, `int32(-1)`, `float32(1.5)` — est une constante, repliée à chaque lecture comme le littéral qu'elle vaut ; une variable globale de type à largeur fixe (`var COUNT = uint64(0)`) est un simple mot en mémoire de données, dont la lecture est un chargement :
+
+```pat
+"""Top-level bindings: std initializes first, conversions of literals are constants."""
+
+from std.random import chacha8
+
+NEG_ZERO = uint64(0x8000000000000000)
+var COUNT = uint64(0)
+var FIRST = chacha8(uint64(7)).randrange(0, 100, 32)
+
+def main():
+    """Read the constant, change the var global."""
+    print(FIRST, NEG_ZERO >> uint64(63))
+    COUNT += uint64(41)
+    print(COUNT)
+```
+
+```sh
+$ pat run --interp globals.pat
+14 1
+41
+$ pat run globals.pat
+14 1
+41
+```
+
+(`var FIRST = chacha8(...)` appelle dans `std.random` au niveau haut : les liaisons de `std` sont déjà en place, l'appel réussit. `NEG_ZERO >> uint64(63)` vaut 1, le bit de signe.)
+
 Chaque fichier a sa docstring de module (obligatoire, comme vu dans l'introduction), et un fichier est un seul module, quel que soit le chemin qui l'importe.
 
 ## Les espaces de noms : deux modules, les mêmes noms
@@ -169,7 +198,7 @@ from prices import VAT
 
 def main():
     """Run."""
-    print(VAT)   # ERREUR : VAT est privée dans le module prices
+    print(VAT)  # ERREUR : VAT est privée dans le module prices
 ```
 
 ```sh
