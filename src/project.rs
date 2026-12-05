@@ -693,6 +693,10 @@ pub fn load_project(root: &Path) -> Result<Project, ProjectError> {
                         "github" => format!("https://github.com/{}", get("github").unwrap().trim_matches('/')),
                         _ => get("git").unwrap(),
                     };
+                    // git would read a leading `-` as an option (`--upload-pack=...`)
+                    if url.trim_start().starts_with('-') {
+                        return Err(err(format!("`{}` is not a git URL", url)));
+                    }
                     let at = match versions.as_slice() {
                         ["tag"] => {
                             let tag = get("tag").unwrap();
@@ -1224,6 +1228,7 @@ mod tests {
             ("x = { git = \"u\", tag = \"v1.0.0\", branch = \"main\" }", "one of"),
             ("x = { git = \"u\" }", "give its version"),
             ("x = { git = \"u\", tag = \"1.0.0\" }", "semantic version"),
+            ("x = { git = \"--upload-pack=touch x\", tag = \"v1.0.0\" }", "is not a git URL"),
             ("x = { git = \"u\", rev = \"abc\" }", "at least 7"),
             ("x = { git = \"u\", tag = \"v1.0.0\", dir = \"../up\" }", "inside the repository"),
             ("x = { path = \".\", tag = \"v1.0.0\" }", "goes with"),

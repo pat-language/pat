@@ -355,7 +355,7 @@ impl Ctx {
         let parent = db.parent().unwrap();
         std::fs::create_dir_all(parent).map_err(|e| format!("cannot create {}: {}", parent.display(), e))?;
         let tmp = parent.join(format!(".tmp-{}-{}", std::process::id(), unique()));
-        git(None, &["clone", "--bare", "--quiet", url, &tmp.to_string_lossy()]).map_err(|e| format!("cannot clone {}: {}", url, e))?;
+        git(None, &["clone", "--bare", "--quiet", "--", url, &tmp.to_string_lossy()]).map_err(|e| format!("cannot clone {}: {}", url, e))?;
         if std::fs::rename(&tmp, &db).is_err() {
             // another build cloned it meanwhile
             let _ = std::fs::remove_dir_all(&tmp);
