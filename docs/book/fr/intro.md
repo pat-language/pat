@@ -51,7 +51,7 @@ Il y a trois manières de lancer un programme Pat : la boucle interactive (REPL)
 Avec la boucle interactive (le moyen le plus simple de tester une instruction) :
 ```sh
 pat
-pat 0.7.3 — interactive, compiled in memory (ctrl-D to exit)
+pat 0.7.4 — interactive, compiled in memory (ctrl-D to exit)
 >>> print("Hello world!")
 Hello world!
 >>> 

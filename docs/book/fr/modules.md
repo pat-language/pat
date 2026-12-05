@@ -284,7 +284,8 @@ name = "shop"
 entry = "src/main.pat"
 
 [dependencies]
-geo = { path = "../geo/src" }   # un répertoire (projet ou simple dossier de modules)
+geo   = { path = "../geo/src" }   # un répertoire (projet ou simple dossier de modules)
+patty = { github = "pat-language/patty", tag = "v0.1.0" }   # un dépôt git (pat 0.7.4+)
 ```
 
 `import geo.vectors` se résout alors en `<geo>/vectors.pat` — c'est-à-dire `../geo/src/vectors.pat` ici — et l'alias lié est le dernier composant, `vectors` :
@@ -320,4 +321,4 @@ $ cd shop && pat run --interp src/main.pat
 3.0 4.0 0.0
 ```
 
-Les dépendances sont à chemin uniquement en v1 (pas de registre) ; le `pat.toml` d'une dépendance apporte ses propres dépendances (transitivement), et un même nom lié à deux répertoires différents est une erreur. À l'intérieur de `<geo>`, les modules du paquet s'importent entre eux par leurs noms nus (`import vectors`). Les outils trouvent le projet depuis le fichier qu'on leur donne : le `pat.toml` le plus proche dans le répertoire du fichier ou au-dessus — `patc file.pat`, `pat run file.pat` et le serveur de langage résolvent ainsi les imports d'un projet.
+Une dépendance est un répertoire (`path`) ou un dépôt git (`git = "<url>"` ou `github = "owner/repo"`, avec `tag`, `rev` ou `branch`) ; pat récupère les dépendances git au premier build et note leurs commits exacts dans `pat.lock`, versionné avec le projet. Il n'y a pas de registre central : un paquet, c'est son dépôt. Le `pat.toml` d'une dépendance apporte ses propres dépendances (transitivement), et un même nom lié à deux répertoires différents est une erreur. À l'intérieur de `<geo>`, les modules du paquet s'importent entre eux par leurs noms nus (`import vectors`). Les outils trouvent le projet depuis le fichier qu'on leur donne : le `pat.toml` le plus proche dans le répertoire du fichier ou au-dessus — `patc file.pat`, `pat run file.pat` et le serveur de langage résolvent ainsi les imports d'un projet.

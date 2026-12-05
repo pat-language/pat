@@ -255,7 +255,8 @@ name = "shop"
 entry = "src/main.pat"
 
 [dependencies]
-geo = { path = "../geo/src" }   # a directory (project or plain module folder)
+geo   = { path = "../geo/src" }   # a directory (project or plain module folder)
+patty = { github = "pat-language/patty", tag = "v0.1.0" }   # a git repository (pat 0.7.4+)
 ```
 
 `import geo.vectors` then resolves to `<geo>/vectors.pat` — that is `../geo/src/vectors.pat` here — and the bound alias is the last component, `vectors`:
@@ -291,4 +292,4 @@ $ cd shop && pat run --interp src/main.pat
 3.0 4.0 0.0
 ```
 
-Dependencies are path-only in v1 (no registry); a dependency's `pat.toml` brings its own dependencies (transitively), and the same name bound to two different directories is an error. Inside `<geo>`, the package's modules import each other by their bare names (`import vectors`). The tools find the project from the file you give them: the closest `pat.toml` in the file's directory or above — `patc file.pat`, `pat run file.pat` and the language server thus resolve a project's imports.
+A dependency is a directory (`path`) or a git repository (`git = "<url>"` or `github = "owner/repo"`, with `tag`, `rev` or `branch`); pat fetches git dependencies on the first build and records their exact commits in `pat.lock`, committed with the project. There is no central registry: a package is its repository. A dependency's `pat.toml` brings its own dependencies (transitively), and the same name bound to two different directories is an error. Inside `<geo>`, the package's modules import each other by their bare names (`import vectors`). The tools find the project from the file you give them: the closest `pat.toml` in the file's directory or above — `patc file.pat`, `pat run file.pat` and the language server thus resolve a project's imports.
