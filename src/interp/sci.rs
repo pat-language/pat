@@ -1,0 +1,732 @@
+//! std.csv, std.re and std.gzip in the interpreter: the same algorithms
+//! as the runtime's (runtime/c/runtime.c), over the same system libraries
+//! (the C library's POSIX regex, zlib).
+
+use super::builtins::{bi_read_file, bi_write_file};
+use super::*;
+use std::os::raw::{c_char, c_int, c_uint, c_ulong, c_void};
+
+fn str_of(v: &Value, what: &str) -> InterpResult<Rc<String>> {
+    match v {
+        Value::Str(s) => Ok(s.clone()),
+        other => Err(type_error(format!("{} must be str, got {}", what, type_name(other)))),
+    }
+}
+
+fn str_val(b: &[u8]) -> Value {
+    Value::Str(Rc::new(String::from_utf8_lossy(b).into_owned()))
+}
+
+fn list_val(items: Vec<Value>) -> Value {
+    Value::List(Rc::new(RefCell::new(items)))
+}
+
+fn ok(v: Value) -> Value {
+    enum_val("Result", "Ok", vec![v])
+}
+
+fn err(type_name: &str, msg: &str) -> Value {
+    enum_val("Result", "Err", vec![exception(type_name, msg)])
+}
+
+fn args_n(args: Vec<Value>, n: usize, name: &str) -> InterpResult<Vec<Value>> {
+    if args.len() != n {
+        return Err(type_error(format!("{}() takes {} argument(s)", name, n)));
+    }
+    Ok(args)
+}
+
+// ----- std.csv -----
+
+/// A field separator: one ASCII character.
+fn csv_sep(v: &Value) -> InterpResult<u8> {
+    match v {
+        Value::Char(c) if (*c as u32) > 0 && (*c as u32) < 128 && !matches!(c, '"' | '\n' | '\r') => Ok(*c as u8),
+        _ => Err(Signal::Panic(exception(
+            "RuntimeError",
+            "a CSV separator is one ASCII character other than a quote or a line break",
+        ))),
+    }
+}
+
+/// One record from s[*pos..]: fields split at sep; a field that starts
+/// with a quote runs to the closing quote ("" is a quote), what follows
+/// it up to the separator is kept; with `lines`, an unquoted line break
+/// ends the record (a CR before it is dropped).
+fn csv_record(s: &[u8], pos: &mut usize, sep: u8, lines: bool) -> Vec<Value> {
+    let n = s.len();
+    let mut i = *pos;
+    let mut row = Vec::new();
+    loop {
+        let mut f = Vec::new();
+        if i < n && s[i] == b'"' {
+            i += 1;
+            while i < n {
+                if s[i] == b'"' {
+                    if i + 1 < n && s[i + 1] == b'"' {
+                        f.push(b'"');
+                        i += 2;
+                        continue;
+                    }
+                    i += 1;
+                    break;
+                }
+                f.push(s[i]);
+                i += 1;
+            }
+        }
+        while i < n && s[i] != sep && !(lines && s[i] == b'\n') {
+            if lines && s[i] == b'\r' && (i + 1 == n || s[i + 1] == b'\n') {
+                i += 1;
+                continue;
+            }
+            f.push(s[i]);
+            i += 1;
+        }
+        row.push(str_val(&f));
+        if i < n && s[i] == sep {
+            i += 1;
+            continue;
+        }
+        break;
+    }
+    if i < n && s[i] == b'\n' {
+        i += 1;
+    }
+    *pos = i;
+    row
+}
+
+pub(crate) fn bi_csv_split(_i: &mut Interp, args: Vec<Value>) -> InterpResult<Value> {
+    let a = args_n(args, 2, "csv_split")?;
+    let line = str_of(&a[0], "line")?;
+    let sep = csv_sep(&a[1])?;
+    let mut s = line.as_bytes();
+    if s.last() == Some(&b'\n') {
+        s = &s[..s.len() - 1];
+    }
+    if s.last() == Some(&b'\r') {
+        s = &s[..s.len() - 1];
+    }
+    let mut pos = 0;
+    Ok(list_val(csv_record(s, &mut pos, sep, false)))
+}
+
+/// A field as written: quoted when it holds the separator, a quote or a
+/// line break.
+fn csv_put_field(out: &mut String, f: &str, sep: u8) {
+    if !f.bytes().any(|b| b == sep || matches!(b, b'"' | b'\n' | b'\r')) {
+        out.push_str(f);
+        return;
+    }
+    out.push('"');
+    out.push_str(&f.replace('"', "\"\""));
+    out.push('"');
+}
+
+fn csv_put_row(out: &mut String, fields: &Value, sep: u8) -> InterpResult<()> {
+    let Value::List(l) = fields else { return Err(type_error("a CSV row must be a list[str]".to_string())) };
+    for (i, f) in l.borrow().iter().enumerate() {
+        if i > 0 {
+            out.push(sep as char);
+        }
+        csv_put_field(out, &str_of(f, "a field")?, sep);
+    }
+    Ok(())
+}
+
+pub(crate) fn bi_csv_join(_i: &mut Interp, args: Vec<Value>) -> InterpResult<Value> {
+    let a = args_n(args, 2, "csv_join")?;
+    let sep = csv_sep(&a[1])?;
+    let mut out = String::new();
+    csv_put_row(&mut out, &a[0], sep)?;
+    Ok(Value::Str(Rc::new(out)))
+}
+
+pub(crate) fn bi_read_csv(interp: &mut Interp, args: Vec<Value>) -> InterpResult<Value> {
+    let a = args_n(args, 2, "read_csv")?;
+    let sep = csv_sep(&a[1])?;
+    let text = bi_read_file(interp, vec![a[0].clone()])?;
+    let s = match &text {
+        Value::Enum(e) if e.variant == "Ok" => match &e.payload[0] {
+            Value::Str(s) => s.clone(),
+            _ => unreachable!(),
+        },
+        _ => return Ok(text),
+    };
+    let s = s.as_bytes();
+    let mut pos = 0;
+    let mut rows = Vec::new();
+    while pos < s.len() {
+        if s[pos] == b'\n' || (s[pos] == b'\r' && pos + 1 < s.len() && s[pos + 1] == b'\n') {
+            pos += if s[pos] == b'\n' { 1 } else { 2 };
+            continue;
+        }
+        rows.push(list_val(csv_record(s, &mut pos, sep, true)));
+    }
+    Ok(ok(list_val(rows)))
+}
+
+pub(crate) fn bi_write_csv(interp: &mut Interp, args: Vec<Value>) -> InterpResult<Value> {
+    let a = args_n(args, 3, "write_csv")?;
+    let sep = csv_sep(&a[2])?;
+    let Value::List(rows) = &a[1] else { return Err(type_error("write_csv() rows must be a list".to_string())) };
+    let mut out = String::new();
+    for row in rows.borrow().iter() {
+        csv_put_row(&mut out, row, sep)?;
+        out.push('\n');
+    }
+    bi_write_file(interp, vec![a[0].clone(), Value::Str(Rc::new(out))])
+}
+
+// ----- std.re: POSIX extended regular expressions -----
+
+#[cfg(target_os = "macos")]
+type RegOff = i64;
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+type RegOff = i32;
+#[cfg(not(any(target_os = "macos", all(target_os = "linux", target_env = "gnu"))))]
+type RegOff = isize;
+
+/// the offset of `re_nsub` in the C library's `regex_t`
+#[cfg(target_os = "macos")]
+const NSUB_OFFSET: usize = 8;
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+const NSUB_OFFSET: usize = 48;
+#[cfg(not(any(target_os = "macos", all(target_os = "linux", target_env = "gnu"))))]
+const NSUB_OFFSET: usize = 0;
+
+const REG_EXTENDED: c_int = 1;
+const REG_NOTBOL: c_int = 1;
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct RegMatch {
+    so: RegOff,
+    eo: RegOff,
+}
+
+#[cfg(target_os = "macos")]
+const LC_CTYPE: c_int = 2;
+#[cfg(not(target_os = "macos"))]
+const LC_CTYPE: c_int = 0;
+
+extern "C" {
+    fn setlocale(category: c_int, locale: *const c_char) -> *mut c_char;
+    fn regcomp(re: *mut c_void, pattern: *const c_char, flags: c_int) -> c_int;
+    fn regexec(re: *const c_void, s: *const c_char, nmatch: usize, m: *mut RegMatch, eflags: c_int) -> c_int;
+    fn regerror(code: c_int, re: *const c_void, buf: *mut c_char, size: usize) -> usize;
+    fn regfree(re: *mut c_void);
+}
+
+/// A compiled pattern: the C library's `regex_t` (in storage larger
+/// than any C library's), freed on drop.
+pub struct Regex {
+    re: Box<[u64; 64]>,
+}
+
+impl Drop for Regex {
+    fn drop(&mut self) {
+        unsafe { regfree(self.re.as_mut_ptr() as *mut c_void) }
+    }
+}
+
+impl Regex {
+    fn nsub(&self) -> usize {
+        unsafe { *((self.re.as_ptr() as *const u8).add(NSUB_OFFSET) as *const usize) }
+    }
+
+    /// The next match at or after *pos (the groups, offsets into s);
+    /// *pos moves past it, one character further after an empty match.
+    fn next(&self, s: &std::ffi::CStr, pos: &mut usize, nm: usize) -> Option<Vec<(isize, isize)>> {
+        let bytes = s.to_bytes();
+        let n = bytes.len();
+        if *pos > n {
+            return None;
+        }
+        let mut m = vec![RegMatch { so: -1, eo: -1 }; nm];
+        let flags = if *pos > 0 { REG_NOTBOL } else { 0 };
+        let rc = unsafe {
+            regexec(self.re.as_ptr() as *const c_void, s.as_ptr().add(*pos), nm, m.as_mut_ptr(), flags)
+        };
+        if rc != 0 {
+            return None;
+        }
+        let groups: Vec<(isize, isize)> = m
+            .iter()
+            .map(|g| if g.so < 0 { (-1, -1) } else { (g.so as isize + *pos as isize, g.eo as isize + *pos as isize) })
+            .collect();
+        let (so, eo) = (groups[0].0 as usize, groups[0].1 as usize);
+        *pos = if eo > so {
+            eo
+        } else if eo < n {
+            eo + utf8_len(bytes[eo])
+        } else {
+            n + 1
+        };
+        Some(groups)
+    }
+}
+
+/// The bytes of the UTF-8 character that starts with `b`.
+fn utf8_len(b: u8) -> usize {
+    if b >= 0xf0 {
+        4
+    } else if b >= 0xe0 {
+        3
+    } else if b >= 0xc0 {
+        2
+    } else {
+        1
+    }
+}
+
+fn cstring(s: &str) -> InterpResult<std::ffi::CString> {
+    std::ffi::CString::new(s).map_err(|_| type_error("a string holds a NUL byte".to_string()))
+}
+
+/// regcomp reads the pattern and the text by LC_CTYPE: a UTF-8 locale
+/// makes a character, not a byte, the unit (as the runtime does).
+fn utf8_locale() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        for name in [&b"C.UTF-8\0"[..], b"C.utf8\0", b"en_US.UTF-8\0", b"UTF-8\0"] {
+            if !unsafe { setlocale(LC_CTYPE, name.as_ptr() as *const c_char) }.is_null() {
+                return;
+            }
+        }
+    });
+}
+
+pub(crate) fn bi_regex(_i: &mut Interp, args: Vec<Value>) -> InterpResult<Value> {
+    utf8_locale();
+    let a = args_n(args, 1, "regex")?;
+    let pat = str_of(&a[0], "pattern")?;
+    let c = cstring(&pat)?;
+    let mut store = Box::new([0u64; 64]);
+    let rc = unsafe { regcomp(store.as_mut_ptr() as *mut c_void, c.as_ptr(), REG_EXTENDED) };
+    if rc != 0 {
+        // a failed compile holds nothing to free
+        let mut buf = [0 as c_char; 256];
+        unsafe { regerror(rc, store.as_ptr() as *const c_void, buf.as_mut_ptr(), buf.len()) };
+        let msg = unsafe { std::ffi::CStr::from_ptr(buf.as_ptr()) }.to_string_lossy().into_owned();
+        return Ok(err("ValueError", &format!("invalid regex `{}`: {}", pat, msg)));
+    }
+    Ok(ok(Value::Native(Rc::new(NativeVal::Regex(Regex { re: store })))))
+}
+
+fn regex_of(recv: &Value) -> &Regex {
+    match recv {
+        Value::Native(n) => match n.as_ref() {
+            NativeVal::Regex(r) => r,
+            _ => unreachable!(),
+        },
+        _ => unreachable!(),
+    }
+}
+
+fn subject(args: &[Value], n: usize, name: &str) -> InterpResult<std::ffi::CString> {
+    if args.len() != n {
+        return Err(type_error(format!("{}() takes {} argument(s)", name, n)));
+    }
+    cstring(&str_of(&args[0], "s")?)
+}
+
+fn span(b: &[u8], g: (isize, isize)) -> &[u8] {
+    if g.0 < 0 {
+        &[]
+    } else {
+        &b[g.0 as usize..g.1 as usize]
+    }
+}
+
+pub(crate) fn m_re_matches(_i: &mut Interp, recv: Value, args: Vec<Value>) -> InterpResult<Value> {
+    let s = subject(&args, 1, "matches")?;
+    let mut pos = 0;
+    Ok(Value::Bool(regex_of(&recv).next(&s, &mut pos, 1).is_some()))
+}
+
+pub(crate) fn m_re_find(_i: &mut Interp, recv: Value, args: Vec<Value>) -> InterpResult<Value> {
+    let s = subject(&args, 1, "find")?;
+    let mut pos = 0;
+    Ok(match regex_of(&recv).next(&s, &mut pos, 1) {
+        Some(g) => enum_val("Option", "Some", vec![str_val(span(s.to_bytes(), g[0]))]),
+        None => enum_val("Option", "None", vec![]),
+    })
+}
+
+pub(crate) fn m_re_groups(_i: &mut Interp, recv: Value, args: Vec<Value>) -> InterpResult<Value> {
+    let s = subject(&args, 1, "groups")?;
+    let r = regex_of(&recv);
+    let mut pos = 0;
+    Ok(match r.next(&s, &mut pos, r.nsub() + 1) {
+        Some(gs) => {
+            let items = gs.iter().map(|g| str_val(span(s.to_bytes(), *g))).collect();
+            enum_val("Option", "Some", vec![list_val(items)])
+        }
+        None => enum_val("Option", "None", vec![]),
+    })
+}
+
+pub(crate) fn m_re_find_all(_i: &mut Interp, recv: Value, args: Vec<Value>) -> InterpResult<Value> {
+    let s = subject(&args, 1, "find_all")?;
+    let r = regex_of(&recv);
+    let mut pos = 0;
+    let mut out = Vec::new();
+    while let Some(g) = r.next(&s, &mut pos, 1) {
+        out.push(str_val(span(s.to_bytes(), g[0])));
+    }
+    Ok(list_val(out))
+}
+
+pub(crate) fn m_re_replace(_i: &mut Interp, recv: Value, args: Vec<Value>) -> InterpResult<Value> {
+    if args.len() != 2 {
+        return Err(type_error("replace() takes 2 arguments".to_string()));
+    }
+    let s = cstring(&str_of(&args[0], "s")?)?;
+    let repl = str_of(&args[1], "repl")?;
+    let r = regex_of(&recv);
+    let nm = (r.nsub() + 1).min(10);
+    let b = s.to_bytes();
+    let rb = repl.as_bytes();
+    let (mut pos, mut last) = (0, 0);
+    let mut out: Vec<u8> = Vec::new();
+    while let Some(gs) = r.next(&s, &mut pos, nm) {
+        out.extend_from_slice(&b[last..gs[0].0 as usize]);
+        let mut k = 0;
+        while k < rb.len() {
+            if rb[k] == b'\\' && k + 1 < rb.len() && rb[k + 1].is_ascii_digit() {
+                let g = (rb[k + 1] - b'0') as usize;
+                if g < nm {
+                    out.extend_from_slice(span(b, gs[g]));
+                }
+                k += 2;
+            } else if rb[k] == b'\\' && k + 1 < rb.len() && rb[k + 1] == b'\\' {
+                out.push(b'\\');
+                k += 2;
+            } else {
+                out.push(rb[k]);
+                k += 1;
+            }
+        }
+        last = gs[0].1 as usize;
+    }
+    out.extend_from_slice(&b[last..]);
+    Ok(str_val(&out))
+}
+
+pub(crate) fn m_re_split(_i: &mut Interp, recv: Value, args: Vec<Value>) -> InterpResult<Value> {
+    let s = subject(&args, 1, "split")?;
+    let r = regex_of(&recv);
+    let b = s.to_bytes();
+    let (mut pos, mut last) = (0, 0);
+    let mut out = Vec::new();
+    while let Some(g) = r.next(&s, &mut pos, 1) {
+        out.push(str_val(&b[last..g[0].0 as usize]));
+        last = g[0].1 as usize;
+    }
+    out.push(str_val(&b[last..]));
+    Ok(list_val(out))
+}
+
+pub(crate) fn regex_method(name: &str) -> Option<NativeMethod> {
+    Some(match name {
+        "matches" => m_re_matches,
+        "find" => m_re_find,
+        "groups" => m_re_groups,
+        "find_all" => m_re_find_all,
+        "replace" => m_re_replace,
+        "split" => m_re_split,
+        _ => return None,
+    })
+}
+
+// ----- std.gzip: gzip and BGZF over zlib -----
+
+extern "C" {
+    fn gzopen(path: *const c_char, mode: *const c_char) -> *mut c_void;
+    fn gzgets(f: *mut c_void, buf: *mut c_char, len: c_int) -> *mut c_char;
+    fn gzread(f: *mut c_void, buf: *mut c_void, len: c_uint) -> c_int;
+    fn gzwrite(f: *mut c_void, buf: *const c_void, len: c_uint) -> c_int;
+    fn gzclose(f: *mut c_void) -> c_int;
+    fn compressBound(len: c_ulong) -> c_ulong;
+    fn compress2(dest: *mut u8, dest_len: *mut c_ulong, src: *const u8, src_len: c_ulong, level: c_int) -> c_int;
+    fn crc32(crc: c_ulong, buf: *const u8, len: c_uint) -> c_ulong;
+}
+
+const BGZF_BLOCK: usize = 0xff00;
+
+/// An open GzFile (closed on drop).
+pub struct Gz {
+    state: GzState,
+    /// the line last read (`line_byte`, `line_text`); None when none
+    last: Option<Vec<u8>>,
+}
+
+/// Reading (gzip, BGZF or plain text) or writing gzip through zlib's gz
+/// functions, or writing BGZF blocks.
+enum GzState {
+    Read(*mut c_void),
+    Write(*mut c_void),
+    Bgzf(std::fs::File, Vec<u8>),
+    Closed,
+}
+
+/// One BGZF block (a gzip member whose BC extra field holds its size);
+/// the empty block is the end-of-file marker.
+fn bgzf_block(f: &mut std::fs::File, data: &[u8]) -> bool {
+    use std::io::Write;
+    let empty = [0u8; 1];
+    let src = if data.is_empty() { &empty[..] } else { data };
+    let mut zl = unsafe { compressBound(data.len() as c_ulong) };
+    let mut z = vec![0u8; zl as usize];
+    if unsafe { compress2(z.as_mut_ptr(), &mut zl, src.as_ptr(), data.len() as c_ulong, -1) } != 0 {
+        return false;
+    }
+    // a zlib stream is a 2-byte header, raw deflate, a 4-byte adler32
+    let deflate = &z[2..zl as usize - 4];
+    let bsize = 18 + deflate.len() + 8;
+    let mut h = vec![31u8, 139, 8, 4, 0, 0, 0, 0, 0, 255, 6, 0, b'B', b'C', 2, 0];
+    h.extend_from_slice(&((bsize - 1) as u16).to_le_bytes());
+    let crc = unsafe { crc32(0, src.as_ptr(), data.len() as c_uint) } as u32;
+    let mut t = crc.to_le_bytes().to_vec();
+    t.extend_from_slice(&(data.len() as u32).to_le_bytes());
+    f.write_all(&h).is_ok() && f.write_all(deflate).is_ok() && f.write_all(&t).is_ok()
+}
+
+impl Gz {
+    /// Flush and close (a BGZF stream gets its last block and the end
+    /// marker).
+    fn finish(&mut self) -> bool {
+        match std::mem::replace(&mut self.state, GzState::Closed) {
+            GzState::Read(g) | GzState::Write(g) => unsafe { gzclose(g) == 0 },
+            GzState::Bgzf(mut f, block) => {
+                let ok = block.is_empty() || bgzf_block(&mut f, &block);
+                bgzf_block(&mut f, &[]) && ok
+            }
+            GzState::Closed => true,
+        }
+    }
+
+    /// The next line (without its newline); None at the end.
+    fn line(g: *mut c_void) -> Option<Vec<u8>> {
+        let mut out = Vec::new();
+        let mut chunk = [0 as c_char; 8192];
+        let mut any = false;
+        while !unsafe { gzgets(g, chunk.as_mut_ptr(), chunk.len() as c_int) }.is_null() {
+            any = true;
+            let b = unsafe { std::ffi::CStr::from_ptr(chunk.as_ptr()) }.to_bytes();
+            if b.last() == Some(&b'\n') {
+                out.extend_from_slice(&b[..b.len() - 1]);
+                return Some(out);
+            }
+            out.extend_from_slice(b);
+        }
+        if any { Some(out) } else { None }
+    }
+}
+
+impl Drop for Gz {
+    fn drop(&mut self) {
+        self.finish();
+    }
+}
+
+pub(crate) fn bi_gz_open(_i: &mut Interp, args: Vec<Value>) -> InterpResult<Value> {
+    let a = args_n(args, 2, "gz_open")?;
+    let path = str_of(&a[0], "path")?;
+    let mode = str_of(&a[1], "mode")?;
+    let p = cstring(&path)?;
+    let gz = match mode.as_str() {
+        "r" | "w" => {
+            let m = cstring(if mode.as_str() == "r" { "rb" } else { "wb" })?;
+            let g = unsafe { gzopen(p.as_ptr(), m.as_ptr()) };
+            if g.is_null() {
+                None
+            } else if mode.as_str() == "r" {
+                Some(GzState::Read(g))
+            } else {
+                Some(GzState::Write(g))
+            }
+        }
+        "bgzf" => std::fs::File::create(path.as_str()).ok().map(|f| GzState::Bgzf(f, Vec::with_capacity(BGZF_BLOCK))),
+        _ => return Err(type_error("unknown gz_open mode (\"r\", \"w\" or \"bgzf\")".to_string())),
+    };
+    Ok(match gz {
+        Some(state) => ok(Value::Native(Rc::new(NativeVal::Gz(RefCell::new(Gz { state, last: None }))))),
+        None => err("IoError", &format!("cannot open {}", path)),
+    })
+}
+
+fn gz_of(recv: &Value) -> &RefCell<Gz> {
+    match recv {
+        Value::Native(n) => match n.as_ref() {
+            NativeVal::Gz(g) => g,
+            _ => unreachable!(),
+        },
+        _ => unreachable!(),
+    }
+}
+
+fn gz_reader(recv: &Value) -> Option<*mut c_void> {
+    match &gz_of(recv).borrow().state {
+        GzState::Read(g) => Some(*g),
+        _ => None,
+    }
+}
+
+/// Reading a GzFile not open for reading is a fault (a bug, not bad
+/// input).
+fn not_reading() -> InterpResult<Value> {
+    Err(Signal::Panic(exception("RuntimeError", "the file is not open for reading")))
+}
+
+pub(crate) fn m_gz_read_line(_i: &mut Interp, recv: Value, _args: Vec<Value>) -> InterpResult<Value> {
+    let Some(g) = gz_reader(&recv) else { return not_reading() };
+    let l = Gz::line(g);
+    gz_of(&recv).borrow_mut().last = l.clone();
+    Ok(ok(str_val(&l.unwrap_or_default())))
+}
+
+/// `g.skip_line()`: the next line's byte length, -1 at the end.
+pub(crate) fn m_gz_skip_line(_i: &mut Interp, recv: Value, _args: Vec<Value>) -> InterpResult<Value> {
+    let Some(g) = gz_reader(&recv) else { return not_reading() };
+    let l = Gz::line(g);
+    let n = l.as_ref().map(|l| l.len() as i64).unwrap_or(-1);
+    gz_of(&recv).borrow_mut().last = l;
+    Ok(Value::Int(n))
+}
+
+/// `g.line_byte(i)`: a byte of the line last read.
+pub(crate) fn m_gz_line_byte(_i: &mut Interp, recv: Value, args: Vec<Value>) -> InterpResult<Value> {
+    let i = match args.first() {
+        Some(Value::Int(i)) => *i,
+        _ => return Err(type_error("line_byte takes an int".to_string())),
+    };
+    let gz = gz_of(&recv).borrow();
+    let n = gz.last.as_ref().map(|l| l.len() as i64).unwrap_or(0);
+    let j = if i < 0 { i + n } else { i };
+    if j < 0 || j >= n {
+        return Err(Signal::Panic(exception("IndexError", "line byte offset out of bounds")));
+    }
+    Ok(Value::IntN(crate::num::Num::U8, gz.last.as_ref().unwrap()[j as usize] as i64))
+}
+
+/// `g.line_slice(i, j)`: bytes i..j of the line last read.
+pub(crate) fn m_gz_line_slice(_i: &mut Interp, recv: Value, args: Vec<Value>) -> InterpResult<Value> {
+    let (i, j) = match (args.first(), args.get(1)) {
+        (Some(Value::Int(i)), Some(Value::Int(j))) => (*i, *j),
+        _ => return Err(type_error("line_slice takes two ints".to_string())),
+    };
+    let gz = gz_of(&recv).borrow();
+    let n = gz.last.as_ref().map(|l| l.len() as i64).unwrap_or(-1);
+    if i < 0 || j < i || j > n {
+        return Err(Signal::Panic(exception("IndexError", "line byte offsets out of bounds")));
+    }
+    Ok(str_val(&gz.last.as_ref().unwrap()[i as usize..j as usize]))
+}
+
+/// `g.line_text()`: the line last read, "" when none.
+pub(crate) fn m_gz_line_text(_i: &mut Interp, recv: Value, _args: Vec<Value>) -> InterpResult<Value> {
+    Ok(str_val(&gz_of(&recv).borrow().last.clone().unwrap_or_default()))
+}
+
+/// `g.next()`: the next line, None at the end (`for line in g`).
+pub(crate) fn m_gz_next(_i: &mut Interp, recv: Value, _args: Vec<Value>) -> InterpResult<Value> {
+    let Some(g) = gz_reader(&recv) else { return not_reading() };
+    let l = Gz::line(g);
+    gz_of(&recv).borrow_mut().last = l.clone();
+    Ok(match l {
+        Some(l) => super::enum_val("Option", "Some", vec![str_val(&l)]),
+        None => super::enum_val("Option", "None", vec![]),
+    })
+}
+
+pub(crate) fn m_gz_lines(_i: &mut Interp, recv: Value, _args: Vec<Value>) -> InterpResult<Value> {
+    let Some(g) = gz_reader(&recv) else { return not_reading() };
+    gz_of(&recv).borrow_mut().last = None;
+    let mut out = Vec::new();
+    while let Some(l) = Gz::line(g) {
+        out.push(str_val(&l));
+    }
+    Ok(ok(list_val(out)))
+}
+
+pub(crate) fn m_gz_read(_i: &mut Interp, recv: Value, _args: Vec<Value>) -> InterpResult<Value> {
+    let Some(g) = gz_reader(&recv) else { return not_reading() };
+    gz_of(&recv).borrow_mut().last = None;
+    let mut out = Vec::new();
+    let mut chunk = vec![0u8; 65536];
+    loop {
+        let n = unsafe { gzread(g, chunk.as_mut_ptr() as *mut c_void, chunk.len() as c_uint) };
+        if n < 0 {
+            return Ok(err("IoError", "corrupt compressed data"));
+        }
+        if n == 0 {
+            break;
+        }
+        out.extend_from_slice(&chunk[..n as usize]);
+    }
+    Ok(ok(str_val(&out)))
+}
+
+pub(crate) fn m_gz_write(_i: &mut Interp, recv: Value, args: Vec<Value>) -> InterpResult<Value> {
+    let s = str_of(&one_arg(args, "write")?, "s")?;
+    let mut gz = gz_of(&recv).borrow_mut();
+    let ok_write = match &mut gz.state {
+        GzState::Write(g) => {
+            s.is_empty() || unsafe { gzwrite(*g, s.as_ptr() as *const c_void, s.len() as c_uint) } == s.len() as c_int
+        }
+        GzState::Bgzf(f, block) => {
+            let mut ok = true;
+            let mut rest = s.as_bytes();
+            while !rest.is_empty() && ok {
+                let k = (BGZF_BLOCK - block.len()).min(rest.len());
+                block.extend_from_slice(&rest[..k]);
+                rest = &rest[k..];
+                if block.len() == BGZF_BLOCK {
+                    ok = bgzf_block(f, block);
+                    block.clear();
+                }
+            }
+            ok
+        }
+        _ => return Err(Signal::Panic(exception("RuntimeError", "the file is not open for writing"))),
+    };
+    Ok(if ok_write { ok(Value::None) } else { err("IoError", "write failed") })
+}
+
+pub(crate) fn m_gz_close(_i: &mut Interp, recv: Value, _args: Vec<Value>) -> InterpResult<Value> {
+    gz_of(&recv).borrow_mut().finish();
+    Ok(Value::None)
+}
+
+pub(crate) fn gz_method(name: &str) -> Option<NativeMethod> {
+    Some(match name {
+        "read_line" => m_gz_read_line,
+        "next" => m_gz_next,
+        "lines" => m_gz_lines,
+        "skip_line" => m_gz_skip_line,
+        "line_byte" => m_gz_line_byte,
+        "line_text" => m_gz_line_text,
+        "line_slice" => m_gz_line_slice,
+        "read" => m_gz_read,
+        "write" => m_gz_write,
+        "close" => m_gz_close,
+        _ => return None,
+    })
+}
+
+/// The interpreter's implementation of each stdlib table function
+/// (src/stdlib.rs).
+pub(crate) fn table_builtin(name: &str) -> Option<NativeFn> {
+    Some(match name {
+        "csv_split" => bi_csv_split,
+        "csv_join" => bi_csv_join,
+        "read_csv" => bi_read_csv,
+        "write_csv" => bi_write_csv,
+        "regex" => bi_regex,
+        "gz_open" => bi_gz_open,
+        _ => return None,
+    })
+}

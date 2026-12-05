@@ -1,0 +1,1 @@
+{"lib": "seaborn", "version": "0.13.2", "peak_rss_mb": 1554, "ops": {"line_png": {"s": 1.119, "bytes": 116191}, "scatter_png": {"s": 1.197, "bytes": 582701}, "hist_png": {"s": 3.392, "bytes": 14748}, "heat_png": {"s": 0.519, "bytes": 728397}, "line_svg": {"s": 0.873, "bytes": 421151}}}

@@ -1,0 +1,242 @@
+{
+    "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+    "name": "pat",
+    "scopeName": "source.pat",
+    "patterns": [
+        { "include": "#docstring" },
+        { "include": "#comment" },
+        { "include": "#char" },
+        { "include": "#string" },
+        { "include": "#decorator" },
+        { "include": "#keyword" },
+        { "include": "#constant" },
+        { "include": "#number" },
+        { "include": "#definition" },
+        { "include": "#type-name" },
+        { "include": "#builtin-type" },
+        { "include": "#field" },
+        { "include": "#attribute" },
+        { "include": "#function-call" },
+        { "include": "#operator" }
+    ],
+    "repository": {
+        "comment": {
+            "name": "comment.line.number-sign.pat",
+            "match": "#.*$"
+        },
+        "docstring": {
+            "name": "string.quoted.triple.pat",
+            "begin": "\"\"\"",
+            "end": "\"\"\"",
+            "patterns": [
+                { "include": "#string-escape" }
+            ]
+        },
+        "char": {
+            "name": "constant.character.pat",
+            "match": "'(\\\\.|[^'\\\\])'"
+        },
+        "string": {
+            "patterns": [
+                {
+                    "name": "string.quoted.triple.pat",
+                    "begin": "'''",
+                    "end": "'''",
+                    "patterns": [
+                        { "include": "#string-escape" }
+                    ]
+                },
+                {
+                    "name": "string.quoted.double.pat",
+                    "begin": "(f|F)\"",
+                    "beginCaptures": {
+                        "1": { "name": "storage.type.string.prefix.pat" }
+                    },
+                    "end": "\"",
+                    "patterns": [
+                        { "include": "#string-escape" },
+                        { "include": "#interpolation" }
+                    ]
+                },
+                {
+                    "name": "string.quoted.single.pat",
+                    "begin": "(f|F)'",
+                    "beginCaptures": {
+                        "1": { "name": "storage.type.string.prefix.pat" }
+                    },
+                    "end": "'",
+                    "patterns": [
+                        { "include": "#string-escape" },
+                        { "include": "#interpolation" }
+                    ]
+                },
+                {
+                    "name": "string.quoted.double.pat",
+                    "begin": "(r|R)\"",
+                    "beginCaptures": {
+                        "1": { "name": "storage.type.string.prefix.pat" }
+                    },
+                    "end": "\""
+                },
+                {
+                    "name": "string.quoted.single.pat",
+                    "begin": "(r|R)'",
+                    "beginCaptures": {
+                        "1": { "name": "storage.type.string.prefix.pat" }
+                    },
+                    "end": "'"
+                },
+                {
+                    "name": "string.quoted.double.pat",
+                    "begin": "\"",
+                    "end": "\"",
+                    "patterns": [
+                        { "include": "#string-escape" }
+                    ]
+                },
+                {
+                    "name": "string.quoted.single.pat",
+                    "begin": "'",
+                    "end": "'",
+                    "patterns": [
+                        { "include": "#string-escape" }
+                    ]
+                }
+            ]
+        },
+        "string-escape": {
+            "name": "constant.character.escape.pat",
+            "match": "\\\\."
+        },
+        "interpolation": {
+            "name": "meta.embedded.expression.pat",
+            "begin": "\\{",
+            "end": "\\}",
+            "patterns": [
+                { "include": "source.pat" }
+            ]
+        },
+        "decorator": {
+            "name": "storage.type.annotation.pat",
+            "match": "@[A-Za-z_][A-Za-z0-9_]*"
+        },
+        "keyword": {
+            "patterns": [
+                {
+                    "name": "keyword.control.pat",
+                    "match": "\\b(if|elif|else|for|in|while|match|case|return|break|continue|raise|yield|try|except|finally|with|as|pass|del|assert|lambda|not|and|or|await|spawn|move|async)\\b"
+                },
+                {
+                    "name": "storage.type.pat",
+                    "match": "\\b(def|var|class|enum|trait|operator|import|from|export|extern|unsafe)\\b"
+                },
+                {
+                    "comment": "`fn` is reserved where a type is expected (`fn(int) -> int`) and in extern blocks; elsewhere it is an identifier",
+                    "name": "storage.type.pat",
+                    "match": "(?<!\\bdef\\s)(?<!\\.)\\bfn(?=\\s*\\()"
+                },
+                {
+                    "name": "storage.modifier.pat",
+                    "match": "\\b(ref|own)\\b"
+                }
+            ]
+        },
+        "constant": {
+            "patterns": [
+                {
+                    "name": "constant.language.pat",
+                    "match": "\\b(true|false|none)\\b"
+                },
+                {
+                    "name": "variable.language.pat",
+                    "match": "\\bself\\b"
+                }
+            ]
+        },
+        "number": {
+            "patterns": [
+                {
+                    "name": "constant.numeric.hex.pat",
+                    "match": "\\b0[xX][0-9a-fA-F_]+\\b"
+                },
+                {
+                    "name": "constant.numeric.binary.pat",
+                    "match": "\\b0[bB][01_]+\\b"
+                },
+                {
+                    "name": "constant.numeric.octal.pat",
+                    "match": "\\b0[oO][0-7_]+\\b"
+                },
+                {
+                    "name": "constant.numeric.float.pat",
+                    "match": "\\b\\d[\\d_]*\\.\\d[\\d_]*([eE][+-]?\\d+)?\\b|\\b\\d[\\d_]*[eE][+-]?\\d+\\b|\\b\\.\\d[\\d_]*\\b"
+                },
+                {
+                    "name": "constant.numeric.integer.pat",
+                    "match": "\\b\\d[\\d_]*\\b"
+                }
+            ]
+        },
+        "definition": {
+            "patterns": [
+                {
+                    "match": "\\b(def)\\s+([A-Za-z_][A-Za-z0-9_]*)",
+                    "captures": {
+                        "1": { "name": "storage.type.pat" },
+                        "2": { "name": "entity.name.function.pat" }
+                    }
+                },
+                {
+                    "match": "^\\s*(fn)\\s+([A-Za-z_][A-Za-z0-9_]*)(?=\\s*\\()",
+                    "captures": {
+                        "1": { "name": "storage.type.pat" },
+                        "2": { "name": "entity.name.function.pat" }
+                    }
+                },
+                {
+                    "match": "\\b(class|enum|trait)\\s+([A-Za-z_][A-Za-z0-9_]*)",
+                    "captures": {
+                        "1": { "name": "storage.type.pat" },
+                        "2": { "name": "entity.name.type.pat" }
+                    }
+                },
+                {
+                    "match": "@([A-Za-z_][A-Za-z0-9_]*)",
+                    "captures": {
+                        "1": { "name": "entity.name.function.decorator.pat" }
+                    }
+                }
+            ]
+        },
+        "type-name": {
+            "name": "entity.name.type.pat",
+            "match": "\\b[A-Z][A-Za-z0-9_]*\\b"
+        },
+        "builtin-type": {
+            "name": "support.type.pat",
+            "match": "\\b(int|float|str|bool|char|list|dict|set|ptr)\\b"
+        },
+        "field": {
+            "match": "^\\s*([A-Za-z_][A-Za-z0-9_]*)\\s*:",
+            "captures": {
+                "1": { "name": "variable.other.member.pat" }
+            }
+        },
+        "attribute": {
+            "match": "\\.\\s*([A-Za-z_][A-Za-z0-9_]*)",
+            "captures": {
+                "1": { "name": "variable.other.property.pat" }
+            }
+        },
+        "function-call": {
+            "match": "\\b([A-Za-z_][A-Za-z0-9_]*)\\s*\\(",
+            "captures": {
+                "1": { "name": "entity.name.function.pat" }
+            }
+        },
+        "operator": {
+            "name": "keyword.operator.pat",
+            "match": "(\\*\\*=?|//=?|<<=?|>>=?|<=|>=|==|!=|\\+=|-=|\\*=|/=|%=|\\^=|&=|\\|=|->|\\?|[+\\-*/%^&|<>=~])"
+        }
+    }
+}

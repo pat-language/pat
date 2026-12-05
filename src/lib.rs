@@ -1,0 +1,48 @@
+#![allow(dead_code)]
+
+/// The git commit of the pat repository this binary was built from
+/// (build.rs, `git rev-parse HEAD`; "unknown" outside a checkout), so a
+/// project's `[pat] commit` pin can be compared against it.
+pub const BUILD_COMMIT: &str = env!("PAT_BUILD_COMMIT");
+
+pub mod ast;
+pub mod check;
+pub mod codegen;
+pub mod docstr;
+pub mod fmt;
+pub mod fmtspec;
+pub mod hir;
+pub mod interp;
+pub mod lexer;
+pub mod lint;
+pub mod lsp;
+pub mod mir;
+pub mod lir;
+pub mod mir_copy;
+pub mod mir_expr;
+pub mod mir_gen;
+pub mod mir_typer;
+pub mod mir_lib;
+pub mod mir_wgsl;
+pub mod notebook;
+pub mod num;
+pub mod modules;
+pub mod parser;
+pub mod project;
+pub mod repl;
+pub mod stdlib;
+pub mod type_desc;
+
+/// Whether `PAT_TIME` is set: the compiler prints its phases' times on
+/// stderr (spec/tooling.md, Environment).
+pub fn timing() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("PAT_TIME").is_some())
+}
+
+/// A phase's time since `t0`, `[time] <what> <duration>`, under `PAT_TIME`.
+pub fn phase_time(what: &str, t0: std::time::Instant) {
+    if timing() {
+        eprintln!("[time] {} {:?}", what, t0.elapsed());
+    }
+}

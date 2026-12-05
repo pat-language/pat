@@ -1,0 +1,1 @@
+{"lib": "base", "version": "4.6.2", "ops": {"line_png": {"s": 206, "bytes": 341809}, "scatter_png": {"s": 1.127, "bytes": 297302}, "hist_png": {"s": 0.295, "bytes": 37475}, "heat_png": {"s": 1.272, "bytes": 49913}, "panels_png": {"s": 3.906, "bytes": 325738}, "line_svg": {"s": 0.064, "bytes": 2376521}, "line_pdf": {"s": 0.112, "bytes": 503011}}}

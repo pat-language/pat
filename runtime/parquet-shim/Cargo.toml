@@ -1,0 +1,26 @@
+# The std.parquet shim: the `pat_parquet_*` C interface implemented over
+# the arrow-rs `parquet`/`arrow` crates (one portable library, resolved by
+# cargo per platform — macOS, Linux, Windows), speaking the Arrow C Data
+# Interface. Built with pat (build.rs) as a staticlib, linked into
+# compiled programs that name read_parquet/write_parquet, and as a cdylib
+# `pat run` loads (see src/codegen/mod.rs), the same pattern as
+# runtime/gpu-shim.
+[package]
+name = "pat-parquet-shim"
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+
+[lib]
+name = "pat_parquet_shim"
+crate-type = ["staticlib", "cdylib"]
+
+[dependencies]
+arrow = { version = "60", features = ["ffi"] }
+parquet = "60"
+
+[profile.release]
+opt-level = 2
+
+# standalone: built by build.rs, or on demand by patc when stale
+[workspace]

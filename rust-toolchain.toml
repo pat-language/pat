@@ -1,0 +1,5 @@
+[toolchain]
+# The Cranelift backend needs a recent toolchain (cranelift 0.137 requires
+# rustc 1.97+). The project itself uses no nightly features.
+channel = "nightly-2026-10-19"
+profile = "minimal"

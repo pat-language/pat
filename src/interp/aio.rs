@@ -1,0 +1,735 @@
+//! Async I/O in the interpreter: the same executor as the runtime's
+//! (spec/stdlib.md std.future). `block_on` runs a future as the root
+//! coroutine of an executor; the ready coroutines run in FIFO order;
+//! when none is ready, the executor waits for the earliest timer or
+//! retries the coroutines waiting on a socket. `await` runs a future
+//! inline, on the current coroutine's stack; only `gather` starts
+//! coroutines (one per future, queued in order); only the leaf
+//! operations (sleep, socket operations) suspend.
+//!
+//! The coroutines are stackful (corosensei). They reach the interpreter
+//! through a raw pointer: exactly one of them, or the scheduler, runs at
+//! a time, on the interpreter's thread.
+
+use super::*;
+use corosensei::stack::DefaultStack;
+use corosensei::{Coroutine, CoroutineResult, Yielder};
+use std::collections::VecDeque;
+use std::time::{Duration, Instant};
+
+/// A coroutine's stack: the interpreter recurses deeply (virtual memory,
+/// committed as it is touched).
+const CORO_STACK_SIZE: usize = 16 << 20;
+
+type Coro = Coroutine<(), (), InterpResult<Value>, DefaultStack>;
+
+struct Entry {
+    co: Option<Coro>,
+    yielder: *const Yielder<(), ()>,
+    result: Option<InterpResult<Value>>,
+    /// gather: the coroutine waiting for this one
+    parent: Option<usize>,
+    /// gather: children still running
+    pending: usize,
+    /// spawn_local: its handle's slot (gone once the handle is dropped)
+    local: Option<std::rc::Weak<RefCell<LocalSlot>>>,
+}
+
+/// A spawn_local future's handle: the coroutine running it (in the
+/// executor that started it), then its result once it ended.
+#[derive(Default)]
+pub struct LocalSlot {
+    id: Option<usize>,
+    result: Option<InterpResult<Value>>,
+    awaited: bool,
+    /// `detach()` ended the handle without waiting
+    detached: bool,
+    /// the spawn_local call's place
+    site: Option<crate::lexer::Span>,
+    /// a failure's report, written when the handle is dropped unawaited
+    report: Option<String>,
+}
+
+impl LocalSlot {
+    /// `detach()`: the future runs on, its handle ends.
+    pub(crate) fn detach(&mut self) {
+        self.detached = true;
+    }
+
+    /// The handle is let go: its call's place when it was neither
+    /// awaited nor detached (it is detached from here on).
+    pub(crate) fn let_go(&mut self) -> Option<Option<crate::lexer::Span>> {
+        if self.awaited || self.detached {
+            return None;
+        }
+        self.detached = true;
+        Some(self.site)
+    }
+
+    /// The value its future gave, taken out (the handle is going: the
+    /// value goes with it); a failure stays for the report.
+    pub(crate) fn take_value(&mut self) -> Option<Value> {
+        match &mut self.result {
+            Some(Ok(v)) => Some(std::mem::replace(v, Value::None)),
+            _ => None,
+        }
+    }
+}
+
+impl Drop for LocalSlot {
+    fn drop(&mut self) {
+        // its handle's last holder: one neither awaited nor detached
+        // panics on a normal path (as a task's)
+        if let Some(site) = self.let_go() {
+            let m = format!("the future started by spawn_local at {} was dropped without await or detach()", super::site_text(site));
+            super::note_dropped_handle(m);
+        }
+        if !self.awaited {
+            if let Some(m) = &self.report {
+                eprintln!("detached future failed: {}", m);
+            }
+        }
+    }
+}
+
+/// A leaf operation's future (the runtime's C futures).
+pub enum AioFuture {
+    Sleep(f64),
+    Gather(Vec<Value>),
+    Local(Rc<RefCell<LocalSlot>>),
+    Connect(String, i64),
+    ConnectUnix(String),
+    Accept(Rc<NativeVal>),
+    /// up to n bytes, as a str or (true) as a list[uint8]
+    Read(Rc<NativeVal>, i64, bool),
+    Write(Rc<NativeVal>, Vec<u8>),
+    HttpGet(String),
+}
+
+/// A socket: a listener, a connection (TCP or Unix domain), or closed.
+pub enum Sock {
+    Listener(std::net::TcpListener),
+    Conn(std::net::TcpStream),
+    UnixListener(std::os::unix::net::UnixListener),
+    UnixConn(std::os::unix::net::UnixStream),
+    Closed(bool),
+}
+
+impl Sock {
+    pub(crate) fn is_listener(&self) -> bool {
+        matches!(self, Sock::Listener(_) | Sock::UnixListener(_) | Sock::Closed(true))
+    }
+
+    /// A connection's stream, None when it is not one (closed).
+    fn stream(&mut self) -> Option<&mut dyn ReadWrite> {
+        match self {
+            Sock::Conn(s) => Some(s),
+            Sock::UnixConn(s) => Some(s),
+            _ => None,
+        }
+    }
+}
+
+/// A connection's two directions.
+trait ReadWrite: std::io::Read + std::io::Write {}
+impl<T: std::io::Read + std::io::Write> ReadWrite for T {}
+
+#[derive(Default)]
+pub struct Exec {
+    current: Option<usize>,
+    coros: Vec<Entry>,
+    ready: VecDeque<usize>,
+    /// (deadline, registration, coroutine), kept sorted
+    timers: Vec<(Instant, u64, usize)>,
+    /// coroutines retrying a socket operation, in registration order
+    fd_waits: Vec<usize>,
+    /// coroutines waiting on a task, a channel or a lock (std.task), in
+    /// registration order, and their waits
+    sched_waits: Vec<(usize, super::sched::Wait)>,
+    seq: u64,
+}
+
+impl Interp {
+    fn exec_mut(&mut self) -> &mut Exec {
+        self.exec.as_mut().expect("inside an executor")
+    }
+
+    /// Inside a coroutine of an executor (a leaf may suspend)?
+    pub(crate) fn in_coroutine(&self) -> bool {
+        self.exec.as_ref().map_or(false, |e| e.current.is_some())
+    }
+
+    fn coro_new(&mut self, fut: Value, parent: Option<usize>) -> usize {
+        let ip: *mut Interp = self;
+        let ex = self.exec_mut();
+        let id = ex.coros.len();
+        let stack = DefaultStack::new(CORO_STACK_SIZE).expect("coroutine stack");
+        let co = Coroutine::with_stack(stack, move |y: &Yielder<(), ()>, ()| {
+            // SAFETY: the interpreter outlives its executor's coroutines,
+            // and only the running coroutine touches it
+            let interp = unsafe { &mut *ip };
+            interp.exec_mut().coros[id].yielder = y as *const _;
+            interp.await_value(fut)
+        });
+        ex.coros.push(Entry { co: Some(co), yielder: std::ptr::null(), result: None, parent, pending: 0, local: None });
+        ex.ready.push_back(id);
+        id
+    }
+
+    /// Suspend the current coroutine until what it registered wakes it.
+    fn coro_suspend(&mut self) {
+        let ex = self.exec_mut();
+        let id = ex.current.expect("a running coroutine");
+        let y = ex.coros[id].yielder;
+        // SAFETY: the yielder lives as long as its coroutine's body runs
+        unsafe { (*y).suspend(()) };
+    }
+
+    /// Run one coroutine until it suspends or ends. A panic ends the
+    /// executor at once (as the runtime's does: nothing else runs).
+    fn coro_resume(&mut self, id: usize) -> Option<Signal> {
+        let mut co = self.exec_mut().coros[id].co.take().expect("a live coroutine");
+        let saved = self.exec_mut().current.replace(id);
+        let r = co.resume(());
+        self.exec_mut().current = saved;
+        match r {
+            CoroutineResult::Yield(()) => self.exec_mut().coros[id].co = Some(co),
+            CoroutineResult::Return(result) => {
+                if let Err(Signal::Panic(e)) = &result {
+                    return Some(Signal::Panic(e.clone()));
+                }
+                // a spawn_local future: its result to its handle, or a
+                // failure nobody can await reported now
+                if let Some(w) = self.exec_mut().coros[id].local.take() {
+                    let report = match &result {
+                        Err(sig) => Some(self.signal_message(sig)),
+                        Ok(_) => None,
+                    };
+                    match w.upgrade() {
+                        Some(slot) => {
+                            let mut s = slot.borrow_mut();
+                            s.report = report;
+                            s.result = Some(result);
+                        }
+                        None => {
+                            if let Some(m) = report {
+                                eprintln!("detached future failed: {}", m);
+                            }
+                        }
+                    }
+                    let ex = self.exec_mut();
+                    if let Some(p) = ex.coros[id].parent {
+                        ex.coros[p].pending -= 1;
+                        if ex.coros[p].pending == 0 {
+                            ex.ready.push_back(p);
+                        }
+                    }
+                    return None;
+                }
+                let ex = self.exec_mut();
+                ex.coros[id].result = Some(result);
+                if let Some(p) = ex.coros[id].parent {
+                    ex.coros[p].pending -= 1;
+                    if ex.coros[p].pending == 0 {
+                        ex.ready.push_back(p);
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    /// Wait for the earliest timer, or a while for the sockets, then
+    /// wake: expired timers (in order), then every socket waiter (they
+    /// retry, in registration order).
+    fn exec_wait(&mut self) -> InterpResult<()> {
+        // the other contexts first (a spawned task may be what these
+        // futures wait for: a server's accept, the other end's write)
+        if self.others_can_run() {
+            self.yield_context()?;
+        }
+        let ex = self.exec_mut();
+        if ex.timers.is_empty() && ex.fd_waits.is_empty() {
+            return Err(Signal::Panic(exception("RuntimeError", "deadlock: every future is waiting and nothing can wake one")));
+        }
+        let now = Instant::now();
+        let mut pause = ex.timers.first().map(|t| t.0.saturating_duration_since(now));
+        if !ex.fd_waits.is_empty() {
+            pause = Some(pause.map_or(Duration::from_millis(1), |p| p.min(Duration::from_millis(1))));
+        }
+        if let Some(p) = pause {
+            std::thread::sleep(p);
+        }
+        let now = Instant::now();
+        while ex.timers.first().map_or(false, |t| t.0 <= now) {
+            let (_, _, id) = ex.timers.remove(0);
+            ex.ready.push_back(id);
+        }
+        for id in std::mem::take(&mut ex.fd_waits) {
+            ex.ready.push_back(id);
+        }
+        Ok(())
+    }
+
+    /// The event loop of a root future: run until it is done.
+    pub(crate) fn exec_block_on(&mut self, fut: Value) -> InterpResult<Value> {
+        let saved = self.exec.replace(Box::new(Exec::default()));
+        let result = self.exec_loop(fut);
+        self.exec = saved;
+        result
+    }
+
+    fn exec_loop(&mut self, fut: Value) -> InterpResult<Value> {
+        let root = self.coro_new(fut, None);
+        loop {
+            if let Some(r) = self.exec_mut().coros[root].result.take() {
+                return r;
+            }
+            match self.exec_mut().ready.pop_front() {
+                Some(id) => {
+                    if let Some(panic) = self.coro_resume(id) {
+                        return Err(panic);
+                    }
+                }
+                // futures waiting on tasks or channels: the context waits
+                // for any of their waits, then they all recheck
+                None if !self.exec_mut().sched_waits.is_empty() => {
+                    let (ids, waits): (Vec<usize>, Vec<super::sched::Wait>) = std::mem::take(&mut self.exec_mut().sched_waits).into_iter().unzip();
+                    self.block_context(super::sched::Wait::Any(waits))?;
+                    self.exec_mut().ready.extend(ids);
+                }
+                None => self.exec_wait()?,
+            }
+        }
+    }
+
+    /// Suspend the current coroutine for `secs` (outside an executor:
+    /// sleep the thread).
+    fn aio_sleep(&mut self, secs: f64) {
+        if secs <= 0.0 {
+            return;
+        }
+        if !self.in_coroutine() {
+            std::thread::sleep(Duration::from_secs_f64(secs));
+            return;
+        }
+        let ex = self.exec_mut();
+        let deadline = Instant::now() + Duration::from_secs_f64(secs);
+        let seq = ex.seq;
+        ex.seq += 1;
+        let id = ex.current.unwrap();
+        let at = ex.timers.partition_point(|t| (t.0, t.1) < (deadline, seq));
+        ex.timers.insert(at, (deadline, seq, id));
+        self.coro_suspend();
+    }
+
+    /// The current coroutine waits on a task, a channel or a lock: it
+    /// resumes once the context has run again (and then rechecks).
+    pub(crate) fn aio_block(&mut self, wait: super::sched::Wait) {
+        let ex = self.exec_mut();
+        let id = ex.current.unwrap();
+        ex.sched_waits.push((id, wait));
+        self.coro_suspend();
+    }
+
+    /// Retry later: the current coroutine waits on a socket.
+    pub(crate) fn aio_wait_socket(&mut self) {
+        if !self.in_coroutine() {
+            std::thread::sleep(Duration::from_millis(1));
+            return;
+        }
+        let ex = self.exec_mut();
+        let id = ex.current.unwrap();
+        ex.fd_waits.push(id);
+        self.coro_suspend();
+    }
+
+    /// One coroutine per future, run concurrently; the results in the
+    /// futures' order, or the first error (in that order) once all are
+    /// done.
+    fn aio_gather(&mut self, futs: Vec<Value>) -> InterpResult<Value> {
+        let results: Vec<InterpResult<Value>> = if self.in_coroutine() {
+            let me = self.exec_mut().current.unwrap();
+            let kids: Vec<usize> = futs.into_iter().map(|f| self.coro_new(f, Some(me))).collect();
+            self.exec_mut().coros[me].pending = kids.len();
+            if !kids.is_empty() {
+                self.coro_suspend();
+            }
+            kids.iter().map(|&k| self.exec_mut().coros[k].result.take().expect("a finished child")).collect()
+        } else {
+            futs.into_iter().map(|f| self.await_value(f)).collect()
+        };
+        let mut out = Vec::new();
+        for r in results {
+            out.push(r?);
+        }
+        Ok(Value::List(Rc::new(RefCell::new(out))))
+    }
+
+    /// Start a future on the running executor, beside the caller; outside
+    /// one, run it to its end now.
+    pub(crate) fn aio_spawn_local(&mut self, fut: Value, site: Option<crate::lexer::Span>) -> Value {
+        let mut made = LocalSlot::default();
+        made.site = site;
+        let slot = Rc::new(RefCell::new(made));
+        if self.in_coroutine() {
+            let id = self.coro_new(fut, None);
+            self.exec_mut().coros[id].local = Some(Rc::downgrade(&slot));
+            slot.borrow_mut().id = Some(id);
+        } else {
+            let r = self.await_value(fut);
+            let report = match &r {
+                Err(sig) => Some(self.signal_message(sig)),
+                Ok(_) => None,
+            };
+            let mut s = slot.borrow_mut();
+            s.report = report;
+            s.result = Some(r);
+        }
+        aio_value(AioFuture::Local(slot))
+    }
+
+    /// Await a spawn_local handle: its future's result, once it ended.
+    fn aio_local_await(&mut self, slot: &Rc<RefCell<LocalSlot>>) -> InterpResult<Value> {
+        if slot.borrow().result.is_none() {
+            let id = slot.borrow().id.expect("a started coroutine");
+            if !self.in_coroutine() {
+                return Err(Signal::Panic(exception("RuntimeError", "a spawn_local future awaited outside its event loop")));
+            }
+            let me = self.exec_mut().current.unwrap();
+            self.exec_mut().coros[id].parent = Some(me);
+            self.exec_mut().coros[me].pending = 1;
+            self.coro_suspend();
+        }
+        let mut s = slot.borrow_mut();
+        s.awaited = true;
+        s.result.clone().expect("a finished spawn_local future")
+    }
+
+    /// Await a leaf operation's future.
+    pub(crate) fn await_aio(&mut self, f: &AioFuture) -> InterpResult<Value> {
+        match f {
+            AioFuture::Sleep(secs) => {
+                self.aio_sleep(*secs);
+                Ok(Value::None)
+            }
+            AioFuture::Gather(futs) => self.aio_gather(futs.clone()),
+            AioFuture::Local(slot) => self.aio_local_await(slot),
+            AioFuture::Connect(host, port) => {
+                let s = tcp_connect(host, *port)?;
+                Ok(sock_value(Sock::Conn(s)))
+            }
+            AioFuture::ConnectUnix(path) => match std::os::unix::net::UnixStream::connect(path) {
+                Ok(s) => {
+                    s.set_nonblocking(true).ok();
+                    Ok(sock_value(Sock::UnixConn(s)))
+                }
+                Err(e) => Err(io_error(&format!("connect {}: {}", path, e))),
+            },
+            AioFuture::Accept(l) => self.aio_accept(l),
+            AioFuture::Read(c, n, bytes) => self.aio_read(c, *n, *bytes),
+            AioFuture::Write(c, data) => {
+                let NativeVal::Socket(sock) = c.as_ref() else { unreachable!() };
+                let mut buf = data.as_slice();
+                while !buf.is_empty() {
+                    let r = match sock.borrow_mut().stream() {
+                        Some(s) => s.write(buf),
+                        None => return Err(closed("write: the connection is closed")),
+                    };
+                    match r {
+                        Ok(w) => buf = &buf[w..],
+                        Err(e) if retry(&e) => self.aio_wait_socket(),
+                        Err(e) => return Err(io_error(&format!("write: {}", e))),
+                    }
+                }
+                Ok(Value::None)
+            }
+            AioFuture::HttpGet(url) => self.aio_http_get(url),
+        }
+    }
+
+    fn aio_accept(&mut self, l: &Rc<NativeVal>) -> InterpResult<Value> {
+        let NativeVal::Socket(sock) = l.as_ref() else { unreachable!() };
+        loop {
+            let r = match &*sock.borrow() {
+                Sock::Listener(l) => l.accept().map(|(s, _)| {
+                    s.set_nonblocking(true).ok();
+                    Sock::Conn(s)
+                }),
+                Sock::UnixListener(l) => l.accept().map(|(s, _)| {
+                    s.set_nonblocking(true).ok();
+                    Sock::UnixConn(s)
+                }),
+                _ => return Err(closed("accept: the listener is closed")),
+            };
+            match r {
+                Ok(s) => return Ok(sock_value(s)),
+                Err(e) if retry(&e) => self.aio_wait_socket(),
+                Err(e) => return Err(io_error(&format!("accept: {}", e))),
+            }
+        }
+    }
+
+    fn aio_read(&mut self, c: &Rc<NativeVal>, n: i64, bytes: bool) -> InterpResult<Value> {
+        let NativeVal::Socket(sock) = c.as_ref() else { unreachable!() };
+        let mut buf = vec![0u8; n.max(1) as usize];
+        loop {
+            let r = match sock.borrow_mut().stream() {
+                Some(s) => s.read(&mut buf),
+                None => return Err(closed("read: the connection is closed")),
+            };
+            match r {
+                Ok(k) if bytes => {
+                    let items: Vec<Value> = buf[..k].iter().map(|&b| Value::IntN(crate::num::Num::U8, b as i64)).collect();
+                    return Ok(Value::List(Rc::new(RefCell::new(items))));
+                }
+                Ok(k) => return Ok(Value::Str(Rc::new(String::from_utf8_lossy(&buf[..k]).into_owned()))),
+                Err(e) if retry(&e) => self.aio_wait_socket(),
+                Err(e) => return Err(io_error(&format!("read: {}", e))),
+            }
+        }
+    }
+
+    /// An HTTP/1.0 GET of an http:// URL: the body of a 2xx response,
+    /// an IoError otherwise (https: no TLS).
+    fn aio_http_get(&mut self, url: &str) -> InterpResult<Value> {
+        if url.starts_with("https://") {
+            return Err(io_error("https is not supported (no TLS): use http://"));
+        }
+        let Some(rest) = url.strip_prefix("http://") else {
+            return Err(io_error("http_get: the URL must start with http://"));
+        };
+        let (hostport, path) = match rest.find('/') {
+            Some(i) => (&rest[..i], &rest[i..]),
+            None => (rest, "/"),
+        };
+        if hostport.is_empty() {
+            return Err(io_error("http_get: bad host in URL"));
+        }
+        let (host, port) = match hostport.rfind(':') {
+            Some(i) => (&hostport[..i], hostport[i + 1..].parse::<i64>().unwrap_or(0)),
+            None => (hostport, 80),
+        };
+        let mut s = tcp_connect(host, port)?;
+        let req = format!("GET {} HTTP/1.0\r\nHost: {}\r\nConnection: close\r\n\r\n", path, host);
+        let mut buf = req.as_bytes();
+        while !buf.is_empty() {
+            match std::io::Write::write(&mut s, buf) {
+                Ok(w) => buf = &buf[w..],
+                Err(e) if retry(&e) => self.aio_wait_socket(),
+                Err(e) => return Err(io_error(&format!("write: {}", e))),
+            }
+        }
+        let mut resp = Vec::new();
+        let mut chunk = [0u8; 4096];
+        loop {
+            match std::io::Read::read(&mut s, &mut chunk) {
+                Ok(0) => break,
+                Ok(k) => resp.extend_from_slice(&chunk[..k]),
+                Err(e) if retry(&e) => self.aio_wait_socket(),
+                Err(e) => return Err(io_error(&format!("read: {}", e))),
+            }
+        }
+        let text = String::from_utf8_lossy(&resp).into_owned();
+        let status = text
+            .strip_prefix("HTTP/")
+            .and_then(|r| r.split_whitespace().nth(1))
+            .and_then(|c| c.parse::<i64>().ok());
+        let Some(status) = status else { return Err(io_error("http_get: not an HTTP response")) };
+        if !(200..=299).contains(&status) {
+            return Err(io_error(&format!("HTTP {}", status)));
+        }
+        let body = text.find("\r\n\r\n").map(|i| &text[i + 4..]).unwrap_or("");
+        Ok(Value::Str(Rc::new(body.to_string())))
+    }
+}
+
+/// A raised IoError (a declared error: catchable).
+fn io_error(msg: &str) -> Signal {
+    Signal::Raise(exception("IoError", msg))
+}
+
+/// A closed socket used (a fault: a correct program does not use a
+/// socket it closed).
+fn closed(msg: &str) -> Signal {
+    Signal::Panic(exception("RuntimeError", msg))
+}
+
+/// The socket is not ready: suspend and try again.
+fn retry(e: &std::io::Error) -> bool {
+    matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::Interrupted)
+}
+
+fn sock_value(s: Sock) -> Value {
+    Value::Native(Rc::new(NativeVal::Socket(RefCell::new(s))))
+}
+
+/// A connected, non-blocking stream to host:port.
+fn tcp_connect(host: &str, port: i64) -> InterpResult<std::net::TcpStream> {
+    match std::net::TcpStream::connect((host, port as u16)) {
+        Ok(s) => {
+            s.set_nonblocking(true).ok();
+            Ok(s)
+        }
+        Err(e) => Err(io_error(&format!("connect {}:{}: {}", host, port, e))),
+    }
+}
+
+/// `connect(host, port) -> Future[Conn]`
+pub(crate) fn bi_connect(_interp: &mut Interp, args: Vec<Value>) -> InterpResult<Value> {
+    match args.as_slice() {
+        [Value::Str(h), Value::Int(p)] => Ok(aio_value(AioFuture::Connect(h.to_string(), *p))),
+        _ => Err(type_error("connect(host: str, port: int)".to_string())),
+    }
+}
+
+/// `listen(host, port) -> Result[Listener, IoError]`
+pub(crate) fn bi_listen(_interp: &mut Interp, args: Vec<Value>) -> InterpResult<Value> {
+    let [Value::Str(h), Value::Int(p)] = args.as_slice() else {
+        return Err(type_error("listen(host: str, port: int)".to_string()));
+    };
+    match std::net::TcpListener::bind((h.as_str(), *p as u16)) {
+        Ok(l) => {
+            l.set_nonblocking(true).ok();
+            Ok(enum_val("Result", "Ok", vec![sock_value(Sock::Listener(l))]))
+        }
+        Err(e) => Ok(enum_val("Result", "Err", vec![exception("IoError", &format!("listen {}:{}: {}", h, p, e))])),
+    }
+}
+
+/// `connect_unix(path) -> Future[Conn]`
+pub(crate) fn bi_connect_unix(_interp: &mut Interp, args: Vec<Value>) -> InterpResult<Value> {
+    match one_arg(args, "connect_unix")? {
+        Value::Str(p) => Ok(aio_value(AioFuture::ConnectUnix(p.to_string()))),
+        _ => Err(type_error("connect_unix(path: str)".to_string())),
+    }
+}
+
+/// `listen_unix(path) -> Result[Listener, IoError]`
+pub(crate) fn bi_listen_unix(_interp: &mut Interp, args: Vec<Value>) -> InterpResult<Value> {
+    let Value::Str(p) = one_arg(args, "listen_unix")? else {
+        return Err(type_error("listen_unix(path: str)".to_string()));
+    };
+    match std::os::unix::net::UnixListener::bind(p.as_str()) {
+        Ok(l) => {
+            l.set_nonblocking(true).ok();
+            Ok(enum_val("Result", "Ok", vec![sock_value(Sock::UnixListener(l))]))
+        }
+        Err(e) => Ok(enum_val("Result", "Err", vec![exception("IoError", &format!("listen {}: {}", p, e))])),
+    }
+}
+
+/// `http_get(url) -> Future[str]`
+pub(crate) fn bi_http_get(_interp: &mut Interp, args: Vec<Value>) -> InterpResult<Value> {
+    match one_arg(args, "http_get")? {
+        Value::Str(u) => Ok(aio_value(AioFuture::HttpGet(u.to_string()))),
+        other => Err(type_error(format!("http_get() expects a str, got {}", type_name(&other)))),
+    }
+}
+
+/// The methods of a Conn / Listener: the async ones return futures.
+pub(crate) fn m_sock(name: &str) -> Option<NativeMethod> {
+    Some(match name {
+        "accept" => m_sock_accept,
+        "read" => m_sock_read,
+        "write" => m_sock_write,
+        "read_bytes" => m_sock_read_bytes,
+        "write_bytes" => m_sock_write_bytes,
+        "close" => m_sock_close,
+        "port" => m_sock_port,
+        _ => return None,
+    })
+}
+
+fn sock_rc(recv: &Value) -> Rc<NativeVal> {
+    match recv {
+        Value::Native(n) => n.clone(),
+        _ => unreachable!(),
+    }
+}
+
+fn m_sock_accept(_i: &mut Interp, recv: Value, _args: Vec<Value>) -> InterpResult<Value> {
+    Ok(aio_value(AioFuture::Accept(sock_rc(&recv))))
+}
+
+fn m_sock_read(_i: &mut Interp, recv: Value, args: Vec<Value>) -> InterpResult<Value> {
+    match one_arg(args, "read")? {
+        Value::Int(n) => Ok(aio_value(AioFuture::Read(sock_rc(&recv), n, false))),
+        _ => Err(type_error("read(n: int)".to_string())),
+    }
+}
+
+fn m_sock_read_bytes(_i: &mut Interp, recv: Value, args: Vec<Value>) -> InterpResult<Value> {
+    match one_arg(args, "read_bytes")? {
+        Value::Int(n) => Ok(aio_value(AioFuture::Read(sock_rc(&recv), n, true))),
+        _ => Err(type_error("read_bytes(n: int)".to_string())),
+    }
+}
+
+fn m_sock_write_bytes(_i: &mut Interp, recv: Value, args: Vec<Value>) -> InterpResult<Value> {
+    match one_arg(args, "write_bytes")? {
+        Value::List(l) => {
+            let data = l.borrow().iter().map(|v| match v {
+                Value::IntN(_, b) | Value::Int(b) => *b as u8,
+                _ => 0,
+            }).collect();
+            Ok(aio_value(AioFuture::Write(sock_rc(&recv), data)))
+        }
+        _ => Err(type_error("write_bytes(b: list[uint8])".to_string())),
+    }
+}
+
+fn m_sock_write(_i: &mut Interp, recv: Value, args: Vec<Value>) -> InterpResult<Value> {
+    match one_arg(args, "write")? {
+        Value::Str(s) => Ok(aio_value(AioFuture::Write(sock_rc(&recv), s.as_bytes().to_vec()))),
+        _ => Err(type_error("write(s: str)".to_string())),
+    }
+}
+
+fn m_sock_close(_i: &mut Interp, recv: Value, _args: Vec<Value>) -> InterpResult<Value> {
+    if let NativeVal::Socket(s) = sock_rc(&recv).as_ref() {
+        let listener = s.borrow().is_listener();
+        *s.borrow_mut() = Sock::Closed(listener);
+    }
+    Ok(Value::None)
+}
+
+fn m_sock_port(_i: &mut Interp, recv: Value, _args: Vec<Value>) -> InterpResult<Value> {
+    if let NativeVal::Socket(s) = sock_rc(&recv).as_ref() {
+        match &*s.borrow() {
+            Sock::Listener(l) => return Ok(Value::Int(l.local_addr().map(|a| a.port() as i64).unwrap_or(0))),
+            // a Unix domain socket has no port
+            Sock::UnixListener(_) => return Ok(Value::Int(0)),
+            _ => {}
+        }
+    }
+    Err(type_error("port() on a closed listener".to_string()))
+}
+
+fn aio_value(f: AioFuture) -> Value {
+    Value::Native(Rc::new(NativeVal::Future(f)))
+}
+
+/// `sleep(seconds) -> Future[none]`
+pub(crate) fn bi_sleep(_interp: &mut Interp, args: Vec<Value>) -> InterpResult<Value> {
+    match one_arg(args, "sleep")? {
+        Value::Float(s) => Ok(aio_value(AioFuture::Sleep(s))),
+        Value::Int(s) => Ok(aio_value(AioFuture::Sleep(s as f64))),
+        other => Err(type_error(format!("sleep() expects seconds, got {}", type_name(&other)))),
+    }
+}
+
+/// `spawn_local(fut) -> Future[T]`: start `fut` on the running event
+/// loop; the handle, awaited, gives its result
+pub(crate) fn bi_spawn_local(interp: &mut Interp, args: Vec<Value>) -> InterpResult<Value> {
+    let fut = one_arg(args, "spawn_local")?;
+    Ok(interp.aio_spawn_local(fut, None))
+}
+
+/// `gather(futures) -> Future[list[T]]`
+pub(crate) fn bi_gather(_interp: &mut Interp, args: Vec<Value>) -> InterpResult<Value> {
+    match one_arg(args, "gather")? {
+        Value::List(l) => Ok(aio_value(AioFuture::Gather(l.borrow().clone()))),
+        other => Err(type_error(format!("gather() expects a list of futures, got {}", type_name(&other)))),
+    }
+}

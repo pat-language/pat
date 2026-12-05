@@ -1,0 +1,48 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="800" height="700" viewBox="0 0 800 700" font-family="Helvetica, Arial, Arimo, 'Liberation Sans', sans-serif">
+<defs><clipPath id="c0"><rect x="9.80" y="35.70" width="700.56" height="654.50"/></clipPath></defs>
+<rect width="100%" height="100%" fill="#ffffff"/>
+<text x="9.80" y="21.83" font-size="16.80" font-weight="bold" fill="#1a1a1a">Biomarker panel</text>
+<path d="M360.08,286.74L426.08,324.84L426.08,401.06L360.08,439.16L294.08,401.06L294.08,324.84Z" fill="none" stroke="#ebebeb" stroke-width="0.90" stroke-linejoin="round"/>
+<path d="M360.08,210.52L492.08,286.74L492.08,439.16L360.08,515.38L228.07,439.16L228.07,286.74Z" fill="none" stroke="#ebebeb" stroke-width="0.90" stroke-linejoin="round"/>
+<path d="M360.08,134.31L558.08,248.63L558.08,477.27L360.08,591.59L162.07,477.27L162.07,248.63Z" fill="none" stroke="#ebebeb" stroke-width="0.90" stroke-linejoin="round"/>
+<path d="M360.08,58.10L624.09,210.52L624.09,515.38L360.08,667.80L96.07,515.38L96.07,210.53Z" fill="none" stroke="#bdbdbd" stroke-width="0.90" stroke-linejoin="round"/>
+<path d="M360.08,362.95L360.08,58.10" fill="none" stroke="#ebebeb" stroke-width="0.90" stroke-linejoin="round"/>
+<text x="360.08" y="49.70" font-size="11.90" text-anchor="middle" fill="#1a1a1a">WBC</text>
+<path d="M360.08,362.95L624.09,210.52" fill="none" stroke="#ebebeb" stroke-width="0.90" stroke-linejoin="round"/>
+<text x="631.36" y="210.59" font-size="11.90" fill="#1a1a1a">CRP</text>
+<path d="M360.08,362.95L624.09,515.38" fill="none" stroke="#ebebeb" stroke-width="0.90" stroke-linejoin="round"/>
+<text x="631.36" y="523.84" font-size="11.90" fill="#1a1a1a">IL-6</text>
+<path d="M360.08,362.95L360.08,667.80" fill="none" stroke="#ebebeb" stroke-width="0.90" stroke-linejoin="round"/>
+<text x="360.08" y="684.72" font-size="11.90" text-anchor="middle" fill="#1a1a1a">PCT</text>
+<path d="M360.08,362.95L96.07,515.38" fill="none" stroke="#ebebeb" stroke-width="0.90" stroke-linejoin="round"/>
+<text x="88.80" y="523.84" font-size="11.90" text-anchor="end" fill="#1a1a1a">PLT</text>
+<path d="M360.08,362.95L96.07,210.53" fill="none" stroke="#ebebeb" stroke-width="0.90" stroke-linejoin="round"/>
+<text x="88.80" y="210.59" font-size="11.90" text-anchor="end" fill="#1a1a1a">HGB</text>
+<path d="M360.08,243.10L624.09,210.52L412.88,393.44L360.08,667.80L96.07,515.38L114.90,221.40Z" fill="#f8766d" fill-opacity="0.150" stroke="#f8766d" stroke-width="1.80" stroke-linejoin="round"/>
+<circle cx="360.08" cy="243.10" r="2.60" fill="#f8766d"/>
+<circle cx="624.09" cy="210.52" r="2.60" fill="#f8766d"/>
+<circle cx="412.88" cy="393.44" r="2.60" fill="#f8766d"/>
+<circle cx="360.08" cy="667.80" r="2.60" fill="#f8766d"/>
+<circle cx="96.07" cy="515.38" r="2.60" fill="#f8766d"/>
+<circle cx="114.90" cy="221.40" r="2.60" fill="#f8766d"/>
+<path d="M360.08,301.98L412.88,332.47L624.09,515.38L360.08,423.92L290.65,403.03L96.07,210.53Z" fill="#00ba38" fill-opacity="0.150" stroke="#00ba38" stroke-width="1.80" stroke-linejoin="round"/>
+<circle cx="360.08" cy="301.98" r="2.60" fill="#00ba38"/>
+<circle cx="412.88" cy="332.47" r="2.60" fill="#00ba38"/>
+<circle cx="624.09" cy="515.38" r="2.60" fill="#00ba38"/>
+<circle cx="360.08" cy="423.92" r="2.60" fill="#00ba38"/>
+<circle cx="290.65" cy="403.03" r="2.60" fill="#00ba38"/>
+<circle cx="96.07" cy="210.53" r="2.60" fill="#00ba38"/>
+<path d="M360.08,58.10L573.09,239.97L575.33,487.22L360.08,458.45L307.28,393.44L307.28,332.47Z" fill="#619cff" fill-opacity="0.150" stroke="#619cff" stroke-width="1.80" stroke-linejoin="round"/>
+<circle cx="360.08" cy="58.10" r="2.60" fill="#619cff"/>
+<circle cx="573.09" cy="239.97" r="2.60" fill="#619cff"/>
+<circle cx="575.33" cy="487.22" r="2.60" fill="#619cff"/>
+<circle cx="360.08" cy="458.45" r="2.60" fill="#619cff"/>
+<circle cx="307.28" cy="393.44" r="2.60" fill="#619cff"/>
+<circle cx="307.28" cy="332.47" r="2.60" fill="#619cff"/>
+<path d="M724.97,339.77L737.74,339.77L737.74,352.53L724.97,352.53Z" fill="#f8766d" fill-opacity="0.900"/>
+<text x="745.36" y="350.16" font-size="11.20" fill="#1a1a1a">patient A</text>
+<path d="M724.97,356.57L737.74,356.57L737.74,369.33L724.97,369.33Z" fill="#00ba38" fill-opacity="0.900"/>
+<text x="745.36" y="366.96" font-size="11.20" fill="#1a1a1a">patient B</text>
+<path d="M724.97,373.37L737.74,373.37L737.74,386.13L724.97,386.13Z" fill="#619cff" fill-opacity="0.900"/>
+<text x="745.36" y="383.76" font-size="11.20" fill="#1a1a1a">patient C</text>
+</svg>

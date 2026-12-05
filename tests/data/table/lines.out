@@ -1,0 +1,17 @@
+x.tsv from 0: 6 lines, ranges true, index true
+x.tsv from 21: 5 lines, ranges true, index true
+z.tsv from 0: 8 lines, ranges true, index true
+z.tsv from 10: 7 lines, ranges true, index true
+e.tsv from 0: 0 lines, ranges true, index true
+e.tsv from 0: 0 lines, ranges true, index true
+n.tsv from 0: 3 lines, ranges true, index true
+n.tsv from 1: 2 lines, ranges true, index true
+r.tsv from 0: 2 lines, ranges true, index true
+r.tsv from 4: 1 lines, ranges true, index true
+w.tsv from 0: 3001 lines, ranges true, index true
+w.tsv from 2: 3000 lines, ranges true, index true
+15 [-1.0, 1.0, -1.0, -1.0, -1.0, -1.0] 3 [1=1.0, 10=2.5, 14=inf]
+2 [-1.0, -1.0] 0 []
+1 [-1.0] 0 []
+1 [-1.0] 0 []
+6 [-1.0, inf, nan, 0.5, 5.0, -1.0] 4 [1=inf, 2=nan, 3=0.5]

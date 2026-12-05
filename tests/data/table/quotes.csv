@@ -1,0 +1,9 @@
+id,text,num,note
+1,"a,b",2,plain
+2,"line one
+line two","3",x
+3,"say ""hi""",4,"tail"after
+4,ab"c,5,"""q"""
+5,"",6,
+6,"x
+y","7.5",end

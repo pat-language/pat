@@ -1,0 +1,40 @@
+x float
+na str
+e str
+w1 str
+w2 str
+w3 str
+nan 7ff8000000000000 true
+-nan fff8000000000000 true
+NaN 7ff8000000000000 true
+-NAN fff8000000000000 true
++nan 7ff8000000000000 true
+inf 7ff0000000000000 true
+-inf fff0000000000000 true
++Inf 7ff0000000000000 true
+INF 7ff0000000000000 true
+infinity 7ff0000000000000 true
+-Infinity fff0000000000000 true
++INFINITY 7ff0000000000000 true
+2.5 4004000000000000 true
+-0 8000000000000000 true
+x float
+na float
+e float
+w1 str
+w2 str
+w3 str
+nan 7ff8000000000000 true
+-nan 7ff8000000000000 false
+NaN 7ff8000000000000 true
+-NAN fff8000000000000 true
++nan 7ff8000000000000 true
+inf 7ff0000000000000 true
+-inf fff0000000000000 true
++Inf 7ff0000000000000 true
+INF 7ff0000000000000 true
+infinity 7ff0000000000000 true
+-Infinity fff0000000000000 true
++INFINITY 7ff0000000000000 true
+2.5 4004000000000000 true
+-0 8000000000000000 true

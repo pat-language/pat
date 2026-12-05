@@ -1,0 +1,1 @@
+{"lib": "data.table", "ops": {"read_csv": {"s": 1.009}, "read_parquet": null, "filter": {"s": 0.088}, "groupby": {"s": 0.187}, "join": {"s": 0.275}, "sort_head": {"s": 0.925}, "expr_groupby": {"s": 0.2}, "write_parquet": null}}

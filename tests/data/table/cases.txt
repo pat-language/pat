@@ -1,0 +1,26 @@
+# file, separator (comma, tab, semicolon, pipe, space), header (true, false),
+# na_values (default: pandas'; none: []; else the words, comma-separated),
+# only (the columns, comma-separated; -: all); one case a line, fields split at a space
+quotes.csv comma true default -
+na.csv comma true default -
+na.csv comma true none -
+bom_crlf.csv comma true default -
+ragged.csv comma true default -
+numbers.csv comma true default -
+tab.tsv tab true default -
+semi.csv semicolon true default -
+pipe.txt pipe true default -
+space.txt space true default -
+noheader.csv comma false default -
+bools.csv comma true default -
+unicode.csv comma true default -
+empty.csv comma true default -
+header_only.csv comma true default -
+blank_lines.csv comma true default -
+custom_na.csv comma true - -
+quotes.csv comma true default note,id
+wide.tsv tab true default -
+wide.tsv tab true default s299,gene,s1
+longrow.csv comma true default -
+openquote.csv comma true default -
+trailing_sep.csv comma true default -

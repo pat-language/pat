@@ -1,0 +1,208 @@
+//! patc — the pat language compiler front-end.
+//!
+//! Phase 1: lexer + parser. Reads a `.pat` file, tokenizes it, parses it into
+//! an AST, and reports success or a spanned error.
+//!
+//! usage: patc <file.pat> [--tokens] [--ast]
+
+use patc::{check, hir, lexer, parser};
+use std::path::Path;
+use std::process::ExitCode;
+
+fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let mut path: Option<String> = None;
+    let mut show_tokens = false;
+    let mut show_ast = false;
+    let mut show_hir = false;
+    let mut check_only = false;
+    let mut release = false;
+    let mut output: Option<String> = None;
+    let mut opts = patc::codegen::BuildOptions::default();
+    let mut i = 0;
+    while i < args.len() {
+        let arg = args[i].as_str();
+        match arg {
+            "--tokens" => show_tokens = true,
+            "--ast" => show_ast = true,
+            "--hir" => show_hir = true,
+            "--check" => check_only = true,
+            "--release" => release = true,
+            "--lib" => opts.lib = true,
+            "--no-overflow-checks" => opts.no_overflow_checks = true,
+            "--pymodule" => opts.pymodule = true,
+            "--target" => {
+                i += 1;
+                match args.get(i).map(|s| s.as_str()) {
+                    Some("wasm") | Some("wasm32-wasip1") => opts.wasm = true,
+                    Some(t) => match patc::codegen::resolve_target(t) {
+                        Ok(target) => opts.target = target,
+                        Err(e) => {
+                            eprintln!("error: {}", e);
+                            return ExitCode::FAILURE;
+                        }
+                    },
+                    None => {
+                        eprintln!("error: --target requires a target (wasm, x86_64-linux, aarch64-linux)");
+                        return ExitCode::FAILURE;
+                    }
+                }
+            }
+            "--link" => {
+                i += 1;
+                if i >= args.len() {
+                    eprintln!("error: --link requires a library name");
+                    return ExitCode::FAILURE;
+                }
+                opts.link.push(args[i].clone());
+            }
+            "-o" => {
+                i += 1;
+                if i >= args.len() {
+                    eprintln!("error: -o requires an output path");
+                    return ExitCode::FAILURE;
+                }
+                output = Some(args[i].clone());
+            }
+            "-h" | "--help" => {
+                eprintln!("usage: patc <file.pat> [--tokens] [--ast] [--hir] [--check] [-o <out>] [--release] [--no-overflow-checks] [--lib] [--pymodule] [--link <name>] [--target wasm|x86_64-linux|aarch64-linux]");
+                return ExitCode::SUCCESS;
+            }
+            _ if path.is_none() => path = Some(arg.to_string()),
+            _ => {
+                eprintln!("error: unexpected argument '{}'", arg);
+                return ExitCode::FAILURE;
+            }
+        }
+        i += 1;
+    }
+    let Some(path) = path else {
+        eprintln!("usage: patc <file.pat> [--tokens] [--ast]");
+        return ExitCode::FAILURE;
+    };
+    // a file inside a project: the manifest's [build] section provides the
+    // defaults (CLI flags override)
+    if let Some(p) = patc::project::find_project(Path::new(&path)) {
+        let b = &p.build;
+        release = release || b.release;
+        opts.no_overflow_checks = opts.no_overflow_checks || b.no_overflow_checks;
+        opts.wasm = opts.wasm || b.target.as_deref() == Some("wasm");
+        opts.lib = opts.lib || b.lib;
+        opts.pymodule = opts.pymodule || b.pymodule;
+        let mut link = b.link.clone();
+        link.extend(opts.link.drain(..));
+        opts.link = link;
+        if opts.cflags.is_empty() {
+            opts.cflags = b.cflags.clone();
+        }
+        // the packages' native libraries, built and linked
+        let natives = match patc::project::natives(&p) {
+            Ok(n) => n,
+            Err(e) => {
+                eprintln!("{}", e);
+                return ExitCode::FAILURE;
+            }
+        };
+        for n in natives {
+            let built = match &opts.target {
+                Some(t) => n.build_for(t).map(|a| n.link_args_for(&a, t)),
+                None => n.build().map(|(a, _)| n.link_args(&a)),
+            };
+            match built {
+                Ok(args) => opts.link_args.extend(args),
+                Err(e) => {
+                    eprintln!("error: {}", e);
+                    return ExitCode::FAILURE;
+                }
+            }
+        }
+    }
+    let src = match std::fs::read_to_string(&path) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("error: cannot read {}: {}", path, e);
+            return ExitCode::FAILURE;
+        }
+    };
+    // the module loader: the entry file and, transitively, its imports
+    // (spec/modules.md); each file is linted (docstrings)
+    let program = match patc::modules::load_program_auto(Path::new(&path), &|_| None) {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("{}", e);
+            return ExitCode::FAILURE;
+        }
+    };
+    if show_tokens {
+        for m in &program.modules {
+            if let Ok(tokens) = lexer::lex(&m.src) {
+                for t in &tokens {
+                    println!("{}:{}:{}: {:?}", m.path.display(), t.span.line, t.span.col, t.kind);
+                }
+            }
+        }
+    }
+    if show_ast {
+        for m in &program.modules {
+            println!("{:#?}", m.ast);
+        }
+    }
+    // the docstring lint (spec/style.md): missing docstrings are errors,
+    // incomplete ones warnings
+    let mut lint_failed = false;
+    for m in &program.modules {
+        let p = m.path.to_string_lossy().to_string();
+        if patc::lint::report_all(&p, &patc::lint::check_module(&m.ast)) {
+            lint_failed = true;
+        }
+    }
+    if lint_failed {
+        return ExitCode::FAILURE;
+    }
+    let module_count = program.modules.len();
+    let top_level = program.modules.last().map(|m| m.ast.stmts.len()).unwrap_or(0);
+    let hir_module = match patc::modules::link(&program) {
+        Ok(h) => h,
+        Err(e) => {
+            eprintln!("{}", e);
+            return ExitCode::FAILURE;
+        }
+    };
+    if show_hir {
+        println!("{:#?}", hir_module);
+    }
+    if check_only {
+        return match check::check(&hir_module) {
+            Ok(()) => {
+                println!("{}: checked OK", path);
+                ExitCode::SUCCESS
+            }
+            Err(e) => {
+                let file = patc::codegen::library_file_name(e.span.file).or_else(|| program.modules.get(e.span.file).map(|m| m.path.to_string_lossy().to_string())).unwrap_or_else(|| path.clone());
+                eprintln!("{}:{}:{}: error: {}", file, e.span.line, e.span.col, e.message);
+                ExitCode::FAILURE
+            }
+        };
+    }
+    if let Some(out) = output {
+        // compile to a native binary: Cranelift (dev) or LLVM (release);
+        // the wasm target goes through LLVM
+        let result = if release || opts.wasm {
+            patc::codegen::compile_release_path_with(Path::new(&path), Path::new(&out), &opts)
+        } else {
+            patc::codegen::compile_path_with(Path::new(&path), Path::new(&out), &opts)
+        };
+        return match result {
+            Ok(()) => {
+                println!("{}: compiled to {}{}", path, out, if opts.wasm { " (wasm32-wasip1)" } else if release { " (release)" } else { "" });
+                ExitCode::SUCCESS
+            }
+            Err(e) => {
+                eprintln!("{}", patc::codegen::build_error_report(&path, &e));
+                ExitCode::FAILURE
+            }
+        };
+    }
+    println!("{}: parsed OK ({} top-level statements, {} module(s))", path, top_level, module_count);
+    ExitCode::SUCCESS
+}

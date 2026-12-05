@@ -1,0 +1,208 @@
+//! Build script: the C runtime compiled once for the in-process JIT of
+//! `pat run` (PAT_JIT: the program's entry points come by address) and
+//! linked into the `pat` binary only, whole and with its symbols
+//! exported, so the code the JIT emits resolves them. `patc` keeps
+//! compiling runtime.c per program (it links native executables).
+
+use std::path::PathBuf;
+use std::process::Command;
+
+fn main() {
+    let srcs = [PathBuf::from("runtime/c/runtime.c"), PathBuf::from("runtime/c/platform.c")];
+    for s in &srcs {
+        println!("cargo:rerun-if-changed={}", s.display());
+    }
+    // PAT_CFLAGS (extra cc/link flags, e.g. -fsanitize=address) also
+    // instruments the JIT runtime linked into `pat` itself, so `pat run`
+    // and `pat test` run under the sanitizer too
+    let extra = std::env::var("PAT_CFLAGS").unwrap_or_default();
+    let extra: Vec<&str> = extra.split_whitespace().collect();
+    println!("cargo:rerun-if-changed=runtime/c/internal.h");
+    // Ryu's sources, which runtime.c includes (runtime/vendor/ryu)
+    println!("cargo:rerun-if-changed=runtime/vendor/ryu");
+    println!("cargo:rerun-if-changed=build.rs");
+    let out = PathBuf::from(std::env::var("OUT_DIR").expect("OUT_DIR"));
+    let lib = out.join("libpat_runtime_jit.a");
+    let mut objs = Vec::new();
+    for (i, src) in srcs.iter().enumerate() {
+        let obj = out.join(format!("pat_runtime_jit{}.o", i));
+        let status = Command::new("cc")
+            .args(["-O2", "-fPIC", "-pthread", "-DPAT_LIB", "-DPAT_JIT", "-c"])
+            .args(&extra)
+            .arg(src)
+            .arg("-o")
+            .arg(&obj)
+            .status()
+            .expect("cannot run cc to build the runtime");
+        assert!(status.success(), "compiling {} for the JIT failed", src.display());
+        objs.push(obj);
+    }
+    let _ = std::fs::remove_file(&lib);
+    let mut ar = Command::new("ar");
+    ar.arg("rcs").arg(&lib);
+    for o in &objs {
+        ar.arg(o);
+    }
+    let status = ar.status().expect("cannot run ar");
+    assert!(status.success(), "archiving the JIT runtime failed");
+    let lib_s = lib.to_string_lossy();
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
+        println!("cargo:rustc-link-arg-bin=pat=-Wl,-force_load,{}", lib_s);
+        println!("cargo:rustc-link-arg-bin=pat=-Wl,-export_dynamic");
+    } else {
+        println!("cargo:rustc-link-arg-bin=pat=-Wl,--whole-archive");
+        println!("cargo:rustc-link-arg-bin=pat={}", lib_s);
+        println!("cargo:rustc-link-arg-bin=pat=-Wl,--no-whole-archive");
+        println!("cargo:rustc-link-arg-bin=pat=-rdynamic");
+        println!("cargo:rustc-link-arg-bin=pat=-ldl");
+        println!("cargo:rustc-link-arg-bin=pat=-lm");
+    }
+    println!("cargo:rustc-link-arg-bin=pat=-lpthread");
+    for f in &extra {
+        if f.starts_with("-fsanitize") || f.starts_with("-fno-sanitize") {
+            println!("cargo:rustc-link-arg-bin=pat={}", f);
+        }
+    }
+    // cargo links the binary with -nodefaultlibs, so the sanitizer's own
+    // runtime is not pulled in: link it from clang's resource dir
+    if extra.iter().any(|f| f.contains("fsanitize")) {
+        if let Ok(out) = Command::new("clang").args(["-print-resource-dir"]).output() {
+            let dir = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            let rt = format!("{}/lib/darwin", dir);
+            if std::path::Path::new(&rt).exists() {
+                println!("cargo:rustc-link-arg-bin=pat=-L{}", rt);
+                println!("cargo:rustc-link-arg-bin=pat=-Wl,-rpath,{}", rt);
+                println!("cargo:rustc-link-arg-bin=pat=-lclang_rt.asan_osx_dynamic");
+                println!("cargo:rustc-link-arg-bin=pat=-lclang_rt.ubsan_osx_dynamic");
+            }
+        }
+    }
+    // std.math's correctly rounded functions (CORE-MATH's, every .c file
+    // under runtime/vendor/core-math/src) and runtime/c/math.c (a float32
+    // element's): one static library linked into the crate, so the
+    // interpreter (src/num.rs) and the JIT's code (by address,
+    // src/codegen/clif.rs) call the very functions a compiled program
+    // links. Compiled in parallel. Plain flags: PAT_CFLAGS's sanitizer
+    // would need its runtime in every binary and test linking the crate.
+    let cm_root = PathBuf::from("runtime/vendor/core-math/src");
+    println!("cargo:rerun-if-changed={}", cm_root.display());
+    println!("cargo:rerun-if-changed=runtime/c/math.c");
+    println!("cargo:rerun-if-changed=runtime/c/erfinv.c");
+    let mut cm_srcs = Vec::new();
+    c_files(&cm_root, &mut cm_srcs);
+    cm_srcs.sort();
+    cm_srcs.push(PathBuf::from("runtime/c/math.c"));
+    // std.math's erfinv, erfcinv, ndtr and ndtri (on CORE-MATH's erfc.c)
+    cm_srcs.push(PathBuf::from("runtime/c/erfinv.c"));
+    let cm_lib = out.join("libpat_math.a");
+    let mut cm_objs = Vec::new();
+    let mut jobs = Vec::new();
+    for (i, src) in cm_srcs.iter().enumerate() {
+        let obj = out.join(format!("pat_math{}.o", i));
+        let child = Command::new("cc")
+            .args(["-O2", "-fPIC", "-c"])
+            .arg(src)
+            .arg("-o")
+            .arg(&obj)
+            .spawn()
+            .expect("cannot run cc to build CORE-MATH");
+        jobs.push((src.clone(), child));
+        cm_objs.push(obj);
+    }
+    for (src, mut child) in jobs {
+        let status = child.wait().expect("cc");
+        assert!(status.success(), "compiling {} failed", src.display());
+    }
+    let _ = std::fs::remove_file(&cm_lib);
+    let status = Command::new("ar").arg("rcs").arg(&cm_lib).args(&cm_objs).status().expect("cannot run ar");
+    assert!(status.success(), "archiving CORE-MATH failed");
+    println!("cargo:rustc-link-search=native={}", out.display());
+    println!("cargo:rustc-link-lib=static=pat_math");
+    // std.gzip (the runtime's and the interpreter's)
+    println!("cargo:rustc-link-lib=z");
+    parquet_shim();
+    // the pat commit this binary was built from, so a project's
+    // `[pat] commit` pin can be compared against it
+    let commit = Command::new("git")
+        .args(["rev-parse", "HEAD"])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .and_then(|o| String::from_utf8(o.stdout).ok())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "unknown".to_string());
+    // rebuilt when the commit changes: HEAD (a checkout), the branch's
+    // ref (a commit moves it, not HEAD) and packed-refs; each where git
+    // keeps it (a worktree's .git is a file), and only an existing path
+    // (cargo takes a missing one as changed on every build)
+    let git_path = |p: &str| -> Option<String> {
+        Command::new("git")
+            .args(["rev-parse", "--git-path", p])
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .and_then(|o| String::from_utf8(o.stdout).ok())
+            .map(|s| s.trim().to_string())
+    };
+    let mut watch = vec!["HEAD".to_string(), "packed-refs".to_string()];
+    if let Some(r) = Command::new("git")
+        .args(["symbolic-ref", "-q", "HEAD"])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .and_then(|o| String::from_utf8(o.stdout).ok())
+    {
+        watch.push(r.trim().to_string());
+    }
+    for w in &watch {
+        if let Some(path) = git_path(w) {
+            if PathBuf::from(&path).exists() {
+                println!("cargo:rerun-if-changed={}", path);
+            }
+        }
+    }
+    println!("cargo:rustc-env=PAT_BUILD_COMMIT={}", commit);
+}
+
+/// The .c files under a directory, at any depth.
+/// std.parquet's shim (runtime/parquet-shim, its own cargo workspace and
+/// target directory): built with pat, so `patc` links and `pat run` loads
+/// a shim as new as its sources (src/codegen/mod.rs, shim_file, takes it
+/// from runtime/parquet-shim/target/release, and builds it there itself
+/// when it is missing or stale). Rebuilt when its sources change. A
+/// failure (no network for its crates, say) leaves pat built: a warning,
+/// and patc's own build of the shim reports the error when a program
+/// uses std.parquet.
+fn parquet_shim() {
+    for f in ["Cargo.toml", "Cargo.lock", "src/lib.rs"] {
+        println!("cargo:rerun-if-changed=runtime/parquet-shim/{}", f);
+    }
+    let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_string());
+    let mut cmd = Command::new(cargo);
+    cmd.args(["build", "--release", "--manifest-path", "runtime/parquet-shim/Cargo.toml"]);
+    // the outer build's settings are not the shim's: its own target
+    // directory and the host's flags
+    for v in ["CARGO_TARGET_DIR", "CARGO_BUILD_TARGET", "CARGO_BUILD_TARGET_DIR", "RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS", "CARGO_BUILD_RUSTFLAGS", "RUSTDOCFLAGS", "CARGO_ENCODED_RUSTDOCFLAGS"] {
+        cmd.env_remove(v);
+    }
+    // cargo's directives are read on this script's stdout: the shim
+    // build's output goes to stderr
+    cmd.stdout(std::io::stderr());
+    match cmd.status() {
+        Ok(s) if s.success() => {}
+        Ok(s) => println!("cargo:warning=building runtime/parquet-shim (std.parquet's shim) failed ({}): patc builds it when a program uses std.parquet", s),
+        Err(e) => println!("cargo:warning=cannot run cargo to build runtime/parquet-shim: {}", e),
+    }
+}
+
+fn c_files(dir: &std::path::Path, out: &mut Vec<PathBuf>) {
+    for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let p = e.path();
+        if p.is_dir() {
+            c_files(&p, out);
+        } else if p.extension().map_or(false, |x| x == "c") {
+            out.push(p);
+        }
+    }
+}

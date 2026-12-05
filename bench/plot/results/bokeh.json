@@ -1,0 +1,1 @@
+{"lib": "bokeh", "version": "3.4.3", "peak_rss_mb": 467, "ops": {"line_html": {"s": 0.731, "bytes": 21339015}, "scatter_html": {"s": 0.327, "bytes": 5773082}, "hist_html": {"s": 0.072, "bytes": 9113}}}

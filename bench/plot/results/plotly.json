@@ -1,0 +1,1 @@
+{"lib": "plotly", "version": "7.1.0", "peak_rss_mb": 1888, "ops": {"line_html": {"s": 0.172, "bytes": 24383465}, "scatter_html": {"s": 0.058, "bytes": 7125290}, "hist_html": {"s": 1.104, "bytes": 136002837}, "heat_html": {"s": 0.092, "bytes": 13514343}}}

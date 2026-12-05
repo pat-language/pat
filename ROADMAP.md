@@ -1,0 +1,740 @@
+# pat — roadmap
+
+pat: a compiled, efficient language with Python-like syntax and Rust-style
+ownership. Source files use the `.pat` extension.
+
+## Locked decisions
+
+- **Name / extension**: `pat`, `.pat`
+- **Classes**: the keyword is `class` (not `struct`). A class is a nominal
+  product type with owned fields. Classes never inherit. Methods (`def`)
+  and trait operators (`operator` with `@trait(Name)`) are declared in the
+  class body; enums get the same treatment. There are no free-floating
+  `impl` blocks — a trait can only be implemented where the type is
+  defined (coherence by construction). One keyword only; no `struct` alias.
+
+- **Blocks**: no one-line blocks (`if x: return` is rejected). A canonical
+  formatter, `patfmt`, is the single source of truth for layout (gofmt
+  attitude) — style debates end at the formatter.
+- **Operators**: `+ - * / % ** ^ & | << >> < > <= >= == !=` are declared with
+  the `operator` keyword inside trait impls (`Add`, `Sub`, `Mul`, `Div`, `Mod`,
+  `Pow`, `BitXor`, `BitAnd`, `BitOr`, `Shl`, `Shr`, `Eq`, `Ord`, ...). `a + b`
+  desugars to a trait lookup; a missing impl is a compile error naming the
+  operator and both types. `**` is exponentiation (Python custom); `^` is
+  bitwise xor.
+- **FFI**: C first — `extern "C"` blocks (unsafe boundary) wrapped in safe
+  stdlib APIs; `export` + cdylib/staticlib to expose pat to C. Python
+  interop comes later, built on the C FFI layer.
+- **async**: zero-cost futures (`async def` / `await`) — state machines
+  compiled into the binary, no allocation on the happy path; a small
+  executor only for I/O-bound tasks.
+- **Memory**: ownership + borrowing, no GC. `Copy` for plain data,
+  `.clone()` for copies, `move` for transfer, `Arc`/`Rc` + `Mutex` as
+  explicit escape hatches.
+- **Docstrings**: mandatory on every module, function (incl. methods and
+  `operator` defs), `class`, `enum`, and `trait` — a string literal as the
+  first statement of the suite; a missing one is a compile error (the
+  lint). The docstring follows a template tied to the signature
+  (spec/style.md): a summary line; `name: meaning` lines for the
+  parameters (fields of a class, variants of an enum) in signature
+  order, never with types (the signature has them); `returns: meaning`
+  when there is a result; `throws Type: when` per declared error. Rule
+  (b): no parameters, no result, no errors → the summary alone. `patfmt`
+  inserts the missing lines with `TODO` and marks stale ones; the lint
+  reports those as warnings.
+- **Constructors**: generic constructor calls infer their type arguments
+  (`list(1, 2, 3)` is a `list[int]`; there is no explicit `T[args](...)`
+  form — decided 2026-10-23: the form looked like it pinned a type and
+  did not; the checker rejects `T[args](...)` and names the annotation).
+  Empty collections are typed, not `Any`: an empty literal/constructor
+  (`[]`, `{}`, `list()`, `dict()`, `set()`) gets a fresh type variable
+  that later uses pin at compile time (`var xs = []; xs.append(1)` →
+  `list[int]`; a mismatched append is a compile error). When no use
+  constrains it, an annotation pins it (`var xs: list[float] = []`).
+  `Any` is not a source-level type (an unknown type name resolves to an
+  error type), so a dynamically-typed collection is not expressible —
+  collections are statically typed, full stop. No `__init__` —
+  construction is positional (`Vec2(1.0, 2.0)`), with type arguments
+  inferred from the fields. Ad-hoc constructors (named/fallible) are a
+  possible later addition.
+- **Floats**: one float type, `float` = 64-bit IEEE 754 (a C `double`). No
+  `double` type, no `d19.9` literal prefix. If 32-bit floats are needed
+  later: explicit-width `float32` type + `float32(x)` conversion.
+- **Fixed-width numerics** (decided 2026-10-24, extends *Floats*): the
+  explicit-width types are spelled out, NumPy/Go style — `int8`,
+  `int16`, `int32`, `int64`, `uint8`, `uint16`, `uint32`, `uint64`,
+  `float16`, `bfloat16`, `float32`, `float64` — not `i32`/`f32`. One
+  spelling only, no short aliases. `int` and `float` stay the defaults
+  and are the same types as `int64` and `float64`. No literal suffixes:
+  a literal takes the expected type, otherwise an explicit conversion
+  (`uint8(3)`, `float32(x)`). No implicit coercion between widths.
+  Arithmetic panics on overflow at every width; wrapping arithmetic
+  (hashes, k-mer rolling) is explicit (`a.wrapping_add(b)`, ...), never
+  an operator flavour.
+- **Chars**: a single-quoted literal of exactly one character is a `char`
+  (`'a'`, `'\n'`); every other quoted literal is a `str` (lenient — no
+  error for `'ab'`, it's a string). `patfmt`'s canonical style: single
+  quotes for chars, double quotes for strings. `char + char` → `str`;
+  `s[0]` on a `str` → `char`; `char(x)`/`str(c)` convert.
+- **Collections**: `list[T]` is a growable array (contiguous, O(1) index,
+  amortized O(1) append; capacity doubles internally — the user never
+  dimensions it; a fixed-size `array[T, N]` is a possible later type).
+  `dict[K, V]` is a true hash map and `set[T]` a hash set; keys/elements
+  must be `Hash + Eq` (enforced by the checker). All collections are
+  homogeneous (`list[int]` rejects a float element). There is no builtin
+  linked list — arrays cover the use cases; a linked list would be a
+  user-defined class (generics enforce its element type regardless).
+- **Execution modes**: compiled (`patc` → native binary) and interpreted
+  (`pat run` / REPL → tree-walking MIR interpreter). Both share the checked
+  IR, so type inference and the borrow checker run in both modes — the
+  ownership guarantees hold in the interpreter too.
+- **Error treatment**: two channels, one rule — *can a correct program reach
+  this at runtime?* Yes → declared error (`throws E1, E2` in the signature,
+  catchable with `try`/`except`); no → panic (`panic("msg")`, failed
+  `assert`, implicit runtime faults — undeclared, uncatchable, but still
+  unwinding). The channel is decided by origin (explicit `raise`/`?` vs
+  implicit fault), never by whether the type is builtin or user. `Result[T,
+  E]` + `?` is the typed value channel; `?` bridges it into the declared
+  channel. Lambdas are not error boundaries (their raises roll up to the
+  enclosing function; a raising lambda cannot escape it). `patfmt`
+  auto-adds missing `throws` types. See spec/types.md §Errors.
+- **Python interop** (decided 2026-10-25): limited to what the C FFI
+  layer provides (`patc --pymodule`, embedded Python) plus the NumPy
+  buffer exchange (done in v0.4.0). No typed Python
+  object model in pat.
+
+- **Privacy and construction** (decided 2026-11-10, spec/ownership.md
+  §5b): fields are public by default (no `pub`); `private` marks a field
+  visible only in its defining module (file), reserved keyword in v1.
+  Fields may declare defaults (`name: T = expr`, trailing only); the
+  default positional constructor takes the public fields in order and
+  fills the rest from defaults; a `private` field must have a default and
+  public fields must precede private ones. `@constructor(C)` decorates a
+  same-module function returning `C` or `Result[C, E]` — the class's
+  named factories, listed in construction errors outside the module.
+  No field-level `var` (mutability stays on the binding: `var` place).
+
+## Positioning
+
+pat sits close to Mojo (Python syntax, Rust-style ownership, no GC,
+traits instead of inheritance, Python interop both ways). Mojo is now
+open source (compiler and toolchain under Apache 2.0, 1.0 released,
+Modular bought by Qualcomm) and has dropped the Python-superset goal.
+
+- **Take from Mojo**: compile-time *value* parameters (not only type
+  parameters) with compile-time evaluation; explicit-width numerics and
+  SIMD vectors as ordinary types.
+- **Keep different**: no dunder protocol and no implicit conversions
+  (Mojo's `__init__`/`__copyinit__`/`__moveinit__`/`__getitem__`,
+  `@implicit`) — operators stay `@trait(Name) operator ...`; a small
+  ownership vocabulary (`var`/`own` parameters, `ref` returns, `move`)
+  against Mojo's `read`/`mut`/`owned`/`out`/`deinit`/`ref [origin]`/`^`;
+  elided lifetimes (named origins only if a real case forces them);
+  drops at scope end, not at last use (predictable with `with`, locks,
+  files); typed `throws` + a separate panic channel; docstrings checked
+  against the signature; no NumPy-style dependency — NumPy stays
+  reachable only through a narrow buffer exchange (v0.4.0), as Mojo
+  does with its `std.python.numpy` module: a zero-copy borrow of
+  C-contiguous fixed-width arrays, a copy in the other direction.
+- **Not a GPU-first language**: no competing with Mojo's MLIR kernel
+  compilation on vendor peak (CUDA, NVIDIA dense compute). GPU access
+  goes through wgpu (Vulkan, Metal, DX12): portable, open, and — with
+  `VK_KHR_cooperative_matrix` and AMD backing Mesa's RADV — no longer a
+  pure performance compromise.
+- **The niche**: standalone scientific code — the hot loops and tools
+  written today in Rust or C++ (a genetic-algorithm feature-selection
+  program is an example). A scientist
+  writes the whole program in pat, parallel with `par_map` (no GIL),
+  optionally on the GPU via wgpu. Shipping it as a Python module
+  (`patc --pymodule`) is still possible, but no longer the main pitch.
+- **The claim to substantiate**: pat is built to be *reviewed* — by
+  humans and by AIs (canonical formatter, documented signatures, no
+  magic, explicit error channels). Measure it (Plan: the
+  reviewability study) rather than assert it.
+- **What an outsider needs to see**: one honest benchmark on a real
+  workload, the runtime cost of ownership removed (refcount
+  elision), a minimal scientific stdlib, module namespaces, a test
+  runner. The interpreter as independent reference semantics and the
+  four-mode sweep are assets — say so in the docs.
+
+
+## History
+
+pat was built in phases from October 2026; the last two shipped as
+v0.1.0 and v0.3.0:
+
+- *Spec*: grammar, ownership and borrowing, types and operator traits,
+  the standard library's surface ([spec/](spec/)).
+- *Frontend*: lexer with indentation blocks, parser, HIR, Hindley-Milner
+  type inference with trait resolution, the borrow checker.
+- *Backends*: the MIR interpreter (the reference semantics), a
+  Cranelift JIT behind `pat run`, Cranelift and LLVM ahead-of-time
+  backends over a C runtime, and wasm.
+- *Standard library*: files, strings, collections, then arrays, data
+  frames, statistics, plots, networking and the rest.
+- *Lifetimes*: `ref` returns with elided lifetimes in signatures.
+- *Tooling*: `patfmt`, the docstring lint, an LSP server and a VS Code
+  extension.
+- *FFI*: C in every mode, shared libraries, Python modules and embedded
+  Python.
+- *Concurrency*: an M:N task pool, channels, `par_map`, async.
+- *Numeric types*: fixed-width integers and floats, SIMD vectors,
+  compile-time value parameters.
+- *Performance and interop*: plain reference counts until the thread
+  pool starts, BLAS behind matrix products, the test runner (`pat
+  test`), a reference benchmark against CPython, PyPy, Nuitka and Rust
+  (bench/).
+- *GPU*: `@kernel` functions compiled to WGSL and run through wgpu
+  (Metal, Vulkan, DX12).
+- *Project tooling*: `pat.toml`, the `src/` + `tests/` layout,
+  `pat new`, `std.args.getopt` (v0.1.0).
+- *A terminal editor without Rust*: patedit rewritten on pat's own
+  standard library (v0.3.0).
+
+## Releases
+
+- **v0.1.0** (2026-11-07, tag `v0.1.0`): the project tooling is
+  harmonized and the framework pattern is proven end to end —
+  projects with `pat.toml` (`[package]`, `[dependencies]` path deps,
+  `[pat] commit` pin, `[build]` compile options), the standard
+  `src/` + `tests/` layout scaffolded by `pat new`, `std.args.getopt`,
+  main's int result as the exit code, the dynamic-call argument guard
+  (TypeError panic instead of segfault), PAT_DEBUG_PTR null checks,
+  ASan covering the JIT too, and the four-mode sweep green. Companion
+  projects: patapi (web), patcli (CLI), patdyn (dynamic bridge); the
+  other projects migrated to the layout.
+
+- **v0.2.0** (2026-11-22, tag `v0.2.0`): the standard library grows
+  to data work, and the language follows Python where the two differed
+  without a reason.
+  - *Standard library*: `std.dataframe` (columnar, parallel, within a
+    small factor of polars on 10M rows) with `std.parquet`, `std.plot`
+    (33 plot types, SVG and PNG), `std.stats` (checked against R),
+    `std.crypto` (SHA-256, HMAC, BLAKE2b, Argon2, base64),
+    `std.datetime` (Python's dates, times and durations), `std.json`,
+    `std.process` (child processes on pipes, `poll`, `env`, `set_env`,
+    `unset_env`), `std.fs` directories and metadata, `std.math` on
+    arrays, `eigh`, `inv` and matrix power; `list.insert` and `pop(i)`,
+    `str * int`, `trim_start` / `trim_end`, `lower` / `upper` /
+    `replace`, format specs (`{x:spec}`, `format(x, spec)`).
+  - *Language*: generators (`yield`, `Iterator[T]`), tuple assignment,
+    type aliases and constrained types (`int[ge=1]`), `@trait(Compare)`
+    (comparisons that build a value), generic methods, private fields,
+    field defaults and private module-level bindings, `@constructor`
+    factories, two-phase borrows for every method call, `spawn_local`.
+  - *Tools*: the JIT REPL compiles incrementally (history, `_`,
+    interrupt); the notebook kernel (`pat kernel`, for notebook front
+    ends);
+    a package's native Rust library (`[native]` in pat.toml); a
+    dependency on a package's `src/` brings that package's own
+    dependencies.
+  - *GPU*: batches, mixed buffers, workgroup memory, cooperative
+    matrix loads and stores, GPU calls from the JIT.
+  - *Performance*: loop versioning and vectorizable loops, scalar
+    globals kept in registers; a call holds no box read from a shared
+    parameter (the two-phase borrows had made a multi-threaded bowtie2
+    port 3x slower on 8 threads; measured back to its v0.1 speed before
+    the tag).
+  - Companion projects pinned to this release, their tests passing:
+    patapi, patcli, patdyn, patsql, patty, patedit, patui, patplay, and
+    other projects. Against the previous pat (alternated runs on a Linux
+    x86-64 server): a bowtie2 port at its v0.1 speed, its SAM identical
+    to bowtie2's; a seqtk port as fast, identical to seqtk on 350 cases;
+    a MetaPhlAn port identical to MetaPhlAn on its 28 checks.
+  - Checked: macOS sweep 51/51, ASan 51, wasm 35/16, 504 tests; Linux
+    sweep 51/51, ASan 51. On that host three tests fail before and after
+    this release (the Python module's link, `eigh`'s last digits against
+    the C runtime's).
+
+  **Behaviour changes.** A program written for v0.1.0 can compile or
+  run differently on these points:
+  - Slices take Python's bounds: a negative bound counts from the end,
+    bounds are clamped to `[0, len]`, and reversed bounds give an empty
+    slice (a negative bound was 0, reversed bounds were swapped). Lists,
+    `str`, `slice`, `byte_slice`, ndarray views and slice assignment.
+  - Integer `%` is floored, as in Python (`-7 % 2` is 1; it took the
+    dividend's sign); the truncated remainder is `a.rem(b)`. Float `%`
+    is Python's (it was C's `fmod`). `//` is new: floor division. Integer
+    `/` still truncates toward zero.
+  - `int` widens to `float` in mixed arithmetic, comparisons, float
+    parameters, fields and returns, and mixed collection literals
+    (`[0, 1.5]` is `list[float]`; `2 == 2.0`). An integer `/` or `%` whose
+    result would be widened is a compile error, since it truncates.
+  - `fn` is an ordinary identifier outside type positions and `extern`
+    blocks.
+  - Keyword arguments are type-checked against their parameters (a
+    plain value for an `Option` parameter compiled to `None`).
+  - Assigning to a variable inside a `with` body assigns the enclosing
+    `var` (it bound a new local, and the value was lost).
+  - `main() -> int throws E` exits with its int in the compiled modes.
+  - A method without a `self` parameter is a compile error.
+  - A module's own definition named like a builtin or a std name stays
+    local to that module (it replaced the name in every module).
+  - A float prints as Python's `repr` from 1e16 on (`1e+16`).
+  - A JSON integer beyond 64 bits reads as a float; JSON nesting is
+    limited to 512 levels.
+
+  **Known limits**: a runtime builtin calling a function value that takes
+  a `var` parameter does not write the argument back; the
+  VS Code extension is not on the Marketplace.
+
+- **v0.3.0** (2026-11-24, tag `v0.3.0`): patedit without Rust
+  — the standard library and the build gain what a terminal editor
+  needs, and pat builds for another system.
+  - *Standard library*: `std.pty` (a program on a pseudo-terminal in
+    its own session: reads and writes over the event loop, `resize`,
+    `wait`, `poll`, `hangup`, `kill`, `interrupt`; shared by an `Arc`);
+    std.fs `read_head`, `realpath`, `getcwd`, `write_bytes`,
+    `file_mode`, `chmod`, `is_link`, `stat` / `lstat`; std.net Unix
+    domain sockets (`listen_unix`, `connect_unix`) and
+    `Conn.read_bytes` / `write_bytes`.
+  - *Language*: a parameter without `var` may be rebound (the caller's
+    value is unchanged); a lambda bound to a name takes its parameter
+    types from its annotation or its later calls; a global holding a
+    function is callable in the compiled modes.
+  - *Tools*: cross compilation (`--target x86_64-linux` /
+    `aarch64-linux`, both backends, a sysroot copied by
+    `tools/sysroot.sh`); `[native]` takes C sources (compiled in
+    parallel, rebuilt when a header they read changes, cross-compiled
+    with the target's clang); manifests take arrays over several lines
+    and say why one fails to load; REPL snippets see the session's
+    signatures and globals.
+  - *Runtime fixes*: a joined task returning none segfaulted; the
+    end-of-program drain read tasks freed under it.
+  - Companion projects pinned to this release, their tests passing:
+    patapi (still 166 of 166 FastAPI tutorial apps, 714 of 714
+    requests answered alike), patcli, patdyn, patsql, patty, patedit,
+    patui, patplay, and other projects. patedit has no Rust left (its
+    terminals are std.pty and patty.vt, a port of alacritty_terminal
+    answering 2,445 random and recorded streams as it does; its watcher,
+    ignore rules and remote-open channel are pat; its highlighting is C
+    over tree-sitter) and is released as patedit 0.2.0 with this pat.
+    Against v0.2.0 (alternated runs on a Linux x86-64 server): a bowtie2
+    port 2M reads on 8 threads 275–288 s CPU against 281–293 s, its SAM
+    identical to bowtie2's; a seqtk port as fast, identical to seqtk on
+    350 cases; a MetaPhlAn port identical to MetaPhlAn on its 28 checks.
+  - Checked: macOS sweep 51/51, ASan 51, wasm 35/16, 514 tests; Linux
+    sweep 51/51, 511 of 514 tests (the three others fail there
+    before and after this release, by environment: the Python module's
+    link, `eigh`'s last digits).
+
+  **Behaviour changes.** A program written for v0.2.0 can compile
+  differently on these points:
+  - Match statements must cover every value, as match expressions do
+    (`case _: pass` lets the rest through).
+  - What spawned work shares must be Sync: a value or a global that
+    tasks or `par_map` reach (GzFile, Rc, guards, iterators and `ptr`
+    are not), and `Arc[T]` is Send only when T is Sync.
+  - Seven std functions that panicked on an unknown name raise their
+    ValueError instead (stats `cor`, `cor_test` and the distances; plot
+    colormaps, themes and palettes; datetime's timespec).
+
+  **Known limits**: as in v0.2.0.
+
+- **v0.4.0** (2026-11-25, tag `v0.4.0`): NumPy arrays cross the Python
+  boundary in both directions.
+  - *Python modules* (`patc --pymodule`): an `export def` takes and
+    returns `ndarray[T, N]`. An argument is any C-contiguous buffer of
+    T's elements and rank N (a NumPy array, `array.array`, a
+    `memoryview`), used in place without a copy; a `var` parameter
+    writes into the caller's array; a result comes back as a new NumPy
+    array. A wrong dtype, rank or layout raises a TypeError naming the
+    fix, a read-only buffer passed to a `var` parameter a ValueError.
+  - *Embedded Python* (`std.python`): `py_set_array(name, a)` copies a
+    pat array into a new NumPy array under a Python name;
+    `py_eval_array(expr)` returns a Python array as a read-only
+    `ndarray[T, N]` (T and N from the annotation), borrowed by compiled
+    programs, copied by the interpreter.
+  - *Fixes*: a Python module or shared library now links on x86-64
+    Linux (the library runtime is compiled `-fPIC`; the two Python-module
+    test failures reported on Linux for v0.2.0 and v0.3.0 were this);
+    `a[i] += v` in a `for i in range(...)` loop over an ndarray compiles
+    (it failed with "unknown function `__unchecked`"); an `export def`
+    named like a std function keeps its C wrapper and its name; the
+    macOS 26 SDK no longer warns on every compile.
+  - Companion projects pinned to this release, their tests passing:
+    patapi (168 of 168 FastAPI tutorial apps, 724 of 724 requests
+    answered alike), patcli, patdyn, patsql, patty, patedit, patui,
+    patplay, and other projects. Against v0.3.0 (alternated runs on a
+    Linux x86-64 server): a bowtie2 port 2M reads on 8 threads 210–272 s
+    CPU against 216–275 s, its SAM identical to bowtie2's; a seqtk port
+    as fast, identical to seqtk on 350 cases; a MetaPhlAn port identical
+    to MetaPhlAn on its 28 checks.
+  - Checked: macOS sweep 51/51, ASan 51, wasm 35/16, 517 tests; Linux
+    sweep 51/51, all tests but one (`eigh`'s last digits against
+    the C runtime's, as before).
+
+  **Behaviour changes.** A program written for v0.3.0 runs the same,
+  except that writing to a read-only array now panics with "this
+  ndarray is read-only (a mapped file, a broadcast view or a Python
+  array)".
+
+  **Known limits**: as in v0.2.0; on wasm, std.python is left out.
+
+- **v0.5.0** (2026-11-26, tag `v0.5.0`): wasm grows to the whole
+  language and into the browser.
+  - *wasm*: generators, tasks, channels and async run there (Binaryen's
+    asyncify over the runtime's contexts; the pool's threads as green
+    threads; only programs that need them pay for it), `extern` C
+    functions link against WASI's libc, std.gzip links a vendored zlib,
+    `par_map` runs in order. 49 of 51 examples run as in the interpreter
+    (35 at v0.4.0); std.net, std.python, std.gpu and std.process are
+    refused by name.
+  - *In a web page*: `runtime/web/pat_wasi.js`, a WASI host in plain
+    JavaScript, runs a module in a browser (arguments, standard input,
+    an in-memory file system, clocks, sleeps); `runtime/web/index.html`
+    runs a picked module in a Worker; `run_node.mjs` runs one in Node.
+    All 49 wasm examples print the same through it as under wasmtime.
+    patplay gains a wasm mode: the server compiles, the visitor's browser
+    runs the program.
+  - *The interpreter* runs std.process, imports std.future's `Future`
+    and std.task's `Task`, and lets a spawned task serve a socket while
+    `main` connects (it hung).
+  - *patfmt* wraps a long operator chain or comparison in parentheses,
+    one operand per line after its operator, and the headers of `if`,
+    `elif`, `while` and `for` (spec/style.md).
+  - *Checks*: a function with a `var` parameter given to a runtime
+    builtin (a container's `map`, `par_map`) is a compile error (the builtin
+    calls it with copies); a variadic `extern` (`...`) is refused with
+    the reason and the remedy.
+  - Companion projects pinned to this release, their tests passing:
+    patapi (166 of 166 FastAPI tutorial apps, 714 of 714 requests
+    answered alike), patcli, patdyn, patsql, patty, patedit, patui,
+    patplay, and other projects. Against v0.4.0 (alternated runs on a
+    Linux x86-64 server): a bowtie2 port 2M reads on 8 threads 218–279 s
+    CPU against 213–277 s, its SAM identical to bowtie2's; a seqtk port
+    as fast, identical to seqtk on 350 cases; a MetaPhlAn port identical
+    to MetaPhlAn on its 28 checks.
+  - Checked: macOS sweep 51/51, ASan 51, wasm 49/2 (web host 49), 525
+    tests; Linux sweep 51/51, all tests but one (`eigh`'s last
+    digits, as before).
+
+  **Behaviour changes.** A program written for v0.4.0 runs the same.
+  Two compile-time changes: passing a function that takes a `var`
+  parameter to a runtime builtin is now an error (write the loop), and
+  `patfmt` lays out long conditions and expressions differently (run it
+  once over a project).
+
+  **Known limits**: as in v0.2.0; on wasm, std.net, std.python, std.gpu
+  and std.process are left out.
+
+- **v0.6.0** (2026-11-28, tag `v0.6.0`): builds get fast, and sums
+  match the references.
+  - *Build time*: the compiled C runtime is cached per build (hello's
+    dev build 2.09 s → 0.10 s); methods no attribute names are not
+    compiled; a release executable keeps only its entry points
+    external; a domain module's large functions are not forced inline.
+    examples/dataframe.pat's release build 20.9 s → 3.6 s,
+    examples/plot.pat 47.5 s → 11.9 s, its wasm build 5.5 min → 18.5 s.
+    `PAT_RELEASE_PARTS=k` builds an executable as k modules compiled in
+    parallel and cached, linked by ThinLTO: plot.pat in 4.6 s, the
+    program slower (a bowtie2 port 12%). `pat test` compiles a file once and
+    forks a process a test (24 dataframe tests 3.0 s → 1.1 s).
+  - *Run time*: loops over lists of ints and floats are versioned
+    (saxpy 1.78 → 0.33 ns an element, an int sum 0.60 → 0.31); `s += t`
+    on a local string appends in place (70,000 appends 0.38 s → under
+    0.01 s).
+  - *Sums as the references do them*: `sum()` of floats is Python's
+    compensated sum (`sum([0.1] * 10)` is 1.0), `a.sum()` and `a.mean()`
+    of float arrays NumPy's pairwise sum, the same digits in every mode.
+  - *Standard library*: std.bgzf (BGZF random access, tabix region
+    queries, checked against htslib), std.csv's `csv_reader`; read_df
+    reads text beyond ASCII (it lost a byte per multi-byte character);
+    std.plot's PNG draws Latin-1 and French punctuation.
+  - *patfmt* wraps nested elements, `assert`, `raise` and a one-item
+    `with`.
+  - Companion projects pinned to this release, their tests passing:
+    patapi (166 of 166 FastAPI tutorial apps, 714 of 714 requests
+    answered alike), patcli, patdyn, patsql, patty, patedit, patui,
+    patplay, and other projects. Against v0.5.0 (alternated runs on a
+    Linux x86-64 server): a bowtie2 port 2M reads on 8 threads 211–237 s
+    CPU against 212–224 s, its SAM identical to bowtie2's; a seqtk port
+    as fast, identical to seqtk on 350 cases; a MetaPhlAn port identical
+    to MetaPhlAn on its 28 checks. The same check had found the split
+    release builds slower (the bowtie2 port 24%, the seqtk port up to
+    30%): a release executable is one module again, the split on request
+    (`PAT_RELEASE_PARTS`).
+  - Checked: macOS sweep 51/51, ASan 51, wasm 49/2 (web host 49), all
+    tests; Linux sweep 51/51, all tests.
+
+  **Behaviour changes.** A float `sum()`, `a.sum()` and `a.mean()` can
+  differ from v0.5.0 in the last digits (they are now Python's and
+  NumPy's). A release build that dereferences a null pointer without
+  `PAT_DEBUG_PTR` may panic instead of crashing (undefined behaviour
+  either way). Otherwise a program written for v0.5.0 runs the same.
+
+  **Known limits**: as in v0.5.0 (on wasm, std.net, std.python,
+  std.gpu and std.process are left out).
+
+- **v0.7.0** (2026-12-04, tag `v0.7.0`): math correctly rounded, the
+  modes agree where they departed, and what a port of a genetic-algorithm
+  feature-selection program asked for.
+  - *Correctly rounded math*: std.math's log, exp, expm1, log2, log10,
+    log1p, sin, cos, tan, asin, acos, atan, atan2, sinh, cosh, tanh,
+    cbrt, hypot, erf, erfc and float `**` give the correctly rounded
+    result on every system and in every mode (CORE-MATH, vendored);
+    float32 elements through cr_*f.
+  - *Floats as text*: a float prints as Python's repr in every mode,
+    from Ryu's shortest digits (`str(0.1 * float(i))` 1.53 → 0.108 µs);
+    a float32, float16 or bfloat16 as the shortest decimal that reads
+    back as it rounded once to its type.
+  - *Python's semantics where the modes or the checker departed*: a
+    comparison chain evaluates each operand once, left to right,
+    stopping at the first false comparison; a function reads a
+    module-level binding written below it; `xs * n` repeats a list;
+    an import list in parentheses over several lines; a call missing
+    an argument and a method used as a value (`len(b.shape)`) are the
+    checker's errors at their line; a function whose body can reach
+    its end without its declared result is an error.
+  - *Mode divergences fixed*: drops at a panic and of values behind an
+    Arc, an Rc or a Mutex; unknown type names; bool ordering; move
+    lambdas; `own` parameters; a guard bound by `with`; `p[i] op= v`
+    through a pointer; a local typed by a function's value
+    parameters; an int converted to float32 rounds once.
+  - *Standard library*: `x.to_bits()` and `float_from_bits`;
+    `rotate_left`, `rotate_right`, `mul_high`; `p.parse_float(i, j)`
+    on a byte range; `GpuBuffer.read_into` and `write_from`; read_df's
+    float fields correctly rounded in the compiled modes (a field of
+    more than 19 digits was misread); "-nan" keeps its sign.
+  - *Speed*: a simd of any lane count (1 to 64) and its shifts, integer
+    division and rotations are vector code (a ChaCha rotation 1,922 →
+    3.2 instructions, two simd[float, 4] multiply-adds through a
+    pointer 7,249 → 13.5); a list read at a computed index in a loop
+    tests its storage once; Cranelift compiles on every core; class
+    fields at a fixed offset; release builds on macOS inline the C
+    runtime.
+  - *Kernels*: atomics, subgroup operations, `f32_bits`, `uint64`,
+    scalar parameters, kernel functions and `buf[i] += x` in a
+    `@kernel`; a kernel's value is the CPU's or a compile error; a
+    buffer a kernel writes is declared `var`; the interpreter loads a
+    program naming std.gpu.
+  - *Tools*: `pat build` and `patc` write errors as
+    `FILE:LINE:COL: error:`; a single file's build takes `CC` and finds
+    clang for LLVM IR; patfmt keeps a docstring's whole first paragraph
+    as its summary; a project's files leave out git-ignored and
+    sub-package directories.
+  - Companion projects pinned to this release, their tests passing:
+    patapi (724 of 724 conformance requests), patcli, patdyn, patsql,
+    patty, patedit, patui, patplay, and other projects. Against v0.6.0
+    (alternated runs on a Linux x86-64 server): a bowtie2 port 2M reads
+    on 8 threads 191–204 s CPU against 206–209 s, its SAM identical to
+    bowtie2's; a seqtk port's `comp` 5.9–6.2 s against
+    7.9–8.2 s, identical to seqtk on 350 cases; a MetaPhlAn port
+    identical to MetaPhlAn on its 28 checks.
+  - Checked: macOS sweep 54/54, ASan 54, wasm 52/2 (web host 52), all
+    tests; Linux sweep 54/54 on two machines, all tests; std.gpu on an
+    Apple M2 Pro (Metal) and an RTX 3060 (Vulkan).
+
+  **Behaviour changes.** Math results can differ from v0.6.0 in the
+  last digit (now correctly rounded). Float text: 116 narrow-type
+  values print differently. A comparison chain no longer evaluates
+  operands after a false comparison. A task handle must be ended by
+  `join()` or `detach()`. A buffer a `@kernel` writes is declared
+  `var`. Build errors print in the `FILE:LINE:COL` form.
+
+  **Known limits**: as in v0.6.0; read_df reads `nan` and `inf` fields
+  as text; a method passed as a function value runs only in the
+  interpreter; `ptr[simd[T, N]]` over a type parameter compiles only in
+  the interpreter (all three fixed in v0.7.1).
+
+- **v0.7.1** (2026-12-04, tag `v0.7.1`): the library code the
+  feature-selection port carried moves into std, and the defects the port
+  and the book showed.
+  - *Bindings*: a parameter declared without `var` is immutable, and a
+    function binds each name once (a `var`, a loop variable, a
+    pattern, an `except` name, a lambda parameter or a comprehension
+    variable reusing a parameter's or an enclosing local's name is an
+    error); a local named like a definition of its own module is a
+    warning; a built-in, std or imported name may be reused. A field
+    write through a `ptr` parameter (`q[i].field = v`, `op=`) stores
+    through the pointer.
+  - *std.random*: ChaCha8, ChaCha12, ChaCha20 and Pcg32 generators
+    whose draws are rand 0.8.5's bit for bit (gen_range, Uniform,
+    gen_bool, floats, choose, shuffle, index::sample; 2,010 reference
+    lines in every mode); ChaCha8 1.70 ns a word (rand: 2.83).
+  - *std.hash*: SipHash-1-3 (Rust's `DefaultHasher`), SipHash-2-4,
+    FNV-1a 64, streaming and one-shot.
+  - *std.yaml*: YAML 1.2 to `Json` (PyYAML's reading with
+    `pyyaml=true`), `yaml_dumps`; the yaml-test-suite's 279 cases with
+    a JSON answer and its 94 error cases; 10 MB in 0.58 s (PyYAML's C
+    loader 3.2 s).
+  - *Tables*: read_df reads as pandas' read_csv (any separator, NA
+    words, RFC 4180 quotes, typed columns, nan/inf as floats) in
+    parallel byte ranges (852 MB in 0.77 s on 8 threads, pandas 1.01
+    s); `read_table`; std.table, a line-level reader for wide tables.
+  - *Math*: `erfinv`, `erfcinv`, `ndtr`, `ndtri`, `normal_cdf`,
+    `normal_quantile`, correctly rounded (2 million inputs per
+    function against MPFR, none misrounded); `round_half_away`
+    (Rust's `f64::round`), `saturating_int` and family (Rust's `as`);
+    `int()` of a float beyond int's range or NaN panics; Rust's float
+    texts (`rust_display`, `rust_exp`, `rust_debug`); `qnorm` of a
+    subnormal probability.
+  - *Fixed*: a method passed as a function value in compiled code;
+    `ptr[simd[T, N]]` over a type parameter; a library function's
+    `var` parameter of a `@copy` class; `clone` of a dict, set,
+    Option, Result or tuple calls an element class's own `clone`;
+    files opened and closed from several tasks at once no longer
+    hang; `import std.x as m` reaches std's name when the module
+    defines the same; std.parquet runs (`patc`, `pat run`); the
+    version string.
+  - Companion projects pinned to this release, their tests passing:
+    patapi (724 of 724 conformance requests), patcli, patdyn, patsql,
+    patty, patedit, patui, patplay, and other projects. Against v0.7.0
+    (alternated runs on a Linux x86-64 server): a bowtie2 port 2M reads
+    on 8 threads 192.0–200.1 s CPU against 196.5–197.9 s, its SAM
+    identical to bowtie2's; a seqtk port as fast, identical to seqtk on
+    350 cases; a MetaPhlAn port identical to MetaPhlAn on its 28 checks.
+  - Checked: macOS sweep 60/60, ASan 60, wasm 58/2 (web host 58), all
+    tests; Linux sweep 60/60 on two machines, all tests; std.gpu on an
+    Apple M2 Pro (Metal) and an RTX 3060 (Vulkan).
+
+  **Behaviour changes.** A parameter declared without `var` can no
+  longer be rebound, and a function binds a name once: programs that
+  did either fail to compile (the help names another binding).
+  `int()` of a float beyond int's range or NaN panics where it
+  wrapped. read_df types columns as pandas does: NA words make an int
+  column float, nan/inf fields are floats, quoted fields are
+  unquoted. A local named like a definition of its module warns.
+
+  **Known limits**: as in v0.7.0; a tuple of 9 or more elements clones
+  an element class field by field; the new inverse error
+  functions are correctly rounded wherever their rounding test
+  decides, which it did on every input tried, without a proof for
+  all inputs; read_df on one thread is about 2 times slower than
+  pandas' C engine.
+
+## Plan
+
+What pat intends to do next, and the design questions still open. Each
+performance item carries the measurement behind it; measure again before
+starting one.
+
+### Language and semantics
+
+- **The interpreter's role.** The MIR interpreter is the reference
+  semantics: the only implementation that does not share the C runtime
+  with the compiled backends, hence the independent witness the
+  four-mode sweep compares them against. Every language change goes into
+  it first; it is kept obviously correct, not fast.
+- **A `Default` trait** (open question): a generic `T` has no zero, so
+  a generic sum takes its start value, `def total[T: Add](xs:
+  Iterable[T], start: T) -> T` (Python's `sum(xs, start)`). A `Default`
+  trait (`T.default()`: 0, 0.0, `""`, a user impl) would drop the
+  parameter; add it if real code keeps asking for it.
+- **Mutable iteration** (open question): `for var p in ps`, lending each
+  element mutably. The index form (`ps[i].x += ...`) is already as fast
+  as a borrow, so this is a question for the language, not for speed.
+- **A move of a module-level binding at the top level** (not decided):
+  `take1(move C)` outside any function is "undefined variable `C`" in the
+  compiled modes and runs in the interpreter; the spec says what a
+  function may do with the module's bindings, not the top level.
+- **Named origins** (Mojo's `ref [origin]`): not planned; the elided,
+  conservative rule stays until a real program cannot be written
+  without per-parameter precision.
+- **Drop at last use** (Mojo's ASAP destruction): rejected — drops stay
+  at scope end, the predictable moment for `with`, locks and files.
+- **Ad-hoc constructors** and a fixed-size `array[T, N]`: possible later
+  additions (see Locked decisions).
+
+### Known open defects
+
+- `pat kernel` drops an interrupt that arrives while a cell compiles, or
+  between two cells of a `run_all`.
+- std.python's lazy start is not safe for pool threads.
+- The checker's remaining holes for locals: a lambda that returns a
+  captured local which is then changed; a nested function changing an
+  immutable local of its enclosing function.
+- A tuple of 9 or more elements clones an element class field by field.
+- Variadic C functions at the FFI boundary are refused (Cranelift has no
+  variadic calls). `patfmt` does not wrap a long string inside an
+  exploded element, nor a `with` of several items. The LSP's rename
+  refuses a member use whose receiver type it does not know when the
+  name is ambiguous.
+
+### Performance
+
+- **`pat run`'s start-up: compilation on demand.** What is left of a
+  start is the library's code that never runs: of examples/dataframe.pat's
+  269 ms, check 83, MIR 82, Cranelift 65; of a hello world's 40 ms, check
+  16. Not checking the library's bodies takes 30% off hello's run, 21%
+  off dataframe.pat's. The design: check the program's bodies and every
+  signature; lower the program; collect what the lowering asks of the
+  library; check and lower those bodies, and again until nothing new is
+  asked. The checker needs an entry that checks one body, and a library
+  function whose return type is inferred needs its body checked when its
+  signature is used. The alternative, the checked library cached between
+  runs, must replay what the bodies' checks leave in the checker: the
+  riskier of the two.
+- **Reference counts on several threads.** Counts are plain while the
+  pool is idle; what is left is the test of that flag at each count
+  operation (6% of pystone). For objects on several running threads: a
+  count atomic only for a value that crossed a thread boundary (sent to
+  a task, a channel or a shared container), or biased counts (the owner
+  thread's plain, the others' atomic). A change to the counts or to
+  allocation is measured on a program whose pool is busy as well, at its
+  usual thread count.
+- **dict layout.** Index slots of 8 bytes (32 bits of hash, the
+  position) with keys and values interleaved gain 8–10% on k-mer
+  counting and take a pair from about 86 bytes to 57. Programs that read
+  the runtime's layouts by offset (patdyn) change with it, so it waits
+  for a release.
+- **Module-level tables as constant data** (done for a list literal of
+  scalars): tuples, lists of strings, elements that are not literals,
+  reads inside a lambda, tables above 512 KB; and a large table literal's
+  own code makes a release build slow.
+- **Lists of lists**: each element read still tests the list's storage
+  kind.
+- **The remaining runtime costs**: the storage-kind switch per packed
+  slot, `box_of_bits`, global reads by index; `list.sort` in the JIT's
+  code (2 times slower than in a release build).
+- **Release build time on Linux**: inlining the C runtime made
+  plot.pat's release build twice as long. Three cold functions kept out
+  of line (`pat_str_lit`, the panic, a release's last-holder path) keep
+  the run time and take 19% off plot.pat's build, 25% off
+  dataframe.pat's: the one to take if release build time matters again.
+- **wasm**: replace asyncify (2.5x slower pystone where coroutines are
+  linked) with wasm stack switching once wasmtime and the browsers ship
+  it. std.net (WASI preview 1 has no sockets to open), std.python,
+  std.gpu and std.process stay left out until then.
+
+Measured and not taken, so not to be retried without new evidence:
+
+- `wasm-opt -O3` as a final step, which Binaryen's documentation
+  recommends: here it makes pystone 20% slower (the module 15% smaller),
+  so plain wasm builds keep clang's output. `-msimd128`: the versioned
+  loops no faster, pystone 25% slower.
+- mimalloc on macOS and wasm: mixed on macOS (read_csv and std.stats
+  faster, joins and groupbys slower), k-mer 2% slower on wasm. It stays
+  Linux's allocator only.
+- Profile-guided optimization of the C runtime: within ±2% on k-mer and
+  pystone, std.stats' clr slower.
+- One bounds test for an index that may count from the end: slower
+  sorts (the computed index lengthens each access's dependency chain).
+- Retain and release inlined into Cranelift's code: pystone under `pat
+  run` 27% faster, other programs 4% at most, at 3–4% more start-up time
+  for every program and larger dev builds.
+- The compiler's own build with `lto = "thin"` and `codegen-units = 1`:
+  `pat run` 5% faster, the cargo build twice as long. Worth it for
+  distributed binaries only.
+- `-march=x86-64-v2`, `-v3` or `native` through PAT_CFLAGS: no change on
+  the genomics workloads.
+
+### Tools and distribution
+
+- **Publish the VS Code extension** on the Marketplace.
+- **A public playground**: patplay's wasm mode compiles on the server and
+  runs the visitor's program in the browser, so no visitor's program
+  runs on the server (the compiler, which still reads untrusted input,
+  keeps its limits and a container).
+
+### The reviewability study
+
+The claim that pat is built to be reviewed, measured: the same tasks
+written by LLMs in pat, Python and Rust (compile and test pass rates),
+and planted bugs to find in each. So far, writing: on harder tasks pat
+passes first try on 16 of 20 with the guide and examples, 18 with tools
+(Python 19, Rust 18). Review: one-line planted bugs in 100–320-line
+programs are found in pat 20/20, Python 18/20, Rust 18/19 — saturated in
+every language, pat reviewed as reliably as the others from a
+12k-token guide. Next: the bug classes pat's design targets (unhandled
+error paths, aliasing), or human reviewers.

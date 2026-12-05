@@ -1,0 +1,210 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="800" viewBox="0 0 900 800" font-family="Helvetica, Arial, Arimo, 'Liberation Sans', sans-serif">
+<defs><clipPath id="c0"><rect x="9.80" y="35.70" width="754.48" height="754.50"/></clipPath></defs>
+<rect width="100%" height="100%" fill="#ffffff"/>
+<text x="9.80" y="21.83" font-size="16.80" font-weight="bold" fill="#1a1a1a">Gut genera: phylogeny and abundance</text>
+<path d="M387.04,412.95L387.04,412.95L387.04,412.95" fill="none" stroke="#4d4d4d" stroke-width="0.90" stroke-linejoin="round"/>
+<path d="M387.04,412.95L409.63,416.17" fill="none" stroke="#4d4d4d" stroke-width="0.90" stroke-linejoin="round"/>
+<path d="M399.38,393.76L400.85,394.79L402.24,395.93L403.53,397.18L404.71,398.53L405.79,399.96L406.76,401.47L407.60,403.06L408.31,404.70L408.89,406.40L409.34,408.14L409.65,409.90L409.82,411.69L409.85,413.48L409.73,415.27L409.48,417.05L409.09,418.80L408.56,420.52L407.90,422.18L407.11,423.79L406.20,425.34L405.16,426.81L404.02,428.19L402.77,429.47L401.42,430.66L399.99,431.73L398.47,432.69L396.88,433.53L395.24,434.24L393.54,434.82" fill="none" stroke="#4d4d4d" stroke-width="0.90" stroke-linejoin="round"/>
+<path d="M399.38,393.76L443.82,324.69" fill="none" stroke="#4d4d4d" stroke-width="0.90" stroke-linejoin="round"/>
+<path d="M416.63,312.26L418.37,312.79L420.10,313.35L421.82,313.93L423.53,314.55L425.23,315.20L426.92,315.87L428.60,316.58L430.26,317.31L431.91,318.08L433.55,318.87L435.17,319.69L436.78,320.54L438.37,321.41L439.95,322.32L441.51,323.25L443.06,324.20L444.59,325.19L446.10,326.20L447.59,327.23L449.07,328.29L450.53,329.38L451.96,330.49L453.38,331.63L454.78,332.79L456.16,333.98L457.52,335.19L458.85,336.42L460.17,337.68L461.46,338.95L462.73,340.26L463.98,341.58L465.21,342.92L466.41,344.29" fill="none" stroke="#4d4d4d" stroke-width="0.90" stroke-linejoin="round"/>
+<path d="M416.63,312.26L423.07,290.37" fill="none" stroke="#4d4d4d" stroke-width="0.90" stroke-linejoin="round"/>
+<path d="M399.19,285.77L400.99,285.95L402.78,286.16L404.57,286.39L406.35,286.65L408.13,286.94L409.91,287.25L411.68,287.59L413.45,287.95L415.21,288.33L416.97,288.74L418.72,289.18L420.46,289.64L422.20,290.12L423.93,290.63L425.65,291.16L427.37,291.72L429.08,292.30L430.77,292.91L432.46,293.53L434.15,294.19L435.82,294.86L437.48,295.57L439.13,296.29L440.77,297.04L442.40,297.81L444.02,298.60L445.63,299.41" fill="none" stroke="#4d4d4d" stroke-width="0.90" stroke-linejoin="round"/>
+<path d="M399.19,285.77L400.93,267.60" fill="none" stroke="#4d4d4d" stroke-width="0.90" stroke-linejoin="round"/>
+<path d="M387.04,266.93L388.78,266.94L390.52,266.98L392.25,267.03L393.99,267.10L395.73,267.19L397.46,267.31L399.20,267.44L400.93,267.60L402.66,267.77L404.39,267.97L406.11,268.19L407.84,268.42L409.56,268.68L411.27,268.96L412.99,269.26L414.70,269.58" fill="none" stroke="#4d4d4d" stroke-width="0.90" stroke-linejoin="round"/>
+<path d="M387.04,266.93L387.04,230.43" fill="none" stroke="#4d4d4d" stroke-width="0.90" stroke-linejoin="round"/>
+<path d="M414.70,269.58L422.48,229.25" fill="none" stroke="#4d4d4d" stroke-width="0.90" stroke-linejoin="round"/>
+<path d="M445.63,299.41L451.91,287.25" fill="none" stroke="#4d4d4d" stroke-width="0.90" stroke-linejoin="round"/>
+<path d="M439.66,281.65L441.22,282.28L442.77,282.94L444.31,283.61L445.85,284.30L447.38,285.01L448.90,285.74L450.41,286.49L451.91,287.25L453.40,288.03L454.89,288.83L456.36,289.65L457.82,290.48L459.28,291.33L460.72,292.20L462.15,293.09L463.58,293.99" fill="none" stroke="#4d4d4d" stroke-width="0.90" stroke-linejoin="round"/>
+<path d="M439.66,281.65L456.63,239.29" fill="none" stroke="#4d4d4d" stroke-width="0.90" stroke-linejoin="round"/>
+<path d="M463.58,293.99L490.73,251.78" fill="none" stroke="#4d4d4d" stroke-width="0.90" stroke-linejoin="round"/>
+<path d="M466.41,344.29L487.11,326.37" fill="none" stroke="#4d4d4d" stroke-width="0.90" stroke-linejoin="round"/>
+<path d="M478.42,317.24L479.63,318.41L480.82,319.60L482.00,320.80L483.16,322.01L484.31,323.24L485.44,324.48L486.56,325.74L487.66,327.01L488.74,328.30L489.81,329.60L490.86,330.91L491.90,332.23L492.91,333.57L493.91,334.92L494.90,336.29" fill="none" stroke="#4d4d4d" stroke-width="0.90" stroke-linejoin="round"/>
+<path d="M478.42,317.24L516.23,277.64" fill="none" stroke="#4d4d4d" stroke-width="0.90" stroke-linejoin="round"/>
+<path d="M494.90,336.29L532.09,309.85" fill="none" stroke="#4d4d4d" stroke-width="0.90" stroke-linejoin="round"/>
+<path d="M393.54,434.82L409.14,487.31" fill="none" stroke="#4d4d4d" stroke-width="0.90" stroke-linejoin="round"/>
+<path d="M447.34,461.75L446.12,463.21L444.87,464.65L443.58,466.05L442.26,467.42L440.91,468.76L439.52,470.07L438.10,471.34L436.66,472.58L435.18,473.78L433.67,474.94L432.13,476.07L430.57,477.15L428.98,478.20L427.37,479.21L425.73,480.18L424.07,481.11L422.38,482.00L420.67,482.85L418.95,483.65L417.20,484.42L415.44,485.13L413.66,485.81L411.86,486.44L410.05,487.03L408.23,487.57L406.39,488.07L404.54,488.52L402.68,488.93L400.81,489.29L398.93,489.60L397.04,489.87L395.15,490.10L393.26,490.27L391.36,490.40L389.45,490.48L387.55,490.52L385.65,490.51L383.74,490.45L381.84,490.35L379.94,490.20L378.05,490.00L376.16,489.75L374.28,489.46L372.40,489.13L370.54,488.75L368.68,488.32L366.84,487.84L365.00,487.33L363.18,486.76" fill="none" stroke="#4d4d4d" stroke-width="0.90" stroke-linejoin="round"/>
+<path d="M447.34,461.75L468.62,478.97" fill="none" stroke="#4d4d4d" stroke-width="0.90" stroke-linejoin="round"/>
+<path d="M490.51,430.52L490.17,432.41L489.79,434.29L489.39,436.17L488.94,438.04L488.47,439.90L487.96,441.75L487.42,443.59L486.84,445.42L486.23,447.24L485.58,449.05L484.91,450.84L484.20,452.63L483.46,454.40L482.68,456.15L481.88,457.90L481.04,459.62L480.17,461.33L479.27,463.03L478.34,464.71L477.37,466.37L476.38,468.01L475.36,469.64L474.31,471.24L473.23,472.83L472.12,474.40L470.98,475.94L469.81,477.47L468.62,478.97L467.40,480.45L466.15,481.91L464.88,483.35L463.57,484.76L462.25,486.15L460.90,487.51L459.52,488.85L458.12,490.16L456.70,491.45L455.25,492.71L453.78,493.94L452.29,495.15L450.77,496.33L449.24,497.48L447.68,498.61L446.10,499.70L444.51,500.77L442.89,501.80L441.26,502.81L439.60,503.79L437.93,504.73L436.25,505.65L434.54,506.53L432.82,507.39L431.09,508.21L429.34,509.00L427.57,509.75L425.80,510.48" fill="none" stroke="#4d4d4d" stroke-width="0.90" stroke-linejoin="round"/>
+<path d="M490.51,430.52L508.50,433.57" fill="none" stroke="#4d4d4d" stroke-width="0.90" stroke-linejoin="round"/>
+<path d="M503.51,372.79L504.12,374.61L504.71,376.45L505.26,378.29L505.79,380.14L506.29,382.00L506.76,383.87L507.20,385.75L507.61,387.63L507.99,389.52L508.34,391.41L508.66,393.31L508.96,395.21L509.22,397.12L509.45,399.03L509.65,400.95L509.83,402.87L509.97,404.79L510.08,406.71L510.16,408.63L510.22,410.56L510.24,412.49L510.23,414.41L510.19,416.34L510.12,418.26L510.03,420.19L509.90,422.11L509.74,424.03L509.55,425.94L509.33,427.86L509.09,429.77L508.81,431.67L508.50,433.57L508.16,435.47L507.80,437.36L507.40,439.25L506.97,441.12L506.52,443.00L506.03,444.86L505.52,446.72L504.98,448.56L504.41,450.40L503.81,452.23L503.18,454.05L502.52,455.86L501.84,457.67L501.12,459.45L500.38,461.23L499.62,463.00L498.82,464.75L498.00,466.49L497.15,468.22L496.27,469.94L495.36,471.64L494.43,473.32L493.48,474.99L492.49,476.65L491.48,478.29L490.45,479.92L489.39,481.52L488.31,483.12L487.20,484.69L486.06,486.25L484.91,487.79L483.72,489.31" fill="none" stroke="#4d4d4d" stroke-width="0.90" stroke-linejoin="round"/>
+<path d="M503.51,372.79L520.76,366.84" fill="none" stroke="#4d4d4d" stroke-width="0.90" stroke-linejoin="round"/>
+<path d="M515.77,354.32L516.46,355.86L517.13,357.41L517.78,358.96L518.42,360.52L519.03,362.09L519.63,363.67L520.20,365.25L520.76,366.84L521.30,368.43L521.82,370.04L522.33,371.64L522.81,373.26L523.27,374.88L523.71,376.50L524.14,378.13L524.54,379.77" fill="none" stroke="#4d4d4d" stroke-width="0.90" stroke-linejoin="round"/>
+<path d="M515.77,354.32L553.14,337.30" fill="none" stroke="#4d4d4d" stroke-width="0.90" stroke-linejoin="round"/>
+<path d="M524.54,379.77L568.90,369.07" fill="none" stroke="#4d4d4d" stroke-width="0.90" stroke-linejoin="round"/>
+<path d="M509.66,424.85L523.29,426.17" fill="none" stroke="#4d4d4d" stroke-width="0.90" stroke-linejoin="round"/>
+<path d="M523.78,406.63L523.85,408.41L523.90,410.18L523.92,411.96L523.93,413.74L523.90,415.52L523.86,417.30L523.79,419.07L523.70,420.85L523.59,422.63L523.45,424.40L523.29,426.17L523.10,427.94L522.90,429.71L522.67,431.47L522.42,433.23L522.14,434.99L521.84,436.74L521.52,438.49L521.18,440.24L520.81,441.98L520.43,443.71L520.02,445.44" fill="none" stroke="#4d4d4d" stroke-width="0.90" stroke-linejoin="round"/>
+<path d="M523.78,406.63L555.69,405.15" fill="none" stroke="#4d4d4d" stroke-width="0.90" stroke-linejoin="round"/>
+<path d="M520.02,445.44L528.88,447.61" fill="none" stroke="#4d4d4d" stroke-width="0.90" stroke-linejoin="round"/>
+<path d="M531.53,433.96L531.27,435.68L530.99,437.39L530.69,439.11L530.37,440.82L530.03,442.52L529.67,444.22L529.28,445.92L528.88,447.61L528.46,449.30L528.01,450.98L527.55,452.66L527.07,454.33L526.57,455.99L526.04,457.65L525.50,459.30L524.94,460.95" fill="none" stroke="#4d4d4d" stroke-width="0.90" stroke-linejoin="round"/>
+<path d="M531.53,433.96L558.63,437.90" fill="none" stroke="#4d4d4d" stroke-width="0.90" stroke-linejoin="round"/>
+<path d="M524.94,460.95L550.80,469.95" fill="none" stroke="#4d4d4d" stroke-width="0.90" stroke-linejoin="round"/>
+<path d="M483.72,489.31L494.47,497.79" fill="none" stroke="#4d4d4d" stroke-width="0.90" stroke-linejoin="round"/>
+<path d="M505.46,481.62L504.55,483.16L503.63,484.68L502.69,486.19L501.73,487.68L500.75,489.17L499.75,490.64L498.73,492.09L497.69,493.54L496.63,494.97L495.56,496.39L494.47,497.79L493.36,499.18L492.23,500.55L491.08,501.91L489.91,503.26L488.73,504.59L487.53,505.90L486.32,507.20L485.08,508.48L483.83,509.75L482.57,511.00L481.29,512.23" fill="none" stroke="#4d4d4d" stroke-width="0.90" stroke-linejoin="round"/>
+<path d="M505.46,481.62L533.09,497.65" fill="none" stroke="#4d4d4d" stroke-width="0.90" stroke-linejoin="round"/>
+<path d="M481.29,512.23L487.57,518.85" fill="none" stroke="#4d4d4d" stroke-width="0.90" stroke-linejoin="round"/>
+<path d="M497.19,508.80L496.04,510.11L494.87,511.40L493.69,512.68L492.50,513.94L491.29,515.19L490.06,516.42L488.82,517.64L487.57,518.85L486.30,520.04L485.02,521.21L483.72,522.37L482.41,523.51L481.09,524.64L479.75,525.75L478.40,526.85L477.04,527.93" fill="none" stroke="#4d4d4d" stroke-width="0.90" stroke-linejoin="round"/>
+<path d="M497.19,508.80L514.40,523.78" fill="none" stroke="#4d4d4d" stroke-width="0.90" stroke-linejoin="round"/>
+<path d="M477.04,527.93L493.91,549.49" fill="none" stroke="#4d4d4d" stroke-width="0.90" stroke-linejoin="round"/>
+<path d="M425.80,510.48L434.22,531.68" fill="none" stroke="#4d4d4d" stroke-width="0.90" stroke-linejoin="round"/>
+<path d="M445.30,526.65L443.86,527.38L442.40,528.10L440.93,528.79L439.45,529.47L437.97,530.12L436.48,530.76L434.98,531.38L433.47,531.98L431.95,532.56L430.43,533.12L428.90,533.66L427.36,534.18L425.82,534.69L424.27,535.17L422.71,535.63" fill="none" stroke="#4d4d4d" stroke-width="0.90" stroke-linejoin="round"/>
+<path d="M445.30,526.65L466.11,567.26" fill="none" stroke="#4d4d4d" stroke-width="0.90" stroke-linejoin="round"/>
+<path d="M422.71,535.63L436.73,583.83" fill="none" stroke="#4d4d4d" stroke-width="0.90" stroke-linejoin="round"/>
+<path d="M363.18,486.76L353.36,517.16" fill="none" stroke="#4d4d4d" stroke-width="0.90" stroke-linejoin="round"/>
+<path d="M381.51,522.32L379.66,522.21L377.81,522.07L375.97,521.90L374.13,521.70L372.29,521.46L370.46,521.20L368.63,520.90L366.81,520.58L364.99,520.22L363.18,519.83L361.38,519.41L359.58,518.96L357.80,518.49L356.02,517.98L354.24,517.44L352.48,516.87L350.73,516.27L348.99,515.64L347.26,514.98L345.54,514.29L343.83,513.58L342.14,512.83L340.46,512.06L338.79,511.26L337.13,510.43L335.49,509.57L333.87,508.69L332.25,507.77L330.66,506.83L329.08,505.87L327.52,504.87" fill="none" stroke="#4d4d4d" stroke-width="0.90" stroke-linejoin="round"/>
+<path d="M381.51,522.32L379.66,558.78" fill="none" stroke="#4d4d4d" stroke-width="0.90" stroke-linejoin="round"/>
+<path d="M400.51,558.34L398.70,558.50L396.89,558.63L395.08,558.74L393.27,558.83L391.46,558.90L389.64,558.94L387.83,558.96L386.01,558.96L384.20,558.94L382.38,558.89L380.57,558.82L378.76,558.73L376.95,558.62L375.14,558.48L373.33,558.32L371.52,558.14L369.72,557.93L367.92,557.71L366.12,557.46L364.33,557.19L362.54,556.90L360.75,556.58L358.97,556.24" fill="none" stroke="#4d4d4d" stroke-width="0.90" stroke-linejoin="round"/>
+<path d="M400.51,558.34L403.88,594.69" fill="none" stroke="#4d4d4d" stroke-width="0.90" stroke-linejoin="round"/>
+<path d="M358.97,556.24L356.33,569.68" fill="none" stroke="#4d4d4d" stroke-width="0.90" stroke-linejoin="round"/>
+<path d="M371.38,571.89L369.70,571.71L368.02,571.52L366.35,571.31L364.67,571.08L363.00,570.83L361.33,570.57L359.66,570.29L357.99,569.99L356.33,569.68L354.68,569.34L353.02,568.99L351.37,568.62L349.73,568.23L348.08,567.83L346.45,567.41L344.81,566.97L343.19,566.52L341.56,566.04" fill="none" stroke="#4d4d4d" stroke-width="0.90" stroke-linejoin="round"/>
+<path d="M371.38,571.89L367.36,612.75" fill="none" stroke="#4d4d4d" stroke-width="0.90" stroke-linejoin="round"/>
+<path d="M341.56,566.04L328.57,609.78" fill="none" stroke="#4d4d4d" stroke-width="0.90" stroke-linejoin="round"/>
+<path d="M327.52,504.87L305.20,539.35" fill="none" stroke="#4d4d4d" stroke-width="0.90" stroke-linejoin="round"/>
+<path d="M317.59,546.56L316.10,545.77L314.62,544.97L313.14,544.15L311.68,543.31L310.22,542.46L308.77,541.59L307.33,540.70L305.91,539.80L304.49,538.89L303.08,537.95L301.69,537.00L300.30,536.04L298.93,535.06L297.56,534.06L296.21,533.05L294.87,532.03L293.54,530.99" fill="none" stroke="#4d4d4d" stroke-width="0.90" stroke-linejoin="round"/>
+<path d="M317.59,546.56L302.86,574.90" fill="none" stroke="#4d4d4d" stroke-width="0.90" stroke-linejoin="round"/>
+<path d="M293.54,530.99L270.88,559.60" fill="none" stroke="#4d4d4d" stroke-width="0.90" stroke-linejoin="round"/>
+<path d="M387.04,412.95L365.80,404.62" fill="none" stroke="#4d4d4d" stroke-width="0.90" stroke-linejoin="round"/>
+<path d="M365.63,420.84L365.09,419.18L364.68,417.48L364.40,415.76L364.25,414.02L364.23,412.28L364.35,410.54L364.60,408.81L364.98,407.11L365.49,405.44L366.13,403.82L366.89,402.25L367.77,400.74L368.76,399.30L369.85,397.95L371.05,396.68L372.34,395.50L373.71,394.43L375.17,393.47L376.69,392.62" fill="none" stroke="#4d4d4d" stroke-width="0.90" stroke-linejoin="round"/>
+<path d="M365.63,420.84L348.50,427.15" fill="none" stroke="#4d4d4d" stroke-width="0.90" stroke-linejoin="round"/>
+<path d="M352.41,435.02L351.57,433.65L350.79,432.26L350.07,430.83L349.40,429.37L348.79,427.90L348.23,426.39L347.74,424.87L347.31,423.33L346.93,421.77L346.62,420.20L346.37,418.62" fill="none" stroke="#4d4d4d" stroke-width="0.90" stroke-linejoin="round"/>
+<path d="M352.41,435.02L275.45,484.07" fill="none" stroke="#4d4d4d" stroke-width="0.90" stroke-linejoin="round"/>
+<path d="M286.71,499.24L285.55,497.86L284.40,496.47L283.28,495.07L282.17,493.65L281.08,492.21L280.01,490.76L278.96,489.30L277.93,487.82L276.92,486.33L275.93,484.82L274.97,483.31L274.02,481.77L273.09,480.23L272.19,478.67L271.30,477.10L270.44,475.52L269.60,473.93L268.78,472.32L267.98,470.71L267.21,469.08L266.45,467.45" fill="none" stroke="#4d4d4d" stroke-width="0.90" stroke-linejoin="round"/>
+<path d="M286.71,499.24L245.20,534.94" fill="none" stroke="#4d4d4d" stroke-width="0.90" stroke-linejoin="round"/>
+<path d="M266.45,467.45L249.82,474.96" fill="none" stroke="#4d4d4d" stroke-width="0.90" stroke-linejoin="round"/>
+<path d="M256.34,487.74L255.51,486.27L254.70,484.79L253.90,483.30L253.12,481.80L252.36,480.30L251.61,478.78L250.88,477.26L250.17,475.73L249.48,474.19L248.80,472.65L248.14,471.09L247.50,469.53L246.87,467.96L246.26,466.39L245.67,464.81L245.10,463.22L244.54,461.63" fill="none" stroke="#4d4d4d" stroke-width="0.90" stroke-linejoin="round"/>
+<path d="M256.34,487.74L216.74,510.40" fill="none" stroke="#4d4d4d" stroke-width="0.90" stroke-linejoin="round"/>
+<path d="M244.54,461.63L197.05,477.85" fill="none" stroke="#4d4d4d" stroke-width="0.90" stroke-linejoin="round"/>
+<path d="M346.37,418.62L188.19,440.69" fill="none" stroke="#4d4d4d" stroke-width="0.90" stroke-linejoin="round"/>
+<path d="M368.36,399.85L323.54,368.40" fill="none" stroke="#4d4d4d" stroke-width="0.90" stroke-linejoin="round"/>
+<path d="M315.87,382.08L316.59,380.49L317.34,378.91L318.12,377.35L318.94,375.81L319.79,374.29L320.68,372.78L321.60,371.30L322.55,369.84L323.54,368.40L324.56,366.98L325.61,365.59L326.69,364.22L327.80,362.87L328.94,361.55L330.11,360.26L331.31,358.99L332.54,357.75L333.79,356.54" fill="none" stroke="#4d4d4d" stroke-width="0.90" stroke-linejoin="round"/>
+<path d="M315.87,382.08L274.01,363.92" fill="none" stroke="#4d4d4d" stroke-width="0.90" stroke-linejoin="round"/>
+<path d="M266.17,389.09L266.54,387.30L266.93,385.53L267.35,383.75L267.79,381.99L268.26,380.23L268.76,378.47L269.28,376.73L269.83,374.99L270.40,373.26L271.00,371.54L271.63,369.83L272.28,368.13L272.95,366.44L273.65,364.76L274.38,363.09L275.13,361.43L275.90,359.78L276.70,358.14L277.52,356.51L278.37,354.90L279.24,353.30L280.13,351.71L281.05,350.14L281.99,348.58L282.96,347.03L283.94,345.50L284.95,343.98L285.98,342.48L287.03,341.00" fill="none" stroke="#4d4d4d" stroke-width="0.90" stroke-linejoin="round"/>
+<path d="M266.17,389.09L212.45,378.48" fill="none" stroke="#4d4d4d" stroke-width="0.90" stroke-linejoin="round"/>
+<path d="M209.32,403.70L209.43,401.89L209.55,400.08L209.69,398.27L209.85,396.46L210.03,394.65L210.22,392.84L210.44,391.04L210.67,389.24L210.92,387.44L211.19,385.64L211.48,383.85L211.78,382.06L212.11,380.27L212.45,378.48L212.81,376.70L213.19,374.93L213.59,373.15L214.00,371.39L214.44,369.62L214.89,367.86L215.36,366.11L215.85,364.36L216.35,362.61L216.87,360.87L217.41,359.14L217.97,357.41L218.55,355.68L219.14,353.97" fill="none" stroke="#4d4d4d" stroke-width="0.90" stroke-linejoin="round"/>
+<path d="M209.32,403.70L195.65,402.99" fill="none" stroke="#4d4d4d" stroke-width="0.90" stroke-linejoin="round"/>
+<path d="M219.14,353.97L214.84,352.45" fill="none" stroke="#4d4d4d" stroke-width="0.90" stroke-linejoin="round"/>
+<path d="M209.86,369.11L210.29,367.43L210.73,365.74L211.19,364.07L211.66,362.39L212.15,360.72L212.66,359.06L213.18,357.40L213.71,355.75L214.27,354.10L214.84,352.45L215.42,350.82L216.02,349.18L216.64,347.56L217.27,345.94L217.91,344.32L218.57,342.71L219.25,341.11L219.94,339.52L220.65,337.93L221.37,336.35" fill="none" stroke="#4d4d4d" stroke-width="0.90" stroke-linejoin="round"/>
+<path d="M209.86,369.11L192.14,364.73" fill="none" stroke="#4d4d4d" stroke-width="0.90" stroke-linejoin="round"/>
+<path d="M221.37,336.35L208.95,330.60" fill="none" stroke="#4d4d4d" stroke-width="0.90" stroke-linejoin="round"/>
+<path d="M287.03,341.00L212.96,287.70" fill="none" stroke="#4d4d4d" stroke-width="0.90" stroke-linejoin="round"/>
+<path d="M333.79,356.54L255.49,273.58" fill="none" stroke="#4d4d4d" stroke-width="0.90" stroke-linejoin="round"/>
+<path d="M376.69,392.62L364.28,368.21" fill="none" stroke="#4d4d4d" stroke-width="0.90" stroke-linejoin="round"/>
+<path d="M360.12,370.58L361.29,369.87L362.47,369.18L363.67,368.53L364.89,367.91L366.12,367.32L367.37,366.77L368.64,366.25" fill="none" stroke="#4d4d4d" stroke-width="0.90" stroke-linejoin="round"/>
+<path d="M360.12,370.58L281.83,247.33" fill="none" stroke="#4d4d4d" stroke-width="0.90" stroke-linejoin="round"/>
+<path d="M368.64,366.25L311.76,221.91" fill="none" stroke="#4d4d4d" stroke-width="0.90" stroke-linejoin="round"/>
+<path d="M387.04,412.95L336.73,143.83" fill="none" stroke="#4d4d4d" stroke-width="0.90" stroke-linejoin="round"/>
+<circle cx="387.04" cy="230.43" r="3.82" fill="#7cae00" fill-opacity="0.900"/>
+<path d="M387.04,230.43L387.04,139.17" fill="none" stroke="#bdbdbd" stroke-width="0.60" stroke-linejoin="round" stroke-dasharray="2.00,1.50"/>
+<text x="384.10" y="130.77" font-size="9.80" fill="#1a1a1a" transform="rotate(-90.0 384.10,130.77)">Bacteroides</text>
+<circle cx="422.48" cy="229.25" r="3.55" fill="#7cae00" fill-opacity="0.900"/>
+<path d="M422.48,229.25L438.90,144.13" fill="none" stroke="#bdbdbd" stroke-width="0.60" stroke-linejoin="round" stroke-dasharray="2.00,1.50"/>
+<text x="437.60" y="135.32" font-size="9.80" fill="#1a1a1a" transform="rotate(-79.1 437.60,135.32)">Parabacteroides</text>
+<circle cx="456.63" cy="239.29" r="3.96" fill="#7cae00" fill-opacity="0.900"/>
+<path d="M456.63,239.29L488.88,158.82" fill="none" stroke="#bdbdbd" stroke-width="0.60" stroke-linejoin="round" stroke-dasharray="2.00,1.50"/>
+<text x="489.28" y="149.93" font-size="9.80" fill="#1a1a1a" transform="rotate(-68.2 489.28,149.93)">Prevotella</text>
+<circle cx="490.73" cy="251.78" r="2.02" fill="#7cae00" fill-opacity="0.900"/>
+<path d="M490.73,251.78L535.18,182.71" fill="none" stroke="#bdbdbd" stroke-width="0.60" stroke-linejoin="round" stroke-dasharray="2.00,1.50"/>
+<text x="537.25" y="174.06" font-size="9.80" fill="#1a1a1a" transform="rotate(-57.2 537.25,174.06)">Alistipes</text>
+<circle cx="516.23" cy="277.64" r="4.05" fill="#7cae00" fill-opacity="0.900"/>
+<path d="M516.23,277.64L576.11,214.94" fill="none" stroke="#bdbdbd" stroke-width="0.60" stroke-linejoin="round" stroke-dasharray="2.00,1.50"/>
+<text x="579.78" y="206.83" font-size="9.80" fill="#1a1a1a" transform="rotate(-46.3 579.78,206.83)">Odoribacter</text>
+<circle cx="532.09" cy="309.85" r="3.83" fill="#7cae00" fill-opacity="0.900"/>
+<path d="M532.09,309.85L610.19,254.34" fill="none" stroke="#bdbdbd" stroke-width="0.60" stroke-linejoin="round" stroke-dasharray="2.00,1.50"/>
+<text x="615.33" y="247.07" font-size="9.80" fill="#1a1a1a" transform="rotate(-35.4 615.33,247.07)">Barnesiella</text>
+<circle cx="553.14" cy="337.30" r="3.51" fill="#cd9600" fill-opacity="0.900"/>
+<path d="M553.14,337.30L636.20,299.48" fill="none" stroke="#bdbdbd" stroke-width="0.60" stroke-linejoin="round" stroke-dasharray="2.00,1.50"/>
+<text x="642.62" y="293.32" font-size="9.80" fill="#1a1a1a" transform="rotate(-24.5 642.62,293.32)">Faecalibacterium</text>
+<circle cx="568.90" cy="369.07" r="3.74" fill="#cd9600" fill-opacity="0.900"/>
+<path d="M568.90,369.07L653.18,348.73" fill="none" stroke="#bdbdbd" stroke-width="0.60" stroke-linejoin="round" stroke-dasharray="2.00,1.50"/>
+<text x="660.65" y="343.90" font-size="9.80" fill="#1a1a1a" transform="rotate(-13.6 660.65,343.90)">Ruminococcus</text>
+<circle cx="555.69" cy="405.15" r="2.60" fill="#cd9600" fill-opacity="0.900"/>
+<path d="M555.69,405.15L660.53,400.31" fill="none" stroke="#bdbdbd" stroke-width="0.60" stroke-linejoin="round" stroke-dasharray="2.00,1.50"/>
+<text x="668.78" y="396.98" font-size="9.80" fill="#1a1a1a" transform="rotate(-2.6 668.78,396.98)">Roseburia</text>
+<circle cx="558.63" cy="437.90" r="2.38" fill="#cd9600" fill-opacity="0.900"/>
+<path d="M558.63,437.90L657.97,452.34" fill="none" stroke="#bdbdbd" stroke-width="0.60" stroke-linejoin="round" stroke-dasharray="2.00,1.50"/>
+<text x="666.70" y="450.64" font-size="9.80" fill="#1a1a1a" transform="rotate(8.3 666.70,450.64)">Blautia</text>
+<circle cx="550.80" cy="469.95" r="3.32" fill="#cd9600" fill-opacity="0.900"/>
+<path d="M550.80,469.95L645.60,502.95" fill="none" stroke="#bdbdbd" stroke-width="0.60" stroke-linejoin="round" stroke-dasharray="2.00,1.50"/>
+<text x="654.50" y="502.93" font-size="9.80" fill="#1a1a1a" transform="rotate(19.2 654.50,502.93)">Dorea</text>
+<circle cx="533.09" cy="497.65" r="1.96" fill="#cd9600" fill-opacity="0.900"/>
+<path d="M533.09,497.65L623.87,550.30" fill="none" stroke="#bdbdbd" stroke-width="0.60" stroke-linejoin="round" stroke-dasharray="2.00,1.50"/>
+<text x="632.62" y="551.97" font-size="9.80" fill="#1a1a1a" transform="rotate(30.1 632.62,551.97)">Coprococcus</text>
+<circle cx="514.40" cy="523.78" r="2.49" fill="#cd9600" fill-opacity="0.900"/>
+<path d="M514.40,523.78L593.57,592.67" fill="none" stroke="#bdbdbd" stroke-width="0.60" stroke-linejoin="round" stroke-dasharray="2.00,1.50"/>
+<text x="601.84" y="595.97" font-size="9.80" fill="#1a1a1a" transform="rotate(41.0 601.84,595.97)">Lachnospira</text>
+<circle cx="493.91" cy="549.49" r="2.74" fill="#cd9600" fill-opacity="0.900"/>
+<path d="M493.91,549.49L555.79,628.54" fill="none" stroke="#bdbdbd" stroke-width="0.60" stroke-linejoin="round" stroke-dasharray="2.00,1.50"/>
+<text x="563.28" y="633.34" font-size="9.80" fill="#1a1a1a" transform="rotate(51.9 563.28,633.34)">Anaerostipes</text>
+<circle cx="466.11" cy="567.26" r="3.23" fill="#cd9600" fill-opacity="0.900"/>
+<path d="M466.11,567.26L511.89,656.60" fill="none" stroke="#bdbdbd" stroke-width="0.60" stroke-linejoin="round" stroke-dasharray="2.00,1.50"/>
+<text x="518.34" y="662.74" font-size="9.80" fill="#1a1a1a" transform="rotate(62.9 518.34,662.74)">Eubacterium</text>
+<circle cx="436.73" cy="583.83" r="3.66" fill="#cd9600" fill-opacity="0.900"/>
+<path d="M436.73,583.83L463.48,675.84" fill="none" stroke="#bdbdbd" stroke-width="0.60" stroke-linejoin="round" stroke-dasharray="2.00,1.50"/>
+<text x="468.65" y="683.09" font-size="9.80" fill="#1a1a1a" transform="rotate(73.8 468.65,683.09)">Clostridium</text>
+<circle cx="403.88" cy="594.69" r="4.22" fill="#cd9600" fill-opacity="0.900"/>
+<path d="M403.88,594.69L412.30,685.56" fill="none" stroke="#bdbdbd" stroke-width="0.60" stroke-linejoin="round" stroke-dasharray="2.00,1.50"/>
+<text x="416.00" y="693.65" font-size="9.80" fill="#1a1a1a" transform="rotate(84.7 416.00,693.65)">Streptococcus</text>
+<circle cx="367.36" cy="612.75" r="3.66" fill="#cd9600" fill-opacity="0.900"/>
+<path d="M367.36,612.75L360.20,685.41" fill="none" stroke="#bdbdbd" stroke-width="0.60" stroke-linejoin="round" stroke-dasharray="2.00,1.50"/>
+<text x="356.45" y="693.48" font-size="9.80" text-anchor="end" fill="#1a1a1a" transform="rotate(275.6 356.45,693.48)">Lactobacillus</text>
+<circle cx="328.57" cy="609.78" r="2.82" fill="#cd9600" fill-opacity="0.900"/>
+<path d="M328.57,609.78L309.08,675.39" fill="none" stroke="#bdbdbd" stroke-width="0.60" stroke-linejoin="round" stroke-dasharray="2.00,1.50"/>
+<text x="303.87" y="682.61" font-size="9.80" text-anchor="end" fill="#1a1a1a" transform="rotate(286.5 303.87,682.61)">Enterococcus</text>
+<circle cx="302.86" cy="574.90" r="2.86" fill="#cd9600" fill-opacity="0.900"/>
+<path d="M302.86,574.90L260.78,655.88" fill="none" stroke="#bdbdbd" stroke-width="0.60" stroke-linejoin="round" stroke-dasharray="2.00,1.50"/>
+<text x="254.29" y="661.97" font-size="9.80" text-anchor="end" fill="#1a1a1a" transform="rotate(297.5 254.29,661.97)">Veillonella</text>
+<circle cx="270.88" cy="559.60" r="5.53" fill="#cd9600" fill-opacity="0.900"/>
+<path d="M270.88,559.60L217.05,627.56" fill="none" stroke="#bdbdbd" stroke-width="0.60" stroke-linejoin="round" stroke-dasharray="2.00,1.50"/>
+<text x="209.53" y="632.32" font-size="9.80" text-anchor="end" fill="#1a1a1a" transform="rotate(308.4 209.53,632.32)">Dialister</text>
+<circle cx="245.20" cy="534.94" r="6.00" fill="#f8766d" fill-opacity="0.900"/>
+<path d="M245.20,534.94L179.47,591.48" fill="none" stroke="#bdbdbd" stroke-width="0.60" stroke-linejoin="round" stroke-dasharray="2.00,1.50"/>
+<text x="171.19" y="594.72" font-size="9.80" text-anchor="end" fill="#1a1a1a" transform="rotate(319.3 171.19,594.72)">Bifidobacterium</text>
+<circle cx="216.74" cy="510.40" r="3.61" fill="#f8766d" fill-opacity="0.900"/>
+<path d="M216.74,510.40L149.41,548.93" fill="none" stroke="#bdbdbd" stroke-width="0.60" stroke-linejoin="round" stroke-dasharray="2.00,1.50"/>
+<text x="140.66" y="550.55" font-size="9.80" text-anchor="end" fill="#1a1a1a" transform="rotate(330.2 140.66,550.55)">Collinsella</text>
+<circle cx="197.05" cy="477.85" r="3.90" fill="#f8766d" fill-opacity="0.900"/>
+<path d="M197.05,477.85L127.96,501.45" fill="none" stroke="#bdbdbd" stroke-width="0.60" stroke-linejoin="round" stroke-dasharray="2.00,1.50"/>
+<text x="119.06" y="501.39" font-size="9.80" text-anchor="end" fill="#1a1a1a" transform="rotate(341.1 119.06,501.39)">Eggerthella</text>
+<circle cx="188.19" cy="440.69" r="4.29" fill="#00a9ff" fill-opacity="0.900"/>
+<path d="M188.19,440.69L115.88,450.77" fill="none" stroke="#bdbdbd" stroke-width="0.60" stroke-linejoin="round" stroke-dasharray="2.00,1.50"/>
+<text x="107.16" y="449.02" font-size="9.80" text-anchor="end" fill="#1a1a1a" transform="rotate(352.1 107.16,449.02)">Fusobacterium</text>
+<circle cx="195.65" cy="402.99" r="3.78" fill="#c77cff" fill-opacity="0.900"/>
+<path d="M195.65,402.99L113.63,398.73" fill="none" stroke="#bdbdbd" stroke-width="0.60" stroke-linejoin="round" stroke-dasharray="2.00,1.50"/>
+<text x="105.39" y="395.35" font-size="9.80" text-anchor="end" fill="#1a1a1a" transform="rotate(363.0 105.39,395.35)">Escherichia</text>
+<circle cx="192.14" cy="364.73" r="3.08" fill="#c77cff" fill-opacity="0.900"/>
+<path d="M192.14,364.73L121.27,347.19" fill="none" stroke="#bdbdbd" stroke-width="0.60" stroke-linejoin="round" stroke-dasharray="2.00,1.50"/>
+<text x="113.83" y="342.32" font-size="9.80" text-anchor="end" fill="#1a1a1a" transform="rotate(373.9 113.83,342.32)">Klebsiella</text>
+<circle cx="208.95" cy="330.60" r="4.55" fill="#c77cff" fill-opacity="0.900"/>
+<path d="M208.95,330.60L138.54,298.04" fill="none" stroke="#bdbdbd" stroke-width="0.60" stroke-linejoin="round" stroke-dasharray="2.00,1.50"/>
+<text x="132.15" y="291.85" font-size="9.80" text-anchor="end" fill="#1a1a1a" transform="rotate(384.8 132.15,291.85)">Enterobacter</text>
+<circle cx="212.96" cy="287.70" r="4.35" fill="#c77cff" fill-opacity="0.900"/>
+<path d="M212.96,287.70L164.81,253.05" fill="none" stroke="#bdbdbd" stroke-width="0.60" stroke-linejoin="round" stroke-dasharray="2.00,1.50"/>
+<text x="159.70" y="245.76" font-size="9.80" text-anchor="end" fill="#1a1a1a" transform="rotate(395.7 159.70,245.76)">Haemophilus</text>
+<circle cx="255.49" cy="273.58" r="3.03" fill="#c77cff" fill-opacity="0.900"/>
+<path d="M255.49,273.58L199.12,213.85" fill="none" stroke="#bdbdbd" stroke-width="0.60" stroke-linejoin="round" stroke-dasharray="2.00,1.50"/>
+<text x="195.49" y="205.72" font-size="9.80" text-anchor="end" fill="#1a1a1a" transform="rotate(406.7 195.49,205.72)">Sutterella</text>
+<circle cx="281.83" cy="247.33" r="4.84" fill="#ff61cc" fill-opacity="0.900"/>
+<path d="M281.83,247.33L240.23,181.86" fill="none" stroke="#bdbdbd" stroke-width="0.60" stroke-linejoin="round" stroke-dasharray="2.00,1.50"/>
+<text x="238.21" y="173.19" font-size="9.80" text-anchor="end" fill="#1a1a1a" transform="rotate(417.6 238.21,173.19)">Akkermansia</text>
+<circle cx="311.76" cy="221.91" r="5.37" fill="#00be67" fill-opacity="0.900"/>
+<path d="M311.76,221.91L286.67,158.23" fill="none" stroke="#bdbdbd" stroke-width="0.60" stroke-linejoin="round" stroke-dasharray="2.00,1.50"/>
+<text x="286.32" y="149.34" font-size="9.80" text-anchor="end" fill="#1a1a1a" transform="rotate(428.5 286.32,149.34)">Desulfovibrio</text>
+<circle cx="336.73" cy="143.83" r="3.29" fill="#00bfc4" fill-opacity="0.900"/>
+<text x="338.08" y="135.04" font-size="9.80" text-anchor="end" fill="#1a1a1a" transform="rotate(439.4 338.08,135.04)">Methanobrevibacter</text>
+<text x="776.88" y="344.82" font-size="11.90" fill="#1a1a1a">phylum</text>
+<circle cx="785.28" cy="363.60" r="3.70" fill="#f8766d"/>
+<text x="799.28" y="367.61" font-size="11.20" fill="#1a1a1a">Actinomycetota</text>
+<circle cx="785.28" cy="380.40" r="3.70" fill="#cd9600"/>
+<text x="799.28" y="384.41" font-size="11.20" fill="#1a1a1a">Bacillota</text>
+<circle cx="785.28" cy="397.20" r="3.70" fill="#7cae00"/>
+<text x="799.28" y="401.21" font-size="11.20" fill="#1a1a1a">Bacteroidota</text>
+<circle cx="785.28" cy="414.00" r="3.70" fill="#00be67"/>
+<text x="799.28" y="418.01" font-size="11.20" fill="#1a1a1a">Desulfobacterota</text>
+<circle cx="785.28" cy="430.80" r="3.70" fill="#00bfc4"/>
+<text x="799.28" y="434.81" font-size="11.20" fill="#1a1a1a">Euryarchaeota</text>
+<circle cx="785.28" cy="447.60" r="3.70" fill="#00a9ff"/>
+<text x="799.28" y="451.61" font-size="11.20" fill="#1a1a1a">Fusobacteriota</text>
+<circle cx="785.28" cy="464.40" r="3.70" fill="#c77cff"/>
+<text x="799.28" y="468.41" font-size="11.20" fill="#1a1a1a">Pseudomonadota</text>
+<circle cx="785.28" cy="481.20" r="3.70" fill="#ff61cc"/>
+<text x="799.28" y="485.21" font-size="11.20" fill="#1a1a1a">Verrucomicrobiota</text>
+</svg>

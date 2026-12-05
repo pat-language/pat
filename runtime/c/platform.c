@@ -1,0 +1,4160 @@
+/* pat runtime for compiled programs: the platform layer — what Pat
+ * cannot express or must not depend on: the thread pool and the async
+ * executor, the pthread locks and channels, sockets, files, zlib,
+ * regex, libpython, argv, time, the C entry point, BLAS and the .npy
+ * format. The dynamic value model (boxes, reference counts, the
+ * collections, dispatch, printing) is runtime.c; both share internal.h.
+ */
+#include "internal.h"
+
+/* ----- std.sync's platform layer (runtime/std/sync.pat has the rest) ----- */
+
+/* a lock: a mutex (rw 0) or an rwlock (rw 1) */
+int64_t pat_lock_new(int64_t rw) {
+    LockData *ld = (LockData *)calloc(1, sizeof(LockData));
+    if (!ld) pat_panic_msg("out of memory");
+    if (rw) pthread_rwlock_init(&ld->rw, NULL);
+    else pthread_mutex_init(&ld->m, NULL);
+    return (int64_t)(intptr_t)ld;
+}
+
+/* an Atomic's value (the word at `a`), every operation sequentially
+ * consistent */
+int64_t pat_atomic_load(int64_t a) {
+    return __atomic_load_n((int64_t *)(intptr_t)a, __ATOMIC_SEQ_CST);
+}
+
+void pat_atomic_store(int64_t a, int64_t v) {
+    __atomic_store_n((int64_t *)(intptr_t)a, v, __ATOMIC_SEQ_CST);
+}
+
+/* add(d): the value before; an overflow panics, the value unchanged */
+int64_t pat_atomic_add(int64_t a, int64_t d) {
+    int64_t *w = (int64_t *)(intptr_t)a;
+    int64_t old = __atomic_load_n(w, __ATOMIC_SEQ_CST), sum;
+    do {
+        if (__builtin_add_overflow(old, d, &sum)) pat_panic_msg("RuntimeError: integer overflow");
+    } while (!__atomic_compare_exchange_n(w, &old, sum, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST));
+    return old;
+}
+
+/* compare_exchange(expected, new): 1 when the value was `expected` (and
+ * is now `new`) */
+int64_t pat_atomic_cas(int64_t a, int64_t expected, int64_t v) {
+    return __atomic_compare_exchange_n((int64_t *)(intptr_t)a, &expected, v, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
+}
+
+/* the guards this thread holds, innermost last: a task's panic
+ * releases them (run_task), poisoning the locks it could have left
+ * half-updated */
+static __thread GuardData **t_held = NULL;
+static __thread int64_t t_nheld = 0, t_capheld = 0;
+
+static void lock_unlock(LockData *ld, int kind) {
+    if (kind == 0) pthread_mutex_unlock(&ld->m);
+    else pthread_rwlock_unlock(&ld->rw);
+}
+
+/* lock / read / write: block until acquired, return the hold; a
+ * poisoned lock panics instead */
+int64_t pat_lock_acquire(int64_t lock, int64_t kind) {
+    LockData *ld = (LockData *)(intptr_t)lock;
+    if (kind == 0) pthread_mutex_lock(&ld->m);
+    else if (kind == 1) pthread_rwlock_rdlock(&ld->rw);
+    else pthread_rwlock_wrlock(&ld->rw);
+    if (ld->poisoned) {
+        lock_unlock(ld, (int)kind);
+        pat_panic_msg("PoisonError: a task panicked while holding the lock");
+    }
+    GuardData *gd = (GuardData *)calloc(1, sizeof(GuardData));
+    if (!gd) pat_panic_msg("out of memory");
+    gd->lock = ld;
+    gd->kind = (int)kind;
+    if (t_nheld == t_capheld) {
+        t_capheld = t_capheld ? t_capheld * 2 : 8;
+        t_held = (GuardData **)realloc(t_held, (size_t)t_capheld * sizeof(GuardData *));
+        if (!t_held) pat_panic_msg("out of memory");
+    }
+    t_held[t_nheld++] = gd;
+    return (int64_t)(intptr_t)gd;
+}
+
+/* a guard's drop: unlock (once) */
+void guard_release(GuardData *gd) {
+    if (gd->released) return;
+    gd->released = 1;
+    /* released by the panic walk (pat_panic_msg runs the frames' drops
+     * before the task boundary): poison like guards_release_on_panic,
+     * which will not see the guard again */
+    if (t_in_panic_walk && gd->kind != 1) gd->lock->poisoned = 1;
+    for (int64_t i = t_nheld - 1; i >= 0; i--) {
+        if (t_held[i] == gd) {
+            memmove(&t_held[i], &t_held[i + 1], (size_t)(t_nheld - 1 - i) * sizeof(GuardData *));
+            t_nheld--;
+            break;
+        }
+    }
+    lock_unlock(gd->lock, gd->kind);
+}
+
+/* a panic unwound past the guards taken since `mark`: release them,
+ * poisoning a mutex or a write-locked rwlock */
+static void guards_release_on_panic(int64_t mark) {
+    while (t_nheld > mark) {
+        GuardData *gd = t_held[--t_nheld];
+        if (gd->released) continue;
+        gd->released = 1;
+        if (gd->kind != 1) gd->lock->poisoned = 1;
+        lock_unlock(gd->lock, gd->kind);
+    }
+}
+
+/* the value of an Arc, an Rc, a Mutex or an RwLock as a box (*fresh:
+ * the caller's to release) */
+void *sync_value_box(void *b, int *fresh) {
+    int64_t *w = SYNC_W(b);
+    if (w[4] == 'b') {
+        *fresh = 0;
+        return (void *)(intptr_t)w[3];
+    }
+    *fresh = 1;
+    return box_of_bits((char)w[4], w[3]);
+}
+
+
+/* ----- streams flushed and closed from several tasks -----
+ * fflush(NULL) walks every stream, holding the stream list's lock while
+ * it takes each stream's; fclose holds its stream's lock while it takes
+ * the list's. A task flushing every stream (files_settle, before a file
+ * is opened) and a task closing a stream wait on each other forever, so
+ * both go through pat_files_settle and pat_fclose, one at a time. */
+#ifndef __wasi__
+static pthread_mutex_t g_streams_mu = PTHREAD_MUTEX_INITIALIZER;
+#define STREAMS_LOCK() pthread_mutex_lock(&g_streams_mu)
+#define STREAMS_UNLOCK() pthread_mutex_unlock(&g_streams_mu)
+#else
+#define STREAMS_LOCK() ((void)0)
+#define STREAMS_UNLOCK() ((void)0)
+#endif
+
+/* Flush every stream. */
+void pat_files_settle(void) {
+    STREAMS_LOCK();
+    fflush(NULL);
+    STREAMS_UNLOCK();
+}
+
+/* fclose, never at the same time as pat_files_settle. */
+int32_t pat_fclose(void *f) {
+    STREAMS_LOCK();
+    int r = fclose((FILE *)f);
+    STREAMS_UNLOCK();
+    return r;
+}
+
+#if !defined(__wasi__) || defined(PAT_WASM_CORO)
+
+#ifdef PAT_WASM_CORO
+/* ----- wasm: contexts switched by asyncify -----
+ * Binaryen's asyncify pass (src/codegen/wasm.rs runs it on the linked
+ * module) lets a call unwind the wasm call stack into a buffer and later
+ * rewind it. A context is a buffer for that, a C shadow stack of its own
+ * (the frames' memory in linear memory) and an entry function. Every
+ * context runs from the base loop (co_base, left uninstrumented): a
+ * switch unwinds the running context back to it, saving its shadow
+ * stack pointer, and the base rewinds the next one into the point where
+ * it unwound. On this, the native code's coroutines (pat_coro_switch)
+ * and the green threads standing for the pool's threads. */
+
+#define AS_IMPORT(n) __attribute__((import_module("asyncify"), import_name(#n)))
+AS_IMPORT(start_unwind) void asyncify_start_unwind(void *data);
+AS_IMPORT(stop_unwind) void asyncify_stop_unwind(void);
+AS_IMPORT(start_rewind) void asyncify_start_rewind(void *data);
+AS_IMPORT(stop_rewind) void asyncify_stop_rewind(void);
+
+static void *co_get_sp(void) {
+    void *sp;
+    __asm__ volatile("global.get __stack_pointer\n\tlocal.set %0" : "=r"(sp));
+    return sp;
+}
+
+static void co_set_sp(void *sp) { __asm__ volatile("local.get %0\n\tglobal.set __stack_pointer" ::"r"(sp)); }
+
+/* the unwound frames of a context; asyncify reads its data through the
+ * first two words (where to write next, where the buffer ends) */
+#define CO_UNWIND_SIZE (256 * 1024)
+
+typedef struct Ctx {
+    struct {
+        char *cur, *end;
+    } ad;
+    void (*entry)(void *);
+    void *arg;
+    void *sp;              /* its shadow stack pointer: its top until it runs, then where it unwound */
+    int started, resuming;
+    char unwound[];        /* CO_UNWIND_SIZE bytes, then its shadow stack */
+} Ctx;
+
+static Ctx *co_cur;        /* the running context */
+static Ctx *co_next;       /* the one the base loop runs next */
+static int co_unwinding;
+
+/* a context over a block of `size` bytes (the context, its unwind
+ * buffer, then its shadow stack up to the block's end) */
+static Ctx *ctx_init(void *block, size_t size, void (*entry)(void *), void *arg) {
+    Ctx *c = (Ctx *)block;
+    memset(c, 0, sizeof(Ctx));
+    c->ad.cur = c->unwound;
+    c->ad.end = c->unwound + CO_UNWIND_SIZE;
+    c->entry = entry;
+    c->arg = arg;
+    c->sp = (void *)(((uintptr_t)block + size) & ~(uintptr_t)15);
+    return c;
+}
+
+static Ctx *ctx_new(size_t shadow, void (*entry)(void *), void *arg) {
+    size_t size = sizeof(Ctx) + CO_UNWIND_SIZE + shadow;
+    void *block = malloc(size);
+    if (!block) pat_panic_msg("out of memory (a context)");
+    return ctx_init(block, size, entry, arg);
+}
+
+/* switch from the running context to `to`, storing the running one in
+ * *save; returns when something switches back to it */
+__attribute__((noinline)) static void ctx_switch(Ctx **save, Ctx *to) {
+    Ctx *c = co_cur;
+    if (c->resuming) {
+        /* rewound back here: the switch is over */
+        c->resuming = 0;
+        asyncify_stop_rewind();
+        return;
+    }
+    if (save) *save = c;
+    co_next = to;
+    c->resuming = 1;
+    c->ad.cur = c->unwound;
+    c->sp = co_get_sp();
+    co_unwinding = 1;
+    asyncify_start_unwind(&c->ad);
+}
+
+/* the base loop: run contexts, the first one first, until it returns
+ * (any other ends by switching away for good) */
+__attribute__((noinline)) void co_base(Ctx *first) {
+    void *base_sp = co_get_sp();
+    co_next = first;
+    while (co_next) {
+        Ctx *c = co_next;
+        co_next = NULL;
+        co_cur = c;
+        co_set_sp(c->sp);
+        if (c->started) asyncify_start_rewind(&c->ad);
+        c->started = 1;
+        c->entry(c->arg);
+        co_set_sp(base_sp);
+        if (co_unwinding) {
+            co_unwinding = 0;
+            asyncify_stop_unwind();
+        } else if (c == first) {
+            return;
+        } else {
+            fprintf(stderr, "panic: a context returned\n");
+            exit(1);
+        }
+    }
+}
+
+/* the native names over contexts: a coroutine's saved "stack pointer"
+ * is its context */
+void pat_coro_switch(void **save, void *to) { ctx_switch((Ctx **)save, (Ctx *)to); }
+
+/* a green thread: a pool thread on this one, with what the native code
+ * keeps per thread (swapped in when it runs) */
+typedef struct GThread {
+    Ctx *ctx;                  /* where it is (a coroutine of its own, maybe) */
+    void *(*fn)(void *);
+    void *arg;
+    struct GThread *next;      /* the ready queue, or a condition's waiters */
+    pthread_cond_t join_cv;    /* task_wait's own condition */
+    int join_cv_ready;
+    /* the thread-locals, while it is switched out */
+    void *held, *exec, *gen, *catchp, *frames, *floor;
+    int64_t nheld, capheld;
+    char *panic_msg;
+} GThread;
+
+static GThread *gt_cur;
+static GThread *gt_ready_head, *gt_ready_tail;
+static void gt_yield(void);
+
+/* a panic boundary: a call run in a child context (pat_catch_call),
+ * or a generator's body (its resumer catches) */
+struct PatCatch {
+    Ctx *waiter;               /* the context the panic switches to */
+    char *msg;
+    void (*fn)(void *);
+    void *arg;
+    PatCatch *outer;
+    struct GenData *gen;       /* a generator's: it ends, its resumer re-panics */
+};
+PatCatch *t_catch = NULL;
+
+static void catch_entry(void *a) {
+    PatCatch *k = (PatCatch *)a;
+    k->fn(k->arg);
+    ctx_switch(NULL, k->waiter);
+}
+
+/* fn(arg) under a panic boundary: 0, or 1 with *msg the panic's message
+ * (malloc'd); a panic abandons the child context, as longjmp abandons
+ * the frames it skips */
+static int pat_catch_call(void (*fn)(void *), void *arg, char **msg) {
+    PatCatch k;
+    memset(&k, 0, sizeof k);
+    k.fn = fn;
+    k.arg = arg;
+    k.outer = t_catch;
+    PatFrame *saved_frames = t_frames, *saved_floor = t_frames_floor;
+    int saved_unwinding = t_unwinding;
+    Ctx *child = ctx_new(4u << 20, catch_entry, &k);
+    t_catch = &k;
+    t_frames_floor = saved_frames; /* a panic's walk stops here */
+    t_unwinding = 0;
+    ctx_switch(&k.waiter, child);
+    t_catch = k.outer;
+    t_frames = saved_frames; /* a panic abandoned the child's frames */
+    t_frames_floor = saved_floor;
+    t_unwinding = saved_unwinding;
+    free(child);
+    *msg = k.msg;
+    return k.msg != NULL;
+}
+#endif
+
+/* ----- tasks & futures: the thread pool (Phase 7) -----
+ * `spawn` submits the work (a trampoline + its arguments) to an M:N
+ * pool of worker threads (PAT_THREADS, default: the CPU count, started
+ * on the first spawn). `join` / `await` / `block_on` wait for the
+ * outcome: a waiting thread runs the task it waits for if that task is
+ * still queued (join-first), else gives its place in the pool up — with
+ * tasks queued and no worker idle, a temporary worker stands in for it
+ * while it waits (pool_wait_begin; no more stand-ins than waiters) — so a pool
+ * saturated by tasks that join other tasks cannot deadlock, and a
+ * waiting thread never runs on its stack a task that could wait for
+ * the waiter's own next step. The outcome is the trampoline's Result (Ok = the value,
+ * Err = the raised error) or a captured panic (the worker's
+ * pat_panic_msg longjmps back to the pool loop; join re-panics on the
+ * joining thread) — join/await re-raise on the original channel. A
+ * task's handle is ended by join or detach (task_unbox panics at the
+ * release of one neither joined nor detached, but while unwinding): at
+ * program end every task is drained and a failed task never joined is
+ * reported on stderr (never swallowed).
+ * Futures are driven inline (an async call builds the Future; await /
+ * block_on call the trampoline) — there is no async I/O to suspend on
+ * yet, so the state-machine transform is not needed. */
+
+
+/* the async executor of this thread (see the executor section) */
+typedef struct Exec Exec;
+static __thread Exec *t_exec = NULL;
+
+/* a Future: an async function's trampoline + its arguments */
+
+static pthread_mutex_t g_pool_mu = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t g_work_cv = PTHREAD_COND_INITIALIZER; /* work queued */
+static pthread_cond_t g_done_cv = PTHREAD_COND_INITIALIZER; /* a task completed */
+static TaskData *g_q_head = NULL, *g_q_tail = NULL;
+static TaskData *g_all_head = NULL, *g_all_tail = NULL;
+static int g_pool_started = 0;
+/* the program's end drains the tasks: none is reclaimed from then on (the
+ * drain walks the registry and waits on each; a task freed as it
+ * finished would be read after its free) */
+static int g_draining = 0;
+static long g_pool_threads = 0; /* set_threads(n); 0: PAT_THREADS or the CPU count */
+
+/* run a task on the current thread, capturing a panic in it */
+static void *pat_future_drive(void *fut);
+
+/* a spawned expression that evaluates to a Future (`spawn
+ * async_fn(...)`) — the task drives it to completion (inside the task:
+ * its errors and panics are the task's outcome), like the interpreter */
+static void *drive_if_future(void *outcome) {
+    Obj *ro = (Obj *)outcome;
+    if (!ro || ro->tag != TAG_ENUM) return outcome;
+    EnumData *ed = (EnumData *)ro->u.e;
+    if (ed->vid != VID_OK || ed->npayload < 1) return outcome;
+    Obj *v = (Obj *)ed->payload[0].p;
+    /* a task that returns none has a null payload */
+    if (!v || v->tag != TAG_FUTURE) return outcome;
+    void *driven = pat_future_drive(v);
+    pat_release(outcome);
+    return driven;
+}
+
+/* did the task's work fail (an Err outcome or a panic)? */
+static int task_failed(TaskData *t) {
+    if (t->panic) return 1;
+    Obj *ro = (Obj *)t->outcome;
+    if (ro && ro->tag == TAG_ENUM) {
+        EnumData *ed = (EnumData *)ro->u.e;
+        if (ed->vid == VID_ERR) return 1;
+    }
+    return 0;
+}
+
+/* reclaim a finished task: unlink it from the registry (g_pool_mu
+ * held) and free it. Its arguments and outcome are released by the
+ * caller AFTER unlocking (an outcome may hold a Task whose destruction
+ * takes the lock again): they are returned in *args / *outcome. */
+static void task_unlink_locked(TaskData *t, Slot **args, int64_t *nargs, void **outcome) {
+    if (t->registered) {
+        if (t->all_prev) t->all_prev->all_next = t->all_next; else g_all_head = t->all_next;
+        if (t->all_next) t->all_next->all_prev = t->all_prev; else g_all_tail = t->all_prev;
+    }
+    *args = t->args;
+    *nargs = t->nargs;
+    *outcome = t->outcome;
+    free(t->panic);
+    free(t);
+}
+
+static void task_release_contents(Slot *args, int64_t nargs, void *outcome) {
+    for (int64_t i = 0; i < nargs; i++) pat_release(args[i].p);
+    free(args);
+    pat_release(outcome);
+}
+
+/* call_closure_catching(f, args, nargs, msg) — a framework's boundary
+ * (a server's request, as main and the REPL are the program's): the
+ * call's outcome as pat_call_closure gives it, or NULL with *msg set to
+ * the panic's message (malloc'd: the caller frees it) when the call
+ * panicked. The locks the call took are released and the executor
+ * restored, as a task's panic does; the values the call held are not
+ * dropped (the jump skips their scopes). */
+#ifdef PAT_WASM_CORO
+typedef struct {
+    void *f, *out;
+    Slot *args;
+    int64_t nargs;
+} ClosureCall;
+
+static void closure_call_body(void *a) {
+    ClosureCall *cc = (ClosureCall *)a;
+    cc->out = pat_call_closure(cc->f, cc->args, cc->nargs);
+}
+
+void *pat_call_closure_catching(void *f, Slot *args, int64_t nargs, char **msg) {
+    int64_t saved_held = t_nheld;
+    Exec *saved_exec = t_exec;
+    ClosureCall cc = { f, NULL, args, nargs };
+    if (pat_catch_call(closure_call_body, &cc, msg)) {
+        guards_release_on_panic(saved_held);
+        t_exec = saved_exec;
+        return NULL;
+    }
+    return cc.out;
+}
+#else
+void *pat_call_closure_catching(void *f, Slot *args, int64_t nargs, char **msg) {
+    jmp_buf jb;
+    jmp_buf *saved_jmp = t_panic_jmp;
+    char *saved_msg = t_panic_msg;
+    int64_t saved_held = t_nheld;
+    Exec *saved_exec = t_exec;
+    PatFrame *saved_frames = t_frames, *saved_floor = t_frames_floor;
+    int saved_unwinding = t_unwinding;
+    void *out = NULL;
+    *msg = NULL;
+    t_panic_jmp = &jb;
+    t_frames_floor = saved_frames; /* a panic's walk stops here */
+    t_unwinding = 0;
+    if (setjmp(jb) == 0) {
+        out = pat_call_closure(f, args, nargs);
+    } else {
+        *msg = t_panic_msg;
+        guards_release_on_panic(saved_held);
+        t_exec = saved_exec;
+        out = NULL;
+    }
+    t_panic_jmp = saved_jmp;
+    t_frames = saved_frames;
+    t_frames_floor = saved_floor;
+    t_panic_msg = saved_msg;
+    t_unwinding = saved_unwinding;
+    return out;
+}
+#endif
+
+#ifdef PAT_WASM_CORO
+static void run_task_body(void *a) {
+    TaskData *t = (TaskData *)a;
+    PatTrampFn tr = (PatTrampFn)t->tramp;
+    t->outcome = drive_if_future(p_of(tr(t->caps, t->args, t->nargs)));
+}
+#endif
+
+/* the pool threads running a task popped by their worker loop and not
+ * yet done with it (g_pool_mu held; see pool_quiet_check) */
+static long g_pool_busy = 0;
+static void pool_quiet_check(void);
+
+/* run a task; `worker`: popped by a pool thread's worker loop (not run
+ * inline by a joiner), which counted the thread busy. Returns 1 when the
+ * thread still holds the task's contents to release (a detached task
+ * reaped here): it stays busy until it has released them. */
+static int run_task(TaskData *t, int worker) {
+#ifdef PAT_WASM_CORO
+    int64_t saved_held = t_nheld;
+    Exec *saved_exec = t_exec;
+    char *msg;
+    if (pat_catch_call(run_task_body, t, &msg)) {
+        t->panic = msg;
+        guards_release_on_panic(saved_held);
+        t_exec = saved_exec;
+    }
+#else
+    jmp_buf jb;
+    jmp_buf *saved_jmp = t_panic_jmp;
+    char *saved_msg = t_panic_msg;
+    int64_t saved_held = t_nheld;
+    Exec *saved_exec = t_exec;
+    PatFrame *saved_frames = t_frames, *saved_floor = t_frames_floor;
+    int saved_unwinding = t_unwinding;
+    t_panic_jmp = &jb;
+    /* a panic's walk stops here: a joiner running the task inline keeps
+     * its values (it panics again with the task's message) */
+    t_frames_floor = saved_frames;
+    t_unwinding = 0;
+    if (setjmp(jb) == 0) {
+        PatTrampFn tr = (PatTrampFn)t->tramp;
+        t->outcome = drive_if_future(p_of(tr(t->caps, t->args, t->nargs)));
+    } else {
+        t->panic = t_panic_msg;
+        guards_release_on_panic(saved_held);
+        t_exec = saved_exec; /* the panic left a coroutine's executor */
+    }
+    t_panic_jmp = saved_jmp;
+    t_panic_msg = saved_msg;
+    t_frames = saved_frames;
+    t_frames_floor = saved_floor;
+    t_unwinding = saved_unwinding;
+#endif
+    pthread_mutex_lock(&g_pool_mu);
+    t->state = 2;
+    if (t->waiter) pthread_cond_signal(t->waiter);
+    pthread_cond_broadcast(&g_done_cv);
+    /* a detached task (its value already gone) that succeeded is
+     * reclaimed now; a failed one stays for the end-of-program report */
+    Slot *args = NULL;
+    void *outcome = NULL;
+    int64_t nargs = 0;
+    int reap = t->unboxed && !task_failed(t) && !g_draining;
+    if (reap) task_unlink_locked(t, &args, &nargs, &outcome);
+    /* a worker that releases nothing more is done with the task here,
+     * under the lock its joiner takes to see the task's end: what it
+     * did to the task's boxes happens before that joiner's next count
+     * operation (pool_quiet_check). Past this unlock it touches no box
+     * until it pops another task. */
+    if (worker && !reap) g_pool_busy--;
+    pthread_mutex_unlock(&g_pool_mu);
+    if (reap) task_release_contents(args, nargs, outcome);
+    return worker && reap;
+}
+
+/* unlink a queued task (g_pool_mu held) and mark it running */
+static void queue_take(TaskData *t) {
+    if (t->prev) t->prev->next = t->next; else g_q_head = t->next;
+    if (t->next) t->next->prev = t->prev; else g_q_tail = t->prev;
+    t->next = NULL;
+    t->prev = NULL;
+    t->state = 1;
+}
+
+/* the oldest queued task (workers: FIFO), or NULL */
+static TaskData *queue_pop(void) {
+    TaskData *t = g_q_head;
+    if (t) queue_take(t);
+    return t;
+}
+
+/* the threads of the pool not running a task (g_pool_mu held): the
+ * workers waiting for work, and those just started */
+static long g_pool_idle = 0;
+
+/* the threads waiting with their place given up (in join for a task
+ * another thread runs, in a channel's send or recv), and the temporary
+ * workers standing in for them (g_pool_mu held): there are never more
+ * stand-ins than waiters, so the threads running tasks stay at
+ * set_threads's count plus the threads outside the pool */
+static long g_pool_waiting = 0;
+static long g_pool_temps = 0;
+
+static void pool_add_worker(int temporary);
+
+/* A thread about to wait (g_pool_mu held) gives its place up: with
+ * tasks queued and no thread of the pool idle, a temporary worker
+ * stands in for it (an idle one is woken to take the queued work). */
+static void pool_wait_begin(void) {
+    g_pool_waiting++;
+    if (!g_q_head) return;
+    if (g_pool_idle > 0) {
+        pthread_cond_broadcast(&g_work_cv);
+    } else if (g_pool_temps < g_pool_waiting) {
+        g_pool_temps++;
+        pool_add_worker(1);
+    }
+}
+
+/* the waiter takes its place back (g_pool_mu held): its stand-in
+ * finishes the task it runs, then stops */
+static void pool_wait_end(void) {
+    g_pool_waiting--;
+}
+
+/* ----- plain counts while the pool is idle -----
+ * The counts and free lists are shared (g_atomic_rc 1: atomic counts,
+ * per-thread free lists) from a task's submission until the pool is
+ * idle again: no task queued and no pool thread running one or
+ * releasing what one held (g_pool_busy 0). The thread outside the pool
+ * then sets g_atomic_rc back to 0, holding g_pool_mu, at the points
+ * where it regains control with that lock in hand: the end of a join
+ * (task_wait: join, await, block_on, par_map's joins, the program's
+ * drain), a Task value's drop (task_unbox: par_map's), the end of a
+ * wait on a channel (chan_wait). task_submit sets it to 1 under the
+ * same lock before it queues the task. Why this is sound:
+ *
+ * 1. A pool thread is done with a task's boxes before it stops
+ *    counting as busy: g_pool_busy goes up where pool_worker pops the
+ *    task and down in run_task's last critical section, after the
+ *    trampoline ran, its outcome was stored and a panic's guards were
+ *    released; a detached task reaped there releases its arguments
+ *    and outcome after that unlock, so its thread stays busy until it
+ *    has (pool_worker's next lock). A failed detached task, or any task
+ *    once g_draining is set, is not reaped: it stays in the registry
+ *    for the end-of-program report, nothing released. A temporary
+ *    worker counts the same way, and starts or ends (lingering, then
+ *    exiting) without touching a box. A thread waiting in a join or on
+ *    a channel, and a task run on a joiner's stack, are inside the
+ *    pool thread's own task: still busy. Idle pool threads hold no box
+ *    (the runtime's thread-locals cache only names and pointers to
+ *    descriptors) and touch none until they pop a task.
+ * 2. A task run inline on the outside thread's stack (join-first) is
+ *    that thread's own work: it never made a pool thread busy, and a
+ *    switch made inside it (a join it does) is right for the same
+ *    reason as anywhere: no other thread is touching a box.
+ * 3. Only the thread outside the pool switches (t_pool_thread is set
+ *    by pool_worker), and there is one: the program's (C main, or the
+ *    `pat` process's thread that calls pat_jit_run / pat_jit_repl).
+ *    The pool's workers are the runtime's only threads; the parquet
+ *    shim's decoders and wgpu's own threads never call into it, and no
+ *    foreign code is handed a pat function to call. A library
+ *    (PAT_LIB without PAT_JIT) may be called from any thread: it keeps
+ *    atomic counts from the start and never switches. Nor does the
+ *    WASI build's green-thread pool (PAT_WASM_CORO): one OS thread.
+ * 4. Free lists: a pool thread only ever sees 1 (below), so it uses its
+ *    own t_fl and never g_fl; the outside thread uses g_fl while the
+ *    flag is 0 and its t_fl while 1. g_fl is that thread's alone. A box
+ *    freed into one list and handed out by another thread's is plain
+ *    memory reuse, ordered as malloc's: the box reached the second
+ *    thread through the pool lock, a channel's or an Arc's.
+ * 5. g_memstats' counters are updated atomically or not under the same
+ *    flag, with the same argument.
+ * 6. The flag itself (read without a lock by code inlined into the
+ *    program): every write is the outside thread's. A write of 0 needs
+ *    g_pool_busy 0 and no task queued; then no pool thread runs until
+ *    a task is queued, and the first to be queued is the outside
+ *    thread's (a pool thread submits only from a task), which writes 1
+ *    first: task_submit writes only when it reads 0, so a pool
+ *    thread's submission reads 1 and writes nothing. A pool thread
+ *    reads the flag only between popping a task and its last critical
+ *    section in run_task (or pool_worker's next lock), both under
+ *    g_pool_mu, and every write is made under g_pool_mu while no pool
+ *    thread is in such an interval: each write happens before or after
+ *    each pool thread's read in the lock's order, and the outside
+ *    thread's own reads are sequenced with its writes. No access to
+ *    the flag races, so it is read as a plain int (its writes are
+ *    relaxed atomic stores for code generation's sake: internal.h,
+ *    flag_set); and every count
+ *    operation of a pool thread on a box happens before the outside
+ *    thread's lock acquisition that observes g_pool_busy 0, hence
+ *    before its plain count operations. */
+#if !defined(PAT_WASM_CORO) && !(defined(PAT_LIB) && !defined(PAT_JIT))
+static __thread int t_pool_thread = 0;
+#endif
+
+/* g_pool_mu held: switch the counts back to plain when the pool is idle
+ * and this thread is the one outside it (see above) */
+static void pool_quiet_check(void) {
+#if !defined(PAT_WASM_CORO) && !(defined(PAT_LIB) && !defined(PAT_JIT))
+    if (g_atomic_rc && !t_pool_thread && g_pool_busy == 0 && !g_q_head) flag_set(0);
+#endif
+}
+
+/* A worker: runs the queued tasks, the oldest first. A permanent one
+ * (set_threads's count) then waits for more. A temporary one runs them
+ * while it stands in for a waiter (no more stand-ins than waiters); out
+ * of work or of a waiter to stand in for, it lingers a millisecond (a
+ * thread that waits again soon reuses it rather than starting one),
+ * then ends, so the pool returns to its size. */
+static void *pool_worker(void *arg) {
+    int temporary = arg != NULL;
+#if !defined(PAT_WASM_CORO) && !(defined(PAT_LIB) && !defined(PAT_JIT))
+    t_pool_thread = 1;
+#endif
+    pthread_mutex_lock(&g_pool_mu);
+    for (;;) {
+        if (temporary) {
+            struct timespec until;
+            int lingering = 0;
+            while (!g_q_head || g_pool_temps > g_pool_waiting) {
+                if (!lingering) {
+                    clock_gettime(CLOCK_REALTIME, &until);
+                    until.tv_nsec += 1000000;
+                    if (until.tv_nsec >= 1000000000) {
+                        until.tv_sec++;
+                        until.tv_nsec -= 1000000000;
+                    }
+                    lingering = 1;
+                }
+                if (pthread_cond_timedwait(&g_work_cv, &g_pool_mu, &until) != 0
+                    && (!g_q_head || g_pool_temps > g_pool_waiting)) {
+                    g_pool_idle--;
+                    g_pool_temps--;
+                    pthread_mutex_unlock(&g_pool_mu);
+                    return NULL;
+                }
+            }
+        } else {
+            while (!g_q_head) pthread_cond_wait(&g_work_cv, &g_pool_mu);
+        }
+        TaskData *t = queue_pop();
+        g_pool_idle--;
+        g_pool_busy++;
+        pthread_mutex_unlock(&g_pool_mu);
+        int releasing = run_task(t, 1);
+        pthread_mutex_lock(&g_pool_mu);
+        /* a reaped task's contents are released (run_task): done */
+        if (releasing) g_pool_busy--;
+        g_pool_idle++;
+    }
+    return NULL;
+}
+
+/* one more worker (g_pool_mu held), idle until it takes a task; it gets
+ * the main thread's stack size (8 MB): a join runs the task it waits
+ * for on the joiner's stack */
+static void pool_add_worker(int temporary) {
+    pthread_attr_t attr;
+    pthread_attr_init(&attr);
+    pthread_attr_setstacksize(&attr, 8u << 20);
+    pthread_t th;
+    if (pthread_create(&th, &attr, pool_worker, temporary ? (void *)1 : NULL) != 0) pat_panic_msg("cannot start the thread pool");
+    pthread_detach(th);
+    pthread_attr_destroy(&attr);
+    g_pool_idle++;
+}
+
+/* start the workers (g_pool_mu held): set_threads(n)'s n, else
+ * PAT_THREADS, else the CPU count */
+static void pool_start(void) {
+    if (g_pool_started) return;
+    g_pool_started = 1;
+    long n = g_pool_threads;
+    const char *env = getenv("PAT_THREADS");
+    if (n <= 0 && env && *env) n = atol(env);
+    if (n <= 0) n = sysconf(_SC_NPROCESSORS_ONLN);
+    if (n < 1) n = 1;
+    /* from here on, the counts are shared between threads */
+    flag_set(1);
+    for (long i = 0; i < n; i++) pool_add_worker(0);
+}
+
+/* set_threads(n): the pool's size, before its first task (std.task) */
+void pat_set_threads(int64_t n) {
+    if (n < 1) pat_panic_msg("RuntimeError: set_threads: the thread count must be at least 1");
+    pthread_mutex_lock(&g_pool_mu);
+    int started = g_pool_started;
+    if (!started) g_pool_threads = (long)n;
+    pthread_mutex_unlock(&g_pool_mu);
+    if (started) pat_panic_msg("set_threads: the thread pool has started");
+}
+
+/* submit work to the pool (the argument array is copied: the caller's
+ * is on its stack) */
+static TaskData *task_submit(void *tramp, Slot *caps, Slot *args, int64_t nargs) {
+    TaskData *t = (TaskData *)calloc(1, sizeof(TaskData));
+    if (!t) pat_panic_msg("out of memory");
+    t->tramp = tramp;
+    t->caps = caps;
+    t->nargs = nargs;
+    t->args = (Slot *)malloc((size_t)(nargs > 0 ? nargs : 1) * sizeof(Slot));
+    if (!t->args) pat_panic_msg("out of memory");
+    for (int64_t i = 0; i < nargs; i++) t->args[i] = slot_ptr(pat_retain(args[i].p));
+    pthread_mutex_lock(&g_pool_mu);
+    pool_start();
+    /* counts shared again before the task can reach a pool thread (see
+     * pool_quiet_check); written only when 0, which only the thread
+     * outside the pool can see here */
+    if (!g_atomic_rc) flag_set(1);
+    t->prev = g_q_tail;
+    if (g_q_tail) g_q_tail->next = t; else g_q_head = t;
+    g_q_tail = t;
+    t->registered = 1;
+    t->all_prev = g_all_tail;
+    if (g_all_tail) g_all_tail->all_next = t; else g_all_head = t;
+    g_all_tail = t;
+    pthread_cond_signal(&g_work_cv);
+    pthread_mutex_unlock(&g_pool_mu);
+    return t;
+}
+
+/* wait for a task to complete, running queued tasks meanwhile */
+/* a joining thread's own condition (TaskData.waiter) */
+#ifdef PAT_WASM_CORO
+#define t_join_cv (gt_cur->join_cv)
+#define t_join_cv_ready (gt_cur->join_cv_ready)
+#else
+static __thread pthread_cond_t t_join_cv;
+static __thread int t_join_cv_ready = 0;
+#endif
+
+static void task_wait(TaskData *t) {
+    pthread_mutex_lock(&g_pool_mu);
+    while (t->state != 2) {
+        if (t->state == 0) {
+            /* join-first: the task waited for runs here */
+            queue_take(t);
+            pthread_mutex_unlock(&g_pool_mu);
+            run_task(t, 0);
+            pthread_mutex_lock(&g_pool_mu);
+        } else {
+            pool_wait_begin();
+            /* the first joiner waits on its own condition, woken by
+             * this task's end alone */
+            if (!t->waiter) {
+                if (!t_join_cv_ready) {
+                    pthread_cond_init(&t_join_cv, NULL);
+                    t_join_cv_ready = 1;
+                }
+                t->waiter = &t_join_cv;
+            }
+            pthread_cond_wait(t->waiter == &t_join_cv ? &t_join_cv : &g_done_cv, &g_pool_mu);
+            pool_wait_end();
+        }
+    }
+    if (t->waiter == &t_join_cv) t->waiter = NULL;
+    pool_quiet_check();
+    pthread_mutex_unlock(&g_pool_mu);
+}
+
+/* join: the outcome IS the method's Result (Ok -> value, Err -> raise);
+ * a captured panic re-panics here, on the joining thread */
+static void *task_outcome(TaskData *t) {
+    task_wait(t);
+    t->joined = 1;
+    if (t->panic) pat_panic_msg(t->panic);
+    return pat_retain(t->outcome);
+}
+
+/* the Task value's destruction: a finished task is reclaimed (joined,
+ * or detached and successful); a running or failed detached one stays
+ * registered until the end-of-program drain */
+void task_unbox(TaskData *t) {
+    /* a handle neither joined nor detached, let go on a normal path, is
+     * a bug the checker could not see (a handle in a container): the
+     * task is detached, then the program panics, naming its spawn. An
+     * error or a panic unwinding lets it go detached (spec/stdlib.md) */
+    int dropped = !t->joined && !t->detached && !t_in_panic_walk && !t_unwinding;
+    const char *site = t->site;
+    pthread_mutex_lock(&g_pool_mu);
+    t->unboxed = 1;
+    Slot *args = NULL;
+    void *outcome = NULL;
+    int64_t nargs = 0;
+    int reap = t->state == 2 && (t->joined || !task_failed(t)) && !g_draining;
+    if (reap) task_unlink_locked(t, &args, &nargs, &outcome);
+    pool_quiet_check();
+    pthread_mutex_unlock(&g_pool_mu);
+    if (reap) task_release_contents(args, nargs, outcome);
+    if (dropped) {
+        char msg[512];
+        snprintf(msg, sizeof msg, "RuntimeError: the task spawned at %s was dropped without join() or detach()", site ? site : "?");
+        pat_panic_msg(msg);
+    }
+}
+
+static void *box_task(TaskData *td) {
+    Obj *o = box(TAG_TASK);
+    o->u.t = td;
+    return o;
+}
+
+void *pat_task_join(void *task) {
+    Obj *o = (Obj *)task;
+    if (o->tag != TAG_TASK) pat_panic_msg("TypeError: join() on non-task");
+    return task_outcome((TaskData *)o->u.t);
+}
+
+/* detach(): the handle ends without waiting; the task runs on, and a
+ * failure is reported at the program's end (the handle's release, at its
+ * scope's end, lets the task go) */
+void pat_task_detach(void *task) {
+    Obj *o = (Obj *)task;
+    if (o->tag != TAG_TASK) pat_panic_msg("TypeError: detach() on non-task");
+    ((TaskData *)o->u.t)->detached = 1;
+}
+
+/* ----- std.sync's channels (runtime/std/sync.pat has the rest) -----
+ * A channel is a mutex, two condition variables and a ring of the
+ * items' words (their storage kind: a box's or a scalar's bits), with a
+ * bound (0: none) and a close flag. A thread that must wait — `recv` on
+ * an empty open channel, `send` on a full one — gives its place in the
+ * pool up as a join does (pool_wait_begin), so workers blocked on an
+ * empty channel never starve the task that fills it. sync.pat writes and reads the item between reserve and
+ * commit, take and taken: the channel stays locked meanwhile. */
+
+int64_t pat_chan_new(int64_t bound, int64_t kind) {
+    if (bound < 0) pat_panic_msg("RuntimeError: Channel: the capacity must be at least 0");
+    ChanData *ch = (ChanData *)calloc(1, sizeof(ChanData));
+    if (!ch) pat_panic_msg("out of memory");
+    pthread_mutex_init(&ch->m, NULL);
+    pthread_cond_init(&ch->can_recv, NULL);
+    pthread_cond_init(&ch->can_send, NULL);
+    ch->bound = bound;
+    ch->kind = (char)kind;
+    return (int64_t)(intptr_t)ch;
+}
+
+/* wait on `cv` (ch->m held), the thread's place in the pool given up
+ * meanwhile (pool_wait_begin) */
+static void chan_wait(ChanData *ch, pthread_cond_t *cv) {
+    pthread_mutex_lock(&g_pool_mu);
+    pool_wait_begin();
+    pthread_mutex_unlock(&g_pool_mu);
+    pthread_cond_wait(cv, &ch->m);
+    pthread_mutex_lock(&g_pool_mu);
+    pool_wait_end();
+    pool_quiet_check();
+    pthread_mutex_unlock(&g_pool_mu);
+}
+
+/* send: wait while full; the slot to write the item to (the channel
+ * stays locked until pat_chan_commit). A closed channel panics. */
+int64_t pat_chan_reserve(int64_t c) {
+    ChanData *ch = (ChanData *)(intptr_t)c;
+    pthread_mutex_lock(&ch->m);
+    while (!ch->closed && ch->bound > 0 && ch->len >= ch->bound) chan_wait(ch, &ch->can_send);
+    if (ch->closed) {
+        pthread_mutex_unlock(&ch->m);
+        pat_panic_msg("RuntimeError: send on a closed channel");
+    }
+    if (ch->len == ch->size) {
+        int64_t size = ch->size ? ch->size * 2 : 8;
+        int64_t *ring = (int64_t *)malloc((size_t)size * sizeof(int64_t));
+        if (!ring) pat_panic_msg("out of memory");
+        for (int64_t i = 0; i < ch->len; i++) ring[i] = ch->ring[(ch->head + i) % ch->size];
+        free(ch->ring);
+        ch->ring = ring;
+        ch->size = size;
+        ch->head = 0;
+    }
+    return (int64_t)(intptr_t)&ch->ring[(ch->head + ch->len) % ch->size];
+}
+
+void pat_chan_commit(int64_t c) {
+    ChanData *ch = (ChanData *)(intptr_t)c;
+    ch->len++;
+    pthread_cond_broadcast(&ch->can_recv);
+    pthread_mutex_unlock(&ch->m);
+}
+
+/* recv (block 1) / try_recv (block 0): the oldest item's slot to read
+ * (the channel stays locked until pat_chan_taken), or 0 when there is
+ * none to give: closed and drained, or empty for try_recv */
+int64_t pat_chan_take(int64_t c, int64_t block) {
+    ChanData *ch = (ChanData *)(intptr_t)c;
+    pthread_mutex_lock(&ch->m);
+    while (block && ch->len == 0 && !ch->closed) chan_wait(ch, &ch->can_recv);
+    if (ch->len == 0) {
+        pthread_mutex_unlock(&ch->m);
+        return 0;
+    }
+    return (int64_t)(intptr_t)&ch->ring[ch->head];
+}
+
+void pat_chan_taken(int64_t c) {
+    ChanData *ch = (ChanData *)(intptr_t)c;
+    ch->head = (ch->head + 1) % ch->size;
+    ch->len--;
+    pthread_cond_broadcast(&ch->can_send);
+    pthread_mutex_unlock(&ch->m);
+}
+
+void pat_chan_close(int64_t c) {
+    ChanData *ch = (ChanData *)(intptr_t)c;
+    pthread_mutex_lock(&ch->m);
+    ch->closed = 1;
+    pthread_cond_broadcast(&ch->can_recv);
+    pthread_cond_broadcast(&ch->can_send);
+    pthread_mutex_unlock(&ch->m);
+}
+
+int64_t pat_chan_len(int64_t c) {
+    ChanData *ch = (ChanData *)(intptr_t)c;
+    pthread_mutex_lock(&ch->m);
+    int64_t n = ch->len;
+    pthread_mutex_unlock(&ch->m);
+    return n;
+}
+
+/* the channel box's destruction: the items still queued are released */
+void chan_free(ChanData *ch) {
+    if (ch->kind == 'b') {
+        for (int64_t i = 0; i < ch->len; i++) pat_release((void *)(intptr_t)ch->ring[(ch->head + i) % ch->size]);
+    }
+    free(ch->ring);
+    pthread_mutex_destroy(&ch->m);
+    pthread_cond_destroy(&ch->can_recv);
+    pthread_cond_destroy(&ch->can_send);
+    free(ch);
+}
+
+void *pat_future_new(void *tramp, Slot *args, int64_t nargs) {
+    Obj *o = box(TAG_FUTURE);
+    FutureData *fd = (FutureData *)malloc(sizeof(FutureData));
+    if (!fd) pat_panic_msg("out of memory");
+    fd->tramp = tramp;
+    fd->nargs = nargs;
+    fd->args = (Slot *)malloc((size_t)(nargs > 0 ? nargs : 1) * sizeof(Slot));
+    if (!fd->args) pat_panic_msg("out of memory");
+    for (int64_t i = 0; i < nargs; i++) fd->args[i] = slot_ptr(pat_retain(args[i].p));
+    o->u.fu = fd;
+    return o;
+}
+
+/* drive a future: call the async function's trampoline (async functions
+ * are always Result-returning) — inline, on the current stack */
+static void *pat_future_drive(void *fut) {
+    Obj *o = (Obj *)fut;
+    if (o->tag != TAG_FUTURE) pat_panic_msg("TypeError: cannot drive non-future");
+    FutureData *fd = (FutureData *)o->u.fu;
+    PatTrampFn tramp = (PatTrampFn)fd->tramp;
+    return p_of(tramp(NULL, fd->args, fd->nargs));
+}
+
+/* ----- the async executor: stackful coroutines over an event loop -----
+ * `block_on(fut)` runs `fut` as the root coroutine of an executor (one
+ * per thread) and loops: run the ready coroutines in FIFO order; when
+ * none is ready, wait (poll) for the earliest timer or a watched socket
+ * and wake the coroutines it concerns (expired timers first, by
+ * deadline then registration; then sockets in registration order).
+ * `await` runs a future inline, on the current coroutine's stack; only
+ * `gather` starts coroutines (one per future, run concurrently), and
+ * only the leaf operations (sleep, socket reads/writes/accepts,
+ * connects) suspend: they register what they wait for and switch back
+ * to the scheduler. Each coroutine has its own mmap'ed stack (a guard
+ * page below), freed when it finishes. */
+
+#define CORO_STACK_SIZE (2 * 1024 * 1024)
+
+
+typedef struct Waiter {
+    Coro *coro;
+    int64_t seq;
+    double deadline;       /* a timer: the monotonic time it fires at */
+    int fd, events;        /* a socket wait: the fd and POLLIN/POLLOUT */
+    int fd2;               /* a second fd that wakes it when readable (-1: none) */
+    struct Waiter *next;
+} Waiter;
+
+struct Exec {
+    Coro *current;         /* the running coroutine (NULL: the scheduler) */
+    void *sched_sp;        /* the scheduler's saved stack pointer */
+    PatFrame *frames;      /* the scheduler's panic frames, while a coroutine runs */
+    Coro *rq_head, *rq_tail;
+    Waiter *timers;        /* sorted by (deadline, seq) */
+    Waiter *fds;           /* in registration order */
+    int64_t seq;
+};
+
+/* the context switch: save the callee-saved registers on the current
+ * stack, store its pointer in *save, load `to` and restore from it */
+void pat_coro_switch(void **save, void *to);
+void pat_coro_main(Coro *c);
+void *pat_await(void *v);
+#ifndef PAT_WASM_CORO
+#if defined(__APPLE__)
+#define CORO_SYM(n) "_" #n
+#else
+#define CORO_SYM(n) #n
+#endif
+#if defined(__aarch64__)
+__asm__(
+    ".text\n.p2align 2\n.globl " CORO_SYM(pat_coro_switch) "\n" CORO_SYM(pat_coro_switch) ":\n"
+    "  sub sp, sp, #176\n"
+    "  stp x19, x20, [sp, #0]\n  stp x21, x22, [sp, #16]\n  stp x23, x24, [sp, #32]\n"
+    "  stp x25, x26, [sp, #48]\n  stp x27, x28, [sp, #64]\n  stp x29, x30, [sp, #80]\n"
+    "  stp d8, d9, [sp, #96]\n  stp d10, d11, [sp, #112]\n  stp d12, d13, [sp, #128]\n  stp d14, d15, [sp, #144]\n"
+    "  mov x2, sp\n  str x2, [x0]\n  mov sp, x1\n"
+    "  ldp x19, x20, [sp, #0]\n  ldp x21, x22, [sp, #16]\n  ldp x23, x24, [sp, #32]\n"
+    "  ldp x25, x26, [sp, #48]\n  ldp x27, x28, [sp, #64]\n  ldp x29, x30, [sp, #80]\n"
+    "  ldp d8, d9, [sp, #96]\n  ldp d10, d11, [sp, #112]\n  ldp d12, d13, [sp, #128]\n  ldp d14, d15, [sp, #144]\n"
+    "  add sp, sp, #176\n  ret\n"
+    ".p2align 2\n" CORO_SYM(pat_coro_boot) ":\n"
+    "  mov x0, x19\n  bl " CORO_SYM(pat_coro_main) "\n  brk #0\n"
+    ".p2align 2\n" CORO_SYM(pat_gen_boot) ":\n"
+    "  mov x0, x19\n  bl " CORO_SYM(pat_gen_main) "\n  brk #0\n");
+#elif defined(__x86_64__)
+__asm__(
+    ".text\n.p2align 4\n.globl " CORO_SYM(pat_coro_switch) "\n" CORO_SYM(pat_coro_switch) ":\n"
+    "  pushq %rbp\n  pushq %rbx\n  pushq %r12\n  pushq %r13\n  pushq %r14\n  pushq %r15\n"
+    "  movq %rsp, (%rdi)\n  movq %rsi, %rsp\n"
+    "  popq %r15\n  popq %r14\n  popq %r13\n  popq %r12\n  popq %rbx\n  popq %rbp\n  ret\n"
+    ".p2align 4\n" CORO_SYM(pat_coro_boot) ":\n"
+    "  movq %r12, %rdi\n  call " CORO_SYM(pat_coro_main) "\n  ud2\n"
+    ".p2align 4\n" CORO_SYM(pat_gen_boot) ":\n"
+    "  movq %r12, %rdi\n  call " CORO_SYM(pat_gen_main) "\n  ud2\n");
+#else
+#error "async coroutines: unsupported architecture (aarch64 and x86_64 only)"
+#endif
+extern char pat_coro_boot[] __asm__(CORO_SYM(pat_coro_boot));
+extern char pat_gen_boot[] __asm__(CORO_SYM(pat_gen_boot));
+#else
+typedef struct GenData GenData;
+void pat_gen_main(GenData *g);
+static void co_coro_boot(void *c) { pat_coro_main((Coro *)c); }
+static void co_gen_boot(void *g) { pat_gen_main((GenData *)g); }
+#define pat_coro_boot co_coro_boot
+#define pat_gen_boot co_gen_boot
+#endif
+
+#if defined(__SANITIZE_ADDRESS__)
+void __sanitizer_start_switch_fiber(void **fake_stack_save, const void *bottom, size_t size);
+void __sanitizer_finish_switch_fiber(void *fake_stack_save, const void **bottom_old, size_t *size_old);
+#endif
+
+static double mono_now(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (double)ts.tv_sec + (double)ts.tv_nsec / 1e9;
+}
+
+#ifndef PAT_WASM_CORO
+/* the stacks of finished coroutines, kept for the thread's next ones (a
+ * mapping, its guard page and its first faults cost more than a short
+ * coroutine's run) */
+#define CORO_STACK_CACHE 16
+static __thread void *t_stacks[CORO_STACK_CACHE];
+static __thread int t_nstacks = 0;
+
+/* a coroutine stack (CORO_STACK_SIZE, a guard page below): a cached
+ * one, else a new mapping */
+static void *stack_take(void) {
+    if (t_nstacks > 0) return t_stacks[--t_nstacks];
+    size_t page = (size_t)sysconf(_SC_PAGESIZE);
+    void *stack = mmap(NULL, CORO_STACK_SIZE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+    if (stack == MAP_FAILED) pat_panic_msg("out of memory (coroutine stack)");
+    mprotect(stack, page, PROT_NONE); /* the guard page: an overflow faults */
+    return stack;
+}
+
+static void stack_give(void *stack) {
+    if (t_nstacks < CORO_STACK_CACHE) t_stacks[t_nstacks++] = stack;
+    else munmap(stack, CORO_STACK_SIZE);
+}
+
+/* the first frame of a stack: the first switch to it restores `arg`
+ * (x19 / r12) and returns to `boot`, which calls the body with it */
+static void *stack_first_frame(void *stack, void *arg, void *boot) {
+    uintptr_t top = ((uintptr_t)stack + CORO_STACK_SIZE) & ~(uintptr_t)15;
+#if defined(__aarch64__)
+    void **frame = (void **)(top - 176);
+    memset(frame, 0, 176);
+    frame[0] = arg;                        /* x19 */
+    frame[11] = boot;                      /* x30: where the first switch returns */
+#else
+    void **frame = (void **)(top - 56);
+    memset(frame, 0, 56);
+    frame[3] = arg;                        /* r12 */
+    frame[6] = boot;                       /* the return address */
+#endif
+    return frame;
+}
+
+#else
+/* the stacks of coroutines and generators: blocks holding a context
+ * (stack_first_frame), its unwind buffer and its shadow stack, kept for
+ * the next ones */
+#define CORO_STACK_CACHE 16
+static void *t_stacks[CORO_STACK_CACHE];
+static int t_nstacks = 0;
+
+static void *stack_take(void) {
+    if (t_nstacks > 0) return t_stacks[--t_nstacks];
+    void *stack = malloc(CORO_STACK_SIZE);
+    if (!stack) pat_panic_msg("out of memory (coroutine stack)");
+    return stack;
+}
+
+static void stack_give(void *stack) {
+    if (t_nstacks < CORO_STACK_CACHE) t_stacks[t_nstacks++] = stack;
+    else free(stack);
+}
+
+/* a context on the block, entering `boot` with `arg` */
+static void *stack_first_frame(void *stack, void *arg, void *boot) {
+    return ctx_init(stack, CORO_STACK_SIZE, (void (*)(void *))boot, arg);
+}
+
+#endif
+
+static Coro *coro_new(void *fut) {
+    Coro *c = (Coro *)calloc(1, sizeof(Coro));
+    if (!c) pat_panic_msg("out of memory");
+    c->stack_size = CORO_STACK_SIZE;
+    c->stack = stack_take();
+    c->fut = pat_retain(fut);
+    c->sp = stack_first_frame(c->stack, c, (void *)pat_coro_boot);
+    return c;
+}
+
+static void coro_free(Coro *c) {
+    if (c->stack) stack_give(c->stack);
+    if (c->result) pat_release(c->result);
+    pat_release(c->fut);
+    free(c);
+}
+
+static void exec_ready(Exec *ex, Coro *c) {
+    c->next = NULL;
+    if (ex->rq_tail) ex->rq_tail->next = c;
+    else ex->rq_head = c;
+    ex->rq_tail = c;
+}
+
+/* switch from the scheduler to a coroutine, until it suspends or ends */
+static void exec_run(Exec *ex, Coro *c) {
+    ex->current = c;
+    ex->frames = t_frames;
+    t_frames = c->frames;
+#if defined(__SANITIZE_ADDRESS__)
+    void *fake = NULL;
+    __sanitizer_start_switch_fiber(&fake, (char *)c->stack, c->stack_size);
+#endif
+    pat_coro_switch(&ex->sched_sp, c->sp);
+#if defined(__SANITIZE_ADDRESS__)
+    __sanitizer_finish_switch_fiber(fake, NULL, NULL);
+#endif
+    t_frames = ex->frames;
+    ex->current = NULL;
+}
+
+/* suspend the current coroutine: back to the scheduler (it resumes when
+ * what it registered wakes it) */
+static void coro_suspend(void) {
+    Exec *ex = t_exec;
+    Coro *c = ex->current;
+    c->frames = t_frames;
+    t_frames = ex->frames;
+#if defined(__SANITIZE_ADDRESS__)
+    __sanitizer_start_switch_fiber(&c->fake_stack, NULL, 0);
+#endif
+    pat_coro_switch(&c->sp, ex->sched_sp);
+#if defined(__SANITIZE_ADDRESS__)
+    __sanitizer_finish_switch_fiber(c->fake_stack, NULL, NULL);
+#endif
+}
+
+/* a spawn_local future that failed with nobody to await it: reported on
+ * stderr, as a failed detached task is at the program's end */
+void format_error(void *e, FILE *f);
+static void local_report(Coro *c) {
+    Obj *ro = (Obj *)c->result;
+    if (c->awaited || !ro || ro->tag != TAG_ENUM) return;
+    EnumData *ed = (EnumData *)ro->u.e;
+    if (ed->vid != VID_ERR) return;
+    fflush(stdout);
+    fprintf(stderr, "detached future failed: ");
+    format_error(ed->npayload > 0 ? ed->payload[0].p : pat_box_none(), stderr);
+    fprintf(stderr, "\n");
+}
+
+/* a coroutine's body: drive its future (or wait for a task), then hand
+ * the result over and leave for good */
+void pat_coro_main(Coro *c) {
+#if defined(__SANITIZE_ADDRESS__)
+    __sanitizer_finish_switch_fiber(NULL, NULL, NULL);
+#endif
+    c->result = pat_await(c->fut);
+    c->done = 1;
+    if (c->local && !c->handle_alive) local_report(c);
+    Exec *ex = t_exec;
+    if (c->parent && --c->parent->pending == 0) exec_ready(ex, c->parent);
+    c->frames = t_frames;
+    t_frames = ex->frames;
+#if defined(__SANITIZE_ADDRESS__)
+    __sanitizer_start_switch_fiber(NULL, NULL, 0);
+#endif
+    pat_coro_switch(&c->sp, ex->sched_sp);
+}
+
+static void exec_add_timer(Exec *ex, Coro *c, double deadline) {
+    Waiter *w = (Waiter *)calloc(1, sizeof(Waiter));
+    if (!w) pat_panic_msg("out of memory");
+    w->coro = c;
+    w->deadline = deadline;
+    w->seq = ex->seq++;
+    w->fd = -1;
+    Waiter **at = &ex->timers;
+    while (*at && ((*at)->deadline < deadline || ((*at)->deadline == deadline && (*at)->seq < w->seq))) at = &(*at)->next;
+    w->next = *at;
+    *at = w;
+}
+
+static void exec_add_fd(Exec *ex, Coro *c, int fd, int events, int fd2) {
+    Waiter *w = (Waiter *)calloc(1, sizeof(Waiter));
+    if (!w) pat_panic_msg("out of memory");
+    w->coro = c;
+    w->fd = fd;
+    w->events = events;
+    w->fd2 = fd2;
+    w->seq = ex->seq++;
+    Waiter **at = &ex->fds;
+    while (*at) at = &(*at)->next;
+    *at = w;
+}
+
+/* wait for the earliest timer or a watched socket, then wake: expired
+ * timers (in order), then ready sockets (in registration order) */
+static void exec_wait(Exec *ex) {
+    if (!ex->timers && !ex->fds) pat_panic_msg("deadlock: every future is waiting and nothing can wake one");
+    int nfds = 0;
+    for (Waiter *w = ex->fds; w; w = w->next) nfds += w->fd2 >= 0 ? 2 : 1;
+    struct pollfd *pfds = (struct pollfd *)calloc((size_t)(nfds > 0 ? nfds : 1), sizeof(struct pollfd));
+    int i = 0;
+    for (Waiter *w = ex->fds; w; w = w->next) {
+        pfds[i].fd = w->fd;
+        pfds[i].events = (short)w->events;
+        i++;
+        if (w->fd2 >= 0) {
+            pfds[i].fd = w->fd2;
+            pfds[i].events = POLLIN;
+            i++;
+        }
+    }
+    int timeout = -1;
+    if (ex->timers) {
+        double ms = (ex->timers->deadline - mono_now()) * 1000.0;
+        timeout = ms <= 0 ? 0 : (int)ms + 1;
+    }
+#ifdef PAT_WASM_CORO
+    /* the pool's green threads run while this one would wait (a task a
+     * future awaits progresses only then); then a look, not a wait */
+    if (gt_ready_head) {
+        gt_yield();
+        timeout = 0;
+    }
+#endif
+    int r = poll(pfds, (nfds_t)nfds, timeout);
+    if (r < 0 && errno != EINTR) pat_panic_msg("poll failed");
+    double now = mono_now();
+    while (ex->timers && ex->timers->deadline <= now) {
+        Waiter *w = ex->timers;
+        ex->timers = w->next;
+        exec_ready(ex, w->coro);
+        free(w);
+    }
+    Waiter **at = &ex->fds;
+    i = 0;
+    while (*at) {
+        Waiter *w = *at;
+        int n = w->fd2 >= 0 ? 2 : 1;
+        if (r > 0 && (pfds[i].revents || (n == 2 && pfds[i + 1].revents))) {
+            *at = w->next;
+            exec_ready(ex, w->coro);
+            free(w);
+        } else {
+            at = &w->next;
+        }
+        i += n;
+    }
+    free(pfds);
+}
+
+/* the event loop of a root future: run until it is done */
+static void *exec_block_on(void *fut) {
+    Exec ex;
+    memset(&ex, 0, sizeof ex);
+    Exec *saved = t_exec;
+    t_exec = &ex;
+    Coro *root = coro_new(fut);
+    exec_ready(&ex, root);
+    while (!root->done) {
+        if (ex.rq_head) {
+            Coro *c = ex.rq_head;
+            ex.rq_head = c->next;
+            if (!ex.rq_head) ex.rq_tail = NULL;
+            exec_run(&ex, c);
+            /* a spawn_local coroutine nobody holds is freed once it ends */
+            if (c->done && c->local && !c->handle_alive) coro_free(c);
+        } else {
+            exec_wait(&ex);
+        }
+    }
+    void *result = root->result;
+    root->result = NULL;
+    coro_free(root);
+    t_exec = saved;
+    return result;
+}
+
+/* yield_now(): the current coroutine to the back of the ready queue,
+ * the others run first (std.future); outside an executor, nothing */
+void pat_yield_now(void) {
+    Exec *ex = t_exec;
+    if (!ex || !ex->current || !ex->rq_head) return;
+#if defined(__SANITIZE_ADDRESS__)
+    exec_ready(ex, ex->current);
+    coro_suspend();
+#else
+    /* straight to the next ready coroutine, not through the scheduler:
+     * one switch instead of two (the scheduler's loop takes the queue as
+     * it finds it when a coroutine suspends or ends) */
+    Coro *c = ex->current;
+    Coro *n = ex->rq_head;
+    ex->rq_head = n->next;
+    if (!ex->rq_head) ex->rq_tail = NULL;
+    exec_ready(ex, c);
+    ex->current = n;
+    c->frames = t_frames;
+    t_frames = n->frames;
+    pat_coro_switch(&c->sp, n->sp);
+    t_frames = c->frames;
+    ex->current = c;
+#endif
+}
+
+/* ----- generators (spec/types.md, Generators) -----
+ * A generator runs its body (`__genbody_f`'s trampoline, src/mir_gen.rs)
+ * on a coroutine stack of its own, taken at its first resume and given
+ * back when the body ends. `next()` switches to it; a `yield` stores
+ * the item and switches back. The item is the payload bits of the
+ * item type's storage kind (a raw scalar), or an owned box ('b').
+ * `throw(e)` and `close()` resume it with an error the `yield` raises
+ * (close's is a GeneratorExit); a generator dropped while it waits at a
+ * `yield` is closed, so its `finally` blocks run and its frames release
+ * what they hold. A panic inside, under a panic boundary of the
+ * resumer's (t_panic_jmp), ends the generator and panics again in the
+ * resumer. */
+
+enum { GEN_FRESH, GEN_SUSPENDED, GEN_RUNNING, GEN_DONE };
+
+typedef struct GenData {
+    void *tramp;
+    Slot *args;
+    int64_t nargs;
+    char kind;             /* the items' storage kind */
+    int state;
+    void *sp;              /* its saved stack pointer while switched out */
+    void *caller_sp;       /* the resumer's, while it runs */
+    void *stack;           /* NULL until its first resume, after its end */
+    int64_t item;          /* the last yield's item, until taken */
+    int has_item;
+    void *thrown;          /* the error its yield raises when resumed (owned) */
+    void *error;           /* the error its body ended with (owned) */
+    char *panic;           /* the message of a panic inside */
+    struct GenData *prev;  /* the generator running when it was resumed */
+    PatFrame *frames;      /* the resumer's panic frames, while it runs */
+    PatFrame *sframes;     /* its own panic frames, while suspended */
+#ifdef PAT_WASM_CORO
+    PatCatch catchrec;     /* its panic boundary (pat_catch_panic ends it) */
+#else
+    jmp_buf jb;            /* its panic boundary (its body's start) */
+#endif
+#if defined(__SANITIZE_ADDRESS__)
+    void *fake_stack;
+    const void *caller_bottom;
+    size_t caller_size;
+#endif
+} GenData;
+
+/* the running generator of the thread */
+static __thread GenData *t_gen;
+
+void pat_gen_main(GenData *g);
+
+void *pat_gen_new(void *tramp, Slot *args, int64_t nargs, int64_t kind) {
+    Obj *o = box(TAG_GEN);
+    GenData *g = (GenData *)calloc(1, sizeof(GenData));
+    if (!g) pat_panic_msg("out of memory");
+    g->tramp = tramp;
+    g->nargs = nargs;
+    g->kind = (char)kind;
+    g->args = (Slot *)malloc((size_t)(nargs > 0 ? nargs : 1) * sizeof(Slot));
+    if (!g->args) pat_panic_msg("out of memory");
+    for (int64_t i = 0; i < nargs; i++) g->args[i] = slot_ptr(pat_retain(args[i].p));
+    g->state = GEN_FRESH;
+    o->u.gen = g;
+    return o;
+}
+
+/* the body, on the generator's stack: run to its end, then back to the
+ * resumer for good */
+void pat_gen_main(GenData *g) {
+#if defined(__SANITIZE_ADDRESS__)
+    __sanitizer_finish_switch_fiber(NULL, &g->caller_bottom, &g->caller_size);
+#endif
+#ifdef PAT_WASM_CORO
+    {
+#else
+    if (setjmp(g->jb) == 0) {
+#endif
+        Obj *r = (Obj *)p_of(((PatTrampFn)g->tramp)(NULL, g->args, g->nargs));
+        if (r && r->tag == TAG_ENUM) {
+            EnumData *ed = (EnumData *)r->u.e;
+            if (ed->vid == VID_ERR) g->error = pat_retain(ed->npayload > 0 ? ed->payload[0].p : pat_box_none());
+        }
+        if (r) pat_release(r);
+#ifdef PAT_WASM_CORO
+    }
+#else
+    } else {
+        g->panic = t_panic_msg;
+        t_panic_msg = NULL;
+    }
+#endif
+    g->state = GEN_DONE;
+    g->sframes = t_frames;
+    t_frames = g->frames;
+#if defined(__SANITIZE_ADDRESS__)
+    __sanitizer_start_switch_fiber(NULL, g->caller_bottom, g->caller_size);
+#endif
+    pat_coro_switch(&g->sp, g->caller_sp);
+}
+
+/* run the generator until it yields (1: its item is ready), ends (0) or
+ * fails (2: its error in g->error) */
+static int gen_run(GenData *g) {
+    if (g->state == GEN_RUNNING) pat_panic_msg("ValueError: generator already executing");
+    if (g->state == GEN_DONE) return 0;
+    if (g->has_item) {
+        if (g->kind == 'b') pat_release((void *)(intptr_t)g->item);
+        g->has_item = 0;
+    }
+    if (g->state == GEN_FRESH) {
+        g->stack = stack_take();
+        g->sp = stack_first_frame(g->stack, g, (void *)pat_gen_boot);
+    }
+    g->state = GEN_RUNNING;
+    g->prev = t_gen;
+    t_gen = g;
+    /* its panic frames in, the resumer's out (pat_gen_yield and the
+     * body's end swap them back; a panic ends here with the resumer's) */
+    g->frames = t_frames;
+    t_frames = g->sframes;
+#ifdef PAT_WASM_CORO
+    PatCatch *saved_catch = t_catch;
+    g->catchrec.gen = g;
+    t_catch = saved_catch ? &g->catchrec : NULL;
+#else
+    jmp_buf *saved_jmp = t_panic_jmp;
+    t_panic_jmp = saved_jmp ? &g->jb : NULL;
+#endif
+#if defined(__SANITIZE_ADDRESS__)
+    void *fake = NULL;
+    __sanitizer_start_switch_fiber(&fake, (char *)g->stack, CORO_STACK_SIZE);
+#endif
+    pat_coro_switch(&g->caller_sp, g->sp);
+#if defined(__SANITIZE_ADDRESS__)
+    __sanitizer_finish_switch_fiber(fake, NULL, NULL);
+#endif
+#ifdef PAT_WASM_CORO
+    t_catch = saved_catch;
+#else
+    t_panic_jmp = saved_jmp;
+#endif
+    t_frames = g->frames;
+    t_gen = g->prev;
+    if (g->state != GEN_DONE) return 1;
+    stack_give(g->stack);
+    g->stack = NULL;
+    if (g->panic) {
+        char *m = g->panic;
+        g->panic = NULL;
+        pat_panic_msg(m);
+    }
+    return g->error ? 2 : 0;
+}
+
+/* `yield item` in the running generator: back to its resumer; the error
+ * to raise at the yield when it resumes (owned), or NULL */
+void *pat_gen_yield(int64_t item) {
+    GenData *g = t_gen;
+    if (!g) pat_panic_msg("RuntimeError: yield outside a running generator");
+    g->item = item;
+    g->has_item = 1;
+    g->state = GEN_SUSPENDED;
+    g->sframes = t_frames;
+    t_frames = g->frames;
+#if defined(__SANITIZE_ADDRESS__)
+    __sanitizer_start_switch_fiber(&g->fake_stack, g->caller_bottom, g->caller_size);
+#endif
+    pat_coro_switch(&g->sp, g->caller_sp);
+#if defined(__SANITIZE_ADDRESS__)
+    __sanitizer_finish_switch_fiber(g->fake_stack, &g->caller_bottom, &g->caller_size);
+#endif
+    void *e = g->thrown;
+    g->thrown = NULL;
+    return e;
+}
+
+static GenData *gen_of(void *v) {
+    Obj *o = (Obj *)v;
+    if (o->tag != TAG_GEN) pat_panic_msg("TypeError: not a generator");
+    return (GenData *)o->u.gen;
+}
+
+/* `for x in gen` (src/mir_gen.rs): 1 an item, 0 the end, 2 an error
+ * (pat_gen_take_error) */
+int64_t pat_gen_resume(void *gen) { return gen_run(gen_of(gen)); }
+
+/* the error the generator ended with (owned) */
+void *pat_gen_take_error(void *gen) {
+    GenData *g = gen_of(gen);
+    void *e = g->error;
+    g->error = NULL;
+    return e ? e : pat_exception_new("RuntimeError", NULL);
+}
+
+/* the item of the last yield: its payload bits, or an owned box */
+int64_t pat_gen_value(void *gen) {
+    GenData *g = gen_of(gen);
+    g->has_item = 0;
+    return g->item;
+}
+
+/* the storage kind of its items */
+int64_t pat_gen_kind(void *gen) { return gen_of(gen)->kind; }
+
+/* the item as an owned box */
+static void *gen_item_box(GenData *g) {
+    g->has_item = 0;
+    if (g->kind == 'b') return (void *)(intptr_t)g->item;
+    return box_of_bits(g->kind, g->item);
+}
+
+/* a run's outcome as next() gives it: Ok(Some(item)), Ok(None) at the
+ * end, Err(e) */
+static void *gen_outcome(GenData *g, int st) {
+    if (st == 1) {
+        Slot one[1] = { slot_ptr(gen_item_box(g)) };
+        return pat_result_ok(pat_enum_new("Option", "Some", one, 1));
+    }
+    if (st == 0) return pat_result_ok(pat_enum_new("Option", "None", NULL, 0));
+    void *e = g->error;
+    g->error = NULL;
+    return pat_result_err(e);
+}
+
+void *pat_gen_next_result(void *gen) {
+    GenData *g = gen_of(gen);
+    return gen_outcome(g, gen_run(g));
+}
+
+/* close(): GeneratorExit raised at the yield it waits at; NULL, or the
+ * other error it ended with (owned). Yielding again is a fault. */
+static void *gen_close(GenData *g) {
+    if (g->state == GEN_FRESH) g->state = GEN_DONE;
+    if (g->state != GEN_SUSPENDED) return NULL;
+    g->thrown = pat_exception_new("GeneratorExit", NULL);
+    int st = gen_run(g);
+    if (st == 1) pat_panic_msg("RuntimeError: generator ignored GeneratorExit");
+    if (st == 0) return NULL;
+    void *e = g->error;
+    g->error = NULL;
+    if (pat_error_is(e, "GeneratorExit")) {
+        pat_release(e);
+        return NULL;
+    }
+    return e;
+}
+
+/* the generator's methods (pat_call_method): a Result each */
+void *gen_method(void *recv, const char *name, Slot *args) {
+    GenData *g = gen_of(recv);
+    if (strcmp(name, "next") == 0) return gen_outcome(g, gen_run(g));
+    if (strcmp(name, "throw") == 0) {
+        void *e = args[0].p;
+        /* a generator not started, or ended, raises it at once (and is
+         * ended) */
+        if (g->state == GEN_FRESH || g->state == GEN_DONE) {
+            g->state = GEN_DONE;
+            return pat_result_err(pat_retain(e));
+        }
+        g->thrown = pat_retain(e);
+        return gen_outcome(g, gen_run(g));
+    }
+    if (strcmp(name, "close") == 0) {
+        void *e = gen_close(g);
+        return e ? pat_result_err(e) : pat_result_ok(pat_box_none());
+    }
+    return NULL;
+}
+
+/* the box's destruction: a generator waiting at a yield is closed first
+ * (an error its close raises is reported, never swallowed) */
+void format_error(void *e, FILE *f);
+void gen_free(void *gd) {
+    GenData *g = (GenData *)gd;
+    if (g->state == GEN_SUSPENDED) {
+        void *e = gen_close(g);
+        if (e) {
+            fflush(stdout);
+            fprintf(stderr, "generator closed with an error: ");
+            format_error(e, stderr);
+            fprintf(stderr, "\n");
+            pat_release(e);
+        }
+    }
+    /* (dropped by its own body while it runs: it stays) */
+    if (g->state == GEN_RUNNING) return;
+    if (g->has_item && g->kind == 'b') pat_release((void *)(intptr_t)g->item);
+    if (g->thrown) pat_release(g->thrown);
+    if (g->error) pat_release(g->error);
+    if (g->stack) stack_give(g->stack);
+    for (int64_t i = 0; i < g->nargs; i++) pat_release(g->args[i].p);
+    free(g->args);
+    free(g);
+}
+
+/* a leaf operation waits for a socket, or for fd2 to be readable when
+ * it is not -1 (outside an executor: blocks on them) */
+static void aio_wait_fd2(int fd, int events, int fd2) {
+    Exec *ex = t_exec;
+    if (ex && ex->current) {
+        exec_add_fd(ex, ex->current, fd, events, fd2);
+        coro_suspend();
+    } else {
+        struct pollfd p[2] = { { fd, (short)events, 0 }, { fd2, POLLIN, 0 } };
+        poll(p, fd2 >= 0 ? 2 : 1, -1);
+    }
+}
+
+static void aio_wait_fd(int fd, int events) { aio_wait_fd2(fd, events, -1); }
+
+/* wait for a pool task without blocking the event loop: check it every
+ * millisecond (outside an executor: join it) */
+static void *aio_task_outcome(TaskData *t) {
+    Exec *ex = t_exec;
+    if (ex && ex->current) {
+        for (;;) {
+            pthread_mutex_lock(&g_pool_mu);
+            int done = t->state == 2;
+            pthread_mutex_unlock(&g_pool_mu);
+            if (done) break;
+            exec_add_timer(ex, ex->current, mono_now() + 0.001);
+            coro_suspend();
+        }
+    }
+    return task_outcome(t);
+}
+
+/* await/block_on: a Task yields its outcome (waiting for it); a Future
+ * is driven — inline inside an executor, as the root of a new one
+ * otherwise */
+void *pat_await(void *v) {
+    Obj *o = (Obj *)v;
+    if (o->tag == TAG_TASK) return aio_task_outcome((TaskData *)o->u.t);
+    if (o->tag == TAG_FUTURE) {
+        if (t_exec && t_exec->current) return pat_future_drive(v);
+        return exec_block_on(v);
+    }
+    char *buf = NULL;
+    size_t size = 0;
+    FILE *f = open_memstream(&buf, &size);
+    if (!f) pat_panic_msg("out of memory");
+    fprintf(f, "TypeError: cannot await %s", pat_type_name(v));
+    pat_fclose(f);
+    pat_panic_msg(buf);
+    return NULL;
+}
+
+void *pat_block_on(void *v) { return pat_await(v); }
+
+/* sleep(seconds) -> Future[none]: suspend the coroutine until then */
+static void *sleep_tramp_body(Slot *caps, Slot *args, int64_t nargs);
+static Word sleep_tramp(Slot *caps, Slot *args, int64_t nargs) { return w_of(sleep_tramp_body(caps, args, nargs)); }
+static void *sleep_tramp_body(Slot *caps, Slot *args, int64_t nargs) {
+    (void)caps;
+    (void)nargs;
+    Obj *a = (Obj *)args[0].p;
+    double secs = a->tag == TAG_FLOAT ? a->u.f : (double)a->u.i;
+    Exec *ex = t_exec;
+    if (secs > 0 && ex && ex->current) {
+        exec_add_timer(ex, ex->current, mono_now() + secs);
+        coro_suspend();
+    } else if (secs > 0) {
+        struct timespec ts = { (time_t)secs, (long)((secs - (double)(time_t)secs) * 1e9) };
+        nanosleep(&ts, NULL);
+    }
+    return pat_result_ok(pat_box_none());
+}
+
+void *pat_sleep(void *secs) {
+    Slot args[1] = { slot_ptr(secs) };
+    return pat_future_new((void *)sleep_tramp, args, 1);
+}
+
+/* gather(futures) -> Future[list[T]]: one coroutine per future, run
+ * concurrently; the results in the futures' order, or the first error
+ * (in that order) once all are done */
+static void *gather_tramp_body(Slot *caps, Slot *args, int64_t nargs);
+static Word gather_tramp(Slot *caps, Slot *args, int64_t nargs) { return w_of(gather_tramp_body(caps, args, nargs)); }
+static void *gather_tramp_body(Slot *caps, Slot *args, int64_t nargs) {
+    (void)caps;
+    (void)nargs;
+    ListData *ld = (ListData *)((Obj *)args[0].p)->u.l;
+    int64_t n = ld->len;
+    Exec *ex = t_exec;
+    Coro **kids = (Coro **)calloc((size_t)(n > 0 ? n : 1), sizeof(Coro *));
+    if (!kids) pat_panic_msg("out of memory");
+    if (ex && ex->current) {
+        Coro *self = ex->current;
+        self->pending = (int)n;
+        for (int64_t i = 0; i < n; i++) {
+            kids[i] = coro_new(ld->items[i].p);
+            kids[i]->parent = self;
+            exec_ready(ex, kids[i]);
+        }
+        if (n > 0) coro_suspend();
+    }
+    void *out = pat_list_new();
+    void *err = NULL;
+    for (int64_t i = 0; i < n; i++) {
+        void *r = kids[i] ? kids[i]->result : pat_await(ld->items[i].p);
+        if (kids[i]) {
+            kids[i]->result = NULL; /* handed over: r */
+            coro_free(kids[i]);
+        }
+        EnumData *ed = (EnumData *)((Obj *)r)->u.e;
+        if (ed->vid == VID_OK) {
+            pat_list_append(out, ed->payload[0].p);
+            pat_release(r);
+        } else if (!err) {
+            err = r;
+        } else {
+            pat_release(r);
+        }
+    }
+    free(kids);
+    if (err) {
+        pat_release(out);
+        return err;
+    }
+    return pat_result_ok(out);
+}
+
+void *pat_gather(void *futures) {
+    Slot args[1] = { slot_ptr(futures) };
+    return pat_future_new((void *)gather_tramp, args, 1);
+}
+
+/* spawn_local(fut) -> Future[T]: `fut` starts now as a coroutine of the
+ * running event loop, beside the caller (asyncio's create_task); the
+ * returned handle, awaited, waits for it and gives its result. Outside
+ * an event loop `fut` runs to its end at once. The handle holds the
+ * coroutine (its address, in an int box): its drop lets the coroutine
+ * free itself once it ends (local_report: a failure nobody awaited). */
+static void *local_tramp_body(Slot *caps, Slot *args, int64_t nargs);
+static Word local_tramp(Slot *caps, Slot *args, int64_t nargs) { return w_of(local_tramp_body(caps, args, nargs)); }
+static void *local_tramp_body(Slot *caps, Slot *args, int64_t nargs) {
+    (void)caps;
+    (void)nargs;
+    Coro *c = (Coro *)(intptr_t)((Obj *)args[0].p)->u.i;
+    if (!c->done) {
+        Exec *ex = t_exec;
+        if (!ex || !ex->current) pat_panic_msg("RuntimeError: a spawn_local future awaited outside its event loop");
+        c->parent = ex->current;
+        ex->current->pending = 1;
+        coro_suspend();
+    }
+    c->awaited = 1;
+    return pat_retain(c->result);
+}
+
+void *pat_spawn_local(void *fut, const char *site) {
+    Exec *ex = t_exec;
+    Coro *c;
+    if (ex && ex->current) {
+        c = coro_new(fut);
+        c->local = 1;
+        c->handle_alive = 1;
+        c->site = site;
+        exec_ready(ex, c);
+    } else {
+        c = (Coro *)calloc(1, sizeof(Coro));
+        if (!c) pat_panic_msg("out of memory");
+        c->fut = pat_retain(fut);
+        c->local = 1;
+        c->handle_alive = 1;
+        c->site = site;
+        c->result = pat_await(fut);
+        c->done = 1;
+    }
+    void *addr = pat_box_int((int64_t)(intptr_t)c);
+    Slot args[1] = { slot_ptr(addr) };
+    void *h = pat_future_new((void *)local_tramp, args, 1);
+    pat_release(addr);
+    return h;
+}
+
+/* a future's drop: a spawn_local handle lets go of its coroutine (freed
+ * now when it ended, else by the scheduler when it ends). Whether it was
+ * one. */
+int pat_future_local_drop(FutureData *fd) {
+    if (fd->tramp != (void *)local_tramp) return 0;
+    Coro *c = (Coro *)(intptr_t)((Obj *)fd->args[0].p)->u.i;
+    /* a handle neither awaited nor detached, let go on a normal path:
+     * the future runs on, then the program panics (as a task's) */
+    int dropped = !c->awaited && !c->detached && !t_in_panic_walk && !t_unwinding;
+    const char *site = c->site;
+    c->handle_alive = 0;
+    if (c->done) {
+        local_report(c);
+        coro_free(c);
+    }
+    if (dropped) {
+        char msg[512];
+        snprintf(msg, sizeof msg, "RuntimeError: the future started by spawn_local at %s was dropped without await or detach()", site ? site : "?");
+        pat_panic_msg(msg);
+    }
+    return 1;
+}
+
+/* detach() on a future: a spawn_local handle ends without waiting, its
+ * future runs on (a failure is reported when it ends); a future not
+ * started is let go as it is (it never runs) */
+void pat_future_detach(void *fut) {
+    Obj *o = (Obj *)fut;
+    if (o->tag != TAG_FUTURE) pat_panic_msg("TypeError: detach() on non-future");
+    FutureData *fd = (FutureData *)o->u.fu;
+    if (fd->tramp != (void *)local_tramp) return;
+    ((Coro *)(intptr_t)((Obj *)fd->args[0].p)->u.i)->detached = 1;
+}
+
+#ifndef __wasi__
+/* ----- std.net's platform layer (runtime/std/net.pat has the rest) -----
+ * What differs between C libraries: resolving a host and opening a
+ * socket (`getaddrinfo`, the socket addresses), making one non-blocking
+ * without SIGPIPE, and errno. */
+
+/* non-blocking, no SIGPIPE: the flags `send` takes on this socket */
+int64_t pat_sock_prepare(int64_t fd) {
+    fcntl((int)fd, F_SETFL, fcntl((int)fd, F_GETFL, 0) | O_NONBLOCK);
+#ifdef SO_NOSIGPIPE
+    int one = 1;
+    setsockopt((int)fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof one);
+#endif
+#ifdef MSG_NOSIGNAL
+    return MSG_NOSIGNAL;
+#else
+    return 0;
+#endif
+}
+
+/* after a socket call failed: wait until the socket is ready (suspending
+ * the running coroutine) and return 0 when it would have blocked, else
+ * return errno */
+int64_t pat_sock_wait(int64_t fd, int64_t write) {
+    int e = errno;
+    if (e != EAGAIN && e != EWOULDBLOCK && e != EINTR) return e;
+    aio_wait_fd((int)fd, write ? POLLOUT : POLLIN);
+    return 0;
+}
+
+/* a non-blocking socket to host:port: connected (waiting for the
+ * connection), or bound and listening; -errno when that fails */
+int64_t pat_sock_open(const char *host, int64_t port, int64_t listener) {
+    char ports[32];
+    snprintf(ports, sizeof ports, "%lld", (long long)port);
+    struct addrinfo hints, *res = NULL;
+    memset(&hints, 0, sizeof hints);
+    hints.ai_family = AF_UNSPEC;
+    hints.ai_socktype = SOCK_STREAM;
+    if (listener) hints.ai_flags = AI_PASSIVE;
+    if (getaddrinfo(host, ports, &hints, &res) != 0) return -ENOENT;
+    int fd = -1, err = ECONNREFUSED;
+    if (listener) {
+        fd = socket(res->ai_family, res->ai_socktype, res->ai_protocol);
+        int one = 1;
+        if (fd < 0 || setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one) < 0 ||
+            bind(fd, res->ai_addr, res->ai_addrlen) < 0 || listen(fd, 128) < 0) {
+            err = errno;
+            if (fd >= 0) close(fd);
+            fd = -1;
+        } else {
+            pat_sock_prepare(fd);
+        }
+    } else {
+        for (struct addrinfo *a = res; a; a = a->ai_next) {
+            fd = socket(a->ai_family, a->ai_socktype, a->ai_protocol);
+            if (fd < 0) {
+                err = errno;
+                continue;
+            }
+            pat_sock_prepare(fd);
+            if (connect(fd, a->ai_addr, a->ai_addrlen) == 0) break;
+            if (errno == EINPROGRESS) {
+                aio_wait_fd(fd, POLLOUT);
+                int so = 0;
+                socklen_t len = sizeof so;
+                getsockopt(fd, SOL_SOCKET, SO_ERROR, &so, &len);
+                if (so == 0) break;
+                err = so;
+            } else {
+                err = errno;
+            }
+            close(fd);
+            fd = -1;
+        }
+    }
+    freeaddrinfo(res);
+    return fd < 0 ? -err : fd;
+}
+
+/* A non-blocking Unix domain stream socket at a path, connected or
+ * bound and listening (an existing path is EADDRINUSE: the caller
+ * removes a stale one). The descriptor, or -errno. */
+int64_t pat_sock_open_unix(const char *path, int64_t listener) {
+    struct sockaddr_un a;
+    memset(&a, 0, sizeof a);
+    a.sun_family = AF_UNIX;
+    if (strlen(path) >= sizeof a.sun_path) return -ENAMETOOLONG;
+    strcpy(a.sun_path, path);
+    int fd = socket(AF_UNIX, SOCK_STREAM, 0);
+    if (fd < 0) return -errno;
+    pat_sock_prepare(fd);
+    if (listener) {
+        if (bind(fd, (struct sockaddr *)&a, sizeof a) < 0 || listen(fd, 128) < 0) {
+            int e = errno;
+            close(fd);
+            return -e;
+        }
+        return fd;
+    }
+    if (connect(fd, (struct sockaddr *)&a, sizeof a) == 0) return fd;
+    int e = errno;
+    if (e == EINPROGRESS || e == EAGAIN) {
+        aio_wait_fd(fd, POLLOUT);
+        int so = 0;
+        socklen_t len = sizeof so;
+        getsockopt(fd, SOL_SOCKET, SO_ERROR, &so, &len);
+        if (so == 0) return fd;
+        e = so;
+    }
+    close(fd);
+    return -e;
+}
+
+#endif /* !__wasi__: std.net */
+
+/* spawn: the work (a trampoline + its arguments — a lifted `__spawnN`
+ * function over the captured variables, or an async function) runs on
+ * the pool; the trampoline's Result is the task's outcome */
+void *pat_spawn_async(void *tramp, Slot *args, int64_t nargs, const char *site) {
+    TaskData *t = task_submit(tramp, NULL, args, nargs);
+    t->site = site;
+    return box_task(t);
+}
+
+/* par_map: one pool task per element; the results are joined in
+ * order — the first worker error (in element order) is par_map's Err,
+ * a worker panic re-panics here */
+void *pat_par_map(void *xs, void *f) {
+    Obj *o = (Obj *)xs;
+    if (o->tag != TAG_LIST) pat_panic_msg("TypeError: par_map() on non-list");
+    Obj *fo = (Obj *)f;
+    if (fo->tag != TAG_FUNCTION) pat_panic_msg("TypeError: par_map() expects a function");
+    ClosureData *cd = (ClosureData *)fo->u.fn;
+    ListData *ld = (ListData *)o->u.l;
+    int64_t n = ld->len;
+    TaskData **tasks = (TaskData **)malloc((size_t)(n > 0 ? n : 1) * sizeof(TaskData *));
+    if (!tasks) pat_panic_msg("out of memory");
+    for (int64_t i = 0; i < n; i++) {
+        int fresh;
+        Slot one[1] = { slot_ptr(list_item_box(ld, i, &fresh)) };
+        tasks[i] = task_submit(cd->tramp, cd->caps, one, 1);
+        if (fresh) pat_release(one[0].p);
+    }
+    Obj *out = (Obj *)pat_list_new();
+    void *failed = NULL;
+    for (int64_t i = 0; i < n; i++) {
+        void *r = task_outcome(tasks[i]);
+        task_unbox(tasks[i]);
+        if (failed) {
+            /* the remaining tasks are joined too (never detached) */
+            pat_release(r);
+            continue;
+        }
+        Obj *ro = (Obj *)r;
+        if (ro->tag == TAG_ENUM) {
+            EnumData *ed = (EnumData *)ro->u.e;
+            if (ed->vid == VID_ERR) {
+                failed = r;
+                continue;
+            }
+        }
+        list_take(out, pat_unwrap_or_pass(r));
+        pat_release(r);
+    }
+    free(tasks);
+    if (failed) {
+        pat_release(out);
+        return failed;
+    }
+    return pat_result_ok(out);
+}
+
+/* program end: drain every task, then report the failed detached ones
+ * (spawn order) — a failure is never swallowed */
+void format_error(void *e, FILE *f);
+static void pat_tasks_finish(void) {
+    pthread_mutex_lock(&g_pool_mu);
+    g_draining = 1;
+    pthread_mutex_unlock(&g_pool_mu);
+    for (TaskData *t = g_all_head; t; t = t->all_next) task_wait(t);
+    fflush(stdout);
+    for (TaskData *t = g_all_head; t; t = t->all_next) {
+        if (t->joined) continue;
+        if (t->panic) {
+            fprintf(stderr, "detached task failed: panic: %s\n", t->panic);
+            continue;
+        }
+        Obj *ro = (Obj *)t->outcome;
+        if (ro && ro->tag == TAG_ENUM) {
+            EnumData *ed = (EnumData *)ro->u.e;
+            if (ed->vid == VID_ERR) {
+                fprintf(stderr, "detached task failed: ");
+                format_error(ed->npayload > 0 ? ed->payload[0].p : pat_box_none(), stderr);
+                fprintf(stderr, "\n");
+            }
+        }
+    }
+}
+
+#ifdef PAT_WASM_CORO
+/* ----- wasm: green threads -----
+ * The pool's threads, on the one thread: one runs until it waits (a
+ * condition, a held mutex), then the next ready one runs. Nothing
+ * preempts, so a mutex is a flag, waited for by letting the others
+ * run. Everyone waiting with nobody ready is a deadlock, reported. */
+
+static void gt_ready(GThread *g) {
+    g->next = NULL;
+    if (gt_ready_tail) gt_ready_tail->next = g;
+    else gt_ready_head = g;
+    gt_ready_tail = g;
+}
+
+/* the running green thread stops (it is queued somewhere, or waits):
+ * the next ready one runs, its thread-locals swapped in */
+static void gt_switch_out(void) {
+    GThread *n = gt_ready_head;
+    if (!n) pat_panic_msg("deadlock: every task is waiting and nothing can wake one");
+    gt_ready_head = n->next;
+    if (!gt_ready_head) gt_ready_tail = NULL;
+    GThread *me = gt_cur;
+    if (n == me) return;
+    me->held = t_held;
+    me->nheld = t_nheld;
+    me->capheld = t_capheld;
+    me->exec = t_exec;
+    me->gen = t_gen;
+    me->catchp = t_catch;
+    me->panic_msg = t_panic_msg;
+    me->frames = t_frames;
+    me->floor = t_frames_floor;
+    t_held = (GuardData **)n->held;
+    t_nheld = n->nheld;
+    t_capheld = n->capheld;
+    t_exec = (Exec *)n->exec;
+    t_gen = (GenData *)n->gen;
+    t_catch = (PatCatch *)n->catchp;
+    t_panic_msg = n->panic_msg;
+    t_frames = (PatFrame *)n->frames;
+    t_frames_floor = (PatFrame *)n->floor;
+    gt_cur = n;
+    ctx_switch(&me->ctx, n->ctx);
+}
+
+static void gt_yield(void) {
+    gt_ready(gt_cur);
+    gt_switch_out();
+}
+
+static void gt_entry(void *a) {
+    GThread *g = (GThread *)a;
+    g->fn(g->arg);
+    /* ended: never runs again */
+    gt_switch_out();
+}
+
+int gt_create(pthread_t *th, const pthread_attr_t *attr, void *(*fn)(void *), void *arg) {
+    (void)attr;
+    GThread *g = (GThread *)calloc(1, sizeof(GThread));
+    if (!g) return ENOMEM;
+    g->fn = fn;
+    g->arg = arg;
+    g->ctx = ctx_new(4u << 20, gt_entry, g);
+    gt_ready(g);
+    if (th) *th = (pthread_t)(uintptr_t)g;
+    return 0;
+}
+
+int gt_detach(pthread_t th) { (void)th; return 0; }
+int gt_attr_init(pthread_attr_t *a) { (void)a; return 0; }
+int gt_attr_destroy(pthread_attr_t *a) { (void)a; return 0; }
+int gt_attr_setstacksize(pthread_attr_t *a, size_t n) { (void)a; (void)n; return 0; }
+
+/* a mutex: its first int is 1 while held */
+int gt_mutex_init(pthread_mutex_t *m, const pthread_mutexattr_t *a) { (void)a; memset(m, 0, sizeof *m); return 0; }
+int gt_mutex_destroy(pthread_mutex_t *m) { (void)m; return 0; }
+
+int gt_mutex_lock(pthread_mutex_t *m) {
+    int *held = (int *)m;
+    while (*held) gt_yield();
+    *held = 1;
+    return 0;
+}
+
+int gt_mutex_unlock(pthread_mutex_t *m) {
+    *(int *)m = 0;
+    return 0;
+}
+
+/* a condition: its waiters, first to last */
+typedef struct {
+    GThread *head, *tail;
+} GtCond;
+
+int gt_cond_init(pthread_cond_t *c, const pthread_condattr_t *a) { (void)a; memset(c, 0, sizeof *c); return 0; }
+int gt_cond_destroy(pthread_cond_t *c) { (void)c; return 0; }
+
+int gt_cond_wait(pthread_cond_t *c, pthread_mutex_t *m) {
+    GtCond *q = (GtCond *)c;
+    GThread *me = gt_cur;
+    me->next = NULL;
+    if (q->tail) q->tail->next = me;
+    else q->head = me;
+    q->tail = me;
+    gt_mutex_unlock(m);
+    gt_switch_out();
+    gt_mutex_lock(m);
+    return 0;
+}
+
+/* a wait with a deadline: the others run once, then it times out (the
+ * pool's temporary workers linger so; nothing here needs the time) */
+int gt_cond_timedwait(pthread_cond_t *c, pthread_mutex_t *m, const struct timespec *until) {
+    (void)c;
+    (void)until;
+    gt_mutex_unlock(m);
+    gt_yield();
+    gt_mutex_lock(m);
+    return ETIMEDOUT;
+}
+
+int gt_cond_signal(pthread_cond_t *c) {
+    GtCond *q = (GtCond *)c;
+    GThread *g = q->head;
+    if (g) {
+        q->head = g->next;
+        if (!q->head) q->tail = NULL;
+        gt_ready(g);
+    }
+    return 0;
+}
+
+int gt_cond_broadcast(pthread_cond_t *c) {
+    GtCond *q = (GtCond *)c;
+    while (q->head) gt_cond_signal(c);
+    return 0;
+}
+
+/* an rwlock: its first int counts the readers, -1 a writer */
+int gt_rwlock_init(pthread_rwlock_t *l, const pthread_rwlockattr_t *a) { (void)a; memset(l, 0, sizeof *l); return 0; }
+
+int gt_rwlock_rdlock(pthread_rwlock_t *l) {
+    int *n = (int *)l;
+    while (*n < 0) gt_yield();
+    (*n)++;
+    return 0;
+}
+
+int gt_rwlock_wrlock(pthread_rwlock_t *l) {
+    int *n = (int *)l;
+    while (*n != 0) gt_yield();
+    *n = -1;
+    return 0;
+}
+
+int gt_rwlock_unlock(pthread_rwlock_t *l) {
+    int *n = (int *)l;
+    if (*n < 0) *n = 0;
+    else if (*n > 0) (*n)--;
+    return 0;
+}
+
+/* a panic under a boundary: a generator's ends the generator (its
+ * resumer panics again); a call's hands its waiter the message. The
+ * panicking context is never resumed. */
+_Noreturn void pat_catch_panic(const char *msg) {
+    PatCatch *k = t_catch;
+    GenData *g = k->gen;
+    if (g) {
+        g->panic = strdup(msg);
+        g->state = GEN_DONE;
+        pat_coro_switch(&g->sp, g->caller_sp);
+    } else {
+        k->msg = strdup(msg);
+        ctx_switch(NULL, k->waiter);
+    }
+    abort();
+}
+
+/* the program on the main green thread, from the base loop */
+typedef struct {
+    int argc;
+    char **argv;
+    Word (*mainf)(void);
+    int64_t throws;
+    int status;
+} GtMain;
+
+static int pat_run_program(int argc, char **argv, Word (*mainf)(void), int64_t throws);
+
+static void gt_main_entry(void *a) {
+    GtMain *m = (GtMain *)a;
+    m->status = pat_run_program(m->argc, m->argv, m->mainf, m->throws);
+}
+
+static int gt_run_main(int argc, char **argv, Word (*mainf)(void), int64_t throws) {
+    GtMain m = { argc, argv, mainf, throws, 0 };
+    GThread *g = (GThread *)calloc(1, sizeof(GThread));
+    if (!g) pat_panic_msg("out of memory");
+    g->ctx = ctx_new(8u << 20, gt_main_entry, &m);
+    gt_cur = g;
+    co_base(g->ctx);
+    return m.status;
+}
+#endif
+
+#else /* __wasi__ */
+
+/* set_threads(n): WASI runs spawned work inline, on its one thread */
+void pat_set_threads(int64_t n) {
+    if (n < 1) pat_panic_msg("RuntimeError: set_threads: the thread count must be at least 1");
+}
+
+/* yield_now(): WASI has no coroutines to give a turn to */
+void pat_yield_now(void) {}
+
+/* par_map: WASI calls f on each element in turn, on its one thread; as
+ * on the pool, every element is computed and the first error in element
+ * order is par_map's Err (a panic ends the program, as everywhere on
+ * WASI) */
+void *pat_par_map(void *xs, void *f) {
+    Obj *o = (Obj *)xs;
+    if (o->tag != TAG_LIST) pat_panic_msg("TypeError: par_map() on non-list");
+    Obj *fo = (Obj *)f;
+    if (fo->tag != TAG_FUNCTION) pat_panic_msg("TypeError: par_map() expects a function");
+    ClosureData *cd = (ClosureData *)fo->u.fn;
+    ListData *ld = (ListData *)o->u.l;
+    int64_t n = ld->len;
+    Obj *out = (Obj *)pat_list_new();
+    void *failed = NULL;
+    for (int64_t i = 0; i < n; i++) {
+        int fresh;
+        Slot one[1] = { slot_ptr(list_item_box(ld, i, &fresh)) };
+        void *r = p_of(((PatTrampFn)cd->tramp)(cd->caps, one, 1));
+        if (fresh) pat_release(one[0].p);
+        if (failed) {
+            pat_release(r);
+            continue;
+        }
+        Obj *ro = (Obj *)r;
+        if (ro->tag == TAG_ENUM && ((EnumData *)ro->u.e)->vid == VID_ERR) {
+            failed = r;
+            continue;
+        }
+        list_take(out, pat_unwrap_or_pass(r));
+        pat_release(r);
+    }
+    if (failed) {
+        pat_release(out);
+        return failed;
+    }
+    return pat_result_ok(out);
+}
+
+/* call_closure_catching: WASI has no unwinding: a panic ends the
+ * program, as everywhere else on WASI */
+void *pat_call_closure_catching(void *f, Slot *args, int64_t nargs, char **msg) {
+    *msg = NULL;
+    return pat_call_closure(f, args, nargs);
+}
+
+#endif /* __wasi__ */
+
+/* ----- the stdlib's C helpers (std.fs is runtime/std/fs.pat) ----- */
+
+/* unbox a boxed str argument */
+static const char *str_arg(void *v, const char *what) {
+    Obj *o = (Obj *)v;
+    if (o->tag != TAG_STR) pat_panic_msg("TypeError: expected str");
+    (void)what;
+    return o->u.s;
+}
+
+/* Flush every stream before a file is opened, read, tested or removed
+ * (runtime/std/fs.pat's module docstring says why). */
+static void files_settle(void) { pat_files_settle(); }
+
+
+/* ----- std.io ----- */
+
+/* Are n bytes well-formed UTF-8 (no overlong form, no surrogate, nothing
+ * past U+10FFFF: Rust's str::from_utf8, the interpreter's test)? 1 or 0. */
+int64_t pat_utf8_valid(const uint8_t *p, int64_t n) {
+    int64_t i = 0;
+    while (i < n) {
+        uint8_t c = p[i];
+        if (c < 0x80) { i++; continue; }
+        int k;
+        uint32_t cp;
+        if (c >= 0xC2 && c <= 0xDF) { k = 1; cp = c & 0x1F; }
+        else if (c >= 0xE0 && c <= 0xEF) { k = 2; cp = c & 0x0F; }
+        else if (c >= 0xF0 && c <= 0xF4) { k = 3; cp = c & 0x07; }
+        else return 0;
+        for (int j = 1; j <= k; j++) {
+            if (i + j >= n || (p[i + j] & 0xC0) != 0x80) return 0;
+            cp = (cp << 6) | (p[i + j] & 0x3F);
+        }
+        if ((k == 2 && (cp < 0x800 || (cp >= 0xD800 && cp <= 0xDFFF))) || (k == 3 && (cp < 0x10000 || cp > 0x10FFFF)))
+            return 0;
+        i += k + 1;
+    }
+    return 1;
+}
+
+/* the word runtime/std/fs.pat keeps standard input's reader in */
+int64_t *pat_stdin_cell(void) {
+    static int64_t cell;
+    return &cell;
+}
+
+
+#ifndef __wasi__
+
+/* ----- std.python: embedding libpython (loaded at run time) -----
+ * libpython is dlopen'ed on the first call — from PAT_LIBPYTHON, else
+ * from the candidates `python3` reports (sysconfig) — so a pat program
+ * never links Python at build time. Errors are returned as the Python
+ * exception's text (never printed): py_run / py_eval are
+ * Result-returning. Python >= 3.12 (PyErr_GetRaisedException). */
+
+typedef void *PyObj;
+static void *g_py = NULL;
+static void (*py_Initialize)(void);
+static int (*py_IsInitialized)(void);
+static PyObj (*py_ImportAddModule)(const char *);
+static PyObj (*py_ModuleGetDict)(PyObj);
+static PyObj (*py_RunString)(const char *, int, PyObj, PyObj);
+static PyObj (*py_ObjectStr)(PyObj);
+static const char *(*py_UnicodeAsUTF8)(PyObj);
+static PyObj (*py_ErrGetRaised)(void);
+static void (*py_DecRef)(PyObj);
+static PyObj (*py_MemoryViewFromMemory)(char *, ssize_t, int);
+static PyObj (*py_DictNew)(void);
+static int (*py_DictSetItemString)(PyObj, const char *, PyObj);
+static PyObj (*py_ObjectType)(PyObj);
+static int (*py_GetBuffer)(PyObj, void *, int);
+static void (*py_BufferRelease)(void *);
+static int (*py_GILStateEnsure)(void);
+static void (*py_GILStateRelease)(int);
+
+/* Python's Py_buffer (its layout is part of the stable C API) */
+typedef struct {
+    void *buf;
+    PyObj obj;
+    ssize_t len, itemsize;
+    int readonly, ndim;
+    char *format;
+    ssize_t *shape, *strides, *suboffsets;
+    void *internal;
+} PyBuf;
+
+#define PY_BUF_FORMAT 0x0004
+#define PY_BUF_C_CONTIGUOUS 0x0038
+#define PY_BUF_READ 0x100
+
+#define PY_FILE_INPUT 257
+#define PY_EVAL_INPUT 258
+
+static const char *PY_CANDIDATES_SNIPPET =
+    "import sysconfig as s, os\n"
+    "c = []\n"
+    "l = s.get_config_var('LIBDIR') or ''\n"
+    "v = s.get_config_var('VERSION') or ''\n"
+    "for suf in ('.dylib', '.so'):\n"
+    "    c.append(os.path.join(l, 'libpython' + v + suf))\n"
+    "i = s.get_config_var('INSTSONAME')\n"
+    "if i: c.append(os.path.join(l, i))\n"
+    "p = s.get_config_var('PYTHONFRAMEWORKPREFIX'); d = s.get_config_var('LDLIBRARY')\n"
+    "if p and d: c.append(os.path.join(p, d))\n"
+    "print('\\n'.join(c))\n";
+
+static void *py_sym(const char *name) {
+    void *p = dlsym(g_py, name);
+    if (!p) {
+        char *buf = NULL;
+        size_t size = 0;
+        FILE *f = open_memstream(&buf, &size);
+        if (!f) pat_panic_msg("out of memory");
+        fprintf(f, "python: symbol %s not found in libpython (Python >= 3.12 is required)", name);
+        pat_fclose(f);
+        pat_panic_msg(buf);
+    }
+    return p;
+}
+
+static void py_ensure(void) {
+    if (g_py) return;
+    const char *env = getenv("PAT_LIBPYTHON");
+    if (env && *env) g_py = dlopen(env, RTLD_NOW | RTLD_GLOBAL);
+    if (!g_py) {
+        char cmd[2048];
+        snprintf(cmd, sizeof cmd, "python3 -c \"%s\" 2>/dev/null", PY_CANDIDATES_SNIPPET);
+        FILE *pp = popen(cmd, "r");
+        if (pp) {
+            char line[1024];
+            while (!g_py && fgets(line, sizeof line, pp)) {
+                size_t n = strlen(line);
+                while (n > 0 && (line[n - 1] == '\n' || line[n - 1] == '\r')) line[--n] = 0;
+                if (n > 0) g_py = dlopen(line, RTLD_NOW | RTLD_GLOBAL);
+            }
+            pclose(pp);
+        }
+    }
+    if (!g_py) pat_panic_msg("python: libpython not found (set PAT_LIBPYTHON to its path)");
+    py_Initialize = (void (*)(void))py_sym("Py_Initialize");
+    py_IsInitialized = (int (*)(void))py_sym("Py_IsInitialized");
+    py_ImportAddModule = (PyObj (*)(const char *))py_sym("PyImport_AddModule");
+    py_ModuleGetDict = (PyObj (*)(PyObj))py_sym("PyModule_GetDict");
+    py_RunString = (PyObj (*)(const char *, int, PyObj, PyObj))py_sym("PyRun_String");
+    py_ObjectStr = (PyObj (*)(PyObj))py_sym("PyObject_Str");
+    py_UnicodeAsUTF8 = (const char *(*)(PyObj))py_sym("PyUnicode_AsUTF8");
+    py_ErrGetRaised = (PyObj (*)(void))py_sym("PyErr_GetRaisedException");
+    py_DecRef = (void (*)(PyObj))py_sym("Py_DecRef");
+    py_MemoryViewFromMemory = (PyObj (*)(char *, ssize_t, int))py_sym("PyMemoryView_FromMemory");
+    py_DictNew = (PyObj (*)(void))py_sym("PyDict_New");
+    py_DictSetItemString = (int (*)(PyObj, const char *, PyObj))py_sym("PyDict_SetItemString");
+    py_ObjectType = (PyObj (*)(PyObj))py_sym("PyObject_Type");
+    py_GetBuffer = (int (*)(PyObj, void *, int))py_sym("PyObject_GetBuffer");
+    py_BufferRelease = (void (*)(void *))py_sym("PyBuffer_Release");
+    py_GILStateEnsure = (int (*)(void))py_sym("PyGILState_Ensure");
+    py_GILStateRelease = (void (*)(int))py_sym("PyGILState_Release");
+    if (!py_IsInitialized()) py_Initialize();
+}
+
+/* the raised Python exception as a ValueError Err (the error is taken,
+ * so nothing is printed) */
+static void *py_error(void) {
+    PyObj exc = py_ErrGetRaised();
+    const char *msg = "python error";
+    PyObj s = NULL;
+    if (exc) {
+        s = py_ObjectStr(exc);
+        if (s) {
+            const char *m = py_UnicodeAsUTF8(s);
+            if (m) msg = m;
+        }
+    }
+    void *e = exception_text("ValueError", msg);
+    if (s) py_DecRef(s);
+    if (exc) py_DecRef(exc);
+    return pat_result_err(e);
+}
+
+static PyObj py_main_dict(void) {
+    PyObj m = py_ImportAddModule("__main__");
+    return py_ModuleGetDict(m);
+}
+
+/* py_run(code) -> Result[none, ValueError]: statements in __main__ */
+void *pat_py_run(void *code) {
+    py_ensure();
+    const char *c = str_arg(code, "code");
+    PyObj g = py_main_dict();
+    PyObj r = py_RunString(c, PY_FILE_INPUT, g, g);
+    if (!r) return py_error();
+    py_DecRef(r);
+    return pat_result_ok(pat_box_none());
+}
+
+/* py_eval(expr) -> Result[str, ValueError]: str() of the value */
+void *pat_py_eval(void *expr) {
+    py_ensure();
+    const char *c = str_arg(expr, "expr");
+    PyObj g = py_main_dict();
+    PyObj r = py_RunString(c, PY_EVAL_INPUT, g, g);
+    if (!r) return py_error();
+    PyObj s = py_ObjectStr(r);
+    if (!s) {
+        py_DecRef(r);
+        return py_error();
+    }
+    const char *m = py_UnicodeAsUTF8(s);
+    void *out = pat_box_str(m ? m : "");
+    py_DecRef(s);
+    py_DecRef(r);
+    return pat_result_ok(out);
+}
+
+/* ----- arrays to and from NumPy (std.python) ----- */
+
+static const char *npy_descr(char k);
+
+/* a storage kind's NumPy dtype and pat element type */
+static const char *py_dtype(char k) {
+    switch (k) {
+        case 'i': return "int64";
+        case 'f': return "float64";
+        case '1': return "int8";
+        case '2': return "int16";
+        case '4': return "int32";
+        case 'B': return "uint8";
+        case 'H': return "uint16";
+        case 'I': return "uint32";
+        case 'Q': return "uint64";
+        case 'e': return "float16";
+        case 'F': return "float32";
+    }
+    return NULL;
+}
+
+static const char *py_elem_type(char k) {
+    switch (k) {
+        case 'i': return "int";
+        case 'f': return "float";
+        case 'g': return "bfloat16";
+    }
+    return py_dtype(k);
+}
+
+static void *py_value_error(const char *msg) {
+    return pat_result_err(exception_text("ValueError", msg));
+}
+
+/* does a buffer's element format (the struct module's syntax, in the
+ * host's byte order) hold the storage kind's numbers */
+static int py_format_ok(const char *f, char kind, ssize_t itemsize) {
+    int cat, want;
+    ssize_t width;
+    if (!f) f = "B";
+    if (*f == '@' || *f == '=' || *f == '<') f++;
+    if (f[0] == 0 || f[1] != 0) return 0;
+    switch (f[0]) {
+        case 'b': case 'h': case 'i': case 'l': case 'q': case 'n': cat = 0; break;
+        case 'B': case 'H': case 'I': case 'L': case 'Q': case 'N': cat = 1; break;
+        case 'e': case 'f': case 'd': cat = 2; break;
+        default: return 0;
+    }
+    switch (kind) {
+        case 'i': want = 0; width = 8; break;
+        case '1': want = 0; width = 1; break;
+        case '2': want = 0; width = 2; break;
+        case '4': want = 0; width = 4; break;
+        case 'B': want = 1; width = 1; break;
+        case 'H': want = 1; width = 2; break;
+        case 'I': want = 1; width = 4; break;
+        case 'Q': want = 1; width = 8; break;
+        case 'f': want = 2; width = 8; break;
+        case 'F': want = 2; width = 4; break;
+        case 'e': want = 2; width = 2; break;
+        default: return 0;
+    }
+    return cat == want && itemsize == width;
+}
+
+/* py_set_array(name, a) -> Result[none, ValueError]: a copied into a new
+ * NumPy array bound to `name` in __main__ */
+void *pat_py_set_array(void *name, void *a) {
+    py_ensure();
+    const char *n = str_arg(name, "name");
+    ArrayData *ad = array_of(a);
+    const char *descr = npy_descr(ad->kind);
+    if (!descr) {
+        char msg[128];
+        snprintf(msg, sizeof msg, "%s has no NumPy dtype", py_elem_type(ad->kind));
+        return py_value_error(msg);
+    }
+    void *c = ad->contiguous ? pat_retain(a) : array_clone(ad);
+    ArrayData *cd = array_of(c);
+    static char empty;
+    size_t bytes = (size_t)cd->size * kind_width(cd->kind);
+    char *data = bytes ? (char *)arr_first(cd) : &empty;
+    char code[1024];
+    int at = snprintf(code, sizeof code, "__import__('numpy').frombuffer(m, dtype='%s').reshape((", descr);
+    for (int64_t d = 0; d < cd->rank; d++)
+        at += snprintf(code + at, sizeof code - (size_t)at, "%lld,", (long long)cd->shape[d]);
+    snprintf(code + at, sizeof code - (size_t)at, ")).copy()");
+    PyObj mv = py_MemoryViewFromMemory(data, (ssize_t)bytes, PY_BUF_READ);
+    if (!mv) {
+        pat_release(c);
+        return py_error();
+    }
+    PyObj loc = py_DictNew();
+    if (!loc || py_DictSetItemString(loc, "m", mv) != 0) {
+        py_DecRef(mv);
+        if (loc) py_DecRef(loc);
+        pat_release(c);
+        return py_error();
+    }
+    py_DecRef(mv);
+    PyObj g = py_main_dict();
+    PyObj r = py_RunString(code, PY_EVAL_INPUT, g, loc);
+    py_DecRef(loc);
+    pat_release(c);
+    if (!r) return py_error();
+    int bad = py_DictSetItemString(g, n, r);
+    py_DecRef(r);
+    if (bad) return py_error();
+    return pat_result_ok(pat_box_none());
+}
+
+/* a borrowed buffer given back (the GIL taken: the last reference to the
+ * pat array may go on another thread) */
+static void py_buffer_release(void *ctx) {
+    int s = py_GILStateEnsure();
+    py_BufferRelease(ctx);
+    py_GILStateRelease(s);
+    free(ctx);
+}
+
+/* py_eval_array(expr) (__py_eval_array(expr, kind, rank)) ->
+ * Result[ndarray[T, N], ValueError]: the value's buffer, borrowed (not
+ * copied) and read-only */
+void *pat_py_eval_array(void *expr, void *kind_box, void *rank_box) {
+    py_ensure();
+    const char *c = str_arg(expr, "expr");
+    char kind = (char)pat_unbox_int(kind_box);
+    int64_t rank = pat_unbox_int(rank_box);
+    const char *dtype = py_dtype(kind);
+    char tyname[64], msg[512];
+    snprintf(tyname, sizeof tyname, "ndarray[%s, %lld]", py_elem_type(kind), (long long)rank);
+    if (!dtype) {
+        snprintf(msg, sizeof msg, "%s has no NumPy dtype", py_elem_type(kind));
+        return py_value_error(msg);
+    }
+    PyObj g = py_main_dict();
+    PyObj r = py_RunString(c, PY_EVAL_INPUT, g, g);
+    if (!r) return py_error();
+    PyBuf *b = (PyBuf *)malloc(sizeof(PyBuf));
+    if (!b) pat_panic_msg("out of memory");
+    if (py_GetBuffer(r, b, PY_BUF_C_CONTIGUOUS | PY_BUF_FORMAT) != 0) {
+        PyObj exc = py_ErrGetRaised();
+        if (exc) py_DecRef(exc);
+        free(b);
+        PyObj t = py_ObjectType(r);
+        PyObj ts = t ? py_ObjectStr(t) : NULL;
+        const char *tn = ts ? py_UnicodeAsUTF8(ts) : NULL;
+        snprintf(msg, sizeof msg, "expected a C-contiguous array for %s (np.ascontiguousarray(x, dtype=np.%s) makes one), got %s",
+                 tyname, dtype, tn ? tn : "?");
+        if (ts) py_DecRef(ts);
+        if (t) py_DecRef(t);
+        py_DecRef(r);
+        return py_value_error(msg);
+    }
+    py_DecRef(r);
+    if (!py_format_ok(b->format, kind, b->itemsize)) {
+        snprintf(msg, sizeof msg, "expected elements of dtype %s for %s, got format '%s' of %lld bytes", dtype, tyname,
+                 b->format ? b->format : "B", (long long)b->itemsize);
+        py_BufferRelease(b);
+        free(b);
+        return py_value_error(msg);
+    }
+    if (b->ndim != rank) {
+        snprintf(msg, sizeof msg, "expected %lld dimensions for %s, got %d", (long long)rank, tyname, b->ndim);
+        py_BufferRelease(b);
+        free(b);
+        return py_value_error(msg);
+    }
+    int64_t shape[32];
+    for (int d = 0; d < b->ndim; d++) shape[d] = (int64_t)b->shape[d];
+    return pat_result_ok(pat_array_extern(kind, rank, shape, b->buf, 1, py_buffer_release, b));
+}
+
+#endif /* __wasi__ */
+
+/* ----- std.args (argv) ----- */
+
+/* the script arguments (stored by the C main) */
+static char **g_argv = NULL;
+static int g_argc = 0;
+
+static void pat_argv_set(int argc, char **argv) {
+    g_argc = argc;
+    g_argv = argv;
+}
+
+/* argv() -> list[str] — the script arguments (argv[0], the program
+ * path, is excluded, matching the interpreter's `pat run <file>
+ * [args...]`) */
+void *pat_argv(void) {
+    void *out = pat_list_new();
+    for (int i = 1; i < g_argc; i++) {
+        list_take(out, pat_box_str(g_argv[i]));
+    }
+    return out;
+}
+
+/* exit(code): stdout and stderr flushed (the files' buffers too), then
+ * the process ends with that status */
+void pat_exit(int64_t code) {
+    fflush(NULL);
+    exit((int)code);
+}
+
+/* ----- std.time ----- */
+
+/* perf_counter(): seconds of a monotonic clock (only differences mean
+ * something) */
+double pat_perf_counter(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (double)ts.tv_sec + (double)ts.tv_nsec * 1e-9;
+}
+
+/* time_ns(): nanoseconds since 1970-01-01T00:00 UTC, the wall clock (the
+ * rt-table convention: boxed arguments, a boxed result) */
+void *pat_time_ns(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_REALTIME, &ts);
+    return pat_box_int((int64_t)ts.tv_sec * 1000000000 + (int64_t)ts.tv_nsec);
+}
+
+/* local_utc_offset(t): the local time zone's UTC offset in seconds east
+ * at the POSIX time t (WASI has no time zones: 0) */
+void *pat_local_utc_offset(void *t) {
+#ifdef __wasi__
+    (void)t;
+    return pat_box_int(0);
+#else
+    time_t tt = (time_t)pat_unbox_int(t);
+    struct tm tm;
+    if (localtime_r(&tt, &tm) == NULL) return pat_box_int(0);
+    return pat_box_int((int64_t)tm.tm_gmtoff);
+#endif
+}
+
+/* ----- entry point ----- */
+
+/* The program's entry symbols, emitted by the codegen: `pat_main` (the
+ * compiled `main`), `pat_main_throws` (1 if `main` declares `throws`:
+ * its return value is then the Result error channel, an escaping Err is
+ * reported here) and `pat_init` (registers the program's class methods
+ * and trait operators, makes its string literals' boxes;
+ * pat_ensure_init runs it once — the C main calls it, so does every
+ * exported C-ABI wrapper, for a library whose first entry is an
+ * exported function). A program compiled in memory by `pat run`
+ * (PAT_JIT) hands them to pat_jit_run instead of linking them. */
+#ifdef PAT_JIT
+static void (*g_jit_init)(void) = NULL;
+#define PAT_CALL_INIT() do { if (g_jit_init) g_jit_init(); } while (0)
+#else
+extern Word pat_main(void);
+extern int64_t pat_main_throws;
+void pat_init(void);
+#define PAT_CALL_INIT() pat_init()
+#endif
+/* 1 once the initialization is done: stored with release after it, under
+ * g_init_mu, and loaded with acquire, so a thread that sees it sees
+ * everything pat_init wrote (the literals' words the compiled code loads
+ * plainly). A library's exported functions may be called first from two
+ * threads at once: the second waits on the lock until the first is done. */
+static int g_inited = 0;
+static pthread_mutex_t g_init_mu = PTHREAD_MUTEX_INITIALIZER;
+
+/* ----- std.re's platform layer (runtime/std/re.pat has the rest) -----
+ * `regex_t` and `regmatch_t` differ between C libraries: these compile
+ * a pattern and run one match, the offsets as words. */
+
+/* regcomp reads the pattern and the text by LC_CTYPE: a UTF-8 locale
+ * makes a character, not a byte, the unit (`é+`, `[éè]`, `.`); nothing
+ * else in the runtime depends on it. Set once, by the first compile on
+ * any thread; a compile on another thread meanwhile waits on the lock
+ * until it is set (its pattern read by the same locale) */
+static void re_utf8_locale(void) {
+    static int done = 0;
+    static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
+    if (__atomic_load_n(&done, __ATOMIC_ACQUIRE)) return;
+    pthread_mutex_lock(&mu);
+    if (!done) {
+        const char *names[] = { "C.UTF-8", "C.utf8", "en_US.UTF-8", "UTF-8" };
+        for (size_t i = 0; i < sizeof names / sizeof names[0]; i++) {
+            if (setlocale(LC_CTYPE, names[i])) break;
+        }
+        __atomic_store_n(&done, 1, __ATOMIC_RELEASE);
+    }
+    pthread_mutex_unlock(&mu);
+}
+
+/* a compiled POSIX extended pattern (the caller regfrees and frees it),
+ * *groups the match and its groups; NULL, with the C library's reason
+ * in err (256 bytes), when the pattern is invalid */
+void *pat_re_compile(const char *pattern, char *err, int64_t *groups) {
+    re_utf8_locale();
+    regex_t *re = (regex_t *)calloc(1, sizeof(regex_t));
+    if (!re) pat_panic_msg("out of memory");
+    int rc = regcomp(re, pattern, REG_EXTENDED);
+    if (rc != 0) {
+        regerror(rc, re, err, 256);
+        free(re);
+        return NULL;
+    }
+    *groups = (int64_t)re->re_nsub + 1;
+    return re;
+}
+
+/* match from byte `at` of text: 1, the first n groups' byte offsets in
+ * m (in pairs; -1 for a group outside the match), or 0 */
+int64_t pat_re_exec(void *re, const char *text, int64_t at, int64_t *m, int64_t n) {
+    regmatch_t local[10];
+    regmatch_t *rm = n <= 10 ? local : (regmatch_t *)malloc((size_t)n * sizeof(regmatch_t));
+    if (!rm) pat_panic_msg("out of memory");
+    int found = regexec((regex_t *)re, text + at, (size_t)n, rm, at > 0 ? REG_NOTBOL : 0) == 0;
+    for (int64_t g = 0; found && g < n; g++) {
+        m[2 * g] = rm[g].rm_so >= 0 ? rm[g].rm_so + at : -1;
+        m[2 * g + 1] = rm[g].rm_so >= 0 ? rm[g].rm_eo + at : -1;
+    }
+    if (rm != local) free(rm);
+    return found;
+}
+
+
+/* ----- matmul: BLAS where the process has one, else the loops ----- */
+
+typedef void (*GemmD)(int, int, int, int, int, int, double, const double *, int, const double *, int, double, double *, int);
+typedef void (*GemmS)(int, int, int, int, int, int, float, const float *, int, const float *, int, float, float *, int);
+
+/* cblas_dgemm / cblas_sgemm: in the process, else from the system's
+ * BLAS (Accelerate on macOS, OpenBLAS or the reference CBLAS on Linux) */
+static void *blas_symbol(const char *name) {
+#ifdef __wasi__
+    (void)name;
+    return NULL;
+#else
+    void *f = dlsym(RTLD_DEFAULT, name);
+    if (f) return f;
+    static const char *libs[] = { "/System/Library/Frameworks/Accelerate.framework/Accelerate", "libopenblas.so.0",
+                                  "libopenblas.so", "libcblas.so.3", "libblas.so.3" };
+    for (size_t i = 0; i < sizeof libs / sizeof libs[0]; i++) {
+        void *h = dlopen(libs[i], RTLD_NOW | RTLD_GLOBAL);
+        if (h && (f = dlsym(h, name))) return f;
+    }
+    return NULL;
+#endif
+}
+
+/* blas_symbol(name), looked up at the first call and kept in *cache
+ * (&blas_none: there is none). Any thread may make the first call, two
+ * at once: both find the same function and store it; the release and
+ * the acquire order a call through it after the loading of its library
+ * by the thread that found it. */
+static char blas_none;
+static void *blas_cached(void **cache, const char *name) {
+    void *f = __atomic_load_n(cache, __ATOMIC_ACQUIRE);
+    if (!f) {
+        f = blas_symbol(name);
+        if (!f) f = &blas_none;
+        __atomic_store_n(cache, f, __ATOMIC_RELEASE);
+    }
+    return f == &blas_none ? NULL : f;
+}
+
+/* C = op(A) op(B) by the system's BLAS, for runtime/std/array.pat's
+ * matmul: operands of kind 'f' or 'F', op a transpose where ta / tb is
+ * 1, A m x k (k x m stored, transposed) with row stride lda, B k x n
+ * (n x k transposed) with row stride ldb, into the row-major m x n
+ * `out`; 1 when done, 0 where there is no BLAS (the library's loops
+ * then) */
+int64_t pat_gemm(int64_t kind, int64_t ta, int64_t tb, int64_t m, int64_t n, int64_t k, int64_t xa, int64_t lda, int64_t ya,
+                 int64_t ldb, int64_t outa) {
+    /* (the addresses as the 64-bit ints pat passes, on wasm32 too) */
+    void *x = (void *)(intptr_t)xa, *y = (void *)(intptr_t)ya, *out = (void *)(intptr_t)outa;
+    if (m <= 0 || n <= 0 || k <= 0 || m >= INT32_MAX || n >= INT32_MAX || k >= INT32_MAX || lda >= INT32_MAX || ldb >= INT32_MAX)
+        return 0;
+    int opa = ta ? 112 : 111, opb = tb ? 112 : 111;
+    if (kind == 'f') {
+        static void *cache = NULL;
+        GemmD gemm = (GemmD)blas_cached(&cache, "cblas_dgemm");
+        if (!gemm) return 0;
+        gemm(101, opa, opb, (int)m, (int)n, (int)k, 1.0, (const double *)x, (int)lda, (const double *)y, (int)ldb, 0.0,
+             (double *)out, (int)n);
+        return 1;
+    }
+    if (kind == 'F') {
+        static void *cache = NULL;
+        GemmS gemm = (GemmS)blas_cached(&cache, "cblas_sgemm");
+        if (!gemm) return 0;
+        gemm(101, opa, opb, (int)m, (int)n, (int)k, 1.0f, (const float *)x, (int)lda, (const float *)y, (int)ldb, 0.0f,
+             (float *)out, (int)n);
+        return 1;
+    }
+    return 0;
+}
+
+/* ----- eigh: LAPACK's dsyevd where the process has one, else the loops ----- */
+
+#pragma STDC FP_CONTRACT OFF
+
+typedef void (*SyevdD)(const char *, const char *, const int *, double *, const int *, double *, double *, const int *, int *,
+                       const int *, int *);
+
+/* Householder reduction to tridiagonal form, then the implicit QL
+ * iterations (EISPACK's tred2 and tql2, as JAMA writes them): v holds
+ * the symmetric matrix row-major on entry, the eigenvectors as its
+ * columns on return; d the eigenvalues, ascending. The interpreter runs
+ * the same steps (src/interp/array.rs, eigh_fallback). */
+static void eigh_fallback(int64_t n, double *v, double *d) {
+    double *e = (double *)calloc((size_t)n, sizeof(double));
+    if (!e) pat_panic_msg("out of memory");
+#define V(i, j) v[(i) * n + (j)]
+    for (int64_t j = 0; j < n; j++) d[j] = V(n - 1, j);
+    for (int64_t i = n - 1; i > 0; i--) {
+        double scale = 0.0, h = 0.0;
+        for (int64_t k = 0; k < i; k++) scale = scale + fabs(d[k]);
+        if (scale == 0.0) {
+            e[i] = d[i - 1];
+            for (int64_t j = 0; j < i; j++) {
+                d[j] = V(i - 1, j);
+                V(i, j) = 0.0;
+                V(j, i) = 0.0;
+            }
+        } else {
+            for (int64_t k = 0; k < i; k++) {
+                d[k] = d[k] / scale;
+                h = h + d[k] * d[k];
+            }
+            double f = d[i - 1];
+            double g = sqrt(h);
+            if (f > 0) g = -g;
+            e[i] = scale * g;
+            h = h - f * g;
+            d[i - 1] = f - g;
+            for (int64_t j = 0; j < i; j++) e[j] = 0.0;
+            for (int64_t j = 0; j < i; j++) {
+                f = d[j];
+                V(j, i) = f;
+                g = e[j] + V(j, j) * f;
+                for (int64_t k = j + 1; k <= i - 1; k++) {
+                    g = g + V(k, j) * d[k];
+                    e[k] = e[k] + V(k, j) * f;
+                }
+                e[j] = g;
+            }
+            f = 0.0;
+            for (int64_t j = 0; j < i; j++) {
+                e[j] = e[j] / h;
+                f = f + e[j] * d[j];
+            }
+            double hh = f / (h + h);
+            for (int64_t j = 0; j < i; j++) e[j] = e[j] - hh * d[j];
+            for (int64_t j = 0; j < i; j++) {
+                f = d[j];
+                g = e[j];
+                for (int64_t k = j; k <= i - 1; k++) V(k, j) = V(k, j) - (f * e[k] + g * d[k]);
+                d[j] = V(i - 1, j);
+                V(i, j) = 0.0;
+            }
+        }
+        d[i] = h;
+    }
+    for (int64_t i = 0; i < n - 1; i++) {
+        V(n - 1, i) = V(i, i);
+        V(i, i) = 1.0;
+        double h = d[i + 1];
+        if (h != 0.0) {
+            for (int64_t k = 0; k <= i; k++) d[k] = V(k, i + 1) / h;
+            for (int64_t j = 0; j <= i; j++) {
+                double g = 0.0;
+                for (int64_t k = 0; k <= i; k++) g = g + V(k, i + 1) * V(k, j);
+                for (int64_t k = 0; k <= i; k++) V(k, j) = V(k, j) - g * d[k];
+            }
+        }
+        for (int64_t k = 0; k <= i; k++) V(k, i + 1) = 0.0;
+    }
+    for (int64_t j = 0; j < n; j++) {
+        d[j] = V(n - 1, j);
+        V(n - 1, j) = 0.0;
+    }
+    if (n > 0) V(n - 1, n - 1) = 1.0;
+    e[0] = 0.0;
+    /* tql2 */
+    for (int64_t i = 1; i < n; i++) e[i - 1] = e[i];
+    if (n > 0) e[n - 1] = 0.0;
+    double f = 0.0, tst1 = 0.0;
+    const double eps = 2.220446049250313e-16;
+    for (int64_t l = 0; l < n; l++) {
+        double a = fabs(d[l]) + fabs(e[l]);
+        if (a > tst1) tst1 = a;
+        int64_t m = l;
+        while (m < n) {
+            if (fabs(e[m]) <= eps * tst1) break;
+            m++;
+        }
+        if (m > l) {
+            do {
+                double g = d[l];
+                double p = (d[l + 1] - g) / (2.0 * e[l]);
+                double r = cr_hypot(p, 1.0);
+                if (p < 0) r = -r;
+                d[l] = e[l] / (p + r);
+                d[l + 1] = e[l] * (p + r);
+                double dl1 = d[l + 1];
+                double h = g - d[l];
+                for (int64_t i = l + 2; i < n; i++) d[i] = d[i] - h;
+                f = f + h;
+                p = d[m];
+                double c = 1.0, c2 = c, c3 = c, el1 = e[l + 1], s = 0.0, s2 = 0.0;
+                for (int64_t i = m - 1; i >= l; i--) {
+                    c3 = c2;
+                    c2 = c;
+                    s2 = s;
+                    g = c * e[i];
+                    h = c * p;
+                    r = cr_hypot(p, e[i]);
+                    e[i + 1] = s * r;
+                    s = e[i] / r;
+                    c = p / r;
+                    p = c * d[i] - s * g;
+                    d[i + 1] = h + s * (c * g + s * d[i]);
+                    for (int64_t k = 0; k < n; k++) {
+                        h = V(k, i + 1);
+                        V(k, i + 1) = s * V(k, i) + c * h;
+                        V(k, i) = c * V(k, i) - s * h;
+                    }
+                }
+                p = -s * s2 * c3 * el1 * e[l] / dl1;
+                e[l] = s * p;
+                d[l] = c * p;
+            } while (fabs(e[l]) > eps * tst1);
+        }
+        d[l] = d[l] + f;
+        e[l] = 0.0;
+    }
+    /* ascending, the vectors with their values */
+    for (int64_t i = 0; i < n - 1; i++) {
+        int64_t k = i;
+        double p = d[i];
+        for (int64_t j = i + 1; j < n; j++)
+            if (d[j] < p) {
+                k = j;
+                p = d[j];
+            }
+        if (k != i) {
+            d[k] = d[i];
+            d[i] = p;
+            for (int64_t j = 0; j < n; j++) {
+                p = V(j, i);
+                V(j, i) = V(j, k);
+                V(j, k) = p;
+            }
+        }
+    }
+#undef V
+    free(e);
+}
+
+/* The eigendecomposition of a symmetric n x n matrix of doubles, for
+ * runtime/std/array.pat's eigh: `a` (row-major, the lower and upper
+ * triangles equal) is overwritten by the eigenvectors as its columns,
+ * `w` gets the eigenvalues, ascending. LAPACK's dsyevd where the
+ * process has one, else eigh_fallback. */
+void pat_eigh(int64_t n, double *a, double *w) {
+    if (n <= 0) return;
+    static void *cache = NULL;
+    SyevdD syevd = (SyevdD)blas_cached(&cache, "dsyevd_");
+    if (syevd && n < INT32_MAX / 2) {
+        int nn = (int)n, lwork = -1, liwork = -1, info = 0, iq = 0;
+        double wq = 0.0;
+        syevd("V", "L", &nn, a, &nn, w, &wq, &lwork, &iq, &liwork, &info);
+        double *keep = (double *)malloc((size_t)(n * n) * sizeof(double));
+        if (!keep) pat_panic_msg("out of memory");
+        memcpy(keep, a, (size_t)(n * n) * sizeof(double));
+        if (info == 0) {
+            lwork = (int)wq + 1;
+            liwork = iq + 1;
+            double *work = (double *)malloc((size_t)lwork * sizeof(double));
+            int *iwork = (int *)malloc((size_t)liwork * sizeof(int));
+            if (!work || !iwork) pat_panic_msg("out of memory");
+            syevd("V", "L", &nn, a, &nn, w, work, &lwork, iwork, &liwork, &info);
+            free(work);
+            free(iwork);
+            if (info == 0) {
+                /* column-major vectors: transpose to row-major columns */
+                for (int64_t i = 0; i < n; i++)
+                    for (int64_t j = i + 1; j < n; j++) {
+                        double t = a[i * n + j];
+                        a[i * n + j] = a[j * n + i];
+                        a[j * n + i] = t;
+                    }
+                free(keep);
+                return;
+            }
+        }
+        memcpy(a, keep, (size_t)(n * n) * sizeof(double));
+        free(keep);
+    }
+    eigh_fallback(n, a, w);
+}
+
+#pragma STDC FP_CONTRACT ON
+
+/* An element of packed storage of any kind as a box (a box element: a
+ * new reference), and one stored from a box: runtime/std/array.pat's
+ * instance at a box type (float16, bfloat16) and its reads of a list. */
+void *pat_array_box(void *items, int64_t kind, int64_t pos) {
+    Slot e = slot_at((Slot *)items, (char)kind, pos);
+    if (kind == 'b') return pat_retain(e.p);
+    return box_of_bits((char)kind, e.i);
+}
+
+void pat_array_put(void *items, int64_t kind, int64_t pos, void *v) {
+    slot_put((Slot *)items, (char)kind, pos, slot_bits(bits_of_box(v, (char)kind)));
+}
+
+/* ----- .npy files (NumPy's format, version 1.0) ----- */
+
+/* the .npy dtype of a kind (bfloat16 has none) */
+static const char *npy_descr(char k) {
+    switch (k) {
+        case 'i': return "<i8";
+        case 'f': return "<f8";
+        case '1': return "|i1";
+        case '2': return "<i2";
+        case '4': return "<i4";
+        case 'B': return "|u1";
+        case 'H': return "<u2";
+        case 'I': return "<u4";
+        case 'Q': return "<u8";
+        case 'e': return "<f2";
+        case 'F': return "<f4";
+    }
+    return NULL;
+}
+
+static void *npy_err(const char *path, const char *what) {
+    char msg[1024];
+    snprintf(msg, sizeof msg, "%s: %s", path, what);
+    return pat_result_err(exception_text("IoError", msg));
+}
+
+/* save_npy(path, a) -> Result[none, IoError] */
+void *pat_save_npy(void *path, void *a) {
+    files_settle();
+    const char *p = str_arg(path, "path");
+    ArrayData *ad = array_of(a);
+    const char *descr = npy_descr(ad->kind);
+    if (!descr) return npy_err(p, "bfloat16 has no .npy dtype");
+    char shape[512], header[1024];
+    size_t at = 0;
+    for (int64_t d = 0; d < ad->rank; d++) at += (size_t)snprintf(shape + at, sizeof shape - at, "%lld, ", (long long)ad->shape[d]);
+    if (ad->rank > 1) at -= 2; /* (2, 3) — a rank-1 shape keeps its comma: (3,) */
+    else if (at > 0) at -= 1;
+    shape[at] = 0;
+    int n = snprintf(header, sizeof header, "{'descr': '%s', 'fortran_order': False, 'shape': (%s), }", descr, shape);
+    /* the header pads with spaces to a multiple of 64 bytes, ending in a newline */
+    size_t total = 10 + (size_t)n + 1;
+    size_t pad = (64 - total % 64) % 64;
+    FILE *f = fopen(p, "wb");
+    if (!f) return npy_err(p, "cannot open for writing");
+    uint16_t hlen = (uint16_t)((size_t)n + pad + 1);
+    unsigned char pre[10] = { 0x93, 'N', 'U', 'M', 'P', 'Y', 1, 0, (unsigned char)(hlen & 0xff), (unsigned char)(hlen >> 8) };
+    int ok = fwrite(pre, 1, 10, f) == 10 && fwrite(header, 1, (size_t)n, f) == (size_t)n;
+    for (size_t i = 0; ok && i < pad; i++) ok = fputc(' ', f) != EOF;
+    ok = ok && fputc('\n', f) != EOF;
+    size_t bytes = (size_t)ad->size * kind_width(ad->kind);
+    void *c = ad->contiguous ? pat_retain(a) : array_clone(ad);
+    ok = ok && (bytes == 0 || fwrite(arr_first(array_of(c)), 1, bytes, f) == bytes);
+    pat_release(c);
+    ok = pat_fclose(f) == 0 && ok;
+    if (!ok) return npy_err(p, "write failed");
+    return pat_result_ok(pat_box_none());
+}
+
+/* load_npy(path) (__load_npy(path, kind, rank)) -> Result[ndarray, IoError]:
+ * the file's dtype and rank must be the expected type's */
+/* open a .npy file and read its header: the file positioned at the
+ * elements and their extents, or NULL with *err the Result to return */
+static FILE *npy_open(const char *p, char kind, int64_t rank, int64_t *shape, void **err) {
+    files_settle();
+    *err = NULL;
+    FILE *f = fopen(p, "rb");
+    if (!f) { *err = npy_err(p, "cannot open"); return NULL; }
+    unsigned char pre[12];
+    if (fread(pre, 1, 8, f) != 8 || memcmp(pre, "\x93NUMPY", 6) != 0) {
+        pat_fclose(f);
+        { *err = npy_err(p, "not a .npy file"); return NULL; }
+    }
+    size_t hlen;
+    if (pre[6] == 1) {
+        if (fread(pre + 8, 1, 2, f) != 2) { pat_fclose(f); *err = npy_err(p, "truncated header"); return NULL; }
+        hlen = (size_t)pre[8] | (size_t)pre[9] << 8;
+    } else {
+        if (fread(pre + 8, 1, 4, f) != 4) { pat_fclose(f); *err = npy_err(p, "truncated header"); return NULL; }
+        hlen = (size_t)pre[8] | (size_t)pre[9] << 8 | (size_t)pre[10] << 16 | (size_t)pre[11] << 24;
+    }
+    char *h = (char *)malloc(hlen + 1);
+    if (!h) pat_panic_msg("out of memory");
+    if (fread(h, 1, hlen, f) != hlen) { free(h); pat_fclose(f); { *err = npy_err(p, "truncated header"); return NULL; } }
+    h[hlen] = 0;
+    /* 'descr': '<f8', 'fortran_order': False, 'shape': (2, 3) */
+    char descr[16] = { 0 };
+    const char *d = strstr(h, "'descr'");
+    const char *q = d ? strchr(d + 7, '\'') : NULL;
+    if (q) {
+        const char *e = strchr(q + 1, '\'');
+        if (e && (size_t)(e - q - 1) < sizeof descr) memcpy(descr, q + 1, (size_t)(e - q - 1));
+    }
+    int fortran = strstr(h, "'fortran_order': True") != NULL;
+    int64_t nd = 0;
+    const char *s = strstr(h, "'shape'");
+    s = s ? strchr(s, '(') : NULL;
+    while (s && *s && *s != ')' && nd < 32) {
+        s++;
+        while (*s == ' ') s++;
+        if (*s >= '0' && *s <= '9') shape[nd++] = strtoll(s, (char **)&s, 10);
+        while (*s && *s != ',' && *s != ')') s++;
+    }
+    free(h);
+    const char *want = npy_descr(kind);
+    /* a one-byte dtype may be written '|' or '<'; '=' is native (little-endian here) */
+    int dtype_ok = want && descr[0] && (strcmp(descr + 1, want + 1) == 0) && (descr[0] == '<' || descr[0] == '|' || descr[0] == '=');
+    if (!dtype_ok || nd != rank || fortran) {
+        pat_fclose(f);
+        char msg[256];
+        if (fortran) snprintf(msg, sizeof msg, "Fortran-order arrays are not read");
+        else snprintf(msg, sizeof msg, "holds a %s array of rank %lld, not the %s of rank %lld expected", descr, (long long)nd, want ? want : "?", (long long)rank);
+        { *err = npy_err(p, msg); return NULL; }
+    }
+    return f;
+}
+
+void *pat_load_npy(void *path, void *kind_box, void *rank_box) {
+    const char *p = str_arg(path, "path");
+    char kind = (char)pat_unbox_int(kind_box);
+    int64_t rank = pat_unbox_int(rank_box);
+    int64_t shape[32];
+    void *err;
+    FILE *f = npy_open(p, kind, rank, shape, &err);
+    if (!f) return err;
+    void *out = array_alloc(kind, rank, shape);
+    ArrayData *ad = array_of(out);
+    size_t bytes = (size_t)ad->size * kind_width(kind);
+    int ok = bytes == 0 || fread(ad->data, 1, bytes, f) == bytes;
+    pat_fclose(f);
+    if (!ok) {
+        pat_release(out);
+        return npy_err(p, "truncated data");
+    }
+    return pat_result_ok(out);
+}
+
+/* map_npy(path) (__map_npy(path, kind, rank)): the file mapped
+ * read-only, not read (a read-only copy where there is no mmap) */
+void *pat_map_npy(void *path, void *kind_box, void *rank_box) {
+#ifdef __wasi__
+    void *r = pat_load_npy(path, kind_box, rank_box);
+    EnumData *ed = (EnumData *)((Obj *)r)->u.e;
+    if (ed->vid == VID_OK) array_of(ed->payload[0].p)->readonly = 1;
+    return r;
+#else
+    const char *p = str_arg(path, "path");
+    char kind = (char)pat_unbox_int(kind_box);
+    int64_t rank = pat_unbox_int(rank_box);
+    int64_t shape[32];
+    void *err;
+    FILE *f = npy_open(p, kind, rank, shape, &err);
+    if (!f) return err;
+    long start = ftell(f);
+    fseek(f, 0, SEEK_END);
+    long end = ftell(f);
+    void *out = array_alloc(kind, rank, shape);
+    ArrayData *ad = array_of(out);
+    size_t bytes = (size_t)ad->size * kind_width(kind);
+    if (start < 0 || end < start || (size_t)(end - start) < bytes) {
+        pat_fclose(f);
+        pat_release(out);
+        return npy_err(p, "truncated data");
+    }
+    void *m = mmap(NULL, (size_t)end, PROT_READ, MAP_PRIVATE, fileno(f), 0);
+    pat_fclose(f);
+    if (m == MAP_FAILED) {
+        pat_release(out);
+        return npy_err(p, "cannot map");
+    }
+    free(ad->data);
+    ad->map = m;
+    ad->map_len = (int64_t)end;
+    ad->data = (Slot *)((char *)m + start);
+    ad->readonly = 1;
+    return pat_result_ok(out);
+#endif
+}
+
+/* the stdlib's C methods, with the method signature the dispatch
+ * table holds (words in and out, like a compiled method). Bit 40 of
+ * nargs (the call site asks a compiled trampoline for changed `var`
+ * arguments back) is masked here: these C builtins count their
+ * arguments plainly. */
+#define WORD_METHOD(f) \
+    static Word f##_w(Word self, Slot *args, int64_t nargs) { return w_of(f(p_of(self), args, nargs & ~(((int64_t)1 << 40) | ((int64_t)1 << 41)))); }
+WORD_METHOD(pat_list_map)
+WORD_METHOD(pat_list_filter)
+WORD_METHOD(pat_list_fold)
+WORD_METHOD(pat_option_map)
+WORD_METHOD(pat_option_and_then)
+WORD_METHOD(pat_option_or_else)
+WORD_METHOD(pat_result_map)
+WORD_METHOD(pat_result_map_err)
+WORD_METHOD(pat_result_and_then)
+
+int pat_ptr_debug = 0;
+
+/* pat_ptr_debug_flag(): the flag for a program's pat_init (PAT_DEBUG_PTR) */
+int pat_ptr_debug_flag(void) { return pat_ptr_debug; }
+
+/* (under g_init_mu: nothing it runs calls pat_ensure_init) */
+static void pat_init_once(void) {
+    pat_ptr_debug = getenv("PAT_DEBUG_PTR") != NULL;
+#if defined(__linux__) && defined(__GLIBC__)
+    /* glibc maps each allocation above 128 KB on its own and unmaps it
+     * when freed: a program that allocates and frees arrays of that size
+     * in a loop then spends its time faulting fresh pages in. Freed
+     * blocks up to 64 MB stay in the heap for the next allocation. */
+    mallopt(M_MMAP_THRESHOLD, 64 << 20);
+    mallopt(M_TRIM_THRESHOLD, 128 << 20);
+#endif
+    // higher-order collection/Option/Result methods (take closures)
+    pat_register_method("list", "map", pat_list_map_w);
+    pat_register_method("list", "filter", pat_list_filter_w);
+    pat_register_method("list", "fold", pat_list_fold_w);
+    pat_register_method("Option", "map", pat_option_map_w);
+    pat_register_method("Option", "and_then", pat_option_and_then_w);
+    pat_register_method("Option", "or_else", pat_option_or_else_w);
+    pat_register_method("Result", "map", pat_result_map_w);
+    pat_register_method("Result", "map_err", pat_result_map_err_w);
+    pat_register_method("Result", "and_then", pat_result_and_then_w);
+    PAT_CALL_INIT();
+}
+
+void pat_ensure_init(void) {
+    if (__atomic_load_n(&g_inited, __ATOMIC_ACQUIRE)) return;
+    pthread_mutex_lock(&g_init_mu);
+    if (!g_inited) {
+        pat_init_once();
+        __atomic_store_n(&g_inited, 1, __ATOMIC_RELEASE);
+    }
+    pthread_mutex_unlock(&g_init_mu);
+}
+
+/* run a program: its arguments, the registrations, `main`, an escaping
+ * error reported, every task drained, the result released */
+static int pat_run_program(int argc, char **argv, Word (*mainf)(void), int64_t throws) {
+    pat_argv_set(argc, argv);
+    pat_ensure_init();
+    void *r = p_of(mainf());
+    if (throws) {
+        Obj *o = (Obj *)r;
+        if (o->tag == TAG_ENUM && strcmp(((EnumData *)o->u.e)->variant, "Err") == 0) {
+            EnumData *ed = (EnumData *)o->u.e;
+            void *e = ed->npayload > 0 ? ed->payload[0].p : pat_box_none();
+            pat_raise_obj(e);
+        }
+    }
+#if !defined(__wasi__) || defined(PAT_WASM_CORO)
+    pat_tasks_finish();
+#endif
+    // the exit code is main's: an int result is the code (spec/stdlib.md)
+    int code = 0;
+    Obj *v = (Obj *)r;
+    if (throws && v != NULL && v->tag == TAG_ENUM) {
+        // `main() -> int throws E`: the code is the Ok payload
+        EnumData *ed = (EnumData *)v->u.e;
+        v = ed->npayload > 0 ? (Obj *)ed->payload[0].p : NULL;
+    }
+    if (v != NULL && v->tag == TAG_INT) {
+        code = (int)(int64_t)v->u.x;
+    }
+    pat_release(r);
+    pat_mem_report();
+    fflush(stdout);
+    return code & 0xff;
+}
+
+#ifdef PAT_JIT
+/* a program compiled in memory (`pat run`): its entry points by address;
+ * argv[0] is the script path (excluded from argv(), like an executable's
+ * own path) */
+int pat_jit_run(void (*init)(void), Word (*mainf)(void), int64_t throws, int argc, char **argv) {
+    g_jit_init = init;
+    return pat_run_program(argc, argv, mainf, throws);
+}
+/* `pat test`: the number of the test a forked child runs, which the
+ * test file's generated `main` reads to call it (src/pat.rs, one
+ * compile per file) */
+static int64_t g_test_case = -1;
+int64_t pat_test_case(void) { return g_test_case; }
+void pat_set_test_case(int64_t n) { g_test_case = n; }
+/* a REPL snippet compiled in memory: its registrations, then its
+ * statements; a panic is reported and the session goes on (returns 1) */
+#include <signal.h>
+/* An interrupt (SIGINT) while a snippet runs: the flag its compiled
+ * code checks at each function's entry and each loop's back edge (the
+ * REPL's snippets, the notebook kernel's cells); the check calls
+ * pat_interrupted, a panic. SIGINT between snippets is ignored. */
+volatile int32_t pat_interrupt_flag = 0;
+static volatile sig_atomic_t g_snippet_running = 0;
+static void pat_on_sigint(int sig) {
+    (void)sig;
+    if (g_snippet_running) pat_interrupt_flag = 1;
+}
+void pat_interrupted(void) {
+    pat_interrupt_flag = 0;
+    pat_panic_msg("interrupted");
+}
+int pat_jit_repl(void (*init)(void), Word (*mainf)(void)) {
+    static int handler_set = 0;
+    if (!handler_set) {
+        struct sigaction sa;
+        memset(&sa, 0, sizeof sa);
+        sa.sa_handler = pat_on_sigint;
+        sigemptyset(&sa.sa_mask);
+        sigaction(SIGINT, &sa, NULL);
+        handler_set = 1;
+    }
+    pat_ensure_init();
+    init();
+    pat_interrupt_flag = 0;
+    g_snippet_running = 1;
+    jmp_buf jb;
+    jmp_buf *saved = t_panic_jmp;
+    Exec *saved_exec = t_exec;
+    PatFrame *saved_frames = t_frames, *saved_floor = t_frames_floor;
+    t_panic_jmp = &jb;
+    t_frames_floor = saved_frames; /* a panic's walk stops here */
+    int status = 0;
+    if (setjmp(jb) == 0) {
+        pat_release(p_of(mainf()));
+    } else {
+        fflush(stdout);
+        fprintf(stderr, "panic: %s\n", t_panic_msg);
+        free(t_panic_msg);
+        t_panic_msg = NULL;
+        t_exec = saved_exec; /* the panic may have left an event loop */
+        status = 1;
+    }
+    g_snippet_running = 0;
+    pat_interrupt_flag = 0;
+    t_panic_jmp = saved;
+    t_frames = saved_frames; /* the panic's longjmp skipped the frames' pops */
+    t_frames_floor = saved_floor;
+    fflush(stdout);
+    return status;
+}
+#elif defined(PAT_WASM_CORO)
+int main(int argc, char **argv) {
+    return gt_run_main(argc, argv, pat_main, pat_main_throws);
+}
+#elif !defined(PAT_LIB)
+int main(int argc, char **argv) {
+    return pat_run_program(argc, argv, pat_main, pat_main_throws);
+}
+#endif
+
+#ifndef __wasi__
+/* ----- std.process: child processes on pipes ----- */
+#include <spawn.h>
+#include <signal.h>
+#include <sys/wait.h>
+#include <fcntl.h>
+extern char **environ;
+
+/* Start `args` (the arguments, separated by \x1f) in `cwd` ("": the
+ * current directory), its stdin, stdout and stderr on pipes: out[0] its
+ * pid, out[1] the write end of its stdin, out[2] and out[3] the read
+ * ends of its stdout and stderr (close-on-exec in this process). 0, or
+ * the errno. The program then ignores SIGPIPE: a write to a child that
+ * ended is an error, not the end of the program. */
+/* The environment of a child: this process's, the `K=V` entries of
+ * `env` (joined with \x1f) set over it. NULL-terminated; the caller
+ * frees the array, the strings are environ's and env_copy's. */
+static char **proc_env(char *env_copy) {
+    size_t n = 0, m = 0;
+    while (environ[n]) n++;
+    if (*env_copy) {
+        m = 1;
+        for (const char *p = env_copy; *p; p++)
+            if (*p == '\x1f') m++;
+    }
+    char **over = (char **)calloc(m + 1, sizeof(char *));
+    char **envp = (char **)calloc(n + m + 1, sizeof(char *));
+    if (!over || !envp) pat_panic_msg("out of memory");
+    if (m) {
+        size_t k = 0;
+        over[k++] = env_copy;
+        for (char *p = env_copy; *p; p++)
+            if (*p == '\x1f') {
+                *p = 0;
+                over[k++] = p + 1;
+            }
+    }
+    size_t k = 0;
+    for (size_t i = 0; i < n; i++) {
+        const char *eq = strchr(environ[i], '=');
+        size_t klen = eq ? (size_t)(eq - environ[i]) : strlen(environ[i]);
+        int replaced = 0;
+        for (size_t j = 0; j < m && !replaced; j++)
+            replaced = strncmp(over[j], environ[i], klen) == 0 && over[j][klen] == '=';
+        if (!replaced) envp[k++] = environ[i];
+    }
+    for (size_t j = 0; j < m; j++) envp[k++] = over[j];
+    free(over);
+    return envp;
+}
+
+int64_t pat_proc_spawn(const char *args, const char *cwd, const char *env, int64_t *out) {
+    signal(SIGPIPE, SIG_IGN);
+    size_t n = 1;
+    for (const char *p = args; *p; p++)
+        if (*p == '\x1f') n++;
+    char *copy = strdup(args);
+    char **argv = (char **)calloc(n + 1, sizeof(char *));
+    if (!copy || !argv) pat_panic_msg("out of memory");
+    size_t k = 0;
+    argv[k++] = copy;
+    for (char *p = copy; *p; p++)
+        if (*p == '\x1f') {
+            *p = 0;
+            argv[k++] = p + 1;
+        }
+    int in[2] = {-1, -1}, o[2] = {-1, -1}, e[2] = {-1, -1};
+    if (pipe(in) || pipe(o) || pipe(e)) {
+        int err = errno;
+        for (int i = 0; i < 2; i++) {
+            if (in[i] >= 0) close(in[i]);
+            if (o[i] >= 0) close(o[i]);
+            if (e[i] >= 0) close(e[i]);
+        }
+        free(argv);
+        free(copy);
+        return err;
+    }
+    fcntl(in[1], F_SETFD, FD_CLOEXEC);
+    fcntl(o[0], F_SETFD, FD_CLOEXEC);
+    fcntl(e[0], F_SETFD, FD_CLOEXEC);
+    posix_spawn_file_actions_t fa;
+    posix_spawn_file_actions_init(&fa);
+    posix_spawn_file_actions_adddup2(&fa, in[0], 0);
+    posix_spawn_file_actions_adddup2(&fa, o[1], 1);
+    posix_spawn_file_actions_adddup2(&fa, e[1], 2);
+    posix_spawn_file_actions_addclose(&fa, in[0]);
+    posix_spawn_file_actions_addclose(&fa, o[1]);
+    posix_spawn_file_actions_addclose(&fa, e[1]);
+    /* the _np name: macOS 26 deprecates it for posix_spawn_file_actions_addchdir,
+     * which older macOS and glibc lack */
+#if defined(__clang__)
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+#endif
+    if (cwd && *cwd) posix_spawn_file_actions_addchdir_np(&fa, cwd);
+#if defined(__clang__)
+#pragma clang diagnostic pop
+#endif
+    pid_t pid = 0;
+    char *env_copy = strdup(env ? env : "");
+    if (!env_copy) pat_panic_msg("out of memory");
+    char **envp = proc_env(env_copy);
+    int rc = posix_spawnp(&pid, argv[0], &fa, NULL, argv, envp);
+    free(envp);
+    free(env_copy);
+    posix_spawn_file_actions_destroy(&fa);
+    close(in[0]);
+    close(o[1]);
+    close(e[1]);
+    free(argv);
+    free(copy);
+    if (rc) {
+        close(in[1]);
+        close(o[0]);
+        close(e[0]);
+        return rc;
+    }
+    out[0] = pid;
+    out[1] = in[1];
+    out[2] = o[0];
+    out[3] = e[0];
+    return 0;
+}
+
+/* wait for a child: its exit status, 128 + the signal that ended it, or
+ * -1 */
+int64_t pat_proc_wait(int64_t pid) {
+    int st = 0;
+    while (waitpid((pid_t)pid, &st, 0) < 0) {
+        if (errno != EINTR) return -1;
+    }
+    if (WIFEXITED(st)) return WEXITSTATUS(st);
+    if (WIFSIGNALED(st)) return 128 + WTERMSIG(st);
+    return -1;
+}
+
+/* whether a child ended, without waiting: its exit status (128 + the
+ * signal that ended it), -2 while it runs, or -1 */
+int64_t pat_proc_poll(int64_t pid) {
+    int st = 0;
+    pid_t r;
+    while ((r = waitpid((pid_t)pid, &st, WNOHANG)) < 0) {
+        if (errno != EINTR) return -1;
+    }
+    if (r == 0) return -2;
+    if (WIFEXITED(st)) return WEXITSTATUS(st);
+    if (WIFSIGNALED(st)) return 128 + WTERMSIG(st);
+    return -1;
+}
+
+/* end a child (SIGKILL): 0, or -1 */
+int64_t pat_proc_kill(int64_t pid) { return kill((pid_t)pid, SIGKILL); }
+/* SIGINT: a `pat kernel` child stops the cell it runs (pat_jit_repl) */
+int64_t pat_proc_interrupt(int64_t pid) { return kill((pid_t)pid, SIGINT); }
+
+/* ----- std.pty: a program on a pseudo-terminal ----- */
+#include <sys/ioctl.h>
+#include <termios.h>
+#ifdef __linux__
+/* glibc declares them only under _XOPEN_SOURCE, which would hide others */
+int posix_openpt(int flags);
+int grantpt(int fd);
+int unlockpt(int fd);
+char *ptsname(int fd);
+#endif
+
+/* ptsname is not reentrant everywhere: one caller at a time */
+static pthread_mutex_t g_pty_mu = PTHREAD_MUTEX_INITIALIZER;
+
+/* The path execve runs for `name`: itself when it holds a slash, else
+ * the first executable file of that name on PATH (malloc'd), NULL when
+ * there is none. Found before fork: the child only calls what is safe
+ * after it. */
+static char *pty_find_program(const char *name) {
+    if (strchr(name, '/')) return strdup(name);
+    const char *path = getenv("PATH");
+    if (!path || !*path) path = "/usr/bin:/bin";
+    size_t nl = strlen(name);
+    for (const char *p = path;;) {
+        const char *end = strchr(p, ':');
+        size_t dl = end ? (size_t)(end - p) : strlen(p);
+        char *cand = (char *)malloc(dl + nl + 3);
+        if (!cand) pat_panic_msg("out of memory");
+        if (dl == 0) {
+            memcpy(cand, ".", 1);
+            dl = 1;
+        } else {
+            memcpy(cand, p, dl);
+        }
+        cand[dl] = '/';
+        memcpy(cand + dl + 1, name, nl + 1);
+        if (access(cand, X_OK) == 0) return cand;
+        free(cand);
+        if (!end) return NULL;
+        p = end + 1;
+    }
+}
+
+/* Start `args` (separated by \x1f) on a new pseudo-terminal of `cols`
+ * x `rows`, in `cwd` ("": the current directory), with this process's
+ * environment and the `K=V` entries of `env` (separated by \x1f) set
+ * over it. The child leads a new session whose controlling terminal is
+ * the pty, its stdin, stdout and stderr on it, the signals at their
+ * defaults. out[0] its pid, out[1] the pty's controller side
+ * (non-blocking, close-on-exec), out[2] and out[3] the read and write
+ * ends of its stop pipe (a byte written there ends the waits of
+ * pat_pty_wait). 0, or the errno (a program that does
+ * not start: its exec's errno, carried back on a close-on-exec pipe). */
+int64_t pat_pty_start(const char *args, int64_t cols, int64_t rows, const char *cwd, const char *env, int64_t *out) {
+    size_t n = 1;
+    for (const char *p = args; *p; p++)
+        if (*p == '\x1f') n++;
+    char *copy = strdup(args);
+    char **argv = (char **)calloc(n + 1, sizeof(char *));
+    if (!copy || !argv) pat_panic_msg("out of memory");
+    size_t k = 0;
+    argv[k++] = copy;
+    for (char *p = copy; *p; p++)
+        if (*p == '\x1f') {
+            *p = 0;
+            argv[k++] = p + 1;
+        }
+    int err = 0;
+    char *prog = pty_find_program(argv[0]);
+    if (!prog) err = ENOENT;
+    int master = -1, slave = -1, pipefd[2] = {-1, -1}, stop[2] = {-1, -1};
+    char *env_copy = NULL;
+    char **envp = NULL;
+    if (!err) {
+        master = posix_openpt(O_RDWR | O_NOCTTY);
+        if (master < 0 || grantpt(master) != 0 || unlockpt(master) != 0) err = errno ? errno : EIO;
+    }
+    if (!err) {
+        pthread_mutex_lock(&g_pty_mu);
+        const char *name = ptsname(master);
+        if (name) slave = open(name, O_RDWR | O_NOCTTY);
+        if (!name || slave < 0) err = errno ? errno : EIO;
+        pthread_mutex_unlock(&g_pty_mu);
+    }
+    if (!err) {
+        struct termios t;
+        if (tcgetattr(slave, &t) == 0) {
+#ifdef IUTF8
+            t.c_iflag |= IUTF8;
+#endif
+            tcsetattr(slave, TCSANOW, &t);
+        }
+        struct winsize ws;
+        memset(&ws, 0, sizeof ws);
+        ws.ws_col = (unsigned short)(cols > 0 ? cols : 80);
+        ws.ws_row = (unsigned short)(rows > 0 ? rows : 24);
+        ioctl(slave, TIOCSWINSZ, &ws);
+        fcntl(master, F_SETFD, FD_CLOEXEC);
+        if (pipe(pipefd) != 0 || pipe(stop) != 0) err = errno;
+    }
+    if (!err) {
+        fcntl(pipefd[0], F_SETFD, FD_CLOEXEC);
+        fcntl(pipefd[1], F_SETFD, FD_CLOEXEC);
+        fcntl(stop[0], F_SETFD, FD_CLOEXEC);
+        fcntl(stop[1], F_SETFD, FD_CLOEXEC);
+        fcntl(stop[1], F_SETFL, fcntl(stop[1], F_GETFL) | O_NONBLOCK);
+        env_copy = strdup(env ? env : "");
+        if (!env_copy) pat_panic_msg("out of memory");
+        envp = proc_env(env_copy);
+        pid_t pid = fork();
+        if (pid == 0) {
+            /* the child: only calls that are safe after fork */
+            sigset_t all;
+            sigemptyset(&all);
+            sigprocmask(SIG_SETMASK, &all, NULL);
+            for (int s = 1; s < 32; s++)
+                if (s != SIGKILL && s != SIGSTOP) signal(s, SIG_DFL);
+            setsid();
+            ioctl(slave, TIOCSCTTY, 0);
+            dup2(slave, 0);
+            dup2(slave, 1);
+            dup2(slave, 2);
+            if (slave > 2) close(slave);
+            close(master);
+            close(pipefd[0]);
+            int e = 0;
+            if (cwd && *cwd && chdir(cwd) != 0) e = errno;
+            if (!e) {
+                execve(prog, argv, envp);
+                e = errno;
+            }
+            ssize_t w = write(pipefd[1], &e, sizeof e);
+            (void)w;
+            _exit(127);
+        }
+        if (pid < 0) {
+            err = errno;
+        } else {
+            close(pipefd[1]);
+            pipefd[1] = -1;
+            int e = 0;
+            ssize_t r;
+            while ((r = read(pipefd[0], &e, sizeof e)) < 0 && errno == EINTR) {
+            }
+            if (r == (ssize_t)sizeof e) {
+                /* the program did not start: the child ended at once */
+                int st;
+                while (waitpid(pid, &st, 0) < 0 && errno == EINTR) {
+                }
+                err = e;
+            } else {
+                out[0] = pid;
+                out[1] = master;
+                out[2] = stop[0];
+                out[3] = stop[1];
+            }
+        }
+    }
+    if (pipefd[0] >= 0) close(pipefd[0]);
+    if (pipefd[1] >= 0) close(pipefd[1]);
+    if (slave >= 0) close(slave);
+    if (err && master >= 0) close(master);
+    if (err && stop[0] >= 0) close(stop[0]);
+    if (err && stop[1] >= 0) close(stop[1]);
+    if (!err) {
+        int fl = fcntl(master, F_GETFL);
+        fcntl(master, F_SETFL, fl | O_NONBLOCK);
+    }
+    free(envp);
+    free(env_copy);
+    free(prog);
+    free(argv);
+    free(copy);
+    return err;
+}
+
+/* Set a pty's size (the program gets SIGWINCH): 0, or the errno. */
+int64_t pat_pty_resize(int64_t fd, int64_t cols, int64_t rows) {
+    struct winsize ws;
+    memset(&ws, 0, sizeof ws);
+    ws.ws_col = (unsigned short)cols;
+    ws.ws_row = (unsigned short)rows;
+    return ioctl((int)fd, TIOCSWINSZ, &ws) == 0 ? 0 : errno;
+}
+
+/* Up to n bytes of a pty: their count, 0 at the end (the program's side
+ * closed: EIO on Linux), or -errno (-EAGAIN: none yet). */
+int64_t pat_pty_read(int64_t fd, uint8_t *buf, int64_t n) {
+    ssize_t r = read((int)fd, buf, (size_t)n);
+    if (r >= 0) return r;
+    if (errno == EIO) return 0;
+    return -errno;
+}
+
+/* Write up to n bytes to a pty: how many, or -errno (-EAGAIN: full). */
+int64_t pat_pty_write(int64_t fd, const uint8_t *buf, int64_t n) {
+    ssize_t r = write((int)fd, buf, (size_t)n);
+    return r >= 0 ? r : -errno;
+}
+
+/* Wait until a pty can be read (write 0) or written (write 1), or its
+ * stop pipe has a byte, the running coroutine suspended meanwhile:
+ * 1 when stopped, 0 otherwise. */
+int64_t pat_pty_wait(int64_t fd, int64_t write, int64_t stop) {
+    struct pollfd p = { (int)stop, POLLIN, 0 };
+    if (poll(&p, 1, 0) > 0) return 1;
+    aio_wait_fd2((int)fd, write ? POLLOUT : POLLIN, (int)stop);
+    return poll(&p, 1, 0) > 0 ? 1 : 0;
+}
+
+/* Wait for a pty's program to end: its exit status, 128 + a signal, or
+ * -1. Once the pty is hung up (a byte in its stop pipe), what the
+ * program still writes is read and dropped meanwhile, as a closed
+ * terminal drops it: on macOS a process ending cannot close its
+ * terminal while output it wrote waits there unread. */
+int64_t pat_pty_reap(int64_t pid, int64_t fd, int64_t stop) {
+    struct pollfd s = { (int)stop, POLLIN, 0 };
+    if (stop < 0 || fd < 0 || poll(&s, 1, 0) <= 0) return pat_proc_wait(pid);
+    for (;;) {
+        int64_t st = pat_proc_poll(pid);
+        if (st != -2) return st;
+        uint8_t buf[4096];
+        while (read((int)fd, buf, sizeof buf) > 0) {
+        }
+        struct pollfd p = { (int)fd, POLLIN, 0 };
+        poll(&p, 1, 10);
+    }
+}
+#endif /* __wasi__ */
+
+/* ---- std.fs: directories and file metadata ---- */
+#include <sys/stat.h>
+#include <dirent.h>
+#include <errno.h>
+
+/* A file's metadata: out[0] its kind (1 a regular file, 2 a directory,
+ * 3 anything else), out[1] its size in bytes, out[2] its modification
+ * time in nanoseconds since the epoch. Symbolic links are followed. 0,
+ * or the errno. */
+int64_t pat_fs_stat(const char *path, int64_t *out) {
+    struct stat st;
+    if (stat(path, &st) != 0) return errno ? errno : -1;
+    out[0] = S_ISREG(st.st_mode) ? 1 : S_ISDIR(st.st_mode) ? 2 : 3;
+    out[1] = (int64_t)st.st_size;
+#ifdef __APPLE__
+    out[2] = (int64_t)st.st_mtimespec.tv_sec * 1000000000 + st.st_mtimespec.tv_nsec;
+#else
+    out[2] = (int64_t)st.st_mtim.tv_sec * 1000000000 + st.st_mtim.tv_nsec;
+#endif
+    return 0;
+}
+
+/* The same of a path itself, a symbolic link not followed: out[0] is 4
+ * for a link. 0, or the errno. */
+int64_t pat_fs_lstat(const char *path, int64_t *out) {
+    struct stat st;
+    if (lstat(path, &st) != 0) return errno ? errno : -1;
+    out[0] = S_ISLNK(st.st_mode) ? 4 : S_ISREG(st.st_mode) ? 1 : S_ISDIR(st.st_mode) ? 2 : 3;
+    out[1] = (int64_t)st.st_size;
+#ifdef __APPLE__
+    out[2] = (int64_t)st.st_mtimespec.tv_sec * 1000000000 + st.st_mtimespec.tv_nsec;
+#else
+    out[2] = (int64_t)st.st_mtim.tv_sec * 1000000000 + st.st_mtim.tv_nsec;
+#endif
+    return 0;
+}
+
+/* A path made absolute, its links and `.`/`..` resolved (malloc'd), or
+ * NULL with errno set when it does not exist. */
+char *pat_fs_realpath(const char *path) {
+    return realpath(path, NULL);
+}
+
+/* Whether a path is a symbolic link (not followed): 1, 0. */
+int64_t pat_fs_is_link(const char *path) {
+    struct stat st;
+    return lstat(path, &st) == 0 && S_ISLNK(st.st_mode);
+}
+
+/* A path's permission bits (st_mode & 07777), or -errno. */
+int64_t pat_fs_mode(const char *path) {
+    struct stat st;
+    if (stat(path, &st) != 0) return -(errno ? errno : 1);
+    return (int64_t)(st.st_mode & 07777);
+}
+
+/* Set a path's permission bits. 0, or the errno. */
+int64_t pat_fs_chmod(const char *path, int64_t mode) {
+    return chmod(path, (mode_t)mode) == 0 ? 0 : (errno ? errno : -1);
+}
+
+/* The current directory (malloc'd), or NULL with errno set. */
+char *pat_fs_getcwd(void) {
+    return getcwd(NULL, 0);
+}
+
+/* mkdir with mode 0777 (the umask applies). With parents, the missing
+ * directories above it too, and an existing directory is success (as
+ * `mkdir -p`). 0, or the errno. */
+int64_t pat_fs_mkdir(const char *path, int64_t parents) {
+    if (!parents) return mkdir(path, 0777) == 0 ? 0 : (errno ? errno : -1);
+    char *p = strdup(path);
+    size_t n = strlen(p);
+    for (size_t i = 1; i <= n; i++) {
+        if (i < n && p[i] != '/') continue;
+        char c = p[i];
+        p[i] = 0;
+        if (mkdir(p, 0777) != 0 && errno != EEXIST) {
+            int e = errno;
+            free(p);
+            return e;
+        }
+        p[i] = c;
+    }
+    free(p);
+    struct stat st;
+    if (stat(path, &st) != 0 || !S_ISDIR(st.st_mode)) return EEXIST;
+    return 0;
+}
+
+/* A directory's entries but `.` and `..`, each name followed by a NUL,
+ * in a malloc'd buffer whose address goes to out[0]. The bytes, or
+ * minus the errno. */
+int64_t pat_fs_list(const char *path, int64_t *out) {
+    DIR *d = opendir(path);
+    if (!d) return -(errno ? errno : 1);
+    size_t cap = 4096, n = 0;
+    char *buf = (char *)malloc(cap);
+    struct dirent *e;
+    while ((e = readdir(d)) != NULL) {
+        const char *s = e->d_name;
+        if (s[0] == '.' && (s[1] == 0 || (s[1] == '.' && s[2] == 0))) continue;
+        size_t k = strlen(s) + 1;
+        if (n + k > cap) {
+            while (n + k > cap) cap *= 2;
+            buf = (char *)realloc(buf, cap);
+        }
+        memcpy(buf + n, s, k);
+        n += k;
+    }
+    closedir(d);
+    out[0] = (int64_t)(intptr_t)buf;
+    return (int64_t)n;
+}
+
+/* ---------- std.table: a file's bytes at an offset ---------- */
+
+/* Read n bytes of descriptor fd at byte `at` into buf with pread, again
+   until n bytes are read or the file ends (a pread may return fewer).
+   Returns the bytes read (fewer than n at the end of the file), -1 on an
+   error. */
+/* Open path for reading, a descriptor with no stdio stream (std.table's
+   readers: tasks open and close them at once, which stdio streams make
+   wait on each other). Returns the descriptor, -1 on an error. */
+int64_t pat_open_read(const char *path) {
+    int fd;
+    do fd = open(path, O_RDONLY | O_CLOEXEC);
+    while (fd < 0 && errno == EINTR);
+    return fd;
+}
+
+int64_t pat_pread_full(int64_t fd, uint8_t *buf, int64_t n, int64_t at) {
+    int64_t got = 0;
+    while (got < n) {
+        ssize_t r = pread((int)fd, buf + got, (size_t)(n - got), (off_t)(at + got));
+        if (r < 0) {
+            if (errno == EINTR) continue;
+            return -1;
+        }
+        if (r == 0) break;
+        got += r;
+    }
+    return got;
+}
+
+/* ---------- std.bgzf: one BGZF block ---------- */
+
+#include <zlib.h>
+
+/* The BGZF block at byte `at` of descriptor fd (a gzip member whose BC
+   extra subfield holds its size less one; the SAM/BAM specification,
+   §4.1), read with pread into scratch (65536 bytes) and inflated into
+   out (65536 bytes), its CRC32 and length checked. Returns the inflated
+   length (0 for an empty block: the end marker), -1 at the end of the
+   file, -2 when the bytes there are not a valid BGZF block; *csize gets
+   the block's size in the file. */
+int64_t pat_bgzf_block(int64_t fd, int64_t at, uint8_t *out, uint8_t *scratch, int64_t *csize) {
+    ssize_t got = pread((int)fd, scratch, 12, (off_t)at);
+    if (got == 0) return -1;
+    if (got != 12 || scratch[0] != 31 || scratch[1] != 139 || scratch[2] != 8 || !(scratch[3] & 4)) return -2;
+    size_t xlen = scratch[10] | (size_t)scratch[11] << 8;
+    if (12 + xlen > 65536 || pread((int)fd, scratch + 12, xlen, (off_t)(at + 12)) != (ssize_t)xlen) return -2;
+    size_t bsize = 0;
+    for (size_t p = 12; p + 4 <= 12 + xlen;) {
+        size_t slen = scratch[p + 2] | (size_t)scratch[p + 3] << 8;
+        if (scratch[p] == 'B' && scratch[p + 1] == 'C' && slen == 2 && p + 6 <= 12 + xlen)
+            bsize = (scratch[p + 4] | (size_t)scratch[p + 5] << 8) + 1;
+        p += 4 + slen;
+    }
+    if (bsize < 12 + xlen + 8 || bsize > 65536) return -2;
+    if (pread((int)fd, scratch, bsize, (off_t)at) != (ssize_t)bsize) return -2;
+    uint32_t crc = scratch[bsize - 8] | (uint32_t)scratch[bsize - 7] << 8 | (uint32_t)scratch[bsize - 6] << 16 | (uint32_t)scratch[bsize - 5] << 24;
+    uint32_t isize = scratch[bsize - 4] | (uint32_t)scratch[bsize - 3] << 8 | (uint32_t)scratch[bsize - 2] << 16 | (uint32_t)scratch[bsize - 1] << 24;
+    if (isize > 65536) return -2;
+    z_stream z;
+    memset(&z, 0, sizeof z);
+    if (inflateInit2(&z, -15) != Z_OK) return -2;
+    z.next_in = scratch + 12 + xlen;
+    z.avail_in = (uInt)(bsize - 12 - xlen - 8);
+    z.next_out = out;
+    z.avail_out = 65536;
+    int r = inflate(&z, Z_FINISH);
+    uLong n = z.total_out;
+    inflateEnd(&z);
+    if (r != Z_STREAM_END || n != isize || crc32(0L, out, (uInt)n) != crc) return -2;
+    *csize = (int64_t)bsize;
+    return (int64_t)n;
+}

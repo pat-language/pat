@@ -1,0 +1,15 @@
+# Rust build artifacts
+/target/
+
+# Packaged VS Code extension (rebuild with `npx @vscode/vsce package`)
+*.vsix
+editors/vscode/node_modules/
+.DS_Store
+data.txt
+# the std.gpu shim's build (built on demand by patc; cached in /target/)
+runtime/gpu-shim/target/
+# the std.parquet shim's build (same)
+runtime/parquet-shim/target/
+plot_example.svg
+plot_example.png
+cart.txt

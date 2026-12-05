@@ -1,0 +1,33 @@
+{
+    "$comment": "Colors ```pat fenced code blocks in Markdown with the pat grammar (injected into text.html.markdown).",
+    "scopeName": "markdown.pat.codeblock",
+    "injectionSelector": "L:text.html.markdown",
+    "patterns": [
+        { "include": "#pat-code-block" }
+    ],
+    "repository": {
+        "pat-code-block": {
+            "begin": "(^|\\G)(\\s*)(`{3,}|~{3,})\\s*(?i:(pat)(\\s+[^`~]*)?$)",
+            "beginCaptures": {
+                "3": { "name": "punctuation.definition.markdown" },
+                "4": { "name": "fenced_code.block.language.markdown" },
+                "5": { "name": "fenced_code.block.language.attributes.markdown" }
+            },
+            "end": "(^|\\G)(\\2|\\s{0,3})(\\3)\\s*$",
+            "endCaptures": {
+                "3": { "name": "punctuation.definition.markdown" }
+            },
+            "name": "markup.fenced_code.block.markdown",
+            "patterns": [
+                {
+                    "begin": "(^|\\G)(\\s*)(.*)",
+                    "while": "(^|\\G)(?!\\s*([`~]{3,})\\s*$)",
+                    "contentName": "meta.embedded.block.pat",
+                    "patterns": [
+                        { "include": "source.pat" }
+                    ]
+                }
+            ]
+        }
+    }
+}

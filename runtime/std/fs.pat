@@ -1,0 +1,693 @@
+# names: open read_file read_bytes read_head write_file write_bytes exists remove read_line mkdir makedirs rename list_dir is_dir is_file file_size mtime realpath getcwd file_mode chmod is_link stat lstat
+"""Files in Pat (typed MIR, milestone 6): std.fs and std.io for the
+compiled modes, over C's stdio and file descriptors (the interpreter
+keeps its own, the reference). `File` replaces the checker's opaque type
+of the name when the library is compiled with the program; the functions
+start with `__` and the MIR rewrite (src/mir_lib.rs) calls them for the
+prelude names.
+
+A write goes to the stream's buffer; every operation that opens, reads,
+tests or removes a file first flushes all the streams, so the program
+sees its own writes as the interpreter's unbuffered ones (no system call
+a write, as Python). A read goes through the File's own buffer, filled
+by `read(2)` (what is there, never waiting for more: a pipe or a
+terminal reads a line as it comes); a line is found with `memchr` and
+copied once, into its string.
+"""
+
+extern "C":
+    fn __c_fopen(path: str, mode: str) -> ptr[uint8]
+    fn __c_pat_fclose(f: ptr[uint8]) -> int32
+    fn __c_fflush(f: ptr[uint8]) -> int32
+    fn __c_pat_files_settle()
+    fn __c_fileno(f: ptr[uint8]) -> int32
+    fn __c_read(fd: int32, buf: ptr[uint8], n: int) -> int
+    fn __c_fwrite(buf: ptr[uint8], size: int, n: int, f: ptr[uint8]) -> int
+    fn __c_setvbuf(f: ptr[uint8], buf: ptr[uint8], mode: int32, size: int) -> int32
+    fn __c_memchr(s: ptr[uint8], c: int32, n: int) -> ptr[uint8]
+    fn __c_memmove(dest: ptr[uint8], src: ptr[uint8], n: int) -> ptr[uint8]
+    fn __c_access(path: str, mode: int32) -> int32
+    fn __c_remove(path: str) -> int32
+    fn __c_pat_stdin_cell() -> ptr[int]
+    fn __c_pat_utf8_valid(p: ptr[uint8], n: int) -> int
+    fn __c_pat_fs_stat(path: str, out: ptr[int]) -> int
+    fn __c_pat_fs_mkdir(path: str, parents: int) -> int
+    fn __c_pat_fs_list(path: str, out: ptr[int]) -> int
+    fn __c_rename(src: str, dst: str) -> int32
+    fn __c_pat_fs_realpath(path: str) -> ptr[uint8]
+    fn __c_pat_fs_getcwd() -> ptr[uint8]
+    fn __c_pat_fs_mode(path: str) -> int
+    fn __c_pat_fs_is_link(path: str) -> int
+    fn __c_pat_fs_lstat(path: str, out: ptr[int]) -> int
+    fn __c_pat_fs_chmod(path: str, mode: int) -> int
+    fn __c_free(p: ptr[uint8])
+
+class File:
+    """An open file. Its words: the stdio stream (0 once closed), the
+    read buffer, its capacity, the first byte not yet read and the end
+    of the bytes in it, the file descriptor, and where the last line
+    read starts.
+
+    __d: the address of the words.
+    """
+    __d: int
+
+    def read_line(self) -> Result[str, IoError]:
+        """A line without its newline; "" at the end.
+
+        returns: the line.
+        """
+        unsafe:
+            var d: ptr[int] = ptr_at(self.__d)
+            if d[0] == 0:
+                panic("RuntimeError: file is closed")
+            return Ok(__read_line(d))
+
+    def write(self, s: str) -> Result[none, IoError]:
+        """Write a string.
+
+        s: the string.
+        returns: Ok, or the IoError of a failed write.
+        """
+        unsafe:
+            var d: ptr[int] = ptr_at(self.__d)
+            if d[0] == 0:
+                panic("RuntimeError: file is closed")
+            var n = __str_bytes(s)
+            if __c_fwrite(__str_text(s), 1, n, ptr_at(d[0])) != n:
+                return Err(IoError("write failed"))
+            return Ok(none)
+
+    def read(self) -> Result[str, IoError]:
+        """The rest of the file as one string.
+
+        returns: the text.
+        """
+        unsafe:
+            var d: ptr[int] = ptr_at(self.__d)
+            if d[0] == 0:
+                panic("RuntimeError: file is closed")
+            while __fill(d) > 0:
+                pass
+            var buf: ptr[uint8] = ptr_at(d[1])
+            var s = __str_make(buf.offset(d[3]), d[4] - d[3])
+            d[3] = d[4]
+            return Ok(s)
+
+    def lines(self) -> Result[list[str], IoError]:
+        """The remaining lines, without their newlines.
+
+        returns: the lines.
+        """
+        unsafe:
+            var d: ptr[int] = ptr_at(self.__d)
+            if d[0] == 0:
+                panic("RuntimeError: file is closed")
+            var out: list[str] = []
+            while true:
+                var n = __next_line(d)
+                if n < 0:
+                    break
+                var buf: ptr[uint8] = ptr_at(d[1])
+                out.append(__str_make(buf.offset(d[6]), n))
+            return Ok(out)
+
+    def next(var self) -> Option[str]:
+        """`for line in f`: the next line without its newline, None at
+        the end (a RuntimeError panic once closed).
+
+        returns: the line.
+        """
+        unsafe:
+            var d: ptr[int] = ptr_at(self.__d)
+            if d[0] == 0:
+                panic("RuntimeError: file is closed")
+            var n = __next_line(d)
+            if n < 0:
+                return None
+            var buf: ptr[uint8] = ptr_at(d[1])
+            return Some(__str_make(buf.offset(d[6]), n))
+
+    def close(self):
+        """Close the file (a later read or write is a RuntimeError
+        panic)."""
+        unsafe:
+            var d: ptr[int] = ptr_at(self.__d)
+            if d[0] != 0:
+                __c_pat_fclose(ptr_at(d[0]))
+                d[0] = 0
+
+    @trait(Display)
+    def fmt(self) -> str:
+        """A file prints as the interpreter's native values do.
+
+        returns: "<native>".
+        """
+        return "<native>"
+
+    def drop(own self):
+        """Close the stream, free the buffer."""
+        unsafe:
+            var d: ptr[int] = ptr_at(self.__d)
+            if d[0] != 0:
+                __c_pat_fclose(ptr_at(d[0]))
+            var buf: ptr[uint8] = ptr_at(d[1])
+            buf.free()
+            d.free()
+
+def __files_settle():
+    """Flush every stream (see the module's docstring)."""
+    unsafe:
+        __c_pat_files_settle()
+
+def __read_words(fd: int) -> ptr[int]:
+    """A reader's words (see `File`) over a file descriptor, with an
+    empty 64 KiB buffer.
+
+    fd: the descriptor.
+    returns: the words (the stream word is left 0).
+    """
+    unsafe:
+        var d: ptr[int] = alloc(7)
+        var buf: ptr[uint8] = alloc(65536)
+        d[1] = buf.addr()
+        d[2] = 65536
+        d[5] = fd
+        return d
+
+def __fill(d: ptr[int]) -> int:
+    """Read more bytes into a reader's buffer, moving the unread ones to
+    its start first, growing it when they fill it.
+
+    d: the reader's words.
+    returns: the bytes read, 0 at the end of the file (or on an error).
+    """
+    unsafe:
+        var buf: ptr[uint8] = ptr_at(d[1])
+        if d[3] > 0:
+            __c_memmove(buf, buf.offset(d[3]), d[4] - d[3])
+            d[4] = d[4] - d[3]
+            d[3] = 0
+        if d[4] == d[2]:
+            buf = buf.resize(d[2] * 2)
+            d[1] = buf.addr()
+            d[2] = d[2] * 2
+        var want = d[2] - d[4]
+        var got = __c_read(int32(d[5]), buf.offset(d[4]), want)
+        # an error is -1; on wasm32 (a 32-bit ssize_t) it reads as more
+        # than was asked for
+        if got <= 0 or got > want:
+            return 0
+        d[4] = d[4] + got
+        return got
+
+def __next_line(d: ptr[int]) -> int:
+    """The next line of a reader, its newline removed: it starts at the
+    buffer's byte d[6].
+
+    d: the reader's words.
+    returns: the line's length in bytes, -1 at the end of the file.
+    """
+    unsafe:
+        var scanned = d[3]
+        while true:
+            var buf: ptr[uint8] = ptr_at(d[1])
+            var nl = __c_memchr(buf.offset(scanned), int32(10), d[4] - scanned)
+            if not nl.is_null():
+                var at = nl.addr() - buf.addr()
+                d[6] = d[3]
+                d[3] = at + 1
+                return at - d[6]
+            # what is scanned stays scanned once the buffer moves
+            scanned = d[4] - d[3]
+            if __fill(d) == 0:
+                if d[3] == d[4]:
+                    return -1
+                d[6] = d[3]
+                d[3] = d[4]
+                return d[4] - d[6]
+            scanned = scanned + d[3]
+
+def __read_line(d: ptr[int]) -> str:
+    """A reader's next line, "" at its end.
+
+    d: the reader's words.
+    returns: the line.
+    """
+    unsafe:
+        var n = __next_line(d)
+        if n < 0:
+            return ""
+        var buf: ptr[uint8] = ptr_at(d[1])
+        return __str_make(buf.offset(d[6]), n)
+
+def __read_all(f: ptr[uint8]) -> str:
+    """The rest of a stream as one string.
+
+    f: the stream (nothing read from it yet).
+    returns: the text.
+    """
+    unsafe:
+        var d = __read_words(int(__c_fileno(f)))
+        while __fill(d) > 0:
+            pass
+        var buf: ptr[uint8] = ptr_at(d[1])
+        var s = __str_make(buf, d[4])
+        buf.free()
+        d.free()
+        return s
+
+def __file_of(f: ptr[uint8]) -> File:
+    """A File over a stream: writes through the stream's 64 KiB buffer
+    (one system call a buffer), reads through the File's.
+
+    f: the stream.
+    returns: the File.
+    """
+    unsafe:
+        __c_setvbuf(f, null(), int32(0), 65536)
+        var d = __read_words(int(__c_fileno(f)))
+        d[0] = f.addr()
+        return File(d.addr())
+
+def __fs_open(path: str, mode: str) -> Result[File, IoError]:
+    """`open(path, mode)`: "r", "w" or "a".
+
+    path: the file.
+    mode: how.
+    returns: the File, or an IoError.
+    """
+    if mode != "r" and mode != "w" and mode != "a":
+        panic("TypeError: unknown open mode")
+    __files_settle()
+    unsafe:
+        var f = __c_fopen(path, mode)
+        if f.is_null():
+            return Err(IoError(f"cannot open {path}"))
+        return Ok(__file_of(f))
+
+def __fs_read_file(path: str) -> Result[str, IoError]:
+    """`read_file(path)`: a file's text (UTF-8; other bytes are an
+    IoError: read_bytes reads them).
+
+    path: the file.
+    returns: the text, or an IoError.
+    """
+    __files_settle()
+    unsafe:
+        var f = __c_fopen(path, "r")
+        if f.is_null():
+            return Err(IoError(f"cannot read {path}"))
+        var d = __read_words(int(__c_fileno(f)))
+        while __fill(d) > 0:
+            pass
+        __c_pat_fclose(f)
+        var buf: ptr[uint8] = ptr_at(d[1])
+        var n = d[4]
+        if __c_pat_utf8_valid(buf, n) == 0:
+            buf.free()
+            d.free()
+            return Err(IoError(f"cannot read {path}: not UTF-8 text (read_bytes reads its bytes)"))
+        var s = __str_make(buf, n)
+        buf.free()
+        d.free()
+        return Ok(s)
+
+def __fs_read_bytes(path: str) -> Result[list[uint8], IoError]:
+    """`read_bytes(path)`: a file's bytes.
+
+    path: the file.
+    returns: the bytes, or an IoError.
+    """
+    __files_settle()
+    unsafe:
+        var f = __c_fopen(path, "r")
+        if f.is_null():
+            return Err(IoError(f"cannot read {path}"))
+        var d = __read_words(int(__c_fileno(f)))
+        while __fill(d) > 0:
+            pass
+        __c_pat_fclose(f)
+        var buf: ptr[uint8] = ptr_at(d[1])
+        var n = d[4]
+        var out: list[uint8] = __list_new()
+        __list_reserve(out, n)
+        for i in range(n):
+            __list_append(out, buf[i])
+        buf.free()
+        d.free()
+        return Ok(out)
+
+def __fs_read_head(path: str, n: int) -> Result[list[uint8], IoError]:
+    """`read_head(path, n)`: a file's first bytes.
+
+    path: the file.
+    n: at most this many bytes (fewer when the file is shorter).
+    returns: the bytes, or an IoError.
+    """
+    __files_settle()
+    unsafe:
+        var f = __c_fopen(path, "r")
+        if f.is_null():
+            return Err(IoError(f"cannot read {path}"))
+        var fd = __c_fileno(f)
+        var want = n if n > 0 else 0
+        var buf: ptr[uint8] = alloc(want + 1)
+        var got = 0
+        while got < want:
+            var r = __c_read(fd, buf.offset(got), want - got)
+            if r <= 0:
+                break
+            got += r
+        __c_pat_fclose(f)
+        var out: list[uint8] = __list_new()
+        __list_reserve(out, got)
+        for i in range(got):
+            __list_append(out, buf[i])
+        buf.free()
+        return Ok(out)
+
+def __fs_write_file(path: str, contents: str) -> Result[none, IoError]:
+    """`write_file(path, contents)`: replace a file's text.
+
+    path: the file.
+    contents: the text.
+    returns: Ok, or an IoError.
+    """
+    __files_settle()
+    unsafe:
+        var f = __c_fopen(path, "w")
+        if f.is_null():
+            return Err(IoError(f"cannot write {path}"))
+        __c_fwrite(__str_text(contents), 1, __str_bytes(contents), f)
+        __c_pat_fclose(f)
+        return Ok(none)
+
+def __fs_write_bytes(path: str, data: list[uint8]) -> Result[none, IoError]:
+    """`write_bytes(path, data)`: replace a file's bytes.
+
+    path: the file.
+    data: the bytes.
+    returns: Ok, or an IoError.
+    """
+    __files_settle()
+    var n = len(data)
+    unsafe:
+        var f = __c_fopen(path, "w")
+        if f.is_null():
+            return Err(IoError(f"cannot write {path}"))
+        var buf: ptr[uint8] = alloc(n + 1)
+        for i in range(n):
+            buf[i] = data[i]
+        var w = __c_fwrite(buf, 1, n, f)
+        buf.free()
+        if __c_pat_fclose(f) != int32(0) or w != n:
+            return Err(IoError(f"cannot write {path}"))
+        return Ok(none)
+
+def __fs_exists(path: str) -> bool:
+    """`exists(path)`.
+
+    path: the file.
+    returns: whether it exists.
+    """
+    __files_settle()
+    unsafe:
+        return __c_access(path, int32(0)) == int32(0)
+
+def __fs_remove(path: str) -> Result[none, IoError]:
+    """`remove(path)`.
+
+    path: the file.
+    returns: Ok, or an IoError.
+    """
+    __files_settle()
+    unsafe:
+        if __c_remove(path) != int32(0):
+            return Err(IoError(f"cannot remove {path}"))
+        return Ok(none)
+
+def __fs_mkdir(path: str) -> Result[none, IoError]:
+    """`mkdir(path)`: a new directory (its parent must exist, and the
+    path must not).
+
+    path: the directory.
+    returns: Ok, or an IoError.
+    """
+    __files_settle()
+    unsafe:
+        if __c_pat_fs_mkdir(path, 0) != 0:
+            return Err(IoError(f"cannot create directory {path}"))
+        return Ok(none)
+
+def __fs_makedirs(path: str) -> Result[none, IoError]:
+    """`makedirs(path)`: the directory and the missing ones above it; an
+    existing directory is Ok (as `mkdir -p`).
+
+    path: the directory.
+    returns: Ok, or an IoError.
+    """
+    __files_settle()
+    unsafe:
+        if __c_pat_fs_mkdir(path, 1) != 0:
+            return Err(IoError(f"cannot create directory {path}"))
+        return Ok(none)
+
+def __fs_rename(src: str, dst: str) -> Result[none, IoError]:
+    """`rename(src, dst)`: move a file or directory, replacing a file at
+    dst (atomic within one file system).
+
+    src: the current path.
+    dst: the new path.
+    returns: Ok, or an IoError.
+    """
+    __files_settle()
+    unsafe:
+        if __c_rename(src, dst) != int32(0):
+            return Err(IoError(f"cannot rename {src} to {dst}"))
+        return Ok(none)
+
+def __fs_stat(path: str, field: int) -> int:
+    """One word of a file's metadata (pat_fs_stat): 0 its kind, 1 its
+    size, 2 its modification time in ns; -1 when it cannot be read.
+
+    path: the file.
+    field: the word.
+    returns: it.
+    """
+    __files_settle()
+    unsafe:
+        var out: ptr[int] = alloc(3)
+        var v = -1
+        if __c_pat_fs_stat(path, out) == 0:
+            v = out[field]
+        out.free()
+        return v
+
+def __fs_is_dir(path: str) -> bool:
+    """`is_dir(path)`: a directory (a link to one included).
+
+    path: the path.
+    returns: whether it is one.
+    """
+    return __fs_stat(path, 0) == 2
+
+def __fs_stat_kind(k: int) -> str:
+    """A kind of file as `stat` names it.
+
+    k: pat_fs_stat's number (1 a file, 2 a directory, 4 a link).
+    returns: "file", "dir", "link" or "other".
+    """
+    if k == 1:
+        return "file"
+    if k == 2:
+        return "dir"
+    if k == 4:
+        return "link"
+    return "other"
+
+def __fs_stat_of(path: str, follow: bool) -> Result[tuple[str, int, int], IoError]:
+    """`stat(path)` and `lstat(path)`: a path's kind, size and
+    modification time in one system call.
+
+    path: the path.
+    follow: follow a symbolic link (stat) or not (lstat).
+    returns: (kind, size in bytes, modification time in ns since the
+        epoch), or an IoError.
+    """
+    __files_settle()
+    unsafe:
+        var out: ptr[int] = alloc(3)
+        var rc = 0
+        if follow:
+            rc = __c_pat_fs_stat(path, out)
+        else:
+            rc = __c_pat_fs_lstat(path, out)
+        if rc != 0:
+            out.free()
+            return Err(IoError(f"cannot stat {path}"))
+        var r = (__fs_stat_kind(out[0]), out[1], out[2])
+        out.free()
+        return Ok(r)
+
+def __fs_stat_path(path: str) -> Result[tuple[str, int, int], IoError]:
+    """`stat(path)`: a link's target.
+
+    path: the path.
+    returns: (kind, size, mtime in ns), or an IoError.
+    """
+    return __fs_stat_of(path, true)
+
+def __fs_lstat_path(path: str) -> Result[tuple[str, int, int], IoError]:
+    """`lstat(path)`: a link itself.
+
+    path: the path.
+    returns: (kind, size, mtime in ns), or an IoError.
+    """
+    return __fs_stat_of(path, false)
+
+def __fs_is_link(path: str) -> bool:
+    """`is_link(path)`: a symbolic link (itself, not its target).
+
+    path: the path.
+    returns: whether it is one.
+    """
+    __files_settle()
+    unsafe:
+        return __c_pat_fs_is_link(path) == 1
+
+def __fs_is_file(path: str) -> bool:
+    """`is_file(path)`: a regular file (a link to one included).
+
+    path: the path.
+    returns: whether it is one.
+    """
+    return __fs_stat(path, 0) == 1
+
+def __fs_file_size(path: str) -> Result[int, IoError]:
+    """`file_size(path)`: the size in bytes.
+
+    path: the file.
+    returns: it, or an IoError.
+    """
+    var n = __fs_stat(path, 1)
+    if n < 0:
+        return Err(IoError(f"cannot stat {path}"))
+    return Ok(n)
+
+def __fs_mtime(path: str) -> Result[float, IoError]:
+    """`mtime(path)`: the last modification time, in seconds since the
+    epoch.
+
+    path: the file.
+    returns: it, or an IoError.
+    """
+    var t = __fs_stat(path, 2)
+    if t < 0:
+        return Err(IoError(f"cannot stat {path}"))
+    return Ok(float(t) / 1000000000.0)
+
+def __fs_list_dir(path: str) -> Result[list[str], IoError]:
+    """`list_dir(path)`: the names in a directory, `.` and `..` left
+    out, sorted (byte order).
+
+    path: the directory.
+    returns: the names, or an IoError.
+    """
+    __files_settle()
+    var names: list[str] = []
+    unsafe:
+        var out: ptr[int] = alloc(1)
+        var n = __c_pat_fs_list(path, out)
+        var buf: ptr[uint8] = ptr_at(out[0])
+        out.free()
+        if n < 0:
+            return Err(IoError(f"cannot list {path}"))
+        var start = 0
+        for i in range(n):
+            if buf[i] == uint8(0):
+                names.append(__str_make(buf.offset(start), i - start))
+                start = i + 1
+        __c_free(buf)
+    names.sort()
+    return Ok(names)
+
+def __io_read_line() -> Result[str, IoError]:
+    """`read_line()`: a line of standard input without its newline; ""
+    at the end.
+
+    returns: the line.
+    """
+    __files_settle()
+    unsafe:
+        # standard input's reader, made at the first read and kept for
+        # the program's life (in a C word: a task may read too)
+        var cell = __c_pat_stdin_cell()
+        if cell[0] == 0:
+            cell[0] = __read_words(0).addr()
+        return Ok(__read_line(ptr_at(cell[0])))
+
+def __fs_c_text(p: ptr[uint8]) -> str:
+    """A malloc'd C string as a str, freed.
+
+    p: the string (not null).
+    returns: its text.
+    """
+    unsafe:
+        var t = __str_make(p, __c_strlen(p))
+        __c_free(p)
+        return t
+
+def __fs_realpath(path: str) -> Result[str, IoError]:
+    """`realpath(path)`: the path made absolute, its symbolic links and
+    `.` and `..` resolved.
+
+    path: the path.
+    returns: it, or an IoError when the path does not exist.
+    """
+    __files_settle()
+    unsafe:
+        var p = __c_pat_fs_realpath(path)
+        if p.is_null():
+            return Err(IoError(f"cannot resolve {path}"))
+        return Ok(__fs_c_text(p))
+
+def __fs_getcwd() -> str:
+    """`getcwd()`: the current directory.
+
+    returns: its absolute path.
+    """
+    unsafe:
+        var p = __c_pat_fs_getcwd()
+        if p.is_null():
+            panic("RuntimeError: getcwd: the current directory is gone")
+        return __fs_c_text(p)
+
+def __fs_file_mode(path: str) -> Result[int, IoError]:
+    """`file_mode(path)`: the permission bits (`0o755`).
+
+    path: the path (a link's target).
+    returns: them, or an IoError.
+    """
+    __files_settle()
+    var m = 0
+    unsafe:
+        m = __c_pat_fs_mode(path)
+    if m < 0:
+        return Err(IoError(f"cannot stat {path}"))
+    return Ok(m)
+
+def __fs_chmod(path: str, mode: int) -> Result[none, IoError]:
+    """`chmod(path, mode)`: set the permission bits.
+
+    path: the path.
+    mode: the bits (`0o644`).
+    returns: Ok, or an IoError.
+    """
+    __files_settle()
+    var e = 0
+    unsafe:
+        e = __c_pat_fs_chmod(path, mode)
+    if e != 0:
+        return Err(IoError(f"cannot chmod {path}"))
+    return Ok(none)

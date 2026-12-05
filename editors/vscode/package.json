@@ -1,0 +1,74 @@
+{
+    "name": "pat-language",
+    "displayName": "pat language",
+    "description": "Syntax highlighting, patfmt formatting and the pat language server (diagnostics, hover, go to definition) for .pat files",
+    "version": "0.5.0",
+    "publisher": "pat",
+    "license": "(MIT OR Apache-2.0)",
+    "engines": {
+        "vscode": "^1.75.0"
+    },
+    "categories": [
+        "Programming Languages",
+        "Formatters",
+        "Linters"
+    ],
+    "contributes": {
+        "languages": [
+            {
+                "id": "pat",
+                "aliases": [
+                    "pat",
+                    "pat"
+                ],
+                "extensions": [
+                    ".pat"
+                ],
+                "configuration": "./language-configuration.json"
+            }
+        ],
+        "grammars": [
+            {
+                "language": "pat",
+                "scopeName": "source.pat",
+                "path": "./syntaxes/pat.tmLanguage.json"
+            },
+            {
+                "scopeName": "markdown.pat.codeblock",
+                "path": "./syntaxes/markdown-pat.tmLanguage.json",
+                "injectTo": [
+                    "text.html.markdown"
+                ],
+                "embeddedLanguages": {
+                    "meta.embedded.block.pat": "pat"
+                }
+            }
+        ],
+        "configuration": {
+            "title": "pat",
+            "properties": {
+                "pat.toolPath": {
+                    "type": "string",
+                    "default": "",
+                    "description": "Directory holding patfmt and pat-lsp. Empty: found on the PATH (e.g. /usr/local/bin)."
+                }
+            }
+        },
+        "configurationDefaults": {
+            "[pat]": {
+                "editor.formatOnSave": true,
+                "editor.defaultFormatter": "pat.pat-language",
+                "editor.rulers": [
+                    100
+                ]
+            }
+        }
+    },
+    "main": "./extension.js",
+    "activationEvents": [
+        "onLanguage:pat"
+    ],
+    "dependencies": {
+        "vscode-languageclient": "^9.0.1"
+    }
+}

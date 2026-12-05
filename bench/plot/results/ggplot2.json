@@ -1,0 +1,1 @@
+{"lib": "ggplot2", "version": "4.0.3", "ops": {"line_png": {"s": 304.6, "bytes": 335400}, "scatter_png": {"s": 1.246, "bytes": 314854}, "hist_png": {"s": 1.807, "bytes": 32432}, "heat_png": {"s": 0.808, "bytes": 313844}, "panels_png": {"s": 4.137, "bytes": 343202}, "line_pdf": {"s": 0.249, "bytes": 511182}}}

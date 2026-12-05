@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>pat wasm runner</title>
+<style>
+  :root { --bg: #fbfbfa; --fg: #1d1d1b; --muted: #6b6b66; --line: #deded8; --err: #b3261e; --accent: #2c5d8f; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #171716; --fg: #e8e8e3; --muted: #9a9a93; --line: #34342f; --err: #ff8a80; --accent: #8ab4e8; }
+  }
+  body { background: var(--bg); color: var(--fg); font: 15px/1.45 system-ui, sans-serif; margin: 0 auto; max-width: 860px; padding: 24px 16px; }
+  h1 { font-size: 20px; margin: 0 0 4px; }
+  p.lead { color: var(--muted); margin: 0 0 20px; }
+  label { display: block; font-size: 13px; color: var(--muted); margin: 12px 0 4px; }
+  input[type=text], textarea { width: 100%; box-sizing: border-box; font: 13px ui-monospace, monospace; padding: 6px 8px;
+    background: transparent; color: var(--fg); border: 1px solid var(--line); border-radius: 6px; }
+  textarea { min-height: 60px; resize: vertical; }
+  button { margin-top: 14px; font: inherit; padding: 6px 16px; border-radius: 6px; border: 1px solid var(--accent);
+    background: var(--accent); color: var(--bg); cursor: pointer; }
+  button:disabled { opacity: .5; cursor: default; }
+  pre { font: 13px/1.4 ui-monospace, monospace; border: 1px solid var(--line); border-radius: 6px; padding: 10px;
+    min-height: 80px; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .err { color: var(--err); }
+  #status { color: var(--muted); font-size: 13px; margin-left: 10px; }
+  #files a { display: inline-block; margin-right: 12px; color: var(--accent); }
+</style>
+</head>
+<body>
+<h1>pat wasm runner</h1>
+<p class="lead">Runs a program compiled with <code>patc prog.pat -o prog.wasm --target wasm</code>
+in this page: no server, files kept in memory. A <code>?wasm=URL</code> parameter loads a module from that address
+(<code>&amp;args=...</code> fills the arguments, <code>&amp;run</code> starts it).</p>
+
+<label for="wasm">Module (.wasm)</label>
+<input id="wasm" type="file" accept=".wasm">
+<label for="args">Arguments (space-separated)</label>
+<input id="args" type="text" placeholder="--count 3 data.csv">
+<label for="stdin">Standard input</label>
+<textarea id="stdin"></textarea>
+<label for="inputs">Input files (the program sees them in its current directory)</label>
+<input id="inputs" type="file" multiple>
+<button id="run" disabled>Run</button><span id="status"></span>
+
+<label>Output</label>
+<pre id="out"></pre>
+<label>Files the program left</label>
+<div id="files"></div>
+
+<script type="module">
+const $ = id => document.getElementById(id);
+let module = null, worker = null;
+
+async function load(bytes, name) {
+  module = bytes;
+  $("run").disabled = false;
+  $("status").textContent = `${name} loaded`;
+}
+$("wasm").onchange = async e => {
+  const f = e.target.files[0];
+  if (f) await load(await f.arrayBuffer(), f.name);
+};
+const params = new URLSearchParams(location.search);
+const url = params.get("wasm");
+if (params.has("args")) $("args").value = params.get("args");
+if (url) fetch(url).then(r => { if (!r.ok) throw new Error(r.status); return r.arrayBuffer(); })
+  .then(b => load(b, url)).then(() => { if (params.has("run")) $("run").click(); })
+  .catch(e => $("status").textContent = `cannot load ${url}: ${e}`);
+
+$("run").onclick = async () => {
+  const files = {};
+  for (const f of $("inputs").files) files[f.name] = new Uint8Array(await f.arrayBuffer());
+  const out = $("out");
+  out.textContent = "";
+  $("files").textContent = "";
+  $("run").disabled = true;
+  $("status").textContent = "running";
+  if (worker) worker.terminate();
+  worker = new Worker(new URL("./worker.js", import.meta.url), { type: "module" });
+  const t0 = performance.now();
+  worker.onerror = e => { $("run").disabled = false; $("status").textContent = `the runner failed: ${e.message || "cannot load worker.js"}`; };
+  worker.onmessage = ({ data }) => {
+    if (!data.done) {
+      const span = document.createElement("span");
+      if (data.fd === 2) span.className = "err";
+      span.textContent = data.text;
+      out.appendChild(span);
+      return;
+    }
+    $("run").disabled = false;
+    const ms = Math.round(performance.now() - t0);
+    if (data.error) { $("status").textContent = `trapped after ${ms} ms: ${data.error}`; return; }
+    $("status").textContent = `exit status ${data.code} after ${ms} ms`;
+    for (const [path, bytes] of Object.entries(data.files)) {
+      if (path in files) continue;
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(new Blob([bytes]));
+      a.download = path.split("/").pop();
+      a.textContent = `${path} (${bytes.length} B)`;
+      $("files").appendChild(a);
+    }
+  };
+  const args = $("args").value.trim();
+  worker.postMessage({ wasm: module.slice(0), args: ["main", ...(args ? args.split(/\s+/) : [])],
+                       stdin: $("stdin").value, files });
+};
+</script>
+</body>
+</html>

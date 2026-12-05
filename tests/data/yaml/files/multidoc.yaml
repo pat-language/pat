@@ -1,0 +1,9 @@
+# three documents and an empty one
+first: 1
+...
+--- second
+---
+- third
+- 3
+---
+...

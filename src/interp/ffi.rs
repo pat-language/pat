@@ -1,0 +1,568 @@
+//! The interpreter's C FFI: `extern "C"` functions are resolved in the
+//! running process with `dlsym` (libc, libm, and whatever the process
+//! links) and called through a shim shaped by the signature's register
+//! classes.
+//!
+//! The shim relies on the calling conventions pat targets (AArch64 AAPCS,
+//! x86-64 System V): integer-class arguments (int, bool, str, ptr) and
+//! floating-point arguments go to separate register files in order, so a
+//! C function `(int64_t, double, int64_t)` receives the same registers as
+//! `(int64_t, int64_t, double)` — every signature with up to 6 integer
+//! and 4 floating arguments is called through a function type with the
+//! integers first. Variadic functions (`printf`) are NOT supported: on
+//! AArch64 their variadic arguments go on the stack. `int` is int64_t:
+//! a C function returning a 32-bit `int` leaves the upper bits
+//! unspecified — declare `long`-returning functions (`labs`, not `abs`).
+
+use super::*;
+use crate::ast::{ffi_kind_of, ExternFn, FfiKind};
+use std::ffi::{CStr, CString};
+use std::os::raw::{c_char, c_int, c_void};
+
+extern "C" {
+    fn dlopen(filename: *const c_char, flag: c_int) -> *mut c_void;
+    fn dlsym(handle: *mut c_void, symbol: *const c_char) -> *mut c_void;
+    fn free(p: *mut c_void);
+}
+
+/// dlsym's handle for every library loaded so far, the RTLD_GLOBAL ones
+/// included (glibc's `dlopen(NULL)` handle sees only the program and its
+/// own dependencies).
+#[cfg(target_os = "macos")]
+const RTLD_DEFAULT: *mut c_void = -2isize as *mut c_void;
+#[cfg(not(target_os = "macos"))]
+const RTLD_DEFAULT: *mut c_void = std::ptr::null_mut();
+
+const RTLD_NOW: c_int = 2;
+/// a loaded library's symbols visible to later lookups (the value
+/// differs between the systems' headers)
+#[cfg(target_os = "macos")]
+const RTLD_GLOBAL: c_int = 8;
+#[cfg(not(target_os = "macos"))]
+const RTLD_GLOBAL: c_int = 0x100;
+
+/// dlopen a shared library; its handle, or None.
+pub fn load_library(path: &str) -> Option<usize> {
+    let c = CString::new(path).ok()?;
+    let h = unsafe { dlopen(c.as_ptr(), RTLD_NOW | RTLD_GLOBAL) };
+    if h.is_null() {
+        None
+    } else {
+        Some(h as usize)
+    }
+}
+
+/// Is an extern function's C symbol available in the process (libc,
+/// libm, a library loaded with `pat run --link`)?
+pub fn process_has_symbol(name: &str) -> bool {
+    let Ok(c) = CString::new(crate::codegen::extern_symbol(name)) else { return false };
+    unsafe { !dlsym(RTLD_DEFAULT, c.as_ptr()).is_null() }
+}
+
+/// A C symbol's address in the process (0: none).
+pub fn symbol_address(name: &str) -> usize {
+    let Ok(c) = CString::new(name) else { return 0 };
+    unsafe { dlsym(RTLD_DEFAULT, c.as_ptr()) as usize }
+}
+
+/// `v` as a C integer of `bits` bits, extended to 64 (sign or zero).
+fn narrow(v: i64, bits: u8, signed: bool) -> i64 {
+    let shift = 64 - bits as u32;
+    if signed {
+        (v << shift) >> shift
+    } else {
+        ((v as u64) << shift >> shift) as i64
+    }
+}
+
+/// dlsym in a loaded library.
+pub(crate) fn symbol_in(handle: usize, name: &str) -> Option<usize> {
+    let c = CString::new(name).ok()?;
+    let p = unsafe { dlsym(handle as *mut c_void, c.as_ptr()) } as usize;
+    if p == 0 {
+        None
+    } else {
+        Some(p)
+    }
+}
+
+/// A callable over a C function at `addr` with the given signature.
+pub(crate) fn extern_at(name: &str, addr: usize, params: Vec<FfiKind>, ret: FfiKind) -> ExternFnVal {
+    ExternFnVal { name: name.to_string(), params, ret, ret_num: None, addr }
+}
+
+extern "C" {
+    fn fclose(f: *mut c_void) -> c_int;
+    fn fflush(f: *mut c_void) -> c_int;
+}
+
+/// pat_files_settle and pat_fclose (runtime/c/platform.c) take one lock;
+/// the stand-ins take this one.
+static STREAMS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+extern "C" fn stand_in_files_settle() {
+    let _g = STREAMS.lock();
+    unsafe {
+        fflush(std::ptr::null_mut());
+    }
+}
+
+extern "C" fn stand_in_fclose(f: *mut c_void) -> c_int {
+    let _g = STREAMS.lock();
+    unsafe { fclose(f) }
+}
+
+/// The address of a stand-in for a runtime function std modules call,
+/// in a process without the C runtime (the library's unit tests run std
+/// modules in the interpreter); 0 for any other name.
+fn runtime_stand_in(sym: &str) -> usize {
+    match sym {
+        "pat_files_settle" => stand_in_files_settle as usize,
+        "pat_fclose" => stand_in_fclose as usize,
+        _ => 0,
+    }
+}
+
+/// Resolve an `extern "C"` declaration to a callable value.
+pub(crate) fn resolve(f: &ExternFn) -> InterpResult<Value> {
+    let mut params = Vec::new();
+    for p in &f.params {
+        if let ParamKind::Normal { ty, .. } = &p.kind {
+            match ffi_kind_of(ty) {
+                Some(k) => params.push(k),
+                None => return Err(type_error(format!("extern function `{}`: a parameter type is not FFI-safe", f.name))),
+            }
+        }
+    }
+    let ret = ffi_kind_of(&f.ret)
+        .ok_or_else(|| type_error(format!("extern function `{}`: the return type is not FFI-safe", f.name)))?;
+    let n_int = params.iter().filter(|k| !matches!(k, FfiKind::Float | FfiKind::Float32)).count();
+    let n_float = params.len() - n_int;
+    if n_int > 6 || n_float > 4 {
+        return Err(type_error(format!(
+            "extern function `{}`: the interpreter supports up to 6 integer-class and 4 float arguments",
+            f.name
+        )));
+    }
+    let cname = CString::new(crate::codegen::extern_symbol(&f.name)).map_err(|_| type_error("bad extern name".to_string()))?;
+    let mut addr = unsafe { dlsym(RTLD_DEFAULT, cname.as_ptr()) as usize };
+    if addr == 0 {
+        addr = runtime_stand_in(cname.to_str().unwrap_or(""));
+    }
+    if addr == 0 {
+        return Err(Signal::Panic(exception(
+            "RuntimeError",
+            &format!("extern function `{}` not found (load its library with `pat run --link <lib>`)", f.name),
+        )));
+    }
+    let ret_num = crate::codegen::num_of_type_expr(&f.ret);
+    Ok(Value::ExternFn(Rc::new(ExternFnVal { name: f.name.clone(), params, ret, ret_num, addr })))
+}
+
+enum Raw {
+    I(i64),
+    F(f64),
+}
+
+/// Call a resolved extern function with pat values.
+pub(crate) fn call(f: &ExternFnVal, args: Vec<Value>) -> InterpResult<Value> {
+    if args.len() != f.params.len() {
+        return Err(type_error(format!("{}() takes {} arguments", f.name, f.params.len())));
+    }
+    let mut ints: Vec<i64> = Vec::new();
+    let mut floats: Vec<f64> = Vec::new();
+    let mut keep: Vec<CString> = Vec::new();
+    for (v, k) in args.iter().zip(f.params.iter()) {
+        match (k, v) {
+            (FfiKind::Int, Value::Int(i)) => ints.push(*i),
+            // a narrow C integer: its value, extended in the register as
+            // the C type says (the caller's duty)
+            (FfiKind::IntN { bits, signed }, Value::Int(i) | Value::IntN(_, i)) => ints.push(narrow(*i, *bits, *signed)),
+            // uint64: the same 64 bits
+            (FfiKind::Int, Value::IntN(_, i)) => ints.push(*i),
+            // a C float: its bits in the low half of the double register
+            // (where the callee reads a float on arm64 and x86-64)
+            (FfiKind::Float32, Value::FloatN(_, x)) => floats.push(f64::from_bits((*x as f32).to_bits() as u64)),
+            (FfiKind::Float, Value::Float(x)) => floats.push(*x),
+            (FfiKind::Float, Value::Int(i)) => floats.push(*i as f64),
+            (FfiKind::Bool, Value::Bool(b)) => ints.push(*b as i64),
+            (FfiKind::Str, Value::Str(s)) => {
+                let c = CString::new(s.as_str()).map_err(|_| type_error("a str with a NUL byte cannot cross the C boundary".to_string()))?;
+                ints.push(c.as_ptr() as i64);
+                keep.push(c);
+            }
+            (FfiKind::Ptr { owned }, Value::Ptr(p)) => {
+                ints.push(p.addr as i64);
+                if *owned {
+                    // ownership transfers to C: no free at scope end
+                    p.owned.set(false);
+                }
+            }
+            (k, other) => {
+                return Err(type_error(format!(
+                    "{}(): expected {:?}, got {}",
+                    f.name,
+                    k,
+                    type_name(other)
+                )))
+            }
+        }
+    }
+    let float_ret = matches!(f.ret, FfiKind::Float | FfiKind::Float32);
+    let raw = dispatch(f.addr, &ints, &floats, float_ret);
+    drop(keep);
+    Ok(match (f.ret, raw) {
+        (FfiKind::Int, Raw::I(i)) => match f.ret_num {
+            Some(k) => Value::IntN(k, i),
+            None => Value::Int(i),
+        },
+        // the upper bits of a narrow result are unspecified
+        (FfiKind::IntN { bits, signed }, Raw::I(i)) => match f.ret_num {
+            Some(k) => Value::IntN(k, narrow(i, bits, signed)),
+            None => Value::Int(narrow(i, bits, signed)),
+        },
+        (FfiKind::Float32, Raw::F(x)) => Value::FloatN(crate::num::Num::F32, f32::from_bits(x.to_bits() as u32) as f64),
+        (FfiKind::Float, Raw::F(x)) => Value::Float(x),
+        (FfiKind::Bool, Raw::I(i)) => Value::Bool((i & 0xff) != 0),
+        (FfiKind::Str, Raw::I(i)) => {
+            if i == 0 {
+                Value::Str(Rc::new(String::new()))
+            } else {
+                let s = unsafe { CStr::from_ptr(i as *const c_char) }.to_string_lossy().into_owned();
+                Value::Str(Rc::new(s))
+            }
+        }
+        (FfiKind::Ptr { owned }, Raw::I(i)) => {
+            Value::Ptr(PtrVal { addr: i as usize, owned: Rc::new(std::cell::Cell::new(owned && i != 0)), elem: None })
+        }
+        (FfiKind::None, _) => Value::None,
+        _ => Value::None,
+    })
+}
+
+/// Free a pointer with the C allocator (an `own ptr` dropped).
+pub(crate) fn free_ptr(addr: usize) {
+    unsafe { free(addr as *mut c_void) }
+}
+
+/// The register-shaped call: integers first, then floats.
+fn dispatch(addr: usize, ints: &[i64], floats: &[f64], float_ret: bool) -> Raw {
+    match (ints.len(), floats.len()) {
+        (0, 0) => {
+            if float_ret {
+                let f: extern "C" fn() -> f64 = unsafe { std::mem::transmute(addr) };
+                Raw::F(f())
+            } else {
+                let f: extern "C" fn() -> i64 = unsafe { std::mem::transmute(addr) };
+                Raw::I(f())
+            }
+        }
+        (0, 1) => {
+            if float_ret {
+                let f: extern "C" fn(f64) -> f64 = unsafe { std::mem::transmute(addr) };
+                Raw::F(f(floats[0]))
+            } else {
+                let f: extern "C" fn(f64) -> i64 = unsafe { std::mem::transmute(addr) };
+                Raw::I(f(floats[0]))
+            }
+        }
+        (0, 2) => {
+            if float_ret {
+                let f: extern "C" fn(f64, f64) -> f64 = unsafe { std::mem::transmute(addr) };
+                Raw::F(f(floats[0], floats[1]))
+            } else {
+                let f: extern "C" fn(f64, f64) -> i64 = unsafe { std::mem::transmute(addr) };
+                Raw::I(f(floats[0], floats[1]))
+            }
+        }
+        (0, 3) => {
+            if float_ret {
+                let f: extern "C" fn(f64, f64, f64) -> f64 = unsafe { std::mem::transmute(addr) };
+                Raw::F(f(floats[0], floats[1], floats[2]))
+            } else {
+                let f: extern "C" fn(f64, f64, f64) -> i64 = unsafe { std::mem::transmute(addr) };
+                Raw::I(f(floats[0], floats[1], floats[2]))
+            }
+        }
+        (0, 4) => {
+            if float_ret {
+                let f: extern "C" fn(f64, f64, f64, f64) -> f64 = unsafe { std::mem::transmute(addr) };
+                Raw::F(f(floats[0], floats[1], floats[2], floats[3]))
+            } else {
+                let f: extern "C" fn(f64, f64, f64, f64) -> i64 = unsafe { std::mem::transmute(addr) };
+                Raw::I(f(floats[0], floats[1], floats[2], floats[3]))
+            }
+        }
+        (1, 0) => {
+            if float_ret {
+                let f: extern "C" fn(i64) -> f64 = unsafe { std::mem::transmute(addr) };
+                Raw::F(f(ints[0]))
+            } else {
+                let f: extern "C" fn(i64) -> i64 = unsafe { std::mem::transmute(addr) };
+                Raw::I(f(ints[0]))
+            }
+        }
+        (1, 1) => {
+            if float_ret {
+                let f: extern "C" fn(i64, f64) -> f64 = unsafe { std::mem::transmute(addr) };
+                Raw::F(f(ints[0], floats[0]))
+            } else {
+                let f: extern "C" fn(i64, f64) -> i64 = unsafe { std::mem::transmute(addr) };
+                Raw::I(f(ints[0], floats[0]))
+            }
+        }
+        (1, 2) => {
+            if float_ret {
+                let f: extern "C" fn(i64, f64, f64) -> f64 = unsafe { std::mem::transmute(addr) };
+                Raw::F(f(ints[0], floats[0], floats[1]))
+            } else {
+                let f: extern "C" fn(i64, f64, f64) -> i64 = unsafe { std::mem::transmute(addr) };
+                Raw::I(f(ints[0], floats[0], floats[1]))
+            }
+        }
+        (1, 3) => {
+            if float_ret {
+                let f: extern "C" fn(i64, f64, f64, f64) -> f64 = unsafe { std::mem::transmute(addr) };
+                Raw::F(f(ints[0], floats[0], floats[1], floats[2]))
+            } else {
+                let f: extern "C" fn(i64, f64, f64, f64) -> i64 = unsafe { std::mem::transmute(addr) };
+                Raw::I(f(ints[0], floats[0], floats[1], floats[2]))
+            }
+        }
+        (1, 4) => {
+            if float_ret {
+                let f: extern "C" fn(i64, f64, f64, f64, f64) -> f64 = unsafe { std::mem::transmute(addr) };
+                Raw::F(f(ints[0], floats[0], floats[1], floats[2], floats[3]))
+            } else {
+                let f: extern "C" fn(i64, f64, f64, f64, f64) -> i64 = unsafe { std::mem::transmute(addr) };
+                Raw::I(f(ints[0], floats[0], floats[1], floats[2], floats[3]))
+            }
+        }
+        (2, 0) => {
+            if float_ret {
+                let f: extern "C" fn(i64, i64) -> f64 = unsafe { std::mem::transmute(addr) };
+                Raw::F(f(ints[0], ints[1]))
+            } else {
+                let f: extern "C" fn(i64, i64) -> i64 = unsafe { std::mem::transmute(addr) };
+                Raw::I(f(ints[0], ints[1]))
+            }
+        }
+        (2, 1) => {
+            if float_ret {
+                let f: extern "C" fn(i64, i64, f64) -> f64 = unsafe { std::mem::transmute(addr) };
+                Raw::F(f(ints[0], ints[1], floats[0]))
+            } else {
+                let f: extern "C" fn(i64, i64, f64) -> i64 = unsafe { std::mem::transmute(addr) };
+                Raw::I(f(ints[0], ints[1], floats[0]))
+            }
+        }
+        (2, 2) => {
+            if float_ret {
+                let f: extern "C" fn(i64, i64, f64, f64) -> f64 = unsafe { std::mem::transmute(addr) };
+                Raw::F(f(ints[0], ints[1], floats[0], floats[1]))
+            } else {
+                let f: extern "C" fn(i64, i64, f64, f64) -> i64 = unsafe { std::mem::transmute(addr) };
+                Raw::I(f(ints[0], ints[1], floats[0], floats[1]))
+            }
+        }
+        (2, 3) => {
+            if float_ret {
+                let f: extern "C" fn(i64, i64, f64, f64, f64) -> f64 = unsafe { std::mem::transmute(addr) };
+                Raw::F(f(ints[0], ints[1], floats[0], floats[1], floats[2]))
+            } else {
+                let f: extern "C" fn(i64, i64, f64, f64, f64) -> i64 = unsafe { std::mem::transmute(addr) };
+                Raw::I(f(ints[0], ints[1], floats[0], floats[1], floats[2]))
+            }
+        }
+        (2, 4) => {
+            if float_ret {
+                let f: extern "C" fn(i64, i64, f64, f64, f64, f64) -> f64 = unsafe { std::mem::transmute(addr) };
+                Raw::F(f(ints[0], ints[1], floats[0], floats[1], floats[2], floats[3]))
+            } else {
+                let f: extern "C" fn(i64, i64, f64, f64, f64, f64) -> i64 = unsafe { std::mem::transmute(addr) };
+                Raw::I(f(ints[0], ints[1], floats[0], floats[1], floats[2], floats[3]))
+            }
+        }
+        (3, 0) => {
+            if float_ret {
+                let f: extern "C" fn(i64, i64, i64) -> f64 = unsafe { std::mem::transmute(addr) };
+                Raw::F(f(ints[0], ints[1], ints[2]))
+            } else {
+                let f: extern "C" fn(i64, i64, i64) -> i64 = unsafe { std::mem::transmute(addr) };
+                Raw::I(f(ints[0], ints[1], ints[2]))
+            }
+        }
+        (3, 1) => {
+            if float_ret {
+                let f: extern "C" fn(i64, i64, i64, f64) -> f64 = unsafe { std::mem::transmute(addr) };
+                Raw::F(f(ints[0], ints[1], ints[2], floats[0]))
+            } else {
+                let f: extern "C" fn(i64, i64, i64, f64) -> i64 = unsafe { std::mem::transmute(addr) };
+                Raw::I(f(ints[0], ints[1], ints[2], floats[0]))
+            }
+        }
+        (3, 2) => {
+            if float_ret {
+                let f: extern "C" fn(i64, i64, i64, f64, f64) -> f64 = unsafe { std::mem::transmute(addr) };
+                Raw::F(f(ints[0], ints[1], ints[2], floats[0], floats[1]))
+            } else {
+                let f: extern "C" fn(i64, i64, i64, f64, f64) -> i64 = unsafe { std::mem::transmute(addr) };
+                Raw::I(f(ints[0], ints[1], ints[2], floats[0], floats[1]))
+            }
+        }
+        (3, 3) => {
+            if float_ret {
+                let f: extern "C" fn(i64, i64, i64, f64, f64, f64) -> f64 = unsafe { std::mem::transmute(addr) };
+                Raw::F(f(ints[0], ints[1], ints[2], floats[0], floats[1], floats[2]))
+            } else {
+                let f: extern "C" fn(i64, i64, i64, f64, f64, f64) -> i64 = unsafe { std::mem::transmute(addr) };
+                Raw::I(f(ints[0], ints[1], ints[2], floats[0], floats[1], floats[2]))
+            }
+        }
+        (3, 4) => {
+            if float_ret {
+                let f: extern "C" fn(i64, i64, i64, f64, f64, f64, f64) -> f64 = unsafe { std::mem::transmute(addr) };
+                Raw::F(f(ints[0], ints[1], ints[2], floats[0], floats[1], floats[2], floats[3]))
+            } else {
+                let f: extern "C" fn(i64, i64, i64, f64, f64, f64, f64) -> i64 = unsafe { std::mem::transmute(addr) };
+                Raw::I(f(ints[0], ints[1], ints[2], floats[0], floats[1], floats[2], floats[3]))
+            }
+        }
+        (4, 0) => {
+            if float_ret {
+                let f: extern "C" fn(i64, i64, i64, i64) -> f64 = unsafe { std::mem::transmute(addr) };
+                Raw::F(f(ints[0], ints[1], ints[2], ints[3]))
+            } else {
+                let f: extern "C" fn(i64, i64, i64, i64) -> i64 = unsafe { std::mem::transmute(addr) };
+                Raw::I(f(ints[0], ints[1], ints[2], ints[3]))
+            }
+        }
+        (4, 1) => {
+            if float_ret {
+                let f: extern "C" fn(i64, i64, i64, i64, f64) -> f64 = unsafe { std::mem::transmute(addr) };
+                Raw::F(f(ints[0], ints[1], ints[2], ints[3], floats[0]))
+            } else {
+                let f: extern "C" fn(i64, i64, i64, i64, f64) -> i64 = unsafe { std::mem::transmute(addr) };
+                Raw::I(f(ints[0], ints[1], ints[2], ints[3], floats[0]))
+            }
+        }
+        (4, 2) => {
+            if float_ret {
+                let f: extern "C" fn(i64, i64, i64, i64, f64, f64) -> f64 = unsafe { std::mem::transmute(addr) };
+                Raw::F(f(ints[0], ints[1], ints[2], ints[3], floats[0], floats[1]))
+            } else {
+                let f: extern "C" fn(i64, i64, i64, i64, f64, f64) -> i64 = unsafe { std::mem::transmute(addr) };
+                Raw::I(f(ints[0], ints[1], ints[2], ints[3], floats[0], floats[1]))
+            }
+        }
+        (4, 3) => {
+            if float_ret {
+                let f: extern "C" fn(i64, i64, i64, i64, f64, f64, f64) -> f64 = unsafe { std::mem::transmute(addr) };
+                Raw::F(f(ints[0], ints[1], ints[2], ints[3], floats[0], floats[1], floats[2]))
+            } else {
+                let f: extern "C" fn(i64, i64, i64, i64, f64, f64, f64) -> i64 = unsafe { std::mem::transmute(addr) };
+                Raw::I(f(ints[0], ints[1], ints[2], ints[3], floats[0], floats[1], floats[2]))
+            }
+        }
+        (4, 4) => {
+            if float_ret {
+                let f: extern "C" fn(i64, i64, i64, i64, f64, f64, f64, f64) -> f64 = unsafe { std::mem::transmute(addr) };
+                Raw::F(f(ints[0], ints[1], ints[2], ints[3], floats[0], floats[1], floats[2], floats[3]))
+            } else {
+                let f: extern "C" fn(i64, i64, i64, i64, f64, f64, f64, f64) -> i64 = unsafe { std::mem::transmute(addr) };
+                Raw::I(f(ints[0], ints[1], ints[2], ints[3], floats[0], floats[1], floats[2], floats[3]))
+            }
+        }
+        (5, 0) => {
+            if float_ret {
+                let f: extern "C" fn(i64, i64, i64, i64, i64) -> f64 = unsafe { std::mem::transmute(addr) };
+                Raw::F(f(ints[0], ints[1], ints[2], ints[3], ints[4]))
+            } else {
+                let f: extern "C" fn(i64, i64, i64, i64, i64) -> i64 = unsafe { std::mem::transmute(addr) };
+                Raw::I(f(ints[0], ints[1], ints[2], ints[3], ints[4]))
+            }
+        }
+        (5, 1) => {
+            if float_ret {
+                let f: extern "C" fn(i64, i64, i64, i64, i64, f64) -> f64 = unsafe { std::mem::transmute(addr) };
+                Raw::F(f(ints[0], ints[1], ints[2], ints[3], ints[4], floats[0]))
+            } else {
+                let f: extern "C" fn(i64, i64, i64, i64, i64, f64) -> i64 = unsafe { std::mem::transmute(addr) };
+                Raw::I(f(ints[0], ints[1], ints[2], ints[3], ints[4], floats[0]))
+            }
+        }
+        (5, 2) => {
+            if float_ret {
+                let f: extern "C" fn(i64, i64, i64, i64, i64, f64, f64) -> f64 = unsafe { std::mem::transmute(addr) };
+                Raw::F(f(ints[0], ints[1], ints[2], ints[3], ints[4], floats[0], floats[1]))
+            } else {
+                let f: extern "C" fn(i64, i64, i64, i64, i64, f64, f64) -> i64 = unsafe { std::mem::transmute(addr) };
+                Raw::I(f(ints[0], ints[1], ints[2], ints[3], ints[4], floats[0], floats[1]))
+            }
+        }
+        (5, 3) => {
+            if float_ret {
+                let f: extern "C" fn(i64, i64, i64, i64, i64, f64, f64, f64) -> f64 = unsafe { std::mem::transmute(addr) };
+                Raw::F(f(ints[0], ints[1], ints[2], ints[3], ints[4], floats[0], floats[1], floats[2]))
+            } else {
+                let f: extern "C" fn(i64, i64, i64, i64, i64, f64, f64, f64) -> i64 = unsafe { std::mem::transmute(addr) };
+                Raw::I(f(ints[0], ints[1], ints[2], ints[3], ints[4], floats[0], floats[1], floats[2]))
+            }
+        }
+        (5, 4) => {
+            if float_ret {
+                let f: extern "C" fn(i64, i64, i64, i64, i64, f64, f64, f64, f64) -> f64 = unsafe { std::mem::transmute(addr) };
+                Raw::F(f(ints[0], ints[1], ints[2], ints[3], ints[4], floats[0], floats[1], floats[2], floats[3]))
+            } else {
+                let f: extern "C" fn(i64, i64, i64, i64, i64, f64, f64, f64, f64) -> i64 = unsafe { std::mem::transmute(addr) };
+                Raw::I(f(ints[0], ints[1], ints[2], ints[3], ints[4], floats[0], floats[1], floats[2], floats[3]))
+            }
+        }
+        (6, 0) => {
+            if float_ret {
+                let f: extern "C" fn(i64, i64, i64, i64, i64, i64) -> f64 = unsafe { std::mem::transmute(addr) };
+                Raw::F(f(ints[0], ints[1], ints[2], ints[3], ints[4], ints[5]))
+            } else {
+                let f: extern "C" fn(i64, i64, i64, i64, i64, i64) -> i64 = unsafe { std::mem::transmute(addr) };
+                Raw::I(f(ints[0], ints[1], ints[2], ints[3], ints[4], ints[5]))
+            }
+        }
+        (6, 1) => {
+            if float_ret {
+                let f: extern "C" fn(i64, i64, i64, i64, i64, i64, f64) -> f64 = unsafe { std::mem::transmute(addr) };
+                Raw::F(f(ints[0], ints[1], ints[2], ints[3], ints[4], ints[5], floats[0]))
+            } else {
+                let f: extern "C" fn(i64, i64, i64, i64, i64, i64, f64) -> i64 = unsafe { std::mem::transmute(addr) };
+                Raw::I(f(ints[0], ints[1], ints[2], ints[3], ints[4], ints[5], floats[0]))
+            }
+        }
+        (6, 2) => {
+            if float_ret {
+                let f: extern "C" fn(i64, i64, i64, i64, i64, i64, f64, f64) -> f64 = unsafe { std::mem::transmute(addr) };
+                Raw::F(f(ints[0], ints[1], ints[2], ints[3], ints[4], ints[5], floats[0], floats[1]))
+            } else {
+                let f: extern "C" fn(i64, i64, i64, i64, i64, i64, f64, f64) -> i64 = unsafe { std::mem::transmute(addr) };
+                Raw::I(f(ints[0], ints[1], ints[2], ints[3], ints[4], ints[5], floats[0], floats[1]))
+            }
+        }
+        (6, 3) => {
+            if float_ret {
+                let f: extern "C" fn(i64, i64, i64, i64, i64, i64, f64, f64, f64) -> f64 = unsafe { std::mem::transmute(addr) };
+                Raw::F(f(ints[0], ints[1], ints[2], ints[3], ints[4], ints[5], floats[0], floats[1], floats[2]))
+            } else {
+                let f: extern "C" fn(i64, i64, i64, i64, i64, i64, f64, f64, f64) -> i64 = unsafe { std::mem::transmute(addr) };
+                Raw::I(f(ints[0], ints[1], ints[2], ints[3], ints[4], ints[5], floats[0], floats[1], floats[2]))
+            }
+        }
+        (6, 4) => {
+            if float_ret {
+                let f: extern "C" fn(i64, i64, i64, i64, i64, i64, f64, f64, f64, f64) -> f64 = unsafe { std::mem::transmute(addr) };
+                Raw::F(f(ints[0], ints[1], ints[2], ints[3], ints[4], ints[5], floats[0], floats[1], floats[2], floats[3]))
+            } else {
+                let f: extern "C" fn(i64, i64, i64, i64, i64, i64, f64, f64, f64, f64) -> i64 = unsafe { std::mem::transmute(addr) };
+                Raw::I(f(ints[0], ints[1], ints[2], ints[3], ints[4], ints[5], floats[0], floats[1], floats[2], floats[3]))
+            }
+        }
+        _ => Raw::I(0),
+    }
+}

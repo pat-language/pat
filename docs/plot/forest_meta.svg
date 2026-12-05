@@ -1,0 +1,98 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="950" height="560" viewBox="0 0 950 560" font-family="Helvetica, Arial, Arimo, 'Liberation Sans', sans-serif">
+<defs><clipPath id="c0"><rect x="117.13" y="35.70" width="728.26" height="476.70"/></clipPath></defs>
+<rect width="100%" height="100%" fill="#ffffff"/>
+<text x="117.13" y="21.83" font-size="16.80" font-weight="bold" fill="#1a1a1a">Statins and sepsis mortality</text>
+<path d="M291.62,35.70L291.62,512.40" fill="none" stroke="#f5f5f5" stroke-width="0.50" stroke-linejoin="round"/>
+<path d="M556.94,35.70L556.94,512.40" fill="none" stroke="#f5f5f5" stroke-width="0.50" stroke-linejoin="round"/>
+<path d="M822.25,35.70L822.25,512.40" fill="none" stroke="#f5f5f5" stroke-width="0.50" stroke-linejoin="round"/>
+<path d="M158.97,35.70L158.97,512.40" fill="none" stroke="#ebebeb" stroke-width="1.00" stroke-linejoin="round"/>
+<path d="M424.28,35.70L424.28,512.40" fill="none" stroke="#ebebeb" stroke-width="1.00" stroke-linejoin="round"/>
+<path d="M624.98,35.70L624.98,512.40" fill="none" stroke="#ebebeb" stroke-width="1.00" stroke-linejoin="round"/>
+<path d="M825.69,35.70L825.69,512.40" fill="none" stroke="#ebebeb" stroke-width="1.00" stroke-linejoin="round"/>
+<path d="M117.13,481.31L845.39,481.31" fill="none" stroke="#ebebeb" stroke-width="1.00" stroke-linejoin="round"/>
+<path d="M117.13,429.50L845.39,429.50" fill="none" stroke="#ebebeb" stroke-width="1.00" stroke-linejoin="round"/>
+<path d="M117.13,377.68L845.39,377.68" fill="none" stroke="#ebebeb" stroke-width="1.00" stroke-linejoin="round"/>
+<path d="M117.13,325.87L845.39,325.87" fill="none" stroke="#ebebeb" stroke-width="1.00" stroke-linejoin="round"/>
+<path d="M117.13,274.05L845.39,274.05" fill="none" stroke="#ebebeb" stroke-width="1.00" stroke-linejoin="round"/>
+<path d="M117.13,222.23L845.39,222.23" fill="none" stroke="#ebebeb" stroke-width="1.00" stroke-linejoin="round"/>
+<path d="M117.13,170.42L845.39,170.42" fill="none" stroke="#ebebeb" stroke-width="1.00" stroke-linejoin="round"/>
+<path d="M117.13,118.60L845.39,118.60" fill="none" stroke="#ebebeb" stroke-width="1.00" stroke-linejoin="round"/>
+<path d="M117.13,66.79L845.39,66.79" fill="none" stroke="#ebebeb" stroke-width="1.00" stroke-linejoin="round"/>
+<g clip-path="url(#c0)">
+<path d="M624.98,35.70L624.98,512.40" fill="none" stroke="#7f7f7f" stroke-width="0.90" stroke-linejoin="round" stroke-dasharray="4.00,3.00"/>
+</g>
+<text x="857.99" y="30.80" font-size="11.20" font-weight="bold" fill="#1a1a1a">OR [95% CI]</text>
+<g clip-path="url(#c0)">
+<path d="M578.05,66.79L804.54,66.79" fill="none" stroke="#333333" stroke-width="1.20" stroke-linejoin="round"/>
+<path d="M687.16,62.66L695.43,62.66L695.43,70.92L687.16,70.92Z" fill="#34495e"/>
+</g>
+<text x="857.99" y="70.80" font-size="11.20" fill="#1a1a1a">1.26 [0.85, 1.86]</text>
+<g clip-path="url(#c0)">
+<path d="M285.10,118.60L733.69,118.60" fill="none" stroke="#333333" stroke-width="1.20" stroke-linejoin="round"/>
+<path d="M506.89,116.10L511.89,116.10L511.89,121.10L506.89,121.10Z" fill="#34495e"/>
+</g>
+<text x="857.99" y="122.61" font-size="11.20" fill="#1a1a1a">0.67 [0.31, 1.46]</text>
+<g clip-path="url(#c0)">
+<path d="M368.30,170.42L487.71,170.42" fill="none" stroke="#333333" stroke-width="1.20" stroke-linejoin="round"/>
+<path d="M420.16,162.58L435.84,162.58L435.84,178.26L420.16,178.26Z" fill="#34495e"/>
+</g>
+<text x="857.99" y="174.43" font-size="11.20" fill="#1a1a1a">0.51 [0.41, 0.62]</text>
+<g clip-path="url(#c0)">
+<path d="M439.13,222.23L809.61,222.23" fill="none" stroke="#333333" stroke-width="1.20" stroke-linejoin="round"/>
+<path d="M621.84,219.71L626.89,219.71L626.89,224.76L621.84,224.76Z" fill="#34495e"/>
+</g>
+<text x="857.99" y="226.24" font-size="11.20" fill="#1a1a1a">1.00 [0.53, 1.89]</text>
+<g clip-path="url(#c0)">
+<path d="M563.76,274.05L799.57,274.05" fill="none" stroke="#333333" stroke-width="1.20" stroke-linejoin="round"/>
+<path d="M677.70,270.08L685.64,270.08L685.64,278.02L677.70,278.02Z" fill="#34495e"/>
+</g>
+<text x="857.99" y="278.06" font-size="11.20" fill="#1a1a1a">1.22 [0.81, 1.83]</text>
+<g clip-path="url(#c0)">
+<path d="M405.12,325.87L812.29,325.87" fill="none" stroke="#333333" stroke-width="1.20" stroke-linejoin="round"/>
+<path d="M606.21,323.37L611.21,323.37L611.21,328.37L606.21,328.37Z" fill="#34495e"/>
+</g>
+<text x="857.99" y="329.87" font-size="11.20" fill="#1a1a1a">0.95 [0.47, 1.91]</text>
+<g clip-path="url(#c0)">
+<path d="M150.23,377.68L554.31,377.68" fill="none" stroke="#333333" stroke-width="1.20" stroke-linejoin="round"/>
+<path d="M349.77,375.18L354.77,375.18L354.77,380.18L349.77,380.18Z" fill="#34495e"/>
+</g>
+<text x="857.99" y="381.69" font-size="11.20" fill="#1a1a1a">0.39 [0.19, 0.78]</text>
+<g clip-path="url(#c0)">
+<path d="M360.57,429.50L738.28,429.50" fill="none" stroke="#333333" stroke-width="1.20" stroke-linejoin="round"/>
+<path d="M546.93,427.00L551.93,427.00L551.93,432.00L546.93,432.00Z" fill="#34495e"/>
+</g>
+<text x="857.99" y="433.51" font-size="11.20" fill="#1a1a1a">0.77 [0.40, 1.48]</text>
+<g clip-path="url(#c0)">
+<path d="M479.15,481.31L521.55,471.51L563.96,481.31L521.55,491.11Z" fill="#293a4b"/>
+</g>
+<path d="M117.13,455.40L845.39,455.40" fill="none" stroke="#bdbdbd" stroke-width="0.80" stroke-linejoin="round"/>
+<text x="857.99" y="485.32" font-size="11.20" font-weight="bold" fill="#1a1a1a">0.70 [0.60, 0.81]</text>
+<path d="M117.13,35.70L845.39,35.70L845.39,512.40L117.13,512.40Z" fill="none" stroke="#333333" stroke-width="1.00" stroke-linejoin="round"/>
+<path d="M158.97,512.40L158.97,516.60" fill="none" stroke="#333333" stroke-width="0.80" stroke-linejoin="round"/>
+<text x="158.97" y="528.12" font-size="11.20" text-anchor="middle" fill="#4d4d4d">0.2</text>
+<path d="M424.28,512.40L424.28,516.60" fill="none" stroke="#333333" stroke-width="0.80" stroke-linejoin="round"/>
+<text x="424.28" y="528.12" font-size="11.20" text-anchor="middle" fill="#4d4d4d">0.5</text>
+<path d="M624.98,512.40L624.98,516.60" fill="none" stroke="#333333" stroke-width="0.80" stroke-linejoin="round"/>
+<text x="624.98" y="528.12" font-size="11.20" text-anchor="middle" fill="#4d4d4d">1</text>
+<path d="M825.69,512.40L825.69,516.60" fill="none" stroke="#333333" stroke-width="0.80" stroke-linejoin="round"/>
+<text x="825.69" y="528.12" font-size="11.20" text-anchor="middle" fill="#4d4d4d">2</text>
+<path d="M112.93,481.31L117.13,481.31" fill="none" stroke="#333333" stroke-width="0.80" stroke-linejoin="round"/>
+<text x="109.43" y="485.32" font-size="11.20" text-anchor="end" fill="#4d4d4d">Pooled (fixed effect)</text>
+<path d="M112.93,429.50L117.13,429.50" fill="none" stroke="#333333" stroke-width="0.80" stroke-linejoin="round"/>
+<text x="109.43" y="433.51" font-size="11.20" text-anchor="end" fill="#4d4d4d">Hughes 2022</text>
+<path d="M112.93,377.68L117.13,377.68" fill="none" stroke="#333333" stroke-width="0.80" stroke-linejoin="round"/>
+<text x="109.43" y="381.69" font-size="11.20" text-anchor="end" fill="#4d4d4d">Garcia 2021</text>
+<path d="M112.93,325.87L117.13,325.87" fill="none" stroke="#333333" stroke-width="0.80" stroke-linejoin="round"/>
+<text x="109.43" y="329.87" font-size="11.20" text-anchor="end" fill="#4d4d4d">Fujita 2020</text>
+<path d="M112.93,274.05L117.13,274.05" fill="none" stroke="#333333" stroke-width="0.80" stroke-linejoin="round"/>
+<text x="109.43" y="278.06" font-size="11.20" text-anchor="end" fill="#4d4d4d">Eriksen 2019</text>
+<path d="M112.93,222.23L117.13,222.23" fill="none" stroke="#333333" stroke-width="0.80" stroke-linejoin="round"/>
+<text x="109.43" y="226.24" font-size="11.20" text-anchor="end" fill="#4d4d4d">Dubois 2018</text>
+<path d="M112.93,170.42L117.13,170.42" fill="none" stroke="#333333" stroke-width="0.80" stroke-linejoin="round"/>
+<text x="109.43" y="174.43" font-size="11.20" text-anchor="end" fill="#4d4d4d">Chen 2017</text>
+<path d="M112.93,118.60L117.13,118.60" fill="none" stroke="#333333" stroke-width="0.80" stroke-linejoin="round"/>
+<text x="109.43" y="122.61" font-size="11.20" text-anchor="end" fill="#4d4d4d">Baptiste 2016</text>
+<path d="M112.93,66.79L117.13,66.79" fill="none" stroke="#333333" stroke-width="0.80" stroke-linejoin="round"/>
+<text x="109.43" y="70.80" font-size="11.20" text-anchor="end" fill="#4d4d4d">Andersen 2015</text>
+<text x="481.26" y="546.22" font-size="14.00" text-anchor="middle" fill="#1a1a1a">odds ratio (log scale)</text>
+</svg>

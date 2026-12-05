@@ -1,0 +1,7460 @@
+//! The `pat` command end to end on a temporary project with a path
+//! dependency: new, check, fmt, run, build, and the built binary.
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+fn pat(dir: &PathBuf, args: &[&str]) -> (bool, String, String) {
+    let out = Command::new(env!("CARGO_BIN_EXE_pat")).args(args).current_dir(dir).output().expect("cannot run pat");
+    (
+        out.status.success(),
+        String::from_utf8_lossy(&out.stdout).to_string(),
+        String::from_utf8_lossy(&out.stderr).to_string(),
+    )
+}
+
+#[test]
+fn project_commands() {
+    let base = std::env::temp_dir().join(format!("pat_cli_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&base).unwrap();
+    // the dependency package
+    let (ok, _, err) = pat(&base, &["new", "geo"]);
+    assert!(ok, "{}", err);
+    std::fs::write(
+        base.join("geo/vectors.pat"),
+        "\"\"\"Vectors.\"\"\"\n\ndef dbl(n: int) -> int:\n    \"\"\"Double.\n\n    n: the number.\n    returns: 2n.\n    \"\"\"\n    return n * 2\n",
+    )
+    .unwrap();
+    // the app
+    let (ok, _, err) = pat(&base, &["new", "app"]);
+    assert!(ok, "{}", err);
+    let app = base.join("app");
+    std::fs::write(app.join("pat.toml"), "[package]\nname = \"app\"\nentry = \"main.pat\"\n\n[dependencies]\ngeo = { path = \"../geo\" }\n").unwrap();
+    // unformatted on purpose: `pat fmt` fixes it
+    std::fs::write(app.join("main.pat"), "\"\"\"App.\"\"\"\n\nfrom geo.vectors import dbl\n\ndef main():\n    \"\"\"Run.\"\"\"\n    print(dbl( 21 ))\n").unwrap();
+    let (ok, out, err) = pat(&app, &["fmt"]);
+    assert!(ok, "{}", err);
+    assert!(out.contains("formatted 1 file(s)"), "{}", out);
+    assert!(std::fs::read_to_string(app.join("main.pat")).unwrap().contains("print(dbl(21))"));
+    let (ok, out, err) = pat(&app, &["check"]);
+    assert!(ok, "{}", err);
+    assert!(out.contains("checked OK (2 module(s))"), "{}", out);
+    let (ok, out, err) = pat(&app, &["run"]);
+    assert!(ok, "{}", err);
+    assert_eq!(out, "42\n");
+    let (ok, out, err) = pat(&app, &["build"]);
+    assert!(ok, "{}", err);
+    assert!(out.contains("built "), "{}", out);
+    let bin = app.join("target/debug/app");
+    let run = Command::new(&bin).output().expect("cannot run the built binary");
+    assert_eq!(String::from_utf8_lossy(&run.stdout), "42\n");
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+/// A call missing an argument is the checker's error, at its file and
+/// line, naming the parameter: under `pat check` (in the entry's
+/// program, and in a file of tests/ the entry does not import), `pat
+/// build`, `pat run`, `pat run --interp`, `pat test` and `patc`.
+#[test]
+fn missing_arguments_reported_at_their_line() {
+    let base = std::env::temp_dir().join(format!("pat_cli_missing_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&base).unwrap();
+    let (ok, _, err) = pat(&base, &["new", "miss"]);
+    assert!(ok, "{}", err);
+    let app = base.join("miss");
+    std::fs::write(app.join("pat.toml"), "[package]\nname = \"miss\"\nentry = \"src/sum.pat\"\n").unwrap();
+    let lib = "\"\"\"Sums.\"\"\"\n\ndef f(a: int, b: int) -> int:\n    \"\"\"Add.\n\n    a: one.\n    b: two.\n    returns: the sum.\n    \"\"\"\n    return a + b\n\ndef main():\n    \"\"\"Call f.\"\"\"\n    print(f(1, 2))\n";
+    std::fs::write(app.join("src/sum.pat"), lib).unwrap();
+    std::fs::write(app.join("tests/test_sum.pat"), "\"\"\"Tests.\"\"\"\n\nfrom miss.sum import f\n\ndef test_f():\n    \"\"\"One argument.\"\"\"\n    assert f(1) == 1\n").unwrap();
+    let test = app.join("tests/test_sum.pat").canonicalize().unwrap();
+    let (ok, _, err) = pat(&app, &["check"]);
+    assert!(!ok);
+    assert!(err.contains(&format!("{}:7:12: error: missing argument `b` to `f`", test.display())), "{}", err);
+    let (ok, out, err) = pat(&app, &["test"]);
+    assert!(!ok);
+    assert!(format!("{}{}", out, err).contains("test_sum.pat:7:12: error: missing argument `b` to `f`"), "{}{}", out, err);
+    // the entry's own call
+    std::fs::write(app.join("tests/test_sum.pat"), "\"\"\"Tests.\"\"\"\n\nfrom miss.sum import f\n\ndef test_f():\n    \"\"\"Two arguments.\"\"\"\n    assert f(1, 2) == 3\n").unwrap();
+    let (ok, out, err) = pat(&app, &["check"]);
+    assert!(ok, "{}", err);
+    // the other files: tests/test_sum.pat, and `pat new`'s src/main.pat
+    // and tests/test_main.pat
+    assert!(out.contains("miss: checked OK (1 module(s)) and 3 other file(s)"), "{}", out);
+    std::fs::write(app.join("src/sum.pat"), lib.replace("f(1, 2)", "f(1)")).unwrap();
+    let want = "14:11: error: missing argument `b` to `f`";
+    for args in [&["check"][..], &["run", "src/sum.pat"][..], &["run", "--interp", "src/sum.pat"][..]] {
+        let (ok, _, err) = pat(&app, args);
+        assert!(!ok && err.contains(&format!("sum.pat:{}", want)), "{:?}: {}", args, err);
+    }
+    // `pat build` and `patc` write the location as the checker does
+    // (fixed bug: they wrote `sum.pat: error: 14:11: ...`)
+    for args in [&["build"][..], &["build", "--release"][..]] {
+        let (ok, _, err) = pat(&app, args);
+        assert!(!ok && err.contains(&format!("sum.pat:{}", want)), "{:?}: {}", args, err);
+    }
+    assert!(!err.contains("MIR lowering"), "{}", err);
+    for extra in [&[][..], &["--release"][..]] {
+        let st = Command::new(env!("CARGO_BIN_EXE_patc")).args(["src/sum.pat", "-o", "sum"]).args(extra).current_dir(&app).output().unwrap();
+        let err = String::from_utf8_lossy(&st.stderr);
+        assert!(!st.status.success() && err.contains(&format!("src/sum.pat:{}", want)), "patc {:?}: {}", extra, err);
+    }
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+/// `pat run` compiles in memory and runs in-process (the JIT); `pat run
+/// --interp` interprets: the same output, arguments, exit code and
+/// error report, and the JIT needs no C compiler at run time.
+#[test]
+fn run_jit_and_interp_agree() {
+    let dir = std::env::temp_dir().join(format!("pat_cli_jit_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let src = "\"\"\"JIT.\"\"\"\n\nfrom std.args import argv\n\nclass P:\n    \"\"\"A point.\n\n    x: the abscissa.\n    \"\"\"\n    x: int\n\n    def drop(own self):\n        \"\"\"Announce.\"\"\"\n        print(\"drop\", self.x)\n\ndef fib(n: int) -> int:\n    \"\"\"Naive.\n\n    n: the index.\n    returns: fib(n).\n    \"\"\"\n    if n < 2:\n        return n\n    return fib(n - 1) + fib(n - 2)\n\ndef main():\n    \"\"\"Run.\"\"\"\n    var p = P(4)\n    var d: dict[str, int] = {\"a\": 1}\n    print(argv(), fib(20), p.x, d, [x * x for x in range(4)])\n";
+    std::fs::write(dir.join("jit.pat"), src).unwrap();
+    let fail = "\"\"\"Fail.\"\"\"\n\ndef main():\n    \"\"\"Run.\"\"\"\n    var xs: list[int] = [1]\n    print(\"before\")\n    print(xs[3])\n";
+    std::fs::write(dir.join("fail.pat"), fail).unwrap();
+    let (ok_j, out_j, err_j) = pat(&dir, &["run", "jit.pat", "one", "two"]);
+    let (ok_i, out_i, _) = pat(&dir, &["run", "--interp", "jit.pat", "one", "two"]);
+    assert!(ok_j && ok_i, "{}", err_j);
+    assert_eq!(out_j, out_i);
+    assert_eq!(out_j, "[one, two] 6765 4 {a: 1} [0, 1, 4, 9]\ndrop 4\n");
+    let (ok_j, out_j, err_j) = pat(&dir, &["run", "fail.pat"]);
+    let (ok_i, out_i, err_i) = pat(&dir, &["run", "--interp", "fail.pat"]);
+    assert!(!ok_j && !ok_i);
+    assert_eq!(out_j, out_i);
+    assert_eq!(err_j, err_i);
+    assert_eq!(err_j, "panic: IndexError: list index out of bounds\n");
+    // no C compiler reachable: the JIT still runs
+    let out = Command::new(env!("CARGO_BIN_EXE_pat"))
+        .args(["run", "jit.pat"])
+        .current_dir(&dir)
+        .env_clear()
+        .env("PATH", "/nonexistent")
+        .output()
+        .expect("cannot run pat");
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "[] 6765 4 {a: 1} [0, 1, 4, 9]\ndrop 4\n");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A task that panics while holding a lock leaves it poisoned: a later
+/// `lock()` panics with `PoisonError` instead of hanging (the JIT) or
+/// handing over the half-updated value (the interpreter); a lock read
+/// by a panicking task stays usable. (Main waits once, in `recv`: the
+/// interpreter runs the failing task there, the oldest runnable one.)
+#[test]
+fn a_panic_poisons_the_locks_it_holds() {
+    let dir = std::env::temp_dir().join(format!("pat_cli_poison_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("poison.pat"), "\"\"\"A task panics while holding a lock: the lock is poisoned.\"\"\"\nfrom std.sync import Arc, Mutex\n\ndef work(m: Arc[Mutex[list[int]]]) -> int:\n    \"\"\"Update the shared list, then fail halfway.\n\n    m: the shared list.\n    returns: never: it panics while holding the lock.\n    \"\"\"\n    var g = m.lock()\n    g.append(1)\n    var xs: list[int] = []\n    return xs[5]\n\ndef ping(c: Channel[int]):\n    \"\"\"Send one item.\n\n    c: the channel.\n    \"\"\"\n    c.send(1)\n\ndef main():\n    \"\"\"Lock until the failed task's poisoning shows.\"\"\"\n    var m = Arc(Mutex([0]))\n    var ok = Arc(Mutex([0]))\n    var t = spawn work(m.clone())\n    var c: Channel[int] = Channel(0)\n    var p = spawn ping(c)\n    var g2 = ok.lock()\n    g2.append(2)\n    print(\"a normal lock\", g2.get())\n    c.recv()\n    while true:\n        var g = m.lock()\n        print(\"still clean\", len(g.get()))\n").unwrap();
+    for args in [&["run", "poison.pat"][..], &["run", "--interp", "poison.pat"][..]] {
+        let (ok, out, err) = pat(&dir, args);
+        assert!(!ok, "{:?}", args);
+        assert_eq!(out.lines().next(), Some("a normal lock [0, 2]"), "{:?}", args);
+        assert!(err.ends_with("panic: PoisonError: a task panicked while holding the lock\n"), "{:?}: {}", args, err);
+    }
+    let read = "\"\"\"R.\"\"\"\nfrom std.sync import Arc, RwLock\n\ndef reader(r: Arc[RwLock[int]]) -> int:\n    \"\"\"Read, then fail.\n\n    r: the value.\n    returns: never.\n    \"\"\"\n    var g = r.read()\n    var xs: list[int] = []\n    return xs[g.get()]\n\ndef main():\n    \"\"\"Run.\"\"\"\n    var r = Arc(RwLock(3))\n    (spawn reader(r.clone())).detach()\n    var w = r.write()\n    w.set(4)\n    print(\"written\", w.get())\n";
+    std::fs::write(dir.join("read.pat"), read).unwrap();
+    let (ok, out, err) = pat(&dir, &["run", "--interp", "read.pat"]);
+    assert!(ok, "{}", err);
+    assert_eq!(out, "written 4\n");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `pat run --link <lib>` loads a shared library for the program's
+/// `extern "C"` functions, in the JIT and the interpreter; without it,
+/// the missing symbol is named with the remedy.
+#[test]
+fn run_links_a_shared_library() {
+    let dir = std::env::temp_dir().join(format!("pat_cli_link_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("geo.c"), "long pat_test_triple(long x) { return 3 * x; }\n").unwrap();
+    let lib = if cfg!(target_os = "macos") { "libgeo.dylib" } else { "libgeo.so" };
+    let cc = Command::new("cc").args(["-shared", "-fPIC", "-o", lib, "geo.c"]).current_dir(&dir).status();
+    if !cc.map(|s| s.success()).unwrap_or(false) {
+        eprintln!("no C compiler: skipped");
+        return;
+    }
+    std::fs::write(
+        dir.join("l.pat"),
+        "\"\"\"Link.\"\"\"\n\nextern \"C\":\n    fn pat_test_triple(x: int) -> int\n\ndef main():\n    \"\"\"Run.\"\"\"\n    unsafe:\n        print(pat_test_triple(14))\n",
+    )
+    .unwrap();
+    for args in [&["run", "--link", "geo", "l.pat"][..], &["run", "--interp", "--link", "geo", "l.pat"][..]] {
+        let (ok, out, err) = pat(&dir, args);
+        assert!(ok, "{:?}: {}", args, err);
+        assert_eq!(out, "42\n", "{:?}", args);
+    }
+    let (ok, _, err) = pat(&dir, &["run", "l.pat"]);
+    assert!(!ok);
+    assert!(err.contains("extern function `pat_test_triple` not found (load its library with `pat run --link <lib>`)"), "{}", err);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// C integer widths at the FFI boundary: narrowed going out, sign- or
+/// zero-extended coming back, the same in the JIT, the interpreter and
+/// both compiled backends.
+#[test]
+fn c_integer_widths_cross_the_boundary() {
+    let dir = std::env::temp_dir().join(format!("pat_cli_widths_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("w.c"),
+        "#include <stdint.h>\nint32_t w_neg32(int32_t x) { return -x; }\nuint8_t w_inc8(uint8_t x) { return (uint8_t)(x + 1); }\nint16_t w_twice16(int16_t x) { return (int16_t)(x * 2); }\nuint32_t w_big(void) { return 4000000000u; }\nfloat w_half(float x) { return x / 2.0f; }\nuint64_t w_top(uint64_t x) { return x | 0x8000000000000000ull; }\n",
+    )
+    .unwrap();
+    let lib = if cfg!(target_os = "macos") { "libw.dylib" } else { "libw.so" };
+    let cc = Command::new("cc").args(["-shared", "-fPIC", "-o", lib, "w.c"]).current_dir(&dir).status();
+    if !cc.map(|s| s.success()).unwrap_or(false) {
+        eprintln!("no C compiler: skipped");
+        return;
+    }
+    std::fs::write(
+        dir.join("w.pat"),
+        "\"\"\"Widths.\"\"\"\n\nextern \"C\":\n    fn w_neg32(x: int32) -> int32\n    fn w_inc8(x: uint8) -> uint8\n    fn w_twice16(x: int16) -> int16\n    fn w_big() -> uint32\n    fn w_half(x: float32) -> float32\n    fn w_top(x: uint64) -> uint64\n\ndef main():\n    \"\"\"Run.\"\"\"\n    unsafe:\n        print(w_neg32(5), w_neg32(-7), w_inc8(255), w_inc8(41), w_twice16(20000), w_big())\n        print(w_half(0.2), w_top(1), type(w_big()))\n",
+    )
+    .unwrap();
+    let want = "-5 7 0 42 -25536 4000000000\n0.1 9223372036854775809 uint32\n";
+    for args in [&["run", "--link", "w", "w.pat"][..], &["run", "--interp", "--link", "w", "w.pat"][..]] {
+        let (ok, out, err) = pat(&dir, args);
+        assert!(ok, "{:?}: {}", args, err);
+        assert_eq!(out, want, "{:?}", args);
+    }
+    for release in [false, true] {
+        let mut args = vec!["w.pat", "--link", "w", "-o", "wbin"];
+        if release {
+            args.push("--release");
+        }
+        let st = Command::new(env!("CARGO_BIN_EXE_patc")).args(&args).current_dir(&dir).output().unwrap();
+        assert!(st.status.success(), "{}", String::from_utf8_lossy(&st.stderr));
+        let run = Command::new(dir.join("wbin")).current_dir(&dir).env("DYLD_LIBRARY_PATH", &dir).env("LD_LIBRARY_PATH", &dir).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&run.stdout), want, "release={}", release);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A package's `[native]` Rust crate: built with cargo, loaded by
+/// `pat run` (JIT and interpreter), linked by `patc`, for a program of a
+/// project depending on the package.
+#[test]
+fn a_package_native_library() {
+    let dir = std::env::temp_dir().join(format!("pat_cli_native_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    for d in ["geo/src", "geo/native/src", "app"] {
+        std::fs::create_dir_all(dir.join(d)).unwrap();
+    }
+    std::fs::write(dir.join("geo/pat.toml"), "[package]\nname = \"geo\"\nentry = \"src/area.pat\"\n\n[native]\ncrate = \"native\"\nlib = \"geo_native\"\n").unwrap();
+    std::fs::write(dir.join("geo/native/Cargo.toml"), "[package]\nname = \"geo-native\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[lib]\nname = \"geo_native\"\ncrate-type = [\"staticlib\", \"cdylib\"]\n\n[workspace]\n").unwrap();
+    std::fs::write(dir.join("geo/native/src/lib.rs"), "#[no_mangle]\npub extern \"C\" fn geo_area(w: i64, h: i64) -> i64 {\n    w * h\n}\n").unwrap();
+    std::fs::write(dir.join("geo/src/area.pat"), "\"\"\"Areas.\"\"\"\n\nextern \"C\":\n    fn geo_area(w: int, h: int) -> int\n\ndef area(w: int, h: int) -> int:\n    \"\"\"A rectangle's area.\n\n    w: its width.\n    h: its height.\n    returns: w * h.\n    \"\"\"\n    unsafe:\n        return geo_area(w, h)\n").unwrap();
+    std::fs::write(dir.join("app/pat.toml"), "[package]\nname = \"app\"\n\n[dependencies]\ngeo = { path = \"../geo/src\" }\n").unwrap();
+    std::fs::write(dir.join("app/main.pat"), "\"\"\"App.\"\"\"\n\nfrom geo.area import area\n\ndef main():\n    \"\"\"Run.\"\"\"\n    print(area(6, 7))\n").unwrap();
+    let app = dir.join("app");
+    for args in [&["run", "main.pat"][..], &["run", "--interp", "main.pat"][..]] {
+        let (ok, out, err) = pat(&app, args);
+        assert!(ok, "{:?}: {}", args, err);
+        assert_eq!(out, "42\n", "{:?}", args);
+    }
+    let st = Command::new(env!("CARGO_BIN_EXE_patc")).args(["main.pat", "-o", "appbin"]).current_dir(&app).output().unwrap();
+    assert!(st.status.success(), "{}", String::from_utf8_lossy(&st.stderr));
+    let run = Command::new(app.join("appbin")).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&run.stdout), "42\n");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A package's `[native]` C files (no crate): compiled by pat into a
+/// static library (`patc`) and a shared one (`pat run`, JIT and
+/// interpreter); a changed header compiles its users again.
+#[test]
+fn a_package_native_c_library() {
+    let dir = std::env::temp_dir().join(format!("pat_cli_native_c_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    for d in ["geo/src", "geo/c/include", "app"] {
+        std::fs::create_dir_all(dir.join(d)).unwrap();
+    }
+    std::fs::write(dir.join("geo/pat.toml"), "[package]\nname = \"geo\"\nentry = \"src/area.pat\"\n\n[native]\nlib = \"geo\"\nc = [\"c/*.c\"]\ninclude = [\"c/include\"]\ncflags = \"-DSCALE=1\"\n").unwrap();
+    std::fs::write(dir.join("geo/c/include/geo.h"), "#define FACTOR 1\nlong geo_twice(long x);\n").unwrap();
+    std::fs::write(dir.join("geo/c/area.c"), "#include <geo.h>\nlong geo_area(long w, long h) { return geo_twice(w * h) / 2 * FACTOR * SCALE; }\n").unwrap();
+    std::fs::write(dir.join("geo/c/twice.c"), "#include <geo.h>\nlong geo_twice(long x) { return 2 * x; }\n").unwrap();
+    std::fs::write(dir.join("geo/src/area.pat"), "\"\"\"Areas.\"\"\"\n\nextern \"C\":\n    fn geo_area(w: int, h: int) -> int\n\ndef area(w: int, h: int) -> int:\n    \"\"\"A rectangle's area.\n\n    w: its width.\n    h: its height.\n    returns: w * h.\n    \"\"\"\n    unsafe:\n        return geo_area(w, h)\n").unwrap();
+    std::fs::write(dir.join("app/pat.toml"), "[package]\nname = \"app\"\n\n[dependencies]\ngeo = { path = \"../geo/src\" }\n").unwrap();
+    std::fs::write(dir.join("app/main.pat"), "\"\"\"App.\"\"\"\n\nfrom geo.area import area\n\ndef main():\n    \"\"\"Run.\"\"\"\n    print(area(6, 7))\n").unwrap();
+    let app = dir.join("app");
+    for args in [&["run", "main.pat"][..], &["run", "--interp", "main.pat"][..]] {
+        let (ok, out, err) = pat(&app, args);
+        assert!(ok, "{:?}: {}", args, err);
+        assert_eq!(out, "42\n", "{:?}", args);
+    }
+    let st = Command::new(env!("CARGO_BIN_EXE_patc")).args(["main.pat", "-o", "appbin"]).current_dir(&app).output().unwrap();
+    assert!(st.status.success(), "{}", String::from_utf8_lossy(&st.stderr));
+    let run = Command::new(app.join("appbin")).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&run.stdout), "42\n");
+    // the header changes: area.c is compiled again (twice.c too: it
+    // includes it), the program sees the new factor
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    std::fs::write(dir.join("geo/c/include/geo.h"), "#define FACTOR 3\nlong geo_twice(long x);\n").unwrap();
+    let (ok, out, err) = pat(&app, &["run", "main.pat"]);
+    assert!(ok, "{}", err);
+    assert_eq!(out, "126\n");
+    assert!(dir.join("geo/target/native-c/host/libgeo_c.a").exists());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Tuples compared, sorted (a tuple key), as dict keys and set elements,
+/// in every mode.
+#[test]
+fn tuples_ordered_and_hashed_in_every_mode() {
+    let dir = std::env::temp_dir().join(format!("pat_cli_tuples_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("t.pat"), TUPLES).unwrap();
+    let want = "false false [(1, a), (1, b)]\n[(3, x), (1, y), (1, z)]\nSome(6) 2 true\n1 (1, 3) true\n";
+    for args in [&["run", "t.pat"][..], &["run", "--interp", "t.pat"][..]] {
+        let (ok, out, err) = pat(&dir, args);
+        assert!(ok, "{:?}: {}", args, err);
+        assert_eq!(out, want, "{:?}", args);
+    }
+    let st = Command::new(env!("CARGO_BIN_EXE_patc")).args(["t.pat", "-o", "tbin", "--release"]).current_dir(&dir).output().unwrap();
+    assert!(st.status.success(), "{}", String::from_utf8_lossy(&st.stderr));
+    let run = Command::new(dir.join("tbin")).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&run.stdout), want);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A `with` block's body assigns the enclosing function's variables
+/// (`x = e` on a `var x` bound before the block), in every mode.
+#[test]
+fn with_body_assigns_enclosing_variables() {
+    let dir = std::env::temp_dir().join(format!("pat_cli_with_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("w.pat"), WITH_ASSIGN).unwrap();
+    let want = "2 3 inner\ndropped\n7\n";
+    for args in [&["run", "w.pat"][..], &["run", "--interp", "w.pat"][..]] {
+        let (ok, out, err) = pat(&dir, args);
+        assert!(ok, "{:?}: {}", args, err);
+        assert_eq!(out, want, "{:?}", args);
+    }
+    let st = Command::new(env!("CARGO_BIN_EXE_patc")).args(["w.pat", "-o", "wbin"]).current_dir(&dir).output().unwrap();
+    assert!(st.status.success(), "{}", String::from_utf8_lossy(&st.stderr));
+    let run = Command::new(dir.join("wbin")).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&run.stdout), want);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+const WITH_ASSIGN: &str = r#""""w"""
+
+class G:
+    """A guard.
+
+    n: a number.
+    """
+    n: int
+
+    def drop(own self):
+        """Say so."""
+        if self.n == 1:
+            print("dropped")
+
+def main():
+    """R."""
+    var x = 1
+    var y = 1
+    var s = "outer"
+    with g = G(1):
+        x = 2
+        y = y + g.n + 1
+        s = "inner"
+        var z = 9
+        print(x, y, s)
+    var k = 5
+    for i in range(2):
+        with h = G(0):
+            k = k + 1
+    print(k)
+"#;
+
+const TUPLES: &str = r#""""t"""
+
+def main():
+    """R."""
+    var a = (1, "b")
+    var b = (1, "a")
+    print(a < b, a == b, sorted([a, b]))
+    var xs = [(3, "x"), (1, "z"), (1, "y")]
+    print(sorted(xs, key = lambda p: (-p[0], p[1])))
+    var d: dict[(int, str), int] = {}
+    d.set((1, "a"), 5)
+    d.set((1, "a"), d.get((1, "a")).unwrap() + 1)
+    d.set((2, "b"), 7)
+    print(d.get((1, "a")), len(d), (1, "a") in d)
+    var s: set[(int, int)] = set()
+    s.add((1, 2))
+    s.add((1, 2))
+    print(len(s), max([(1, 2), (1, 3), (0, 9)]), (1.5, 2) < (1.5, 3))
+"#;
+
+/// Format specs (`{x:.2f}`, `format(x, spec)`) in every mode, as Python
+/// prints them; a spec that does not apply panics with the same message.
+#[test]
+fn format_specs_in_every_mode() {
+    let dir = std::env::temp_dir().join(format!("pat_cli_format_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("f.pat"), FORMATS).unwrap();
+    std::fs::write(dir.join("e.pat"), "\"\"\"E.\"\"\"\n\ndef main():\n    \"\"\"Run.\"\"\"\n    print(format(1.5, \"d\"))\n").unwrap();
+    let want = "3.14|2.250|1,234,567|   1,234,567|-00042|0xff|0b11111111\n0.12|1.235e+04|0.000123|1.23457e+08|2.0|25.6%\n   abc|abc|--ab--|true|  true|7.00|0,001,234|f_ffff\n18,446,744,073,709,551,615|0.100|    3.1416|3.14      |   3.1    |-0.0\n3.141590e+00 1_234_567 **é**   [1, 2]\n1\n";
+    for args in [&["run", "f.pat"][..], &["run", "--interp", "f.pat"][..]] {
+        let (ok, out, err) = pat(&dir, args);
+        assert!(ok, "{:?}: {}", args, err);
+        assert_eq!(out, want, "{:?}", args);
+    }
+    for args in [&["run", "e.pat"][..], &["run", "--interp", "e.pat"][..]] {
+        let (ok, _, err) = pat(&dir, args);
+        assert!(!ok && err.contains("ValueError: Unknown format code 'd' for a float"), "{:?}: {}", args, err);
+    }
+    let st = Command::new(env!("CARGO_BIN_EXE_patc")).args(["f.pat", "-o", "fbin", "--release"]).current_dir(&dir).output().unwrap();
+    assert!(st.status.success(), "{}", String::from_utf8_lossy(&st.stderr));
+    let run = Command::new(dir.join("fbin")).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&run.stdout), want);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+const FORMATS: &str = r#""""Format specs."""
+
+def main():
+    """Run."""
+    var x = 3.14159
+    var c = [[1.5, 2.25]]
+    var n = 1234567
+    var u: uint64 = uint64(18446744073709551615)
+    var f32v: float32 = float32(0.1)
+    print(f"{x:.2f}|{c[0][1]:.3f}|{n:,}|{n:>12,}|{-42:+06}|{255:#x}|{255:#010b}")
+    print(f"{0.125:.2f}|{12345.678:.3e}|{0.0001234:.3g}|{123456789.0:g}|{2.0:.3}|{0.256:.1%}")
+    print(f"{'abc':>6}|{'abcdef':.3}|{'ab':-^6}|{true}|{true:>6}|{7:.2f}|{1234:09,}|{1048575:_x}")
+    print(f"{u:,}|{f32v:.3f}|{x:10.4f}|{x:<10.2f}|{x:^10.1f}|{-0.0:.1f}")
+    print(format(x, "e"), format(n, "_"), format("é", "*^5"), format([1, 2], ">8"))
+    var d = {"a:b": 1}
+    print(f"{d['a:b']}")
+"#;
+
+/// The fixes the reviewability study asked for, in every mode:
+/// `st.append(st[i])` and `d.set(k, d.get(k)... + 1)`,
+/// `Result.unwrap_or`, and `exit(code)` from a nested function (the
+/// output written before it flushed; the status the program's).
+#[test]
+fn study_fixes_in_every_mode() {
+    let dir = std::env::temp_dir().join(format!("pat_cli_fixes_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("f.pat"), FIXES).unwrap();
+    let want = "[3, 3] 2 5 line\n7 -1\nbye\n";
+    for args in [&["run", "f.pat"][..], &["run", "--interp", "f.pat"][..]] {
+        let st = Command::new(env!("CARGO_BIN_EXE_pat")).args(args).current_dir(&dir).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&st.stdout), want, "{:?}", args);
+        assert_eq!(st.status.code(), Some(3), "{:?}", args);
+    }
+    let st = Command::new(env!("CARGO_BIN_EXE_patc")).args(["f.pat", "-o", "fbin", "--release"]).current_dir(&dir).output().unwrap();
+    assert!(st.status.success(), "{}", String::from_utf8_lossy(&st.stderr));
+    let run = Command::new(dir.join("fbin")).stdout(std::process::Stdio::piped()).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&run.stdout), want);
+    assert_eq!(run.status.code(), Some(3));
+    // `main`'s int result is the status in every mode
+    std::fs::write(dir.join("m.pat"), "\"\"\"M.\"\"\"\n\ndef main() -> int:\n    \"\"\"Run.\n\n    returns: 4.\n    \"\"\"\n    return 4\n").unwrap();
+    for args in [&["run", "m.pat"][..], &["run", "--interp", "m.pat"][..]] {
+        let st = Command::new(env!("CARGO_BIN_EXE_pat")).args(args).current_dir(&dir).output().unwrap();
+        assert_eq!(st.status.code(), Some(4), "{:?}", args);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The fixes the guide asked for, in every mode: `main() -> int throws E`
+/// exits with its int, a try-expression as a call's argument is its
+/// value, a list's method returning none used as a value (none, the
+/// list changed); a method without `self` (`@staticmethod`) and a str
+/// method missing an argument (`s.split()`) are compile errors.
+#[test]
+fn guide_fixes_in_every_mode() {
+    let dir = std::env::temp_dir().join(format!("pat_cli_guide_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("g.pat"), GUIDE).unwrap();
+    let want = "2 0\n3 ok2 no\n9 7\nnone none [1, 2, 4, 0]\n";
+    for args in [&["run", "g.pat"][..], &["run", "--interp", "g.pat"][..]] {
+        let st = Command::new(env!("CARGO_BIN_EXE_pat")).args(args).current_dir(&dir).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&st.stdout), want, "{:?}: {}", args, String::from_utf8_lossy(&st.stderr));
+        assert_eq!(st.status.code(), Some(5), "{:?}", args);
+    }
+    for rel in [&[][..], &["--release"][..]] {
+        let st = Command::new(env!("CARGO_BIN_EXE_patc")).args(["g.pat", "-o", "gbin"]).args(rel).current_dir(&dir).output().unwrap();
+        assert!(st.status.success(), "{}", String::from_utf8_lossy(&st.stderr));
+        let run = Command::new(dir.join("gbin")).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&run.stdout), want, "{:?}", rel);
+        assert_eq!(run.status.code(), Some(5), "{:?}", rel);
+    }
+    let rejected = [
+        ("s.pat", "class A:\n    \"\"\"A.\n\n    n: n.\n    \"\"\"\n    n: int\n\n    @staticmethod\n    def make() -> int:\n        \"\"\"Make.\n\n        returns: 3.\n        \"\"\"\n        return 3\n\ndef main():\n    \"\"\"Run.\"\"\"\n    print(A.make())\n", "method `A.make` has no `self` parameter"),
+        ("w.pat", "def main():\n    \"\"\"Run.\"\"\"\n    print(\"  a  b \".split())\n", "missing argument: `split` expects 1, got 0"),
+    ];
+    for (file, src, msg) in rejected {
+        std::fs::write(dir.join(file), format!("\"\"\"R.\"\"\"\n\n{}", src)).unwrap();
+        for args in [&["run", file][..], &["run", "--interp", file][..]] {
+            let st = Command::new(env!("CARGO_BIN_EXE_pat")).args(args).current_dir(&dir).output().unwrap();
+            assert!(!st.status.success(), "{:?}", args);
+            assert!(String::from_utf8_lossy(&st.stderr).contains(msg), "{:?}: {}", args, String::from_utf8_lossy(&st.stderr));
+        }
+        let st = Command::new(env!("CARGO_BIN_EXE_patc")).args([file, "-o", "rbin"]).current_dir(&dir).output().unwrap();
+        assert!(!st.status.success(), "{}", file);
+        assert!(String::from_utf8_lossy(&st.stderr).contains(msg), "{}: {}", file, String::from_utf8_lossy(&st.stderr));
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Slices take Python's bounds in every mode: a negative bound counts
+/// from the end, each is clamped to the length, the slice is empty when
+/// the first is not before the last (lists, str, `slice`, `byte_slice`,
+/// ndarray views and slice assignment).
+#[test]
+fn negative_slice_bounds_in_every_mode() {
+    let dir = std::env::temp_dir().join(format!("pat_cli_slices_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("s.pat"), SLICES).unwrap();
+    let want = "[3, 4] [0, 1, 2, 3] [2, 3] [0, 1] [] [] [0, 1, 2, 3, 4]\nllo héll l hé  él llo\n[4] héll lo ab\n[3, 4] [0, 1] []\n[[5, 6]]\n[0, 0, 7, 8]\n";
+    for args in [&["run", "s.pat"][..], &["run", "--interp", "s.pat"][..]] {
+        let (ok, out, err) = pat(&dir, args);
+        assert!(ok, "{:?}: {}", args, err);
+        assert_eq!(out, want, "{:?}", args);
+    }
+    let st = Command::new(env!("CARGO_BIN_EXE_patc")).args(["s.pat", "-o", "sbin"]).current_dir(&dir).output().unwrap();
+    assert!(st.status.success(), "{}", String::from_utf8_lossy(&st.stderr));
+    let run = Command::new(dir.join("sbin")).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&run.stdout), want);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A simd shift whose count is outside the lane's width, an integer
+/// lane divided by zero or the least value divided by -1 panic as the
+/// scalars do, at the first lane that fails, in every mode: the
+/// interpreter, the JIT, Cranelift and LLVM.
+#[test]
+fn simd_panics_in_every_mode() {
+    let dir = std::env::temp_dir().join(format!("pat_cli_simd_panics_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let cases = [
+        ("var a: simd[uint32, 4] = simd(uint32(1))\n    var k: uint32 = 32\n    print(a << k)", "shift overflow"),
+        ("var a: simd[int8, 16] = simd(int8(1))\n    var k: simd[int8, 16] = simd(int8(3))\n    k = k - k.shift_lanes(15) * int8(4)\n    print(a >> k)", "shift overflow"),
+        ("var a: simd[int, 2] = simd([-9223372036854775807 - 1, 7])\n    var m: simd[int, 2] = simd([-1, 0])\n    print(a / m)", "integer overflow"),
+        ("var a: simd[int, 2] = simd([-9223372036854775807 - 1, 7])\n    var m: simd[int, 2] = simd([0, -1])\n    print(a / m)", "division by zero"),
+        ("var a: simd[int32, 4] = simd([-2147483647 - 1, 7, 9, -9])\n    print(a / int32(-1))", "integer overflow"),
+        ("var a: simd[uint16, 8] = simd(uint16(65535))\n    var z: uint16 = 0\n    print(a / z)", "division by zero"),
+    ];
+    for (i, (body, msg)) in cases.iter().enumerate() {
+        let f = format!("p{}.pat", i);
+        std::fs::write(dir.join(&f), format!("\"\"\"P.\"\"\"\n\ndef main():\n    \"\"\"Run.\"\"\"\n    {}\n", body)).unwrap();
+        let want = format!("panic: RuntimeError: {}", msg);
+        for args in [&["run", f.as_str()][..], &["run", "--interp", f.as_str()][..]] {
+            let (ok, _, err) = pat(&dir, args);
+            assert!(!ok && err.contains(&want), "{:?}: {}", args, err);
+        }
+        for release in [false, true] {
+            let exe = format!("p{}{}", i, if release { "r" } else { "d" });
+            let mut args = vec![f.as_str(), "-o", exe.as_str()];
+            if release {
+                args.push("--release");
+            }
+            let st = Command::new(env!("CARGO_BIN_EXE_patc")).args(&args).current_dir(&dir).output().unwrap();
+            assert!(st.status.success(), "{}", String::from_utf8_lossy(&st.stderr));
+            let run = Command::new(dir.join(&exe)).output().unwrap();
+            let err = String::from_utf8_lossy(&run.stderr);
+            assert!(!run.status.success() && err.contains(&want), "{} {}: {}", f, exe, err);
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+const SLICES: &str = r#""""Slices."""
+
+def main():
+    """Run."""
+    var xs = [0, 1, 2, 3, 4]
+    var s = "héllo"
+    print(xs[-2:], xs[:-1], xs[-3:-1], xs[-10:2], xs[3:1], xs[1:-10], xs[:])
+    print(s[-3:], s[:-1], s[-2:-1], s[-10:2], s[3:1], s.slice(-4, -2), s[2:])
+    var i = -1
+    print(xs[i:], s[:i], "hello".byte_slice(-2, 99), "abc".byte_slice(-9, -1))
+    var a = ndarray([0, 1, 2, 3, 4])
+    print(a[-2:], a[:-3], a[3:1])
+    var m = ndarray([[1, 2, 3], [4, 5, 6]])
+    print(m[-1:, -2:])
+    var b = ndarray([0, 0, 0, 0])
+    b[-2:] = ndarray([7, 8])
+    print(b)
+"#;
+
+/// A list repeated by an int (`xs * n`, `n * xs`, `xs *= n`) is Python's
+/// list of the elements n times, none when n <= 0, in every mode; each
+/// element is a copy (a `Clone` element cloned: the rows of `[[0] * 3] *
+/// 2` are two lists), in a generic function too; a string's repetition
+/// alongside.
+#[test]
+fn list_repetition_in_every_mode() {
+    let dir = std::env::temp_dir().join(format!("pat_cli_repeat_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("r.pat"), REPEAT).unwrap();
+    let want = "[-1, -1, -1] [1.5, 2.5, 1.5, 2.5] [a, b, a, b] [] []\n[[0, 7, 0], [0, 0, 0]] 2 1\n[] [(1, x), (1, x)] [1, 2, 1, 2]\n[1, 2, 3] [1, 2, 1, 2] [x, x, x] [[1], [1]] ababab cc\n";
+    for args in [&["run", "r.pat"][..], &["run", "--interp", "r.pat"][..]] {
+        let (ok, out, err) = pat(&dir, args);
+        assert!(ok, "{:?}: {}", args, err);
+        assert_eq!(out, want, "{:?}", args);
+    }
+    for (bin, flags) in [("dev", &[][..]), ("rel", &["--release"][..])] {
+        let st = Command::new(env!("CARGO_BIN_EXE_patc")).args(["r.pat", "-o", bin]).args(flags).current_dir(&dir).output().unwrap();
+        assert!(st.status.success(), "{}", String::from_utf8_lossy(&st.stderr));
+        let run = Command::new(dir.join(bin)).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&run.stdout), want, "{}", bin);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+const REPEAT: &str = r#""""List repetition."""
+
+@clone
+class Q:
+    """A cloneable box.
+
+    xs: the items.
+    """
+    xs: list[int]
+
+def rep[T: Clone](xs: list[T], n: int) -> list[T]:
+    """Repeat.
+
+    xs: the list.
+    n: the count.
+    returns: the list n times.
+    """
+    return xs * n
+
+def main():
+    """Print repetitions."""
+    print([-1] * 3, 2 * [1.5, 2.5], ["a", "b"] * 2, [true] * 0, [1] * -2)
+    var grid = [[0] * 3] * 2
+    grid[0][1] = 7
+    var qs = [Q([1])] * 2
+    qs[0].xs.append(5)
+    print(grid, len(qs[0].xs), len(qs[1].xs))
+    var n = 3
+    var zs: list[int] = []
+    var xs = [1, 2]
+    xs *= 2
+    print(zs * n, [(1, "x")] * 2, xs)
+    var a = [1, 2]
+    var b = a * 2
+    a.append(3)
+    print(a, b, rep(["x"], 3), rep([[1]], 2), "ab" * 3, 2 * "c")
+"#;
+
+/// A parameter without `var` is immutable; copied into a local
+/// of another name (`var n2 = n`, `var xs2 = xs.clone()`), the body rebinds
+/// and changes it and the caller's value is left as it was, in a method, a
+/// loop, a try body and its handler, a generator, an async function, a
+/// task; an `own` parameter's old value is dropped. Rebinding or mutating
+/// the parameter itself is an error in every mode
+/// (immutable_binding_error_names_the_fix).
+#[test]
+fn parameters_copied_into_locals_in_every_mode() {
+    let dir = std::env::temp_dir().join(format!("pat_cli_rebind_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("r.pat"), REBIND).unwrap();
+    let want = "3 a! a [1, 2, 9] [1, 2] 7 7 other a abab\na! a~ a\nx+ 20\ns012 2 -1 q?!\n4 dflt v 8 10\n[d:3, d:2, d:1]\nw...\nt/7=49\n[p/1=1, p/2=4, p/3=9]\n";
+    for args in [&["run", "r.pat"][..], &["run", "--interp", "r.pat"][..]] {
+        let (ok, out, err) = pat(&dir, args);
+        assert!(ok, "{:?}: {}", args, err);
+        assert_eq!(out, want, "{:?}", args);
+    }
+    for release in [false, true] {
+        let mut args = vec!["r.pat", "-o", "rbin"];
+        if release {
+            args.push("--release");
+        }
+        let st = Command::new(env!("CARGO_BIN_EXE_patc")).args(&args).current_dir(&dir).output().unwrap();
+        assert!(st.status.success(), "{}", String::from_utf8_lossy(&st.stderr));
+        let run = Command::new(dir.join("rbin")).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&run.stdout), want, "release {}", release);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+const REBIND: &str = r#""""Parameters copied into locals of another name (`var n2 = n`), which the
+body rebinds and changes; the caller's values are left as they were."""
+
+class P:
+    """A point.
+
+    x: abscissa.
+    """
+    x: int
+
+def inc(n: int) -> int:
+    """Doc.
+
+    n: a number.
+    returns: n + 1.
+    """
+    var n2 = n
+    n2 = n2 + 1
+    n2 += 1
+    return n2
+
+def bang(s: str) -> str:
+    """Doc.
+
+    s: a string.
+    returns: s with a bang.
+    """
+    var s2 = s
+    s2 = s2 + "!"
+    return s2
+
+def tilde(s: str) -> str:
+    """Doc.
+
+    s: a string.
+    returns: s with a tilde.
+    """
+    var s2 = s
+    s2 += "~"
+    return s2
+
+def grow(xs: list[int]) -> list[int]:
+    """Doc.
+
+    xs: a list.
+    returns: a longer copy.
+    """
+    var xs2 = xs.clone()
+    xs2 = xs2.clone()
+    xs2.append(9)
+    return xs2
+
+def shift(p: P) -> int:
+    """Doc.
+
+    p: a point.
+    returns: its new x.
+    """
+    var p2 = P(p.x)
+    p2 = P(p2.x + 5)
+    p2.x += 1
+    return p2.x
+
+def count(n: int) -> int:
+    """Doc.
+
+    n: a start.
+    returns: steps.
+    """
+    var n2 = n
+    var k = 0
+    while n2 > 0:
+        n2 = n2 // 2
+        k += 1
+    return k
+
+def pick(s: str, c: bool) -> str:
+    """Doc.
+
+    s: a string.
+    c: whether to replace it.
+    returns: s or another.
+    """
+    var s2 = s
+    if c:
+        s2 = "other"
+    return s2
+
+def own_it(s: own str) -> str:
+    """Doc.
+
+    s: a string.
+    returns: it doubled.
+    """
+    var s2 = s
+    s2 = s2 + s2
+    return s2
+
+class Acc:
+    """An accumulator.
+
+    total: the sum.
+    """
+    total: int
+
+    def add(var self, n: int, s: str) -> str:
+        """Doc.
+
+        n: a number.
+        s: a label.
+        returns: the label.
+        """
+        var n2 = n
+        var s2 = s
+        n2 = n2 * 10
+        s2 = s2 + "+"
+        self.total += n2
+        return s2
+
+def loop_str(s: str, k: int) -> str:
+    """Doc.
+
+    s: a string.
+    k: times.
+    returns: s grown.
+    """
+    var s2 = s
+    for i in range(k):
+        s2 = s2 + str(i)
+    return s2
+
+def check(s: str) -> int throws ValueError:
+    """Doc.
+
+    s: text.
+    returns: its length.
+    raises: ValueError if it is not "12".
+    """
+    if s != "12":
+        raise ValueError("not 12: " + s)
+    return len(s)
+
+def parse(s: str) -> int:
+    """Doc.
+
+    s: text.
+    returns: its value, or -1.
+    """
+    var s2 = s
+    try:
+        s2 = s2.trim()
+        return check(s2)
+    except ValueError:
+        s2 = "bad"
+        return -1
+
+def captured(s: str) -> str:
+    """Doc.
+
+    s: text.
+    returns: from a closure.
+    """
+    var s2 = s
+    s2 = s2 + "?"
+    f = lambda: s2 + "!"
+    return f()
+
+def drop_own(xs: own list[str]) -> int:
+    """Doc.
+
+    xs: strings.
+    returns: a size.
+    """
+    var xs2 = xs
+    xs2 = ["a", "b", "c"]
+    xs2.append("d")
+    return len(xs2)
+
+def opt(o: Option[str]) -> str:
+    """Doc.
+
+    o: maybe a string.
+    returns: it or a default.
+    """
+    var o2 = o.clone()
+    if o2 == None:
+        o2 = Some("dflt")
+    match o2:
+        case Some(v):
+            return v
+        case None:
+            return ""
+
+def deflt(n: int = 4) -> int:
+    """Doc.
+
+    n: a number.
+    returns: twice.
+    """
+    var n2 = n
+    n2 *= 2
+    return n2
+
+def down(n: int, tag: str) -> Iterator[str]:
+    """Doc.
+
+    n: a start.
+    tag: a prefix.
+    returns: labels.
+    """
+    var n2 = n
+    var tag2 = tag
+    tag2 = tag2 + ":"
+    while n2 > 0:
+        yield tag2 + str(n2)
+        n2 -= 1
+
+async def later(s: str, k: int) -> str:
+    """Doc.
+
+    s: text.
+    k: times.
+    returns: s repeated.
+    """
+    var s2 = s
+    await sleep(0.001)
+    for i in range(k):
+        s2 = s2 + "."
+    return s2
+
+def work(n: int, s: str) -> str:
+    """Doc.
+
+    n: a number.
+    s: text.
+    returns: both.
+    """
+    var n2 = n
+    var s2 = s
+    s2 = s2 + "/" + str(n2)
+    n2 = n2 * n2
+    return s2 + "=" + str(n2)
+
+def main():
+    """Main."""
+    var xs = [1, 2]
+    s = "a"
+    print(inc(1), bang(s), s, grow(xs), xs, shift(P(1)), count(100), pick(s, true), pick(s, false), own_it("ab"))
+    f = lambda: bang(s)
+    print(f(), tilde(s), s)
+    var a = Acc(0)
+    print(a.add(2, "x"), a.total)
+    print(loop_str("s", 3), parse(" 12 "), parse("zz"), captured("q"))
+    ys = ["p", "q"]
+    print(drop_own(move ys), opt(None), opt(Some("v")), deflt(), deflt(5))
+    print(list(down(3, "d")))
+    print(block_on(later("w", 3)))
+    t = spawn work(7, "t")
+    print(t.join())
+    print(par_map([1, 2, 3], lambda x: work(x, "p")))
+"#;
+
+/// A lambda bound to a name is typed by its annotation or its uses
+/// (`g = lambda y: y + 6` then `g(1)`), and a function value in a global
+/// is called by name in the compiled modes too (`G = lambda y: y * 3`,
+/// `F = twice`, a `var` global rebound to another lambda).
+#[test]
+fn lambdas_bound_to_names_in_every_mode() {
+    let dir = std::env::temp_dir().join(format!("pat_cli_lambdas_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("l.pat"), LAMBDAS).unwrap();
+    let want = "6 1 i 10 h!\nh? [3, 6]\n7 a! 8 7 1 i\n[-1, -2, -3] [7, 8, 9]\n";
+    for args in [&["run", "l.pat"][..], &["run", "--interp", "l.pat"][..]] {
+        let (ok, out, err) = pat(&dir, args);
+        assert!(ok, "{:?}: {}", args, err);
+        assert_eq!(out, want, "{:?}", args);
+    }
+    for release in [false, true] {
+        let mut args = vec!["l.pat", "-o", "lbin"];
+        if release {
+            args.push("--release");
+        }
+        let st = Command::new(env!("CARGO_BIN_EXE_patc")).args(&args).current_dir(&dir).output().unwrap();
+        assert!(st.status.success(), "{}", String::from_utf8_lossy(&st.stderr));
+        let run = Command::new(dir.join("lbin")).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&run.stdout), want, "release {}", release);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+const LAMBDAS: &str = r#""""Lambdas bound to names, locals and globals."""
+
+G = lambda y: y * 3
+ID = lambda v: v
+
+def twice(n: int) -> int:
+    """Doc.
+
+    n: a number.
+    returns: twice n.
+    """
+    return n * 2
+
+F = twice
+var H = lambda s: s + "!"
+
+class P:
+    """A point.
+
+    x: abscissa.
+    """
+    x: int
+
+def main():
+    """Main."""
+    print(G(2), ID(1), ID("i"), F(5), H("h"))
+    H = lambda s: s + "?"
+    print(H("h"), [1, 2].map(G))
+    g = lambda y: y + 6
+    h: fn(str) -> str = lambda s: s + "!"
+    px = lambda p: p.x * 2
+    first = lambda xs: xs[0]
+    id = lambda v: v
+    print(g(1), h("a"), px(P(4)), first([7, 8]), id(1), id("i"))
+    var xs = [1, 2, 3]
+    neg = lambda n: -n
+    print(xs.map(neg), xs.map(g))
+"#;
+
+/// A box read from a shared parameter (or its fields) is not held while
+/// later arguments run: nothing can give that place a new value, and the
+/// hold is an atomic count on an object threads share (an aligner's index, 8
+/// threads: 5x the CPU). Nor is a local's when no later argument names it
+/// or calls a closure. A local a later argument names is still held.
+#[test]
+fn no_hold_on_frozen_parameters() {
+    let dir = std::env::temp_dir().join(format!("pat_cli_frozen_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("t.pat"), FROZEN).unwrap();
+    for args in [&["run", "t.pat"][..], &["run", "--interp", "t.pat"][..]] {
+        let st = Command::new(env!("CARGO_BIN_EXE_pat")).args(args).current_dir(&dir).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&st.stdout), "4 7 4 6 5 6\n", "{:?}: {}", args, String::from_utf8_lossy(&st.stderr));
+    }
+    let st = Command::new(env!("CARGO_BIN_EXE_patc")).args(["t.pat", "-o", "tbin", "--release"]).current_dir(&dir).output().unwrap();
+    assert!(st.status.success(), "{}", String::from_utf8_lossy(&st.stderr));
+    let run = Command::new(dir.join("tbin")).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&run.stdout), "4 7 4 6 5 6\n");
+    // the functions whose body retains a box
+    let ll = std::fs::read_to_string(dir.join("tbin.ll")).unwrap();
+    let mut held = Vec::new();
+    let mut cur = "";
+    for line in ll.lines() {
+        if let Some(rest) = line.strip_prefix("define ") {
+            cur = rest.split('@').nth(1).and_then(|r| r.split('$').next()).unwrap_or("");
+        } else if line.contains("call i64 @pat_retain(") && !held.contains(&cur) {
+            held.push(cur);
+        }
+    }
+    for f in ["frozen_arg", "frozen_recv", "local_arg", "local_recv"] {
+        assert!(!held.contains(&f), "{} holds a box: {:?}", f, held);
+    }
+    for f in ["held_arg", "held_recv"] {
+        assert!(held.contains(&f), "{} no longer holds its box: {:?}", f, held);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+const FROZEN: &str = r#""""Holds for frozen parameters."""
+
+class Big:
+    """A boxed value.
+
+    xs: the numbers.
+    """
+    xs: list[int]
+
+    def at(self, k: int) -> int:
+        """A number.
+
+        k: its index.
+        returns: the number.
+        """
+        return self.xs[k]
+
+def h(n: int) -> int:
+    """One more.
+
+    n: the number.
+    returns: n + 1.
+    """
+    return n + 1
+
+def g(b: Big, k: int) -> int:
+    """The first number plus k.
+
+    b: the value.
+    k: the amount.
+    returns: the sum.
+    """
+    return b.xs[0] + k
+
+def frozen_arg(b: Big, n: int) -> int:
+    """g on a shared parameter, a later argument calling h.
+
+    b: the value.
+    n: the number.
+    returns: g's result.
+    """
+    return g(b, h(n))
+
+def size(b: Big) -> int:
+    """How many numbers.
+
+    b: the value.
+    returns: the count.
+    """
+    return len(b.xs)
+
+def local_arg(n: int) -> int:
+    """g on a local, the later argument calling a module function that
+    cannot reach it.
+
+    n: the number.
+    returns: g's result.
+    """
+    var b = Big([n])
+    return g(b, h(n))
+
+def held_arg(n: int) -> int:
+    """g on a local the later argument names.
+
+    n: the number.
+    returns: g's result.
+    """
+    var b = Big([n])
+    return g(b, size(b))
+
+def frozen_recv(b: Big, n: int) -> int:
+    """A method of a shared parameter, its argument calling h.
+
+    b: the value.
+    n: the number.
+    returns: the number at h(n).
+    """
+    return b.at(h(n))
+
+def local_recv(n: int) -> int:
+    """A method of a local, its argument calling h.
+
+    n: the number.
+    returns: the number at h(0).
+    """
+    var b = Big([n, n + 1, n + 2])
+    return b.at(h(0))
+
+def held_recv(n: int) -> int:
+    """A method of a local, its argument naming it.
+
+    n: the number.
+    returns: the last number.
+    """
+    var b = Big([n, n + 1, n + 2])
+    return b.at(size(b) - 1)
+
+def main():
+    """Print both."""
+    print(frozen_arg(Big([1]), 2), local_arg(3), held_arg(3), frozen_recv(Big([5, 6]), 0), local_recv(4), held_recv(4))
+"#;
+
+/// Two-phase borrows (spec/ownership.md §4): a method call evaluates its
+/// arguments, then borrows its receiver, in every mode. A scalar read
+/// from the receiver in an argument is copied (`self.fail(self.pos, m)`,
+/// `xs.append(len(xs))`, `self.inner.put(len(self.inner.vals))`); a part
+/// passed as itself is borrowed for the call, and the error says to pass
+/// a clone. An argument giving the receiver's place a new value
+/// (`i.put(i.reset())`, `xs.append(swap(xs))`) leaves the call on the
+/// value read, as the interpreter does (the compiled modes hold it).
+#[test]
+fn two_phase_borrows_in_every_mode() {
+    let dir = std::env::temp_dir().join(format!("pat_cli_two_phase_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("t.pat"), TWO_PHASE).unwrap();
+    let want = "[1, 2, 2]\n9\n13\no3\n[3: x, 3: y] [7, 1] 13 new13 [113]\n2 2\n[42] [9]\n";
+    for args in [&["run", "t.pat"][..], &["run", "--interp", "t.pat"][..]] {
+        let st = Command::new(env!("CARGO_BIN_EXE_pat")).args(args).current_dir(&dir).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&st.stdout), want, "{:?}: {}", args, String::from_utf8_lossy(&st.stderr));
+        assert!(st.stderr.is_empty(), "{:?}: {}", args, String::from_utf8_lossy(&st.stderr));
+    }
+    for rel in [&[][..], &["--release"][..]] {
+        let st = Command::new(env!("CARGO_BIN_EXE_patc")).args(["t.pat", "-o", "tbin"]).args(rel).current_dir(&dir).output().unwrap();
+        assert!(st.status.success(), "{}", String::from_utf8_lossy(&st.stderr));
+        let run = Command::new(dir.join("tbin")).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&run.stdout), want, "{:?}", rel);
+    }
+    let rejected: [(&str, &[&str]); 5] = [
+        (
+            "print(self.eval(self.nodes[0]))",
+            &["cannot mutably borrow `self`", "the argument `self.nodes[0]` borrows a part of `self`", "`self.nodes[0].clone()`", "`var v = self.nodes[0].clone()`", "decorate class `Node` with `@clone`"],
+        ),
+        ("print(self.eval(self.first()))", &["the argument `self.first()` borrows a part of `self`"]),
+        ("self.rename(self.name)", &["the argument `self.name` borrows a part of `self`", "`self.name.clone()`"]),
+        ("self.inner.take(self.inner.vals)", &["cannot mutably borrow `self.inner`", "`self.inner.vals.clone()`"]),
+        ("var n = self.nodes[0]\n        print(self.eval(n))", &["cannot mutably borrow `self`: it is already borrowed by `n`"]),
+    ];
+    for (k, (body, msgs)) in rejected.iter().enumerate() {
+        let file = format!("r{}.pat", k);
+        std::fs::write(dir.join(&file), TWO_PHASE_REJECTED.replace("BODY", body)).unwrap();
+        for args in [&["run", file.as_str()][..], &["run", "--interp", file.as_str()][..]] {
+            let st = Command::new(env!("CARGO_BIN_EXE_pat")).args(args).current_dir(&dir).output().unwrap();
+            assert!(!st.status.success(), "{:?}", args);
+            let stderr = String::from_utf8_lossy(&st.stderr);
+            for m in msgs.iter() {
+                assert!(stderr.contains(m), "{:?}: {}", args, stderr);
+            }
+        }
+        let st = Command::new(env!("CARGO_BIN_EXE_patc")).args([file.as_str(), "-o", "rbin"]).current_dir(&dir).output().unwrap();
+        assert!(!st.status.success(), "{}", file);
+        assert!(String::from_utf8_lossy(&st.stderr).contains(msgs[0]), "{}: {}", file, String::from_utf8_lossy(&st.stderr));
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+const TWO_PHASE_REJECTED: &str = r#""""Parts of the receiver borrowed across a mutating call."""
+
+
+class Node:
+    """A node.
+
+    v: a value.
+    """
+    v: int
+
+
+class Inner:
+    """A list holder.
+
+    vals: the values.
+    """
+    vals: list[int]
+
+    def take(var self, v: list[int]):
+        """Take a list.
+
+        v: the list.
+        """
+        self.vals = v.clone()
+
+
+class E:
+    """An evaluator.
+
+    nodes: the nodes.
+    name: a name.
+    inner: a list holder.
+    """
+    nodes: list[Node]
+    name: str
+    inner: Inner
+
+    def first(self) -> ref Node:
+        """The first node.
+
+        returns: it.
+        """
+        return self.nodes[0]
+
+    def eval(var self, n: Node) -> int:
+        """Drop the nodes.
+
+        n: a node.
+        returns: its value.
+        """
+        self.nodes = []
+        return n.v
+
+    def rename(var self, old: str):
+        """Rename.
+
+        old: the old name.
+        """
+        self.name = old
+
+    def run(var self):
+        """Run."""
+        BODY
+
+
+def main():
+    """Run."""
+    var e = E([Node(1)], "a", Inner([]))
+    e.run()
+"#;
+
+const TWO_PHASE: &str = r#""""Two-phase borrows: arguments first, then the receiver."""
+
+
+@clone
+class Node:
+    """A node.
+
+    v: a value.
+    """
+    v: int
+
+
+class Inner:
+    """A list holder.
+
+    vals: the values.
+    """
+    vals: list[int]
+
+    def put(var self, v: int):
+        """Append a value.
+
+        v: the value.
+        """
+        self.vals.append(v)
+
+    def reset(var self) -> int:
+        """Replace self.
+
+        returns: 1.
+        """
+        self = Inner([42])
+        return 1
+
+
+class P:
+    """A parser.
+
+    pos: a position.
+    errs: the errors.
+    items: the items.
+    count: a counter.
+    nodes: the nodes.
+    name: a name.
+    inner: a list holder.
+    """
+    pos: int
+    errs: list[str]
+    items: list[int]
+    count: int
+    nodes: list[Node]
+    name: str
+    inner: Inner
+
+    def fail(var self, at: int, msg: str):
+        """Record an error.
+
+        at: the position.
+        msg: the message.
+        """
+        self.errs.append(f"{at}: {msg}")
+
+    def eval(var self, n: Node) -> int:
+        """Count a node, dropping the nodes.
+
+        n: the node.
+        returns: the counter.
+        """
+        self.nodes = []
+        self.count += n.v
+        return self.count
+
+    def rename(var self, old: str) -> str:
+        """Rename.
+
+        old: the old name.
+        returns: the old name.
+        """
+        self.name = "new" + str(self.count)
+        return old
+
+    def grow(var self) -> int:
+        """Replace the list holder.
+
+        returns: 5.
+        """
+        self.inner = Inner([100 + self.count])
+        return 5
+
+    def step(var self):
+        """Step."""
+        self.fail(self.pos, "x")
+        self.items.append(self.count)
+        self.items.append(len(self.items))
+        self.inner.put(self.count)
+        self.inner.put(len(self.inner.vals))
+        print(self.eval(self.nodes[0].clone()))
+        self.nodes.append(Node(4))
+        var n = self.nodes[0].clone()
+        print(self.eval(n))
+        print(self.rename(self.name.clone()))
+        self.inner.put(self.grow())
+
+
+class Pt:
+    """A point.
+
+    x: x.
+    y: y.
+    """
+    x: int
+    y: int
+
+    def move_to(var self, x: int, y: int):
+        """Move.
+
+        x: the new x.
+        y: the new y.
+        """
+        self.x = x
+        self.y = y
+
+
+def swap(xs: var list[int]) -> int:
+    """Replace a list.
+
+    xs: the list.
+    returns: 7.
+    """
+    xs = [9]
+    return 7
+
+
+def main():
+    """Run."""
+    var xs = [1, 2]
+    xs.append(len(xs))
+    print(xs)
+    var p = P(3, [], [], 7, [Node(2)], "o" + str(len(xs)), Inner([]))
+    p.step()
+    p.fail(p.pos, "y")
+    print(p.errs, p.items, p.count, p.name, p.inner.vals)
+    var q = Pt(1, 2)
+    q.move_to(q.x + 1, q.y)
+    print(q.x, q.y)
+    var i = Inner([])
+    i.put(i.reset())
+    xs.append(swap(xs))
+    print(i.vals, xs)
+"#;
+
+const GUIDE: &str = r#""""The guide's fixes."""
+
+def f(x: int) -> int throws ValueError:
+    """Its argument, or an error.
+
+    x: a number.
+    returns: x.
+    throws ValueError: x is negative.
+    """
+    if x < 0:
+        raise ValueError("negative")
+    return x
+
+def h(k: int) -> str throws ValueError:
+    """A text, or an error.
+
+    k: a number.
+    returns: a text.
+    throws ValueError: k is negative.
+    """
+    if k < 0:
+        raise ValueError("negative")
+    return "ok" + str(k)
+
+def g(x: int) -> int:
+    """One more.
+
+    x: a number.
+    returns: x + 1.
+    """
+    return x + 1
+
+def main() -> int throws ValueError:
+    """Run.
+
+    returns: 5.
+    throws ValueError: never.
+    """
+    print(try f(2) except 0, try f(-1) except 0)
+    print(g(try f(2) except 0), try h(2) except "no", try h(-2) except "no")
+    print(try f(-1) except 9, 7)
+    var xs = [1, 2]
+    print(xs.extend([4]), xs.append(0), xs)
+    return f(5)
+"#;
+
+/// int widens to float where a float is expected, as in Python, in every
+/// mode: mixed arithmetic and comparisons, a float variable, field,
+/// argument, return value, collection element, `max`/`min`, a
+/// conditional; an integer `/` or `%` whose result would be widened is a
+/// compile error, and `float32` takes an int by conversion only.
+#[test]
+fn int_float_widening_in_every_mode() {
+    let dir = std::env::temp_dir().join(format!("pat_cli_widen_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("w.pat"), WIDEN).unwrap();
+    let want = "4.5 1.5 2.5 2.25 1.5 1.5\ntrue true true true false true true\n3.0\n2.0\n5.0\n1.5 2.0\n3.0 2.5\n1.5 2.0\n3.0\n[0.0, 1.5]\n[3.0, 2.0, 2.5]\n[2.0, 2.0, 3.0]\n3.0 0.5\n2.0 3.0\n2\n2.5 2.5 3 3.0\n0.5 3.0\n2.0 4.5 4.0\n(3.0, 2)\n2.0 [[1.0], [2.5]]\n1.25 10.0 1.4142135623730951 1.4142135623730951 25.0 1.4142135623730951\n6.0 true [2.0, 6.0]\n1.5\n";
+    for args in [&["run", "w.pat"][..], &["run", "--interp", "w.pat"][..]] {
+        let st = Command::new(env!("CARGO_BIN_EXE_pat")).args(args).current_dir(&dir).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&st.stdout), want, "{:?}: {}", args, String::from_utf8_lossy(&st.stderr));
+    }
+    for rel in [&[][..], &["--release"][..]] {
+        let st = Command::new(env!("CARGO_BIN_EXE_patc")).args(["w.pat", "-o", "wbin"]).args(rel).current_dir(&dir).output().unwrap();
+        assert!(st.status.success(), "{}", String::from_utf8_lossy(&st.stderr));
+        let run = Command::new(dir.join("wbin")).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&run.stdout), want, "{:?}", rel);
+    }
+    let head = "def g(x: float) -> float:\n    \"\"\"G.\n\n    x: x.\n    returns: x.\n    \"\"\"\n    return x\n\ndef main():\n    \"\"\"Run.\"\"\"\n    a = len(\"abcdefg\")\n    b = 2\n    x = 1.5\n";
+    let rejected = [
+        ("var f: float = a / b\n    print(f)\n", "integer `/` truncates: write `float(a) / b`"),
+        ("print(x * (a / b))\n", "integer `/` truncates"),
+        ("print(g(a / b + 1))\n", "integer `/` truncates"),
+        ("print(a / b < x)\n", "integer `/` truncates"),
+        ("print([a % b, x])\n", "integer `%` is an integer remainder: write `float(a) % b`"),
+        ("var h: float32 = a\n    print(h)\n", "type mismatch: expected float32, found int"),
+        ("var k: int = x\n    print(k)\n", "type mismatch: expected int, found float"),
+    ];
+    for (i, (body, msg)) in rejected.iter().enumerate() {
+        let file = format!("r{}.pat", i);
+        std::fs::write(dir.join(&file), format!("\"\"\"R.\"\"\"\n\n{}    {}", head, body)).unwrap();
+        for args in [&["run", &file][..], &["run", "--interp", &file][..]] {
+            let st = Command::new(env!("CARGO_BIN_EXE_pat")).args(args).current_dir(&dir).output().unwrap();
+            assert!(!st.status.success(), "{:?}", args);
+            assert!(String::from_utf8_lossy(&st.stderr).contains(msg), "{:?}: {}", args, String::from_utf8_lossy(&st.stderr));
+        }
+        let st = Command::new(env!("CARGO_BIN_EXE_patc")).args([&file, "-o", "rbin"]).current_dir(&dir).output().unwrap();
+        assert!(!st.status.success(), "{}", file);
+        assert!(String::from_utf8_lossy(&st.stderr).contains(msg), "{}: {}", file, String::from_utf8_lossy(&st.stderr));
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+const WIDEN: &str = r#""""Int to float widening."""
+
+from std.math import sqrt
+
+
+class P:
+    """A point.
+
+    x: across.
+    y: up.
+    """
+
+    x: float
+    y: float
+
+
+def half(x: float) -> float:
+    """Half.
+
+    x: a number.
+    returns: x / 2.
+    """
+    return x / 2.0
+
+
+def back(n: int) -> float:
+    """The int as a float.
+
+    n: a number.
+    returns: n.
+    """
+    return n
+
+
+def main():
+    """Run."""
+    n = 3
+    m = 2
+    print(n + 1.5, n * 0.5, n - 0.5, 1.5 ** m, n / 2.0, 7.5 % n)
+    print(n < 3.5, 2 == 2.0, n == 3.0, 2.5 > m, n != 3.0, 1 <= n, n <= 4.5)
+    var f: float = n
+    print(f)
+    f = m
+    print(f)
+    f += n
+    print(f)
+    print(half(n), back(m))
+    p = P(n, 2.5)
+    print(p.x, p.y)
+    q = P(y = m, x = 1.5)
+    print(q.x, q.y)
+    var r = P(0.5, 0.5)
+    r.x = n
+    print(r.x)
+    xs = [0, 1.5]
+    print(xs)
+    ys = [n, m, 2.5]
+    print(ys)
+    var zs: list[float] = [n, m]
+    zs.append(n)
+    zs[0] = m
+    print(zs)
+    d = {"a": n, "b": 0.5}
+    print(d["a"], d["b"])
+    var e: dict[str, float] = {"k": m}
+    e["j"] = n
+    print(e["k"], e["j"])
+    s = {n, 2.5}
+    print(len(s))
+    print(max(1, 2.5), min(n, 2.5), max(n, m), max(0.5, n))
+    c = n if n > 5 else 0.5
+    print(c, (n if n < 5 else 0.5))
+    print(sqrt(m * 2), sum([n, 1.5]), sum([1.5, 2.5]))
+    t: tuple[float, int] = (n, m)
+    print(t)
+    var g: float = 2
+    print(g, [[1], [2.5]])
+    print(1 / 4 * f, f * 2, 2 ** 0.5, m ** 0.5, f ** m, sqrt(2))
+    var total = 0.0
+    for k in range(4):
+        total += k
+    print(total, total > m, [m, total])
+    print(half(len(ys)))
+"#;
+
+const FIXES: &str = r#""""The study's four fixes."""
+
+def finish(code: int):
+    """End the program.
+
+    code: the status.
+    """
+    print("bye")
+    exit(code)
+
+def main():
+    """Run."""
+    var st: list[int] = [3]
+    st.append(st[len(st) - 1])
+    var d: dict[str, int] = {"a": 1}
+    d.set("a", d.get("a").unwrap() + 1)
+    d.set("b", d.get("b").unwrap_or(0) + 5)
+    var r: Result[str, IoError] = Ok("line")
+    print(st, d.get("a").unwrap(), d.get("b").unwrap(), r.unwrap_or(""))
+    var e: Result[int, ValueError] = Err(ValueError("x"))
+    print(e.unwrap_or(7), "x".parse_int().unwrap_or(-1))
+    finish(3)
+    print("not reached")
+"#;
+
+/// A global used in a loop that calls nothing is kept in a register
+/// through the loop (lir::promote_globals): stored before each call, so a
+/// function the loop calls, and a panic's report, see its value.
+#[test]
+fn globals_promoted_in_loops() {
+    let dir = std::env::temp_dir().join(format!("pat_cli_promote_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("g.pat"), PROG).unwrap();
+    let want = "peek 15\n45 1000 true true\n";
+    for args in [&["run", "g.pat"][..], &["run", "--interp", "g.pat"][..]] {
+        let (ok, out, err) = pat(&dir, args);
+        assert!(!ok, "{:?}", args);
+        assert_eq!(out, want, "{:?}: {}", args, err);
+        assert!(err.contains("IndexError"), "{:?}: {}", args, err);
+    }
+    let st = Command::new(env!("CARGO_BIN_EXE_patc")).args(["g.pat", "-o", "gbin", "--release"]).current_dir(&dir).output().unwrap();
+    assert!(st.status.success(), "{}", String::from_utf8_lossy(&st.stderr));
+    let run = Command::new(dir.join("gbin")).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&run.stdout), want);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+const PROG: &str = r#""""Globals in loops."""
+
+var total = 0
+var scale = 1.5
+var seen = false
+
+def peek() -> int:
+    """The running total.
+
+    returns: total.
+    """
+    return total
+
+for i in range(10):
+    total += i
+    if i == 5:
+        print("peek", peek())
+var k = 0
+while k < 1000:
+    scale = scale * 1.001
+    k += 1
+    if k == 500:
+        seen = true
+print(total, k, seen, scale > 4.07 and scale < 4.08)
+for i in range(5):
+    total += 1
+    if i == 3:
+        var xs: list[int] = []
+        print(xs[total])
+"#;
+
+/// A JIT session keeps its scalar globals in cells its snippets load and
+/// store (a top-level loop runs at a compiled program's speed): a global
+/// read by a function compiled before, one changing type and back, the
+/// progress of a loop a panic stops, floats, bools and chars.
+#[test]
+fn repl_scalar_globals_in_cells() {
+    let session = "var n = 0\nfor i in range(1000):\n    n += i\n\nn\ndef get() -> int:\n    return n\n\nget()\nfor i in range(10):\n    n += 1\n    if i == 5:\n        [1][3]\n\n\nget()\nvar n = \"s\"\nn\nvar n = 9\nn + get()\nvar f = 1.5\nf = f * 2.0\nflag = true\nc = 'z'\nprint(flag, c, f)\n";
+    let mut child = Command::new(env!("CARGO_BIN_EXE_pat"))
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("cannot run pat");
+    use std::io::Write;
+    child.stdin.take().unwrap().write_all(session.as_bytes()).unwrap();
+    let out = child.wait_with_output().unwrap();
+    let text = String::from_utf8_lossy(&out.stdout).to_string();
+    let mut lines: Vec<String> = text.lines().skip(1).map(|l| l.replace(">>> ", "").replace("... ", "")).collect();
+    lines.retain(|l| !l.trim().is_empty());
+    let err = String::from_utf8_lossy(&out.stderr).to_string();
+    assert_eq!(lines, vec!["499500", "499500", "499506", "s", "18", "true z 3.0"], "{}", err);
+    assert!(err.contains("IndexError"), "{}", err);
+}
+
+/// The REPL compiles each snippet in memory (`pat`) or interprets it
+/// (`pat repl --interp`): the same session gives the same output —
+/// globals, functions and classes across snippets, a redefinition, an
+/// echoed value, a panic that the session survives.
+#[test]
+fn jit_and_interpreted_repls_agree() {
+    let session = "x = 41\nx + 1\ndef double(n: int) -> int:\n    return n * 2\n\nprint(double(x))\nclass P:\n    a: int\n    def get(self) -> int:\n        return self.a\n\nvar p = P(5)\np.get()\nvar xs = [1, 2, 3]\nxs.append(4)\nxs\n[1, 2][5]\nprint(\"still alive\", len(xs))\ndef double(n: int) -> int:\n    return n * 3\n\ndouble(2)\n";
+    let run = |args: &[&str]| {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_pat"))
+            .args(args)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .expect("cannot run pat");
+        use std::io::Write;
+        child.stdin.take().unwrap().write_all(session.as_bytes()).unwrap();
+        let out = child.wait_with_output().unwrap();
+        // the values and messages, without the banner and the prompts
+        let text = String::from_utf8_lossy(&out.stdout).to_string();
+        let mut lines: Vec<String> = text.lines().skip(1).map(|l| l.replace(">>> ", "").replace("... ", "")).collect();
+        lines.retain(|l| !l.trim().is_empty());
+        (lines, String::from_utf8_lossy(&out.stderr).to_string())
+    };
+    let (jit, jit_err) = run(&[]);
+    let (interp, interp_err) = run(&["repl", "--interp"]);
+    assert_eq!(jit, vec!["42", "82", "5", "[1, 2, 3, 4]", "still alive 4", "6"], "{}", jit_err);
+    assert_eq!(jit, interp, "{}", interp_err);
+    assert!(jit_err.contains("IndexError: list index out of bounds"), "{}", jit_err);
+}
+
+/// The JIT REPL compiles the runtime library once: a later snippet
+/// compiles its own code and what it changes, and imports the rest. A
+/// redefinition compiles again what was compiled against the old one: a
+/// function compiled calling the old definition calls the new one.
+#[test]
+fn repl_compiles_only_what_changed() {
+    let session = "class P:\n    a: int\n\ndef mk(n: int) -> P:\n    return P(n)\n\ndef first(n: int) -> int:\n    var p = mk(n)\n    return p.a\n\nprint(first(7))\ndef twice[T: Clone](x: T) -> list[T]:\n    return [x.clone(), x.clone()]\n\nprint(twice(3))\ndef mk(n: int) -> P:\n    return P(n * 10)\n\nprint(first(7), twice(\"s\"))\nprint(len([1, 2, 3]))\n";
+    let mut child = Command::new(env!("CARGO_BIN_EXE_pat"))
+        .env("PAT_TIME", "1")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("cannot run pat");
+    use std::io::Write;
+    child.stdin.take().unwrap().write_all(session.as_bytes()).unwrap();
+    let out = child.wait_with_output().unwrap();
+    let text = String::from_utf8_lossy(&out.stdout).to_string();
+    let err = String::from_utf8_lossy(&out.stderr).to_string();
+    let mut lines: Vec<String> = text.lines().skip(1).map(|l| l.replace(">>> ", "").replace("... ", "")).collect();
+    lines.retain(|l| !l.trim().is_empty());
+    assert_eq!(lines, vec!["7", "[3, 3]", "70 [s, s]", "3"], "{}", err);
+    // the functions each snippet compiled: the library with the first,
+    // a handful after
+    let counts: Vec<usize> = err
+        .lines()
+        .filter_map(|l| l.strip_prefix("[time] lir ").and_then(|r| r.split(" (").nth(1)).and_then(|r| r.split(' ').next()).and_then(|n| n.parse().ok()))
+        .collect();
+    assert!(counts.len() >= 8 && counts[0] > 1000, "{:?}\n{}", counts, err);
+    assert!(counts[1..].iter().all(|&n| n < 40), "{:?}", counts);
+}
+
+/// A 50-cell notebook for the engine's tests (`pat kernel`): three
+/// cells of setup (a global a function reads, a list, a class with a
+/// `var self` method and a value of it), then groups of four: a value
+/// of its own, one computed from it, that one appended to the list (in
+/// place), and one reading the list through the function.
+pub fn notebook_cells(a10: &str) -> Vec<String> {
+    let mut cells = vec![
+        "var base = 10\n".to_string(),
+        "def scale(x: int) -> int:\n    return x * base\n".to_string(),
+        "var xs: list[int] = []\nclass Acc:\n    total: int\n    def add(var self, n: int):\n        self.total += n\n\nvar acc = Acc(0)\n".to_string(),
+    ];
+    for i in 3..50 {
+        cells.push(match (i - 3) % 4 {
+            0 if i == 11 => format!("var a{} = {}\n", i, a10),
+            0 => format!("var a{} = {}\n", i, i),
+            1 => format!("var b{} = a{} * 2\n", i, i - 1),
+            2 => format!("xs.append(b{})\nacc.add(b{})\n", i - 1, i - 1),
+            _ => format!("var c{} = len(xs) + scale(1) + acc.total\nprint(c{})\n", i, i),
+        });
+    }
+    cells
+}
+
+/// Drive `pat kernel` with JSON requests; the answers.
+fn kernel_session(requests: &[serde_json::Value]) -> Vec<serde_json::Value> {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_pat"))
+        .arg("kernel")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("cannot run pat kernel");
+    use std::io::Write;
+    let mut input = String::new();
+    for r in requests {
+        input.push_str(&r.to_string());
+        input.push('\n');
+    }
+    child.stdin.take().unwrap().write_all(input.as_bytes()).unwrap();
+    let out = child.wait_with_output().unwrap();
+    let text = String::from_utf8_lossy(&out.stdout).to_string();
+    let answers: Vec<serde_json::Value> = text.lines().map(|l| serde_json::from_str(l).unwrap_or_else(|e| panic!("{}: {}\n{}", e, l, String::from_utf8_lossy(&out.stderr)))).collect();
+    assert_eq!(answers.len(), requests.len() + 1, "{}\n{}", text, String::from_utf8_lossy(&out.stderr));
+    answers[1..].to_vec()
+}
+
+/// An interrupt (SIGINT) stops the cell the kernel runs, a recursion or a
+/// loop, and the session goes on with its state; between cells it is
+/// ignored. An interrupt that arrives while the kernel still compiles
+/// the cell is one between cells, and the time to compile it depends on
+/// the machine's load (75 ms on a quiet 56-core server, more than 300 ms
+/// with the other tests running there): the test sends the interrupt
+/// every 300 ms until the cell answers, and ends the kernel after two
+/// minutes of them.
+#[cfg(unix)]
+#[test]
+fn kernel_cell_stops_at_an_interrupt() {
+    use serde_json::json;
+    use std::io::{BufRead, BufReader, Write};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let mut child = Command::new(env!("CARGO_BIN_EXE_pat"))
+        .arg("kernel")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("cannot run pat kernel");
+    let pid = child.id();
+    let mut stdin = child.stdin.take().unwrap();
+    let mut stdout = BufReader::new(child.stdout.take().unwrap());
+    let mut line = String::new();
+    stdout.read_line(&mut line).unwrap();
+    let mut ask = |req: serde_json::Value, interrupt: bool| -> serde_json::Value {
+        writeln!(stdin, "{}", req).unwrap();
+        stdin.flush().unwrap();
+        let answered = std::sync::Arc::new(AtomicBool::new(false));
+        let sender = interrupt.then(|| {
+            let answered = answered.clone();
+            std::thread::spawn(move || {
+                for _ in 0..400 {
+                    std::thread::sleep(std::time::Duration::from_millis(300));
+                    if answered.load(Ordering::SeqCst) {
+                        return;
+                    }
+                    Command::new("kill").args(["-INT", &pid.to_string()]).status().unwrap();
+                }
+                Command::new("kill").args(["-KILL", &pid.to_string()]).status().unwrap();
+            })
+        });
+        let mut l = String::new();
+        stdout.read_line(&mut l).unwrap();
+        answered.store(true, Ordering::SeqCst);
+        // the sender is over before the next request: an interrupt it
+        // sent after the answer arrives between cells
+        if let Some(sender) = sender {
+            sender.join().unwrap();
+        }
+        assert!(!l.is_empty(), "pat kernel ended without an answer: its cell did not stop at an interrupt in two minutes");
+        serde_json::from_str(&l).unwrap()
+    };
+    let fib = "def fib(n: int) -> int:\n    \"\"\"F.\n\n    n: n.\n    returns: it.\n    \"\"\"\n    if n < 2:\n        return n\n    return fib(n - 1) + fib(n - 2)\n";
+    ask(json!({"op": "append", "source": "var xs = [1, 2]\n"}), false);
+    ask(json!({"op": "append", "source": fib}), false);
+    for src in ["print(fib(90))\n", "var i = 0\nwhile true:\n    i += 1\n"] {
+        let r = ask(json!({"op": "append", "source": src}), true);
+        assert!(r["cell"]["output"].as_str().unwrap().contains("panic: interrupted"), "{}", r);
+    }
+    Command::new("kill").args(["-INT", &pid.to_string()]).status().unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    let r = ask(json!({"op": "append", "source": "print(fib(20), xs)\n"}), false);
+    assert_eq!(r["cell"]["output"], "6765 [1, 2]\n", "{}", r);
+    drop(stdin);
+    child.wait().unwrap();
+}
+
+/// The notebook engine: editing a cell runs it and the cells that read
+/// or change what it changed, in order; the others are put back as they
+/// were. The state after the edit is the state of the edited notebook
+/// run from the start.
+#[test]
+fn notebook_edit_runs_the_dependent_cells() {
+    use serde_json::json;
+    let cells = notebook_cells("11");
+    let edited = notebook_cells("1000");
+    // cell 11 is a value of its own (`var a11 = 11`): its edit changes
+    // b12, appended to the list and to the accumulator by cell 13; every
+    // later cell appending (in place) or reading the list and the
+    // accumulator runs again, the other values and computations do not
+    let mut expected: Vec<usize> = vec![11, 12, 13];
+    for i in 14..50 {
+        if (i - 3) % 4 >= 2 {
+            expected.push(i);
+        }
+    }
+    let answers = kernel_session(&[
+        json!({"op": "run_all", "cells": cells}),
+        json!({"op": "edit", "index": 11, "source": edited[11]}),
+        json!({"op": "state"}),
+    ]);
+    for c in answers[0]["cells"].as_array().unwrap() {
+        assert!(c["error"].is_null(), "{}", c);
+    }
+    let ran: Vec<usize> = answers[1]["ran"].as_array().unwrap().iter().map(|v| v.as_u64().unwrap() as usize).collect();
+    assert_eq!(ran, expected);
+    let fresh = kernel_session(&[json!({"op": "run_all", "cells": edited}), json!({"op": "state"})]);
+    assert_eq!(answers[2]["state"], fresh[1]["state"]);
+    // the edited value reached the last computation: c46 = the 11
+    // appends before it + scale(1) + the accumulated values (b12 = 2000)
+    let state = answers[2]["state"].as_array().unwrap();
+    let get = |n: &str| state.iter().find(|e| e["name"] == n).unwrap()["value"].clone();
+    assert_eq!(get("a11"), json!("1000"));
+    let total: usize = (4..46).filter(|i| (i - 3) % 4 == 1).map(|i| if i == 12 { 2000 } else { 2 * (i - 1) }).sum();
+    assert_eq!(get("c46"), json!(format!("{}", 11 + 10 + total)));
+    // the cells' outputs: the ones put back keep theirs
+    let out = |a: &serde_json::Value, i: usize| a["cells"][i]["output"].clone();
+    assert_eq!(out(&answers[1], 46), out(&fresh[0], 46));
+    assert_eq!(out(&answers[1], 6), out(&answers[0], 6));
+}
+
+/// The engine follows a name through the functions that read it: `base`
+/// is read by `scale`'s body only, so its edit runs the cells calling
+/// `scale`. Deleting and inserting cells: the state is the one of the
+/// notebook run from the start.
+#[test]
+fn notebook_follows_names_through_functions() {
+    use serde_json::json;
+    let cells = notebook_cells("11");
+    let mut expected: Vec<usize> = vec![0, 1];
+    expected.extend((3..50).filter(|i| (i - 3) % 4 == 3));
+    let answers = kernel_session(&[
+        json!({"op": "run_all", "cells": cells}),
+        json!({"op": "edit", "index": 0, "source": "var base = 20\n"}),
+        json!({"op": "delete", "index": 20}),
+        json!({"op": "insert", "index": 5, "source": "acc.add(7)\n"}),
+        json!({"op": "state"}),
+    ]);
+    let ran: Vec<usize> = answers[1]["ran"].as_array().unwrap().iter().map(|v| v.as_u64().unwrap() as usize).collect();
+    assert_eq!(ran, expected);
+    let mut edited = cells.clone();
+    edited[0] = "var base = 20\n".to_string();
+    edited.remove(20);
+    edited.insert(5, "acc.add(7)\n".to_string());
+    let fresh = kernel_session(&[json!({"op": "run_all", "cells": edited}), json!({"op": "state"})]);
+    assert_eq!(answers[4]["state"], fresh[1]["state"]);
+}
+
+/// A notebook's state saved (the value codec) and opened again in
+/// another kernel: no cell runs, the state is the same; an edit then
+/// runs the cells it would have; a cell whose source changed in the file
+/// runs, with the cells that depend on it.
+#[test]
+fn notebook_reopens_without_running() {
+    use serde_json::json;
+    let dir = std::env::temp_dir().join(format!("pat_nb_state_{}", std::process::id()));
+    let _ = std::fs::create_dir_all(&dir);
+    let path = dir.join("nb.state").to_string_lossy().to_string();
+    let cells = notebook_cells("11");
+    let first = kernel_session(&[json!({"op": "run_all", "cells": cells}), json!({"op": "save_state", "path": path}), json!({"op": "state"})]);
+    assert_eq!(first[1]["saved"], json!(path), "{}", first[1]);
+    let edited = notebook_cells("1000");
+    let mut changed_file = cells.clone();
+    changed_file[11] = edited[11].clone();
+    let second = kernel_session(&[
+        json!({"op": "open_state", "path": path, "cells": cells}),
+        json!({"op": "state"}),
+        json!({"op": "edit", "index": 11, "source": edited[11]}),
+        json!({"op": "state"}),
+        json!({"op": "open_state", "path": path, "cells": changed_file}),
+        json!({"op": "state"}),
+    ]);
+    assert_eq!(second[0]["ran"], json!([]), "{}", second[0]);
+    assert_eq!(second[1]["state"], first[2]["state"]);
+    // the outputs come back too
+    assert_eq!(second[0]["cells"][46]["output"], first[0]["cells"][46]["output"]);
+    let mut expected: Vec<usize> = vec![11, 12, 13];
+    expected.extend((14..50).filter(|i| (i - 3) % 4 >= 2));
+    assert_eq!(second[2]["ran"], json!(expected));
+    let fresh = kernel_session(&[json!({"op": "run_all", "cells": edited}), json!({"op": "state"})]);
+    assert_eq!(second[3]["state"], fresh[1]["state"]);
+    assert_eq!(second[4]["ran"], json!(expected));
+    assert_eq!(second[5]["state"], fresh[1]["state"]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The value codec writes every kind of value the cells bind (a value it
+/// cannot write, a function's, makes its cell run again on opening).
+#[test]
+fn notebook_state_keeps_every_kind_of_value() {
+    use serde_json::json;
+    let dir = std::env::temp_dir().join(format!("pat_nb_kinds_{}", std::process::id()));
+    let _ = std::fs::create_dir_all(&dir);
+    let path = dir.join("nb.state").to_string_lossy().to_string();
+    let cells: Vec<String> = vec![
+        "var s = \"héllo\"\nvar f = 2.5\nvar c = 'x'\nvar b = true\n",
+        "var d: dict[str, list[float]] = {\"a\": [1.0, 2.5], \"b\": []}\nvar st = {3, 1, 2}\nvar t = (1, \"two\", 3.0)\n",
+        "enum Shape:\n    Circle(float)\n    Rect(float, float)\n    Empty\n\nvar shapes = [Circle(1.5), Rect(2.0, 3.0), Empty]\nvar o: Option[int] = Some(4)\nvar n: Option[str] = None\n",
+        "class P:\n    name: str\n    xs: list[int]\n    w: float = 0.5\n\nvar ps = [P(\"a\", [1, 2]), P(\"b\", [], 1.5)]\nvar u8s: list[uint8] = [1, 255]\n",
+        "var arr: ndarray[float, 2] = ndarray([[1.0, 2.0], [3.0, 4.0]])\ndef inc(x: int) -> int:\n    return x + 1\n\nvar g = inc\n",
+        "var total = len(s) + len(d) + len(ps) + int(arr.sum())\n",
+    ]
+    .into_iter()
+    .map(String::from)
+    .collect();
+    let first = kernel_session(&[json!({"op": "run_all", "cells": cells}), json!({"op": "save_state", "path": path}), json!({"op": "state"})]);
+    for c in first[0]["cells"].as_array().unwrap() {
+        assert!(c["error"].is_null(), "{}", c);
+    }
+    let second = kernel_session(&[json!({"op": "open_state", "path": path, "cells": cells}), json!({"op": "state"})]);
+    // the lambda's cell runs again; the cell after it reads `arr`, which
+    // that cell bound again
+    assert_eq!(second[0]["ran"], json!([4, 5]), "{}", second[0]);
+    assert_eq!(second[1]["state"], first[2]["state"]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A spawned task whose function returns none, joined: its outcome is
+/// `Ok` of a null payload, which the runtime read as a future (a
+/// segfault in every compiled mode); in the JIT and a release build.
+#[test]
+fn a_joined_task_returning_none() {
+    let dir = std::env::temp_dir().join(format!("pat_task_none_{}", std::process::id()));
+    let _ = std::fs::create_dir_all(&dir);
+    let src = r#""""Tasks that return none."""
+
+def __work(n: Atomic):
+    """Count.
+
+    n: the counter.
+    """
+    n.add(1)
+
+def main():
+    """Spawn and join."""
+    var n = Atomic(0)
+    var t = spawn __work(n.clone())
+    t.join()
+    var u = spawn __work(n.clone())
+    u.join()
+    print(n.load())
+"#;
+    let file = dir.join("none.pat");
+    std::fs::write(&file, src).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_pat")).arg("run").arg(&file).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "2\n", "{}", String::from_utf8_lossy(&out.stderr));
+    let app = dir.join("app");
+    let _ = std::fs::create_dir_all(&app);
+    std::fs::write(app.join("pat.toml"), "[package]\nname = \"noneapp\"\nentry = \"main.pat\"\n").unwrap();
+    std::fs::write(app.join("main.pat"), src).unwrap();
+    let b = Command::new(env!("CARGO_BIN_EXE_pat")).arg("build").arg("--release").current_dir(&app).output().unwrap();
+    assert!(b.status.success(), "{}", String::from_utf8_lossy(&b.stderr));
+    let out = Command::new(app.join("target/release/noneapp")).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "2\n", "{}", String::from_utf8_lossy(&out.stderr));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// std.pty: a shell on a pseudo-terminal (the size it reads, a resize
+/// and its SIGWINCH, a hangup and the status kept, a hangup ending the reads
+/// while a job of the shell holds the terminal, a wait after a hangup
+/// dropping what the program still writes, a terminal it controls, its working directory and
+/// environment), a long output read to the end, ^C typed reaching the
+/// program as SIGINT, exit statuses, a program that does not exist; in
+/// the JIT and in a release build.
+#[test]
+fn std_pty_runs_a_program_on_a_terminal() {
+    let dir = std::env::temp_dir().join(format!("pat_pty_{}", std::process::id()));
+    let _ = std::fs::create_dir_all(&dir);
+    let src = r#""""A program on a pty."""
+
+from std.pty import start_pty, Pty
+from std.time import perf_counter
+
+async def until(p: Pty, mark: str) -> str throws IoError:
+    """Read until the text holds a mark (or the end).
+
+    p: the pty.
+    mark: the mark.
+    returns: the text.
+    throws IoError: a read failed.
+    """
+    var got = ""
+    while not got.contains(mark):
+        var s = await p.read(4096)
+        if s == "":
+            return got
+        got = got + s
+    return got
+
+async def run() throws IoError:
+    """Drive the programs.
+
+    throws IoError: a read failed.
+    """
+    var p = start_pty(["sh"], 100, 30, "/", {"PS1": "$ ", "PAT_PTY": "x"})?
+    await p.write("stty size; tty -s && echo T''TY; pwd; echo V-$PAT_PTY-\n")
+    var t = await until(p, "V-x-")
+    print(t.contains("30 100"), t.contains("TTY\r\n"), t.contains("\r\n/\r\n"))
+    await p.write("exit 7\n")
+    await until(p, "never")
+    print(p.wait())
+    var q = start_pty(["sh", "-c", "i=0; while [ $i -lt 2000 ]; do echo 0123456789012345678901234567890123456789; i=$((i+1)); done; echo END"])?
+    var big = await q.read_bytes(1)
+    while true:
+        var b = await q.read_bytes(65536)
+        if len(b) == 0:
+            break
+        big.extend(b)
+    print(len(big), q.wait())
+    var w = start_pty(["sh", "-c", "trap 'stty size; echo SEEN' WINCH; echo READY; while :; do sleep 0.1; done"], 100, 30)?
+    await until(w, "READY")
+    w.resize(120, 40)?
+    t = await until(w, "SEEN")
+    print(t.contains("40 120"))
+    w.hangup()
+    print(w.wait(), w.wait(), w.poll())
+    var j = start_pty(["sh", "-c", "set -m; sleep 8 & echo READY; wait"])?
+    await until(j, "READY")
+    var t0 = perf_counter()
+    j.hangup()
+    await until(j, "never")
+    print("ended", j.wait(), perf_counter() - t0 < 4.0)
+    var o = start_pty(["sh", "-c", "trap 'i=0; while [ $i -lt 2000 ]; do echo xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx; i=$((i+1)); done; exit 3' HUP; echo READY; while :; do sleep 0.1; done"])?
+    await until(o, "READY")
+    o.hangup()
+    print("drained", o.wait())
+    var c = start_pty(["sh", "-c", "trap 'echo GOT-INT; exit 5' INT; echo READY; while :; do sleep 0.1; done"])?
+    await until(c, "READY")
+    await c.write("\x03")
+    t = await until(c, "GOT-INT")
+    print(t.contains("GOT-INT"), c.wait())
+    match start_pty(["pat-no-such-program"]):
+        case Ok(_):
+            print("started")
+        case Err(e):
+            print(e.message())
+
+def main() throws IoError:
+    """Run them.
+
+    throws IoError: a read failed.
+    """
+    block_on(run())
+"#;
+    let want = "true true true\n7\n84005 0\ntrue\n129 129 Some(129)\nended 129 true\ndrained 3\ntrue 5\nstart pat-no-such-program: No such file or directory (os error 2)\n";
+    let file = dir.join("pty.pat");
+    std::fs::write(&file, src).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_pat")).arg("run").arg(&file).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&out.stdout), want, "{}", String::from_utf8_lossy(&out.stderr));
+    let app = dir.join("app");
+    let _ = std::fs::create_dir_all(&app);
+    std::fs::write(app.join("pat.toml"), "[package]\nname = \"ptyapp\"\nentry = \"main.pat\"\n").unwrap();
+    std::fs::write(app.join("main.pat"), src).unwrap();
+    let b = Command::new(env!("CARGO_BIN_EXE_pat")).arg("build").arg("--release").current_dir(&app).output().unwrap();
+    assert!(b.status.success(), "{}", String::from_utf8_lossy(&b.stderr));
+    let out = Command::new(app.join("target/release/ptyapp")).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&out.stdout), want, "{}", String::from_utf8_lossy(&out.stderr));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// std.process: a program run to its end (its input, outputs, status),
+/// a child in an exchange of lines, a program that does not exist, an
+/// environment variable.
+#[test]
+fn std_process_runs_children() {
+    let dir = std::env::temp_dir().join(format!("pat_process_{}", std::process::id()));
+    let _ = std::fs::create_dir_all(&dir);
+    let src = "\"\"\"Children.\"\"\"\n\nfrom std.process import start_process, run_process, env_var\n\ndef main() throws IoError:\n    \"\"\"Run.\n\n    throws IoError: a child failed.\n    \"\"\"\n    var r = run_process([\"sh\", \"-c\", \"read x; echo got:$x; echo oops >&2; exit 3\"], \"hello\\n\")?\n    print(r.status, r.out.trim(), r.err.trim())\n    var p = start_process([\"cat\"])?\n    p.send(\"one\\n\")?\n    print(p.stdout.read_line()?)\n    p.send(\"two\\n\")?\n    print(p.stdout.read_line()?)\n    print(p.wait())\n    print(env_var(\"PAT_TEST_VAR\"), env_var(\"PAT_NO_SUCH_VAR\"))\n    match start_process([\"pat-no-such-program\"]):\n        case Ok(_):\n            print(\"started\")\n        case Err(e):\n            print(e.message())\n";
+    let file = dir.join("children.pat");
+    std::fs::write(&file, src).unwrap();
+    // the JIT, and the interpreter (std.process's pat module over the
+    // runtime's C functions in the pat binary)
+    for mode in [&["run"][..], &["run", "--interp"][..]] {
+        let out = Command::new(env!("CARGO_BIN_EXE_pat")).args(mode).arg(&file).env("PAT_TEST_VAR", "yes").output().unwrap();
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout),
+            "3 got:hello oops\none\ntwo\n0\nSome(yes) None\nstart pat-no-such-program: No such file or directory (os error 2)\n",
+            "{:?}: {}",
+            mode,
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A build compiles the methods some attribute names, the methods the
+/// runtime calls by name, and what a kept method calls: a method called
+/// by nothing (and one called only by it) is left out of the LLVM IR,
+/// and the program prints the same in every mode.
+#[test]
+fn unreached_methods_are_not_compiled() {
+    let dir = std::env::temp_dir().join(format!("pat_cli_prune_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let src = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/prune/methods.pat")).unwrap();
+    std::fs::write(dir.join("m.pat"), src).unwrap();
+    let want = "Tally(7)\n10\na\ndrop a\nOops(msg = it failed)\n";
+    for args in [&["run", "m.pat"][..], &["run", "--interp", "m.pat"][..]] {
+        let (ok, out, err) = pat(&dir, args);
+        assert!(ok, "{:?}: {}", args, err);
+        assert_eq!(out, want, "{:?}", args);
+    }
+    for (bin, flags) in [("dev", &[][..]), ("rel", &["--release"][..])] {
+        let st = Command::new(env!("CARGO_BIN_EXE_patc")).args(["m.pat", "-o", bin]).args(flags).current_dir(&dir).output().unwrap();
+        assert!(st.status.success(), "{}", String::from_utf8_lossy(&st.stderr));
+        let run = Command::new(dir.join(bin)).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&run.stdout), want, "{}", bin);
+    }
+    let ir = std::fs::read_to_string(dir.join("rel.ll")).unwrap();
+    for kept in ["Tally__add", "Tally__scaled", "Tally__fmt", "Countdown__next", "Res__drop", "Oops__message"] {
+        assert!(ir.contains(kept), "{} is not compiled", kept);
+    }
+    for gone in ["Tally__unused", "Tally__unused_too"] {
+        assert!(!ir.contains(gone), "{} is compiled", gone);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Classes of one, two and many fields, scalar and boxed
+/// (tests/data/classes/fields.pat): the compiled code reads and writes a
+/// field at its slot's constant offset from the box, the runtime finds
+/// it by name (printing an instance, a clone); every mode prints what
+/// the interpreter prints.
+#[test]
+fn class_field_slots_in_every_mode() {
+    let dir = std::env::temp_dir().join(format!("pat_cli_fields_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let src = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/classes/fields.pat")).unwrap();
+    std::fs::write(dir.join("f.pat"), src).unwrap();
+    let many = |a: i64, c: bool, i: &str, j: i64, l: i64| {
+        format!("Many(a = {}, b = 1.0, c = {}, d = z, e = m!!, f = 206, g = -601, h = 2.25, i = [{}], j = One(n = {}), k = Two(name = p, w = 2.0), l = {})", a, c, i, j, l)
+    };
+    let mut want = String::from("42 One(n = 42)\ntwo 2.5 Two(name = two, w = 2.5)\n");
+    for (a, c, i, j, l) in [(2, false, "0, 1, 2", 20, 22), (3, true, "1, 2, 3", 21, 24), (4, false, "2, 3, 4", 22, 26)] {
+        want += &format!("{} 1.0 {} z m!! 206 -601 2.25 [{}] {} p 2.0 {}\n{}\n", a, c, i, j, l, many(a, c, i, j, l));
+    }
+    want += &format!("99 5 2.0 -1.0 {}\n", many(4, false, "2, 3, 4", 22, 5).replace("w = 2.0", "w = -1.0"));
+    for args in [&["run", "f.pat"][..], &["run", "--interp", "f.pat"][..]] {
+        let (ok, out, err) = pat(&dir, args);
+        assert!(ok, "{:?}: {}", args, err);
+        assert_eq!(out, want, "{:?}", args);
+    }
+    for (bin, flags) in [("dev", &[][..]), ("rel", &["--release"][..])] {
+        let st = Command::new(env!("CARGO_BIN_EXE_patc")).args(["f.pat", "-o", bin]).args(flags).current_dir(&dir).output().unwrap();
+        assert!(st.status.success(), "{}", String::from_utf8_lossy(&st.stderr));
+        let run = Command::new(dir.join(bin)).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&run.stdout), want, "{}", bin);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Loops over lists of ints and floats that the compiled modes version
+/// (tests/data/versioning/lists.pat: reads, stores, augmented stores,
+/// scaled and offset indices) print what the interpreter prints, and so
+/// do those that must run as written (an index counting from the end, a
+/// list grown in the loop, a read past the end and its panic); the
+/// release build's accesses are unchecked.
+#[test]
+fn list_loops_versioned_in_every_mode() {
+    let dir = std::env::temp_dir().join(format!("pat_cli_vlists_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let src = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/versioning/lists.pat")).unwrap();
+    std::fs::write(dir.join("v.pat"), src).unwrap();
+    let want = "1499.75\n0.0 4.625 7702.515625\n-15 15 12\n15\n44910\n9 [4, 5, 0, 1, 2]\n";
+    let werr = "panic: IndexError: list index out of bounds\n";
+    for args in [&["run", "v.pat"][..], &["run", "--interp", "v.pat"][..]] {
+        let (ok, out, err) = pat(&dir, args);
+        assert!(!ok, "{:?}", args);
+        assert_eq!((out.as_str(), err.as_str()), (want, werr), "{:?}", args);
+    }
+    for (bin, flags) in [("dev", &[][..]), ("rel", &["--release"][..])] {
+        let st = Command::new(env!("CARGO_BIN_EXE_patc")).args(["v.pat", "-o", bin]).args(flags).current_dir(&dir).output().unwrap();
+        assert!(st.status.success(), "{}", String::from_utf8_lossy(&st.stderr));
+        let run = Command::new(dir.join(bin)).output().unwrap();
+        assert_eq!((String::from_utf8_lossy(&run.stdout).as_ref(), String::from_utf8_lossy(&run.stderr).as_ref()), (want, werr), "{}", bin);
+    }
+    assert!(std::fs::read_to_string(dir.join("rel.ll")).unwrap().contains("__list_uget"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Loops over lists of ints and floats indexed where the loop variable
+/// does not say (tests/data/versioning/gathers.pat: a gather sum, reads,
+/// stores and augmented stores at indices read from another list, some
+/// from the end, an index computed, and a read past the end and its
+/// panic) print what the interpreter prints; the release build tests
+/// each list's storage before the loop and each index against the
+/// length read there (`__list_cget`, `__list_cset`).
+#[test]
+fn list_gathers_versioned_in_every_mode() {
+    let dir = std::env::temp_dir().join(format!("pat_cli_vgathers_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let src = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/versioning/gathers.pat")).unwrap();
+    std::fs::write(dir.join("g.pat"), src).unwrap();
+    let want = "287.0\n23\n[7.0, 9.0, 11.0, 5.0, 3.0]\n[2, 1, 1, 1, 1, 3]\n93\n";
+    let werr = "panic: IndexError: list index out of bounds\n";
+    for args in [&["run", "g.pat"][..], &["run", "--interp", "g.pat"][..]] {
+        let (ok, out, err) = pat(&dir, args);
+        assert!(!ok, "{:?}", args);
+        assert_eq!((out.as_str(), err.as_str()), (want, werr), "{:?}", args);
+    }
+    for (bin, flags) in [("dev", &[][..]), ("rel", &["--release"][..])] {
+        let st = Command::new(env!("CARGO_BIN_EXE_patc")).args(["g.pat", "-o", bin]).args(flags).current_dir(&dir).output().unwrap();
+        assert!(st.status.success(), "{}", String::from_utf8_lossy(&st.stderr));
+        let run = Command::new(dir.join(bin)).output().unwrap();
+        assert_eq!((String::from_utf8_lossy(&run.stdout).as_ref(), String::from_utf8_lossy(&run.stderr).as_ref()), (want, werr), "{}", bin);
+    }
+    let ll = std::fs::read_to_string(dir.join("rel.ll")).unwrap();
+    assert!(ll.contains("__list_cget") && ll.contains("__list_cset"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `xs.sort()` and `sorted(xs)` on lists of the scalar types (the
+/// compiled modes sort the values themselves, the interpreter its own
+/// way), of strings and of class instances (through `<`): ints with
+/// duplicates and negatives, floats with NaNs and zeros of both signs
+/// (their order shows), the fixed-width types, lengths around the runs
+/// of 16, sorted and reversed input. Every mode prints what the
+/// interpreter prints.
+#[test]
+fn list_sort_scalars_in_every_mode() {
+    let dir = std::env::temp_dir().join(format!("pat_cli_sortscalars_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let src = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/sorting/scalars.pat")).unwrap();
+    std::fs::write(dir.join("s.pat"), src).unwrap();
+    let (ok, want, err) = pat(&dir, &["run", "--interp", "s.pat"]);
+    assert!(ok, "{}", err);
+    // what the program prints is checked, not only equal across modes
+    for line in [
+        "ints4097 4097 -50 0 49 true 62783541 999999700 true\n",
+        "floats1000 1000 -inf 124.875 63 true true 249.5496192114227 true\n",
+        "[-3.0, 0.0, -0.0, -0.0, 0.0, -0.0, 0.0, -0.0, 0.0, 3.0, nan, nan]\n",
+        "[-1.0, 0.0, -0.0, -0.0, 0.0, 2.5, inf, nan]\n",
+        "[apple, apple, banana, cherry, fig, fig, kiwi, pear]\n",
+        "recs 500 true 349819988\n",
+        "[c, b, a] [3, 2, 1] [-1.0, 2.5, nan]\n",
+    ] {
+        assert!(want.contains(line), "{}", line);
+    }
+    let (ok, out, err) = pat(&dir, &["run", "s.pat"]);
+    assert!(ok, "{}", err);
+    assert_eq!(out, want, "jit");
+    for (bin, flags) in [("dev", &[][..]), ("rel", &["--release"][..])] {
+        let st = Command::new(env!("CARGO_BIN_EXE_patc")).args(["s.pat", "-o", bin]).args(flags).current_dir(&dir).output().unwrap();
+        assert!(st.status.success(), "{}", String::from_utf8_lossy(&st.stderr));
+        let run = Command::new(dir.join(bin)).output().unwrap();
+        assert!(run.status.success(), "{}", bin);
+        assert_eq!(String::from_utf8_lossy(&run.stdout), want, "{}", bin);
+    }
+    assert!(std::fs::read_to_string(dir.join("rel.ll")).unwrap().contains("__sort_values"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// List elements read only for a field or an index
+/// (tests/data/borrowing/elements.pat): fields read, written and
+/// augmented through `ps[i]` (from the end too), a string field written
+/// from itself, lists in fields, lists of lists read and stored, rows of
+/// a field's list through `self`, a module-level list, an Arc and a
+/// guard; and the shapes the compiled modes hold the element for: a
+/// value or an index that replaces or removes it, a stored field whose
+/// old value says when it goes, an element with a `drop` held to the end
+/// of its block, a `@copy` class. Every mode prints what the interpreter
+/// prints, up to the last read's IndexError (from the end, out of
+/// range); the release build reads them borrowed (`__list_box_at`).
+/// tests/data/borrowing/drops.pat: a store (a field of an element, of a
+/// dict's value, of a field's; an element of a list in a list; a dict's
+/// value) whose old value empties what holds the receiver: the receiver
+/// and the new value go after the store, each once, in every mode (the
+/// interpreter held neither, and dropped no new value of a receiver that
+/// died during the store).
+#[test]
+fn list_elements_borrowed_in_every_mode() {
+    let dir = std::env::temp_dir().join(format!("pat_cli_borrowed_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/borrowing");
+    for f in ["elements.pat", "drops.pat"] {
+        std::fs::write(dir.join(f), std::fs::read_to_string(data.join(f)).unwrap()).unwrap();
+    }
+    let (ok, want, werr) = pat(&dir, &["run", "--interp", "elements.pat"]);
+    assert!(!ok);
+    assert_eq!(werr, "panic: IndexError: list index out of bounds\n");
+    // what the program prints is checked, not only equal across modes
+    for line in [
+        "10.75 21.5 p0\n",
+        "p1! p2/0.5\n",
+        "[2, 20, 11] 11 3 2\n",
+        "p100 1.5\n4 p4\np100 [100, 101, 102]\n",
+        "[[0, 1, 2, 3], [10, 11, 12, 13], [20, 22, 22, 23]] 4 22\n",
+        "31.0 7.5 10\n3.0 3.0 2\n42 a\ndrop a\n1 b\n",
+        "after pop 0\nres 2 goes\nafter pop 1\nres 21 goes\n0\n5.0 5.0\n2.0 p1 4\n5.25 3\n",
+    ] {
+        assert!(want.contains(line), "{:?} not in {}", line, want);
+    }
+    let (ok, out, err) = pat(&dir, &["run", "elements.pat"]);
+    assert!(!ok);
+    assert_eq!((out.as_str(), err.as_str()), (want.as_str(), werr.as_str()), "jit");
+    let (ok, drops, err) = pat(&dir, &["run", "--interp", "drops.pat"]);
+    assert!(ok, "{}", err);
+    // what the program prints is checked, not only equal across modes
+    for line in [
+        "drop a\ncleared pool 0\ndrop b\n0\n",
+        "drop ra\ncleared reg 0\ndrop rb\n0\n",
+        "drop ha\ncleared holders 0\ndrop hb\n0\n",
+        "drop la\ncleared rows 0\ndrop lx\ndrop lb\n0\n",
+        "drop da\ncleared table 0\ndrop db\n0\n",
+        "drop t\ndrop t2\nend\n",
+    ] {
+        assert!(drops.contains(line), "{:?} not in {}", line, drops);
+    }
+    let (ok, out, err) = pat(&dir, &["run", "drops.pat"]);
+    assert!(ok, "{}", err);
+    assert_eq!(out, drops, "jit");
+    for (bin, flags) in [("dev", &[][..]), ("rel", &["--release"][..])] {
+        let st = Command::new(env!("CARGO_BIN_EXE_patc")).args(["elements.pat", "-o", bin]).args(flags).current_dir(&dir).output().unwrap();
+        assert!(st.status.success(), "{}", String::from_utf8_lossy(&st.stderr));
+        let run = Command::new(dir.join(bin)).output().unwrap();
+        assert_eq!((String::from_utf8_lossy(&run.stdout).as_ref(), String::from_utf8_lossy(&run.stderr).as_ref()), (want.as_str(), werr.as_str()), "{}", bin);
+        let st = Command::new(env!("CARGO_BIN_EXE_patc")).args(["drops.pat", "-o", "d"]).args(flags).current_dir(&dir).output().unwrap();
+        assert!(st.status.success(), "{}", String::from_utf8_lossy(&st.stderr));
+        let run = Command::new(dir.join("d")).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&run.stdout), drops, "{}", bin);
+    }
+    assert!(std::fs::read_to_string(dir.join("rel.ll")).unwrap().contains("@__list_box_at("));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Run `file` (copied from tests/data/borrowing into a directory of its
+/// own, `tag`) in the four process modes: `pat run --interp`, `pat run`,
+/// a dev build, a release build. Each must succeed; the stdouts, by mode.
+fn borrowing_in_four_modes(tag: &str, file: &str) -> Vec<(&'static str, String)> {
+    let dir = std::env::temp_dir().join(format!("pat_cli_{}_{}", tag, std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/borrowing");
+    std::fs::write(dir.join(file), std::fs::read_to_string(data.join(file)).unwrap()).unwrap();
+    let mut outs = Vec::new();
+    for (mode, args) in [("interp", &["run", "--interp", file][..]), ("jit", &["run", file][..])] {
+        let (ok, out, err) = pat(&dir, args);
+        assert!(ok, "{}: {}", mode, err);
+        outs.push((mode, out));
+    }
+    for (bin, flags) in [("dev", &[][..]), ("rel", &["--release"][..])] {
+        let st = Command::new(env!("CARGO_BIN_EXE_patc")).args([file, "-o", bin]).args(flags).current_dir(&dir).output().unwrap();
+        assert!(st.status.success(), "{}", String::from_utf8_lossy(&st.stderr));
+        let run = Command::new(dir.join(bin)).output().unwrap();
+        assert!(run.status.success(), "{}: {}", bin, String::from_utf8_lossy(&run.stderr));
+        outs.push((bin, String::from_utf8_lossy(&run.stdout).into_owned()));
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    outs
+}
+
+/// tests/data/borrowing/arcs.pat: the value an `Arc` or an `Rc` holds
+/// is dropped when its last handle lets go — at a scope's end, at
+/// `del`, with the second of two handles, with the last guard of a
+/// lock whose box is gone, with the list, the class, the task or the
+/// channel holding the handle. Every mode prints the same text (the
+/// interpreter dropped none of them).
+#[test]
+fn arc_holders_drop_in_every_mode() {
+    let want = [
+        "scope_end: end", "  drop 1", "scope_end returned", "  drop 2", "one_value: after del",
+        "cloned: after del arc", "  drop 3", "cloned: after del other",
+        "rc_cloned: after del rc", "  drop 4", "rc_cloned: after del other",
+        "locked: key 5", "locked: after del arc, guard live", "  drop 5", "locked: after del guard",
+        "  drop 6", "in_list: after del", "  drop 7", "in_field: after del", "  drop 8", "moved_in: after del",
+        "task_holds: after del arc", "task_holds: joined 9", "task_holds: end", "  drop 9",
+        "chan_holds: after del arc", "  drop 10", "chan_holds: after del c", "main: end", "",
+    ]
+    .join("\n");
+    for (mode, out) in borrowing_in_four_modes("arcs", "arcs.pat") {
+        assert_eq!(out, want, "{}", mode);
+    }
+}
+
+/// tests/data/borrowing/moves.pat: a named local given to an `own`
+/// parameter or receiver, to `Arc(...)`, a constructor, `Some`, a
+/// container literal, `append`/`insert`/`extend`/`send`, a field, an
+/// element or a dict's key is moved there, as `move` moves it: its value
+/// is dropped when its new owner lets go (at the callee's end, at the
+/// holder's `del`), not at the end of the binding's scope. The file also
+/// holds what a move must leave as it is: borrows of the value (a
+/// parameter, `x = y`, a field, a `case` binding, a lambda's capture),
+/// a move on one path only, a loop that binds the name again, a raise
+/// in the callee (propagated, caught), a move in a `try` body (the
+/// compiled modes lift it into a function), a spawned call, a
+/// generator, a module-level binding (the module keeps it). The four
+/// modes print the same text, the expected one.
+#[test]
+fn moved_locals_drop_with_their_new_owner_in_every_mode() {
+    let want = [
+        "  in take1 80", "top: after take1", "  in take 1", "  drop 1", "d1: after take", "d1 returned",
+        "  in take 1", "  drop 2", "d2: after take", "d2 returned", "  in take1 3", "  drop 3",
+        "d3: after take1", "d3 returned", "  drop 4", "e1: after del arc", "e1 returned", "  drop 5",
+        "e2: after del arc", "e2 returned", "  drop 60", "  drop 6", "f1: after del xs", "f1 returned",
+        "  drop 7", "f2: after del b", "f2 returned", "  drop 8", "f3: after del z", "f3 returned",
+        "borrowed_param: read 2 21", "  in take 2", "  drop 10", "  drop 11", "borrowed_param: after take", "alias: read 12",
+        "  in take1 12", "alias: after take1", "  drop 12", "field_alias: read 13", "field_alias: after del b", "  drop 13",
+        "case_binding: read 14", "case_binding: end", "  drop 14", "var_param_store: after put 2", "  drop 16", "  drop 17",
+        "var_param_store: after del xs", "  drop 18", "var_param_assign: after replace 19", "  drop 19", "var_param_assign: after del slot", "  in take 1",
+        "  drop 20", "one_path: after if true", "one_path: after if false", "  drop 20", "  in take1 21", "  drop 21",
+        "  in take1 22", "  drop 22", "loop_rebinds: after loop", "  drop 23", "  in take_raise 50", "  drop 50",
+        "propagates: caught", "  in take_raise 24", "  drop 24", "raised_in_callee: caught", "raised_in_callee: end", "moved_in_try: moved 51",
+        "  drop 51", "moved_in_try: end", "  consume 26", "  drop 26", "own_self: after consume", "match_move_self: opened 27",
+        "  drop 27", "match_move_self: after del", "lambda_capture: call 28", "  in take1 28", "lambda_capture: after take1", "  drop 28",
+        "spawn_own: joined 29", "spawn_own: after join", "  drop 29", "spawn_own_move: joined 30", "spawn_own_move: after join", "  drop 30",
+        "generator_own: key 31", "generator_own: key 32", "  drop 31", "  drop 32", "generator_own: after loop", "generator_body: box 70",
+        "  drop 70", "generator_body: box 71", "  drop 71", "generator_body: after loop", "moved_to_name: read 52", "moved_to_name: after del z",
+        "  drop 52", "  drop 33", "returned: after del", "  drop 34", "  drop 35", "list_literal: after del",
+        "  drop 36", "  drop 37", "tuple_literal: after del", "  drop 38", "dict_literal: after del", "  drop 39",
+        "some: after del", "  drop 40", "dict_store: after del", "  drop 42", "  drop 41", "field_store: after del",
+        "  drop 44", "  drop 43", "index_store: after del", "extended: after extend 2", "  drop 46", "  drop 45",
+        "extended: after del", "  drop 47", "  drop 48", "inserted: after del", "sent: after send", "sent: received 49",
+        "sent: end", "  drop 49", "main: top 80", "main: end",
+        "",
+    ]
+    .join("\n");
+    for (mode, out) in borrowing_in_four_modes("moves", "moves.pat") {
+        assert_eq!(out, want, "{}", mode);
+    }
+}
+
+/// tests/data/borrowing/unwind.pat: an `own` parameter is dropped when the
+/// callee's body ends unless it is handed on to another callee (fixed
+/// bug: it was dropped at the end of the outer call), and the arguments
+/// evaluated before one that raises are dropped during the unwinding,
+/// whether the error is caught in the same function or propagated
+/// (fixed bug: they were never dropped). The four modes print the same
+/// text, the expected one.
+#[test]
+fn drops_follow_their_owner_on_every_call_path_in_every_mode() {
+    let want = [
+        "  in take 1", "drop 4", "  pass_on: after take", "after pass_on",
+        "drop 1", "caught: named", "caught: end",
+        "drop 2", "main: caught propagated",
+        "drop 3", "main: caught temporary",
+        "end", "",
+    ]
+    .join("\n");
+    for (mode, out) in borrowing_in_four_modes("unwind", "unwind.pat") {
+        assert_eq!(out, want, "{}", mode);
+    }
+}
+
+/// tests/data/borrowing/move_lambda.pat: a `move lambda` captures by value
+/// (fixed bug: `move lambda` was a parse error): the captured value is
+/// dropped with the closure at the end of its scope. The four modes print
+/// the same text, the expected one.
+#[test]
+fn a_move_lambda_drops_what_it_captured_in_every_mode() {
+    let want = ["call 1", "end of moved_out", "drop 1", "moved_out returned", ""].join("\n");
+    for (mode, out) in borrowing_in_four_modes("movelambda", "move_lambda.pat") {
+        assert_eq!(out, want, "{}", mode);
+    }
+}
+
+/// tests/data/borrowing/panic.pat: a panic unwinds — `drop` runs for every
+/// owned value in scope before the panic is reported (fixed bug: the
+/// compiled modes ran no drop). Every mode prints the drop, then the same
+/// panic, and fails.
+#[test]
+fn a_panic_runs_the_drops_in_every_mode() {
+    let dir = std::env::temp_dir().join(format!("pat_cli_panicdrop_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/borrowing");
+    std::fs::write(dir.join("panic.pat"), std::fs::read_to_string(data.join("panic.pat")).unwrap()).unwrap();
+    let (ok, want, werr) = pat(&dir, &["run", "--interp", "panic.pat"]);
+    assert!(!ok);
+    assert_eq!(want, "before the panic\ndrop 1\n");
+    assert_eq!(werr, "panic: IndexError: list index out of bounds\n");
+    let (ok, out, err) = pat(&dir, &["run", "panic.pat"]);
+    assert!(!ok);
+    assert_eq!((out.as_str(), err.as_str()), (want.as_str(), werr.as_str()), "jit");
+    for (bin, flags) in [("dev", &[][..]), ("rel", &["--release"][..])] {
+        let st = Command::new(env!("CARGO_BIN_EXE_patc")).args(["panic.pat", "-o", bin]).args(flags).current_dir(&dir).output().unwrap();
+        assert!(st.status.success(), "{}", String::from_utf8_lossy(&st.stderr));
+        let run = Command::new(dir.join(bin)).output().unwrap();
+        assert!(!run.status.success(), "{}", bin);
+        assert_eq!(
+            (String::from_utf8_lossy(&run.stdout).as_ref(), String::from_utf8_lossy(&run.stderr).as_ref()),
+            (want.as_str(), werr.as_str()),
+            "{}", bin
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// tests/data/borrowing/panic_holders.pat: a panic runs the `drop` of
+/// every value in scope that can run one, whatever holds it (the value,
+/// a list, a dict's values, a tuple, an Option, a class's field, an
+/// enum's payload, a lambda's and a `move lambda`'s captures, an Arc, an
+/// `own` parameter, a generic function's `T`, a generator's body, a
+/// task's body, a recursive type, beside a lock's guard), the last bound
+/// first and once (a scope that ended dropped its values then). Each
+/// case is a run: every mode prints the interpreter's text and panic,
+/// and fails. A panic frame is registered only where a `drop` can run:
+/// in the LLVM text, the functions of plain values call no frame
+/// function, those holding one of the cases' values push a frame.
+#[test]
+fn a_panic_drops_what_every_holder_holds_in_every_mode() {
+    let dir = std::env::temp_dir().join(format!("pat_cli_panicholders_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/borrowing");
+    std::fs::write(dir.join("holders.pat"), std::fs::read_to_string(data.join("panic_holders.pat")).unwrap()).unwrap();
+    let cases: [(&str, &[&str]); 18] = [
+        ("direct", &["panic in direct 2 12", "drop 1"]),
+        ("list", &["panic in list 2 10", "drop 2"]),
+        ("dict", &["panic in dict 2 10", "drop 3"]),
+        ("tuple", &["panic in tuple 2 11", "drop 4"]),
+        ("option", &["panic in option 2 12", "drop 5"]),
+        ("field", &["panic in field 2 11", "drop 6"]),
+        ("enum", &["panic in enum 2 10", "drop 7"]),
+        ("lambda", &["lambda reads 8", "panic in lambda 2 12", "drop 8"]),
+        ("move_lambda", &["move lambda reads 9", "panic in move lambda 2 17", "drop 9"]),
+        ("arc", &["panic in arc 2 9", "drop 10"]),
+        ("guard", &["guard holds 11", "panic in guard 2 11", "drop 11"]),
+        ("own", &["taker has 12 12", "panic in own 2 9", "drop 12"]),
+        ("generic", &["panic in generic 2 13", "drop 13"]),
+        ("generator", &["generator gave 14", "panic in generator 2 15", "drop 14", "drop 15"]),
+        ("task", &["panic in task 2 10", "drop 16", "drop 17"]),
+        ("recursive", &["panic in recursive 2 15", "drop 18"]),
+        ("order", &["drop 21", "panic in order 2 11", "drop 25", "drop 22", "drop 20", "drop 19"]),
+        ("ended", &["in the if 26", "drop 26", "drop 27", "drop 28", "panic in ended 2 11", "drop 29"]),
+    ];
+    for (bin, flags) in [("dev", &[][..]), ("rel", &["--release"][..])] {
+        let st = Command::new(env!("CARGO_BIN_EXE_patc")).args(["holders.pat", "-o", bin]).args(flags).current_dir(&dir).output().unwrap();
+        assert!(st.status.success(), "{}", String::from_utf8_lossy(&st.stderr));
+    }
+    for (case, lines) in cases {
+        let want = format!("{}\n", lines.join("\n"));
+        let wanterr = format!("panic: {}\n", case.replace('_', " "));
+        let (ok, out, err) = pat(&dir, &["run", "--interp", "holders.pat", case]);
+        assert!(!ok, "interp {}", case);
+        assert_eq!((out.as_str(), err.as_str()), (want.as_str(), wanterr.as_str()), "interp {}", case);
+        let (ok, out, err) = pat(&dir, &["run", "holders.pat", case]);
+        assert!(!ok, "jit {}", case);
+        assert_eq!((out.as_str(), err.as_str()), (want.as_str(), wanterr.as_str()), "jit {}", case);
+        for bin in ["dev", "rel"] {
+            let run = Command::new(dir.join(bin)).arg(case).output().unwrap();
+            assert!(!run.status.success(), "{} {}", bin, case);
+            assert_eq!(
+                (String::from_utf8_lossy(&run.stdout).as_ref(), String::from_utf8_lossy(&run.stderr).as_ref()),
+                (want.as_str(), wanterr.as_str()),
+                "{} {}",
+                bin,
+                case
+            );
+        }
+    }
+    // the release build's LLVM text: which functions push a panic frame
+    let ll = std::fs::read_to_string(dir.join("rel.ll")).unwrap();
+    let mut pushes: std::collections::HashMap<String, bool> = std::collections::HashMap::new();
+    let mut current = String::new();
+    for line in ll.lines() {
+        if let Some(rest) = line.strip_prefix("define ") {
+            current = rest.split('@').nth(1).and_then(|s| s.split('(').next()).unwrap_or("").to_string();
+            pushes.insert(current.clone(), false);
+        } else if line.contains("call void @pat_frame_push(") {
+            pushes.insert(current.clone(), true);
+        }
+    }
+    let frame = |f: &str| *pushes.get(&format!("{}$pat", f)).or_else(|| pushes.get(f)).unwrap_or_else(|| panic!("no function {}", f));
+    for f in ["boom", "plain_kinds", "pat_user_main", "own_param"] {
+        assert!(!frame(f), "{} holds plain values only: no frame", f);
+    }
+    for f in [
+        "direct", "in_list", "in_dict", "in_tuple", "in_option", "in_field", "in_enum", "make_reader", "in_lambda",
+        "in_move_lambda", "in_arc", "beside_guard", "taker", "generic", "hold__Res", "in_generator", "worker", "in_task",
+        "recursive_types", "order", "ended",
+    ] {
+        assert!(frame(f), "{} holds a value with a drop: a frame", f);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// tests/data/pool/handles.pat: a task handle let go neither joined nor
+/// detached where the checker cannot see it (a list, a tuple, a field,
+/// an overwritten element, a value `pop` gave, a generic `T`, a list
+/// cleared, a comprehension's list, a spawn_local future in a list)
+/// panics, naming its spawn, in every mode; one let go while a raise or
+/// a panic unwinds is detached.
+#[test]
+fn a_task_handle_dropped_unended_panics_in_every_mode() {
+    let dir = std::env::temp_dir().join(format!("pat_cli_taskhandles_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/pool");
+    std::fs::write(dir.join("handles.pat"), std::fs::read_to_string(data.join("handles.pat")).unwrap()).unwrap();
+    let dropped = |line: usize| format!("panic: RuntimeError: the task spawned at handles.pat:{} was dropped without join() or detach()\n", line);
+    // (case, ends normally, stdout, stderr)
+    let cases: Vec<(&str, bool, &str, String)> = vec![
+        ("list", false, "first 2\n", dropped(47)),
+        ("ended", true, "joined 10\njoined 12\njoined 6\ndone ended\n", String::new()),
+        ("raised", true, "caught ValueError(\"boom\")\ncaught again ValueError(\"boom\")\ndone raised\n", String::new()),
+        ("panicked", false, "", "panic: IndexError: list index out of bounds\n".to_string()),
+        ("tuple", false, "first 22\n", dropped(94)),
+        ("field", false, "holder made\n", dropped(99)),
+        ("overwritten", false, "", dropped(104)),
+        ("popped", false, "", dropped(110)),
+        ("generic", false, "", dropped(116)),
+        ("local", false, "", "panic: RuntimeError: the future started by spawn_local at handles.pat:131 was dropped without await or detach()\n".to_string()),
+        ("cleared", false, "first 40\n", dropped(140)),
+        ("comprehension", false, "after the comprehension\n", dropped(148)),
+    ];
+    for (bin, flags) in [("dev", &[][..]), ("rel", &["--release"][..])] {
+        let st = Command::new(env!("CARGO_BIN_EXE_patc")).args(["handles.pat", "-o", bin]).args(flags).current_dir(&dir).output().unwrap();
+        assert!(st.status.success(), "{}", String::from_utf8_lossy(&st.stderr));
+    }
+    for (case, ends, want, wanterr) in &cases {
+        let (ok, out, err) = pat(&dir, &["run", "--interp", "handles.pat", case]);
+        assert_eq!((ok, out.as_str(), err.as_str()), (*ends, *want, wanterr.as_str()), "interp {}", case);
+        let (ok, out, err) = pat(&dir, &["run", "handles.pat", case]);
+        assert_eq!((ok, out.as_str(), err.as_str()), (*ends, *want, wanterr.as_str()), "jit {}", case);
+        for bin in ["dev", "rel"] {
+            let run = Command::new(dir.join(bin)).arg(case).output().unwrap();
+            assert_eq!(
+                (run.status.success(), String::from_utf8_lossy(&run.stdout).as_ref(), String::from_utf8_lossy(&run.stderr).as_ref()),
+                (*ends, *want, wanterr.as_str()),
+                "{} {}",
+                bin,
+                case
+            );
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// tests/data/borrowing/lock_drops.pat: a value behind a lock drops
+/// where its last holder lets go when the lock and its guard end in one
+/// scope, and so does every value a second holder holds
+/// besides its owner: a lock's box beside its guard (a mutex, an
+/// RwLock's read and write guards, an Arc of a mutex), a guard returned,
+/// stored in a class, in a class or a tuple or a list beside its box, a
+/// lock held again after `del`, an inner block and `with`, tasks sharing
+/// the box, a panic and a caught raise while the guard is held, a task
+/// panicking with it, a channel's and an Arc's second handle, a
+/// generator, a task's result, a closure's capture, a `spawn_local`
+/// handle. Each case is a run: every mode prints the same lines.
+#[test]
+fn a_value_behind_a_lock_drops_with_its_last_holder_in_every_mode() {
+    let dir = std::env::temp_dir().join(format!("pat_cli_lockdrops_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/borrowing");
+    std::fs::write(dir.join("locks.pat"), std::fs::read_to_string(data.join("lock_drops.pat")).unwrap()).unwrap();
+    // (case, stdout lines, the panic it ends with)
+    let cases: [(&str, &[&str], &str); 28] = [
+        ("mutex", &["locked 1", "end", "drop 1"], ""),
+        ("rw_read", &["read 2", "end", "drop 2"], ""),
+        ("rw_write", &["write 33", "end", "drop 33"], ""),
+        ("arc_mutex", &["locked 4", "end", "drop 4"], ""),
+        ("inner", &["locked 5", "end", "drop 5"], ""),
+        ("returned", &["locked 6", "end", "drop 6"], ""),
+        ("returned_alone", &["locked 7", "end", "drop 7"], ""),
+        ("stored", &["held 8", "end", "drop 8"], ""),
+        ("both", &["both 9", "end", "drop 9"], ""),
+        ("both_only", &["both 10", "end", "drop 10"], ""),
+        ("tuple_only", &["tuple 11", "end", "drop 11"], ""),
+        ("list_guard", &["in list 12", "end", "drop 12"], ""),
+        ("relock", &["first 13", "second 13", "third 13", "end", "drop 13"], ""),
+        ("with_lock", &["with 14", "again 14", "end", "drop 14"], ""),
+        ("tasks", &["total 315", "end", "drop 315"], ""),
+        ("panic_after", &["locked 16", "drop 16"], "after the lock"),
+        ("caught", &["locked 17", "drop 17", "caught ValueError(\"raised\")", "end"], ""),
+        ("poison", &["task locked 18", "drop 18"], "in the task"),
+        ("chan", &["queued 1", "end", "drop 19"], ""),
+        ("arc_clone", &["arc 20", "end", "drop 20"], ""),
+        ("generator", &["next Some(21)", "end", "drop 21"], ""),
+        ("gen_guard", &["next Some(22)", "end", "drop 22"], ""),
+        ("task_result", &["joined 23", "end", "drop 23"], ""),
+        ("closure", &["closure 24", "end", "drop 24"], ""),
+        ("closure_box", &["closure 25", "guard 25", "end", "drop 25"], ""),
+        ("closure_guard", &["closure 26", "end", "drop 26"], ""),
+        ("local", &["awaited 27", "drop 27", "27"], ""),
+        ("awaited_task", &["awaited 28", "drop 28", "28"], ""),
+    ];
+    for (bin, flags) in [("dev", &[][..]), ("rel", &["--release"][..])] {
+        let st = Command::new(env!("CARGO_BIN_EXE_patc")).args(["locks.pat", "-o", bin]).args(flags).current_dir(&dir).output().unwrap();
+        assert!(st.status.success(), "{}", String::from_utf8_lossy(&st.stderr));
+    }
+    for (case, lines, panic) in cases {
+        let mut want = format!("{}\n", lines.join("\n"));
+        let wanterr = if panic.is_empty() {
+            want.push_str("main end\n");
+            String::new()
+        } else {
+            format!("panic: {}\n", panic)
+        };
+        let (ok, out, err) = pat(&dir, &["run", "--interp", "locks.pat", case]);
+        assert_eq!((ok, out.as_str(), err.as_str()), (panic.is_empty(), want.as_str(), wanterr.as_str()), "interp {}", case);
+        let (ok, out, err) = pat(&dir, &["run", "locks.pat", case]);
+        assert_eq!((ok, out.as_str(), err.as_str()), (panic.is_empty(), want.as_str(), wanterr.as_str()), "jit {}", case);
+        for bin in ["dev", "rel"] {
+            let run = Command::new(dir.join(bin)).arg(case).output().unwrap();
+            assert_eq!(
+                (run.status.success(), String::from_utf8_lossy(&run.stdout).as_ref(), String::from_utf8_lossy(&run.stderr).as_ref()),
+                (panic.is_empty(), want.as_str(), wanterr.as_str()),
+                "{} {}",
+                bin,
+                case
+            );
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// tests/data/borrowing/with_guards.pat: a field read, a field written
+/// and a method called through a guard bound by `with` (a Mutex's, an
+/// RwLock's read and write guards, an Arc's lock) and through a guard
+/// and an Arc inside `unsafe:` reach the value behind them (fixed bug:
+/// the compiled modes read the guard's own box and crashed). The
+/// interpreter, the JIT, a dev and a release build print the same lines.
+#[test]
+fn a_guard_bound_by_with_is_seen_through_in_every_mode() {
+    let dir = std::env::temp_dir().join(format!("pat_cli_withguards_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/borrowing");
+    std::fs::write(dir.join("guards.pat"), std::fs::read_to_string(data.join("with_guards.pat")).unwrap()).unwrap();
+    let want = "mutex 1 2\nmutex set 11 22\nmutex again 11\ndrop 11\n\
+                read 2 4\nwrite 40 80\nread again 40\ndrop 40\n\
+                arc 3 6\ndrop 3\n\
+                unsafe 4 8 5 10\ndrop 5\ndrop 4\nend\n";
+    let (ok, out, err) = pat(&dir, &["run", "--interp", "guards.pat"]);
+    assert_eq!((ok, out.as_str(), err.as_str()), (true, want, ""), "interp");
+    let (ok, out, err) = pat(&dir, &["run", "guards.pat"]);
+    assert_eq!((ok, out.as_str(), err.as_str()), (true, want, ""), "jit");
+    for (bin, flags) in [("dev", &[][..]), ("rel", &["--release"][..])] {
+        let st = Command::new(env!("CARGO_BIN_EXE_patc")).args(["guards.pat", "-o", bin]).args(flags).current_dir(&dir).output().unwrap();
+        assert!(st.status.success(), "{}", String::from_utf8_lossy(&st.stderr));
+        let run = Command::new(dir.join(bin)).output().unwrap();
+        assert_eq!(
+            (run.status.success(), String::from_utf8_lossy(&run.stdout).as_ref(), String::from_utf8_lossy(&run.stderr).as_ref()),
+            (true, want, ""),
+            "{}",
+            bin
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// tests/data/values/local_types.pat: a local annotated with the value
+/// parameters of its function (`var b: simd[T, N]`, `ptr[simd[float,
+/// N]]`, `Grid[C, R]`, `ndarray[float, N]`) has the signature's type
+/// (fixed bug: "expected N, found N"); the interpreter, the JIT, a dev
+/// and a release build print the same lines.
+#[test]
+fn a_local_typed_by_value_parameters_runs_in_every_mode() {
+    let dir = std::env::temp_dir().join(format!("pat_cli_localtypes_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/values");
+    std::fs::write(dir.join("locals.pat"), std::fs::read_to_string(data.join("local_types.pat")).unwrap()).unwrap();
+    let want = "simd[2.0, 4.0, 6.0, 8.0]\nsimd[2.0, 4.0, 6.0, 8.0]\nsimd[2, 4, 6, 8, 10, 12, 14, 16]\n(23, 6)\n2\n";
+    let (ok, out, err) = pat(&dir, &["run", "--interp", "locals.pat"]);
+    assert_eq!((ok, out.as_str(), err.as_str()), (true, want, ""), "interp");
+    let (ok, out, err) = pat(&dir, &["run", "locals.pat"]);
+    assert_eq!((ok, out.as_str(), err.as_str()), (true, want, ""), "jit");
+    for (bin, flags) in [("dev", &[][..]), ("rel", &["--release"][..])] {
+        let st = Command::new(env!("CARGO_BIN_EXE_patc")).args(["locals.pat", "-o", bin]).args(flags).current_dir(&dir).output().unwrap();
+        assert!(st.status.success(), "{}", String::from_utf8_lossy(&st.stderr));
+        let run = Command::new(dir.join(bin)).output().unwrap();
+        assert_eq!(
+            (run.status.success(), String::from_utf8_lossy(&run.stdout).as_ref(), String::from_utf8_lossy(&run.stderr).as_ref()),
+            (true, want, ""),
+            "{}",
+            bin
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// tests/data/borrowing/ptr_aug_assign.pat: every `p[i] op= v` through
+/// an immutable `ptr` parameter (ints, floats, a `ptr[simd]`) is a store
+/// through the pointer (fixed bug: the checker refused it as a change of
+/// the binding); the interpreter, the JIT, a dev and a release build
+/// print the same line.
+#[test]
+fn an_augmented_store_through_a_ptr_parameter_runs_in_every_mode() {
+    let dir = std::env::temp_dir().join(format!("pat_cli_ptraug_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/borrowing");
+    std::fs::write(dir.join("aug.pat"), std::fs::read_to_string(data.join("ptr_aug_assign.pat")).unwrap()).unwrap();
+    let want = "6 25 -0.375 simd[5, 11, 17, 23]\n";
+    let (ok, out, err) = pat(&dir, &["run", "--interp", "aug.pat"]);
+    assert_eq!((ok, out.as_str(), err.as_str()), (true, want, ""), "interp");
+    let (ok, out, err) = pat(&dir, &["run", "aug.pat"]);
+    assert_eq!((ok, out.as_str(), err.as_str()), (true, want, ""), "jit");
+    for (bin, flags) in [("dev", &[][..]), ("rel", &["--release"][..])] {
+        let st = Command::new(env!("CARGO_BIN_EXE_patc")).args(["aug.pat", "-o", bin]).args(flags).current_dir(&dir).output().unwrap();
+        assert!(st.status.success(), "{}", String::from_utf8_lossy(&st.stderr));
+        let run = Command::new(dir.join(bin)).output().unwrap();
+        assert_eq!(
+            (run.status.success(), String::from_utf8_lossy(&run.stdout).as_ref(), String::from_utf8_lossy(&run.stderr).as_ref()),
+            (true, want, ""),
+            "{}",
+            bin
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A single file's build takes its C compiler from `CC`:
+/// with a gcc-like `CC` (a `.ll` is a linker input it leaves unused,
+/// and anything else fails here, naming itself), a dev build runs it and
+/// stops on its failure; a release build, which compiles LLVM IR, takes
+/// `clang` from the PATH in its place, and with no clang on the PATH
+/// stops on an error saying clang is needed.
+#[test]
+fn a_single_file_build_takes_cc_and_a_release_build_needs_clang() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = std::env::temp_dir().join(format!("pat_cli_cc_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("empty")).unwrap();
+    std::fs::write(dir.join("hi.pat"), "\"\"\"Say hi.\"\"\"\n\ndef main():\n    \"\"\"Say hi.\"\"\"\n    print(\"hi\")\n").unwrap();
+    let gcc = dir.join("gcc");
+    std::fs::write(
+        &gcc,
+        "#!/bin/sh\nfor a in \"$@\"; do\n  case \"$a\" in\n    *.ll) echo \"gcc: warning: $a: linker input file unused because linking not done\" >&2; exit 0;;\n  esac\ndone\necho \"fake gcc: not here\" >&2\nexit 1\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&gcc, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let patc = |args: &[&str], path: Option<&Path>| {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_patc"));
+        c.args(args).current_dir(&dir).env("CC", &gcc);
+        if let Some(p) = path {
+            c.env("PATH", p);
+        }
+        let o = c.output().unwrap();
+        (o.status.success(), String::from_utf8_lossy(&o.stderr).to_string())
+    };
+    // a dev build compiles its runtime with `CC`
+    let (ok, err) = patc(&["hi.pat", "-o", "dev"], None);
+    assert!(!ok && err.contains(&format!("{} failed", gcc.display())) && err.contains("fake gcc: not here"), "{}", err);
+    // a release build with no clang on the PATH: clang is needed
+    let (ok, err) = patc(&["hi.pat", "--release", "-o", "rel"], Some(&dir.join("empty")));
+    assert!(!ok, "{}", err);
+    assert!(
+        err.contains(&format!("a release build compiles LLVM IR, which `{}` does not read and no `clang` on the PATH does: clang is needed", gcc.display())),
+        "{}",
+        err
+    );
+    // a release build with clang on the PATH: built by clang
+    if Command::new("clang").arg("--version").output().is_ok_and(|o| o.status.success()) {
+        let (ok, err) = patc(&["hi.pat", "--release", "-o", "rel"], None);
+        assert!(ok, "{}", err);
+        let run = Command::new(dir.join("rel")).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&run.stdout), "hi\n");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// tests/data/borrowing/panic_boundary.pat: a framework's boundary
+/// (`pat_call_closure_catching`) catches a handler's panic; the walk
+/// drops the handler's values and stops at the boundary, so the caller
+/// goes on with its own (it released them, then crashed). The compiled
+/// modes (the interpreter has no such boundary).
+#[test]
+fn a_caught_panic_leaves_the_callers_values_in_every_compiled_mode() {
+    let dir = std::env::temp_dir().join(format!("pat_cli_panicboundary_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/borrowing");
+    std::fs::write(dir.join("boundary.pat"), std::fs::read_to_string(data.join("panic_boundary.pat")).unwrap()).unwrap();
+    let want = ["drop 2", "caught true", "server still has 1", "drop 1", "end", ""].join("\n");
+    let (ok, out, err) = pat(&dir, &["run", "boundary.pat"]);
+    assert!(ok, "jit: {}", err);
+    assert_eq!(out, want, "jit");
+    for (bin, flags) in [("dev", &[][..]), ("rel", &["--release"][..])] {
+        let st = Command::new(env!("CARGO_BIN_EXE_patc")).args(["boundary.pat", "-o", bin]).args(flags).current_dir(&dir).output().unwrap();
+        assert!(st.status.success(), "{}", String::from_utf8_lossy(&st.stderr));
+        let run = Command::new(dir.join(bin)).output().unwrap();
+        assert!(run.status.success(), "{}: {}", bin, String::from_utf8_lossy(&run.stderr));
+        assert_eq!(String::from_utf8_lossy(&run.stdout), want, "{}", bin);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// tests/data/chains/bools.pat: booleans compare for equality; an order
+/// between them is a TypeError (fixed bug: the compiled modes said
+/// `false < true` was true, the interpreter panicked). Every mode prints
+/// the equality, then the same panic, and fails.
+#[test]
+fn bool_ordering_panics_in_every_mode() {
+    let dir = std::env::temp_dir().join(format!("pat_cli_boolchain_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/chains");
+    std::fs::write(dir.join("bools.pat"), std::fs::read_to_string(data.join("bools.pat")).unwrap()).unwrap();
+    let (ok, want, werr) = pat(&dir, &["run", "--interp", "bools.pat"]);
+    assert!(!ok);
+    assert_eq!(want, "false true true\n");
+    assert_eq!(werr, "panic: TypeError: no operator `<` for bool and bool\n");
+    let (ok, out, err) = pat(&dir, &["run", "bools.pat"]);
+    assert!(!ok);
+    assert_eq!((out.as_str(), err.as_str()), (want.as_str(), werr.as_str()), "jit");
+    for (bin, flags) in [("dev", &[][..]), ("rel", &["--release"][..])] {
+        let st = Command::new(env!("CARGO_BIN_EXE_patc")).args(["bools.pat", "-o", bin]).args(flags).current_dir(&dir).output().unwrap();
+        assert!(st.status.success(), "{}", String::from_utf8_lossy(&st.stderr));
+        let run = Command::new(dir.join(bin)).output().unwrap();
+        assert!(!run.status.success(), "{}", bin);
+        assert_eq!(
+            (String::from_utf8_lossy(&run.stdout).as_ref(), String::from_utf8_lossy(&run.stderr).as_ref()),
+            (want.as_str(), werr.as_str()),
+            "{}", bin
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Top-level tables (tests/data/tables): a list literal of scalar
+/// constants bound without `var` and only read is constant data in the
+/// compiled modes (codegen::global_tables). tables.pat: each element
+/// type at its edges, compared with the element a function taking the
+/// list reads; a table read by index and used as a value; names that
+/// shadow one; a module's table named like the program's; the shapes
+/// that stay lists. Every mode prints what the interpreter prints, up to
+/// the last read's IndexError; the release build holds the 16 tables
+/// as constants. early.pat: a table read before its binding ran (the
+/// runtime's NameError); overflow.pat: an index that overflows.
+#[test]
+fn global_tables_in_every_mode() {
+    let dir = std::env::temp_dir().join(format!("pat_cli_tables_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/tables");
+    for f in ["tables.pat", "tablemod.pat", "early.pat", "overflow.pat"] {
+        std::fs::write(dir.join(f), std::fs::read_to_string(data.join(f)).unwrap()).unwrap();
+    }
+    let (ok, want, werr_run) = pat(&dir, &["run", "--interp", "tables.pat"]);
+    assert!(!ok);
+    // the names that shadow a table are the lint's warnings (pat run
+    // prints them; a compiled program runs without them)
+    assert_eq!(werr_run.matches(": warning: ").count(), 3, "{}", werr_run);
+    let werr: String = werr_run.lines().filter(|l| !l.contains(": warning: ")).map(|l| format!("{}\n", l)).collect();
+    assert_eq!(werr, "panic: IndexError: list index out of bounds\n");
+    for line in [
+        "9223372036854775807 true true\n-9223372036854775808 true true\n",
+        "-0.0 -0.0 -inf -inf\n0.0 0.0 5e-324 5e-324\n",
+        "8364 true\n128512 true\n0 true\n",
+        "255 true 127 true\n",
+        "9223372036854775808 true 9223372036854775807\n18446744073709551615 true 0\n",
+        "1.1 1.1 true\n-0.0 -0.0 true\n3.4e+38 3.4e+38 true\n1e-45 1e-45 true\n",
+        "3 2 3 6 [3, 1, 2] 6 [1, 2, 3] true\ntrue [1, 2] [3, 1, 2] [3, 1, 2]\n312\n",
+        "5 82 6 501 105 100\n32 2 128 4 4\n-9223372036854775807 2\n",
+        "4 4 [1, 2, 3, 4] 3 7 3\n1.5 -0.0 -0.0 b 7 2\n3 3\n",
+    ] {
+        assert!(want.contains(line), "{:?} not in {}", line, want);
+    }
+    let (ok, out, err) = pat(&dir, &["run", "tables.pat"]);
+    assert!(!ok);
+    assert_eq!((out.as_str(), err.as_str()), (want.as_str(), werr_run.as_str()), "jit");
+    let early = ("", "panic: NameError: undefined global `LATE`\n");
+    let (ok, out, err) = pat(&dir, &["run", "--interp", "early.pat"]);
+    assert!(!ok && out.is_empty() && err == early.1, "{}", err);
+    let (ok, out, err) = pat(&dir, &["run", "early.pat"]);
+    assert!(!ok);
+    assert_eq!((out.as_str(), err.as_str()), early, "jit");
+    let overflow = ("2\n", "panic: RuntimeError: integer overflow\n");
+    for args in [&["run", "overflow.pat"][..], &["run", "--interp", "overflow.pat"][..]] {
+        let (ok, out, err) = pat(&dir, args);
+        assert!(!ok);
+        assert_eq!((out.as_str(), err.as_str()), overflow, "{:?}", args);
+    }
+    for (bin, flags) in [("dev", &[][..]), ("rel", &["--release"][..])] {
+        for (f, want) in [("tables", (want.as_str(), werr.as_str())), ("early", early), ("overflow", overflow)] {
+            let exe = format!("{}_{}", f, bin);
+            let st = Command::new(env!("CARGO_BIN_EXE_patc")).args([&format!("{}.pat", f), "-o", &exe]).args(flags).current_dir(&dir).output().unwrap();
+            assert!(st.status.success(), "{}", String::from_utf8_lossy(&st.stderr));
+            let run = Command::new(dir.join(&exe)).output().unwrap();
+            assert!(!run.status.success());
+            assert_eq!((String::from_utf8_lossy(&run.stdout).as_ref(), String::from_utf8_lossy(&run.stderr).as_ref()), want, "{}", exe);
+        }
+    }
+    let ll = std::fs::read_to_string(dir.join("tables_rel.ll")).unwrap();
+    assert_eq!(ll.lines().filter(|l| l.starts_with("@pat_table_") && l.contains(" = internal constant ")).count(), 16);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Dict updates that read a pair then write it, which the compiled modes
+/// do over one probe (`__dict_pos`, src/mir_lib.rs), print what the
+/// interpreter prints (tests/data/dicts/updates.pat: int, float, char,
+/// bool, string and tuple keys; growth across index sizes; removals
+/// between a read and a write; dicts cloned by the runtime's C code and
+/// updated after; iteration order after updates and removals).
+#[test]
+fn dict_updates_in_every_mode() {
+    let dir = std::env::temp_dir().join(format!("pat_cli_dictupdates_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let src = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/dicts/updates.pat")).unwrap();
+    std::fs::write(dir.join("u.pat"), src).unwrap();
+    let (ok, want, err) = pat(&dir, &["run", "--interp", "u.pat"]);
+    assert!(ok, "{}", err);
+    // what the program prints is checked, not only equal across modes
+    for line in [
+        "15:318461306 27:760500883 51:481768221 99:809731362 300:414535262 3000:831495589 5003:154872896\n",
+        "{-1.0: 95, -0.5: 100, 0.0: 222, 0.5: 110, 1.0: 74, 1.5: 78, 2.0: 82, 2.5: 86, 3.0: 90}\n",
+        "{a: 9, b: 2, r: 2, c: 1, d: 1, ,: 1,  : 1, l: 1, k: 1, z: 1, m: 1} {true: 135, false: 300}\n",
+        "[(0, 1000), (10, 1), (30, 1003), (70, 1008), (80, 8), (90, 9), (110, 3036), (50, -7)]\n[(5, 5), (6, 6), (7, 7)]\n",
+    ] {
+        assert!(want.contains(line), "{}", line);
+    }
+    let (ok, out, err) = pat(&dir, &["run", "u.pat"]);
+    assert!(ok, "{}", err);
+    assert_eq!(out, want, "jit");
+    for (bin, flags) in [("dev", &[][..]), ("rel", &["--release"][..])] {
+        let st = Command::new(env!("CARGO_BIN_EXE_patc")).args(["u.pat", "-o", bin]).args(flags).current_dir(&dir).output().unwrap();
+        assert!(st.status.success(), "{}", String::from_utf8_lossy(&st.stderr));
+        let run = Command::new(dir.join(bin)).output().unwrap();
+        assert!(run.status.success(), "{}", bin);
+        assert_eq!(String::from_utf8_lossy(&run.stdout), want, "{}", bin);
+    }
+    // the updates are rewritten to one probe
+    assert!(std::fs::read_to_string(dir.join("rel.ll")).unwrap().contains("__dict_pos"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Dicts and sets of fixed-width numbers (tests/data/dicts/fixed_width.pat):
+/// every key type against int, float, str and five fixed-width value
+/// types, the sets of the same element types, dicts that grow, such dicts
+/// in other values. A dict with a float16 or bfloat16 on one side and
+/// another number on the other was displayed with the other side's slots
+/// read as boxes in the compiled modes (the literal built boxes on both
+/// sides, the formatter read the other side raw). Every mode prints what
+/// the interpreter prints.
+#[test]
+fn dict_fixed_width_in_every_mode() {
+    let dir = std::env::temp_dir().join(format!("pat_cli_dictfixed_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let src = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/dicts/fixed_width.pat")).unwrap();
+    std::fs::write(dir.join("w.pat"), src).unwrap();
+    let (ok, want, err) = pat(&dir, &["run", "--interp", "w.pat"]);
+    assert!(ok, "{}", err);
+    // what the program prints is checked, not only equal across modes
+    for line in [
+        "float16 int {0.5: 7, 1.5: 17, 2.5: 27}\n3 true true false\ntrue true\n{1.5: 37, 2.5: 27}\n",
+        "int8 float16 {1: 0.5, 2: 1.5, 3: 2.5}\n",
+        "float32 bfloat16 {0.5: 0.5, 1.5: 1.5, 2.5: 2.5}\n",
+        "uint64 float16 {1: 0.5, 2: 1.5, 3: 2.5}\n",
+        "200 150 100 120\n",
+        "{0.0: 1}\n[{0.0: 1}, {0.0: 1, 1.5: 2}] false\n{x: {1: 0.5}, y: {2: 1.5, 3: 2.5}}\n({0.0: 1}, 5)\n",
+    ] {
+        assert!(want.contains(line), "{:?} not in {}", line, want);
+    }
+    let (ok, out, err) = pat(&dir, &["run", "w.pat"]);
+    assert!(ok, "{}", err);
+    assert_eq!(out, want, "jit");
+    for (bin, flags) in [("dev", &[][..]), ("rel", &["--release"][..])] {
+        let st = Command::new(env!("CARGO_BIN_EXE_patc")).args(["w.pat", "-o", bin]).args(flags).current_dir(&dir).output().unwrap();
+        assert!(st.status.success(), "{}", String::from_utf8_lossy(&st.stderr));
+        let run = Command::new(dir.join(bin)).output().unwrap();
+        assert!(run.status.success(), "{}", bin);
+        assert_eq!(String::from_utf8_lossy(&run.stdout), want, "{}", bin);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Comparison chains (tests/data/chains): `0 < x < 10` on
+/// an int32 stopped every compiled mode at "chained comparisons not
+/// supported". fixed.pat: the ten fixed-width types at the ends of their
+/// ranges; types.pat: int, float with a NaN, float16 and float32 NaNs,
+/// char, str, bool, a class with printing comparison operators, Option,
+/// list, tuple, dict and `in`; positions.pat: a chain in a loop test, a
+/// comprehension, a lambda, a generic function, a class held by value,
+/// strings made at each step, under `and`, `or` and a condition;
+/// order.pat: calls that print, showing when each operand is evaluated:
+/// left to right, each once, none to the right of the first false
+/// comparison (Python's chain), in chains of three to five operands
+/// stopping at each comparison, with `==`, `!=`, `in` and `not in`
+/// mixed, on int, int32, uint8 against int literals, float with a NaN in
+/// the middle, str, bool and a class, under `and`, `or`, `not`, in a
+/// conditional expression, a `while` condition, a comprehension's filter,
+/// an f-string and an argument, and a comprehension and a try-expression
+/// to the right of a false comparison; owned.pat: operands that own a
+/// value (a class with a `drop`, strings and lists made at each step, a
+/// held name, a `move` reached and not reached), each released once at
+/// the comparison that uses it last or where the chain stops; stops.pat:
+/// a raise or a panic in an operand to the right of a false comparison
+/// does not happen, one reached does (the values held then are dropped),
+/// and the program ends at a panic in an operand reached. Every mode
+/// prints what the interpreter prints.
+#[test]
+fn comparison_chains_in_every_mode() {
+    let dir = std::env::temp_dir().join(format!("pat_cli_chainsmodes_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/chains");
+    for (file, lines) in [
+        (
+            "fixed",
+            &[
+                "int8 true true true true true true\nint8 false false false true true\nint8 false true false false true\nint8 in -128 false true false\n",
+                "uint64 in 18446744073709551615 false true false\nuint64 in 1 true true false\nuint64 in 9223372036854775808 true true false\n",
+                "float16 out 65504.0\n",
+                "float32 true true true true true true\nfloat32 false false false true true\n",
+            ][..],
+        ),
+        (
+            "types",
+            &[
+                "true true false true true false\nfalse false false false true true\n",
+                "true true false true\nfalse false true false\n",
+                "  lt 1 2\n  lt 2 3\ntrue\n  lt 1 3\n  lt 3 2\nfalse\n",
+                "  le 1 1\n  eq 1 1\n  lt 1 3\ntrue\n",
+            ][..],
+        ),
+        ("positions", &["22\n5\n[3, 7, -1]\ntrue true\ntrue true false\n", "true false true false true\ntrue false true true\n"][..]),
+        (
+            "order",
+            &[
+                "five operands, false at each comparison, then true\n  a\n  b\nfalse\n  a\n  b\n  c\nfalse\n  a\n  b\n  c\n  d\nfalse\n  a\n  b\n  c\n  d\n  e\nfalse\n  a\n  b\n  c\n  d\n  e\ntrue\n",
+                "uint8 against int literals\n  m\n  m\ntrue false\n",
+                "  a\n  b\nfalse\n  a\n  b\nfalse\n  a\n  b\n  c\ntrue\n  a\n  b\nfalse\n  a\n  b\n  c\n  d\ntrue\n  a\n  b\n  c\nfalse\n",
+                "a NaN in the middle\n  m\n  l\n  m\n  r\nfalse true\n",
+                "W, false at the second\n  a\n  b\n  le 1 2\n  c\n  gt 2 5\nfalse\n",
+                "  a\n  b\nfalse\nin a loop\n",
+                "a while condition\n  lo\n  k\n  hi\n  lo\n  k\n  hi\n  lo\n  k\n  hi\n2\n",
+                "an f-string and an argument\n  a\n  b\n  d\n  e\n  f\nfalse true\n  a\n  b\n  c\n  e\n1\n",
+                "comparison\n  a\n  b\nfalse\n  a\n  b\n  c\n  c\ntrue\n  a\n  b\nfalse\n",
+            ][..],
+        ),
+        (
+            "owned",
+            &[
+                "whole\n  make 1\n  make 2\n  drop 1\n  make 3\n  drop 2\n  drop 3\ntrue\n",
+                "stops at the second\n  make 1\n  make 3\n  drop 1\n  make 2\n  drop 3\n  drop 2\nfalse\n",
+                "a held value in the middle\n  make 1\n  drop 1\n  make 3\n  drop 3\n  make 1\n  drop 1\n  make 8\n  drop 8\nfalse true\n",
+                "a moved value not reached\n  make 2\n  make 1\n  drop 2\n  drop 1\nfalse\n",
+                "a moved value reached\n  make 2\n  make 3\n  drop 2\n  drop 3\n  drop 11\ntrue\n",
+                "strings\n30296\nlists\n1425\nend\n  drop 10\n  drop 7\n",
+            ][..],
+        ),
+        (
+            "stops",
+            &[
+                "0 false\n  boom 5\n1 false\n  boom -1\n2 raised negative\n  boom -1\n3 raised negative\n",
+                "  drop 2\n  drop 1\n4 false\n  drop 1\n  dboom -1\n  drop 2\n5 raised negative\n  dboom 3\n  drop 1\n  dboom -1\n  drop 3\n6 raised negative\n",
+                "false false\na division by zero to the right of a false comparison\nfalse\nan index out of range reached\n",
+            ][..],
+        ),
+    ] {
+        let name = format!("{}.pat", file);
+        std::fs::copy(data.join(&name), dir.join(&name)).unwrap();
+        // stops.pat ends at a panic: its message is compared too
+        let panics = file == "stops";
+        let (ok, want, werr) = pat(&dir, &["run", "--interp", &name]);
+        assert_eq!(ok, !panics, "{}: {}", file, werr);
+        let werr = if panics { werr } else { String::new() };
+        if panics {
+            assert_eq!(werr, "panic: IndexError: list index out of bounds\n");
+        }
+        // what the program prints is checked, not only equal across modes
+        for line in lines {
+            assert!(want.contains(line), "{}: {:?} not in {}", file, line, want);
+        }
+        let (ok, out, err) = pat(&dir, &["run", &name]);
+        assert_eq!(ok, !panics, "{}: {}", file, err);
+        assert_eq!((out.as_str(), if panics { err.as_str() } else { "" }), (want.as_str(), werr.as_str()), "{}: jit", file);
+        for (bin, flags) in [("dev", &[][..]), ("rel", &["--release"][..])] {
+            let st = Command::new(env!("CARGO_BIN_EXE_patc")).args([name.as_str(), "-o", bin]).args(flags).current_dir(&dir).output().unwrap();
+            assert!(st.status.success(), "{}: {}", file, String::from_utf8_lossy(&st.stderr));
+            let run = Command::new(dir.join(bin)).output().unwrap();
+            assert_eq!(run.status.success(), !panics, "{}: {}", file, bin);
+            let err = if panics { String::from_utf8_lossy(&run.stderr).to_string() } else { String::new() };
+            assert_eq!((String::from_utf8_lossy(&run.stdout).as_ref(), err.as_str()), (want.as_str(), werr.as_str()), "{}: {}", file, bin);
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Parallel and serial phases in turn (tests/data/pool/phases.pat): the
+/// counts go back to plain whenever the pool is idle and to atomic at
+/// each submission; par_map over strings and objects, spawn and join, a
+/// failing task, nested joins, a channel's producer running while the
+/// main thread reads what it shares, detached tasks ending meanwhile.
+/// Every mode prints the interpreter's results, several runs each.
+#[test]
+fn pool_phases_switch_counts() {
+    let dir = std::env::temp_dir().join(format!("pat_cli_poolphases_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let src = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/pool/phases.pat")).unwrap();
+    std::fs::write(dir.join("p.pat"), src).unwrap();
+    let (ok, want, err) = pat(&dir, &["run", "--interp", "p.pat", "8"]);
+    assert!(ok, "{}", err);
+    assert!(want.contains("round 0 74304\n") && want.contains("total 720501\n"), "{}", want);
+    for _ in 0..3 {
+        let (ok, out, err) = pat(&dir, &["run", "p.pat", "8"]);
+        assert!(ok, "{}", err);
+        assert_eq!(out, want, "jit");
+    }
+    for (bin, flags) in [("dev", &[][..]), ("rel", &["--release"][..])] {
+        let st = Command::new(env!("CARGO_BIN_EXE_patc")).args(["p.pat", "-o", bin]).args(flags).current_dir(&dir).output().unwrap();
+        assert!(st.status.success(), "{}", String::from_utf8_lossy(&st.stderr));
+        for _ in 0..10 {
+            let run = Command::new(dir.join(bin)).arg("8").output().unwrap();
+            assert!(run.status.success(), "{}: {}", bin, String::from_utf8_lossy(&run.stderr));
+            assert_eq!(String::from_utf8_lossy(&run.stdout), want, "{}", bin);
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `DataFrame.transform` ("clr", "closure", "hellinger") on a table with
+/// zeros, a negative value, NaN, an infinity, an int column, a repeated
+/// column, a view, an empty frame and the error cases: the values print
+/// at full precision, so the exact bits are pinned (they are those of
+/// the row-by-row code that went before: each row's sum adds in column
+/// order), and every mode prints what the interpreter prints.
+#[test]
+fn dataframe_transform_in_every_mode() {
+    let dir = std::env::temp_dir().join(format!("pat_cli_transform_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let src = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/transform/cases.pat")).unwrap();
+    std::fs::write(dir.join("t.pat"), src).unwrap();
+    let (ok, want, err) = pat(&dir, &["run", "--interp", "t.pat"]);
+    assert!(ok, "{}", err);
+    for line in [
+        "0.748933068388498 -2.2467992051654933 1.6652238002626527 -0.16735766348565728 1.5\n",
+        "nan nan nan nan 7.5\n",
+        "-inf nan -inf -inf 8.5\n",
+        "0.36407766990291257 0.0048543689320388345 0.5825242718446602 0.04854368932038835\n",
+        "-0.5 1.0 0.0 0.5\n",
+        "0.0 nan 0.0 0.0\n",
+        "id:str a:float b:float c:float n:float k:float 0\n",
+        "ValueError transform: unknown transform alr\n",
+        "ValueError no column nope\n",
+        "clr 1.4725998198628076e-12 18816.00692219835 -3.637059309566858 6.846854172714445\n",
+        "closure 257.0000000000001 252.77818871718753 2.7838323553884928e-05 0.996762188494944\n",
+    ] {
+        assert!(want.contains(line), "{}", line);
+    }
+    let (ok, out, err) = pat(&dir, &["run", "t.pat"]);
+    assert!(ok, "{}", err);
+    assert_eq!(out, want, "jit");
+    for (bin, flags) in [("dev", &[][..]), ("rel", &["--release"][..])] {
+        let st = Command::new(env!("CARGO_BIN_EXE_patc")).args(["t.pat", "-o", bin]).args(flags).current_dir(&dir).output().unwrap();
+        assert!(st.status.success(), "{}", String::from_utf8_lossy(&st.stderr));
+        let run = Command::new(dir.join(bin)).output().unwrap();
+        assert!(run.status.success(), "{}", bin);
+        assert_eq!(String::from_utf8_lossy(&run.stdout), want, "{}", bin);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `DataFrame.column` on wide frames (64 columns and more have a lookup
+/// table a verb or a reader fills): frames a program builds field by field
+/// and frames each verb and the readers build, duplicate names (the first
+/// column wins), a missing name, names edited in place, a frame of 2,000
+/// columns read by name. Every mode prints what the interpreter prints,
+/// and the lines below are what it printed before the table.
+#[test]
+fn dataframe_column_by_name_in_every_mode() {
+    let dir = std::env::temp_dir().join(format!("pat_cli_frameindex_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let src = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/frame_index/cases.pat")).unwrap();
+    std::fs::write(dir.join("t.pat"), src).unwrap();
+    let (ok, want, err) = pat(&dir, &["run", "--interp", "t.pat"]);
+    assert!(ok, "{}", err);
+    for line in [
+        "duplicates 102 3 true\n  c0=0,0,0\n  c5=5,5,5\n  c99=99,99,99\n  c100=none\n",
+        "big 2000 3 true\n  c0=0,1,2\n  c1000=100000,100001,100002\n  c1999=199900,199901,199902\n  c2000=none\n  =none\n",
+        "total 199900000 199900000 199900000\n",
+        "select 68 3 true\n  c3=300,301,302\n  c4=400,401,402\n  c9=900,901,902\n  c69=6900,6901,6902\n  c70=none\n  c0=none\n",
+        "with_column replace 100 3 true\n  c7=1600,1602,1604\n",
+        "drop_columns 98 3 true\n  c2=none\n  c3=300,301,302\n  c50=none\n",
+        "drop_columns many 80 3 true\n  c10=none\n  c11=1100,1101,1102\n  c48=none\n  c49=4900,4901,4902\n  c99=9900,9901,9902\n  nope=none\n",
+        "join 101 1 true\n  c0=0\n  c1=100\n  z=6\n  c99=9900\n",
+        "read_df 200 3 true\n  c0=0,1,2\n  c1=100,101,102\n  c199=19900,19901,19902\n  c200=none\n",
+        "renamed 100 3 true\n  renamed=300,301,302\n  c3=none\n  c4=400,401,402\n  c99=9900,9901,9902\n",
+        "appended 101 3 true\n  late=42,43,44\n  renamed=300,301,302\n  c99=9900,9901,9902\n  c100=none\n",
+    ] {
+        assert!(want.contains(line), "{}", line);
+    }
+    let (ok, out, err) = pat(&dir, &["run", "t.pat"]);
+    assert!(ok, "{}", err);
+    assert_eq!(out, want, "jit");
+    for (bin, flags) in [("dev", &[][..]), ("rel", &["--release"][..])] {
+        let st = Command::new(env!("CARGO_BIN_EXE_patc")).args(["t.pat", "-o", bin]).args(flags).current_dir(&dir).output().unwrap();
+        assert!(st.status.success(), "{}", String::from_utf8_lossy(&st.stderr));
+        let run = Command::new(dir.join(bin)).current_dir(&dir).output().unwrap();
+        assert!(run.status.success(), "{}", bin);
+        assert_eq!(String::from_utf8_lossy(&run.stdout), want, "{}", bin);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `sorted(xs, reverse = true)` and `sorted(xs, key = f)` with and
+/// without `reverse`: lists of the scalar types and keys of every kind
+/// (the compiled modes sort the values, or the keys with their positions,
+/// themselves), string, tuple and class keys (through `<`), lengths around
+/// the runs of 16, ties (stability in both directions), floats with NaNs
+/// and zeros of both signs (the order of each shows), a key function with
+/// a side effect (called once per element, in order, before any
+/// comparison) and results that are copies. Every mode prints what the
+/// interpreter prints, and the lines below are what it printed before the
+/// compiled modes sorted values.
+#[test]
+fn sorted_reversed_and_keyed_in_every_mode() {
+    let dir = std::env::temp_dir().join(format!("pat_cli_sortedkeys_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let src = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/sorting/sorted.pat")).unwrap();
+    std::fs::write(dir.join("s.pat"), src).unwrap();
+    let (ok, want, err) = pat(&dir, &["run", "--interp", "s.pat"]);
+    assert!(ok, "{}", err);
+    for line in [
+        "rev4097 4097 49 0 -50 214603082\n",
+        "lowr4097 4097 48 45 -7 909631213\n",
+        "fkr4097 4097 1836 2002 4056 34592185\n",
+        // NaN has no place of its own among the keys of a merge: the
+        // order descending (and by NaN keys) is the bottom-up merge's
+        "[3.0, 0.0, -0.0, -0.0, 0.0, -0.0, nan, 0.0, -0.0, -3.0, nan, 0.0]\n",
+        "[-3.0, 0.0, -0.0, -0.0, 0.0, -0.0, 0.0, -0.0, 0.0, 3.0, nan, nan]\n",
+        "[-3.0, 0.0, -0.0, -0.0, 0.0, -0.0, -0.0, 3.0, nan, 0.0, nan, 0.0]\n",
+        "[nan, 2.0, 1.0, nan, -1.0, nan] [-1.0, 1.0, 2.0, nan, nan, nan] [nan, 1.0, nan, -1.0, 2.0, nan]\n",
+        // no NaN: zeros of both signs keep their order, descending too
+        "[inf, inf, 1.5, 0.0, -0.0, -inf, -inf] [inf, inf, 1.5, 0.0, -0.0, -inf, -inf]\n",
+        "[2.5, 1.0, 0.0, -0.0, -0.0, 0.0, -1.0] [0.0, -0.0, -0.0, 0.0, -1.0, 1.0, 2.5]\n",
+        "recs true\n",
+        "0 1 2 100 200 300 0 0 0\n",
+        "[5, 3, 8, 1, 9, 2, 7, 4, 6, 0, 11, 13, 12, 10, 15, 14, 18, 17, 16, 19, 22, 21, 20] [5, 0, 10, 15, 20, 1, 6, 11, 16, 21, 2, 7, 12, 17, 22, 3, 8, 13, 18, 9, 4, 14, 19]\n",
+        "[5, 3, 8, 1, 9, 2, 7, 4, 6, 0, 11, 13, 12, 10, 15, 14, 18, 17, 16, 19, 22, 21, 20] [9, 4, 14, 19, 3, 8, 13, 18, 2, 7, 12, 17, 22, 1, 6, 11, 16, 21, 5, 0, 10, 15, 20]\n",
+    ] {
+        assert!(want.contains(line), "{}", line);
+    }
+    let (ok, out, err) = pat(&dir, &["run", "s.pat"]);
+    assert!(ok, "{}", err);
+    assert_eq!(out, want, "jit");
+    for (bin, flags) in [("dev", &[][..]), ("rel", &["--release"][..])] {
+        let st = Command::new(env!("CARGO_BIN_EXE_patc")).args(["s.pat", "-o", bin]).args(flags).current_dir(&dir).output().unwrap();
+        assert!(st.status.success(), "{}", String::from_utf8_lossy(&st.stderr));
+        let run = Command::new(dir.join(bin)).output().unwrap();
+        assert!(run.status.success(), "{}", bin);
+        assert_eq!(String::from_utf8_lossy(&run.stdout), want, "{}", bin);
+    }
+    let ll = std::fs::read_to_string(dir.join("rel.ll")).unwrap();
+    assert!(ll.contains("__sortp_runs_slow") && ll.contains("__sort_values"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `pat test` compiles a file's tests on one thread: it runs each test
+/// in a child it forks, and a child of a process that has had a second
+/// thread dies at its first use of an Objective-C class on macOS (Metal
+/// behind std.gpu, Accelerate). A file of 48 functions, which `pat run`
+/// compiles on several threads where there are several cores: under
+/// `pat test`, PAT_TIME names the serial compile and no thread count.
+#[test]
+fn pat_test_compiles_on_one_thread() {
+    let dir = std::env::temp_dir().join(format!("pat_cli_testthreads_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut src = String::from("\"\"\"Many functions.\"\"\"\n\n");
+    for i in 0..48 {
+        src.push_str(&format!("def f{i}(x: int) -> int:\n    \"\"\"Add {i}.\n\n    x: the number.\n    returns: the sum.\n    \"\"\"\n    return x + {i}\n\n"));
+    }
+    src.push_str("def test_sum():\n    \"\"\"The functions add up.\"\"\"\n    var s = 0\n");
+    for i in 0..48 {
+        src.push_str(&format!("    s += f{i}(1)\n"));
+    }
+    src.push_str("    assert s == 1176\n");
+    std::fs::write(dir.join("test_many.pat"), src).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_pat")).args(["test", "--file", "test_many.pat"]).env("PAT_TIME", "1").current_dir(&dir).output().unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{}", err);
+    assert!(err.contains("clif: inline") && !err.contains("threads)"), "{}", err);
+    let (ok, out, err) = pat(&dir, &["test", "test_many.pat"]);
+    assert!(ok && out.contains("1 passed, 0 failed"), "{}{}", out, err);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A program with a foreign library loaded has its tests run each in a
+/// fresh process, not forked from the compiling one: a forked child keeps
+/// the library's memory but not what it set up outside it (Metal's ports
+/// and threads, a driver's state). The library's constructor records the
+/// pid of the process that loads it; each test checks that this is its
+/// own pid, for a `[build] link` library and for a package's `[native]`
+/// C files that do not say `fork_safe = "true"` (no key, `"false"`), with
+/// the report of a passing test, a failed `assert` and a crash as for a
+/// file without a library. Native C files that say `fork_safe = "true"`
+/// are forked from one compile (the library was loaded by the compiling
+/// process, whose pid is not the test's), whether they name a system
+/// library or not.
+#[test]
+fn pat_test_runs_each_test_where_the_library_was_loaded() {
+    let tests = r#""""Tests that run in the process that loaded the library."""
+
+extern "C":
+    fn getpid() -> int32
+    fn pidlib_loaded_by() -> int
+    fn abort()
+
+
+def test_loaded_here():
+    """The library was loaded by this very process."""
+    unsafe:
+        assert pidlib_loaded_by() == int(getpid()), "loaded by another process"
+
+
+def test_loaded_here_too():
+    """So it was for the next test."""
+    unsafe:
+        assert pidlib_loaded_by() == int(getpid()), "loaded by another process"
+
+
+def test_b():
+    """A failed assert."""
+    print("out b")
+    assert 1 == 2, "b broke"
+
+
+def test_c():
+    """Killed by a signal."""
+    unsafe:
+        abort()
+"#;
+    let c = "#include <unistd.h>\nstatic long loaded_by;\n__attribute__((constructor)) static void pidlib_init(void) { loaded_by = (long)getpid(); }\nlong pidlib_loaded_by(void) { return loaded_by; }\n";
+    let base = std::env::temp_dir().join(format!("pat_cli_testlib_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    for how in ["link", "native", "native_false", "forked", "forked_libs"] {
+        let dir = base.join(how);
+        std::fs::create_dir_all(&dir).unwrap();
+        // a native library that says `fork_safe = "true"` is forked
+        // from: its tests are forked, the library loaded by the
+        // compiling process; one with no key, or another value, is not
+        let forked = how.starts_with("forked");
+        let wrong = if forked { "loaded by the test's own process" } else { "loaded by another process" };
+        let tests = if forked { tests.replace("== int(getpid()), \"loaded by another process\"", "!= int(getpid()), \"loaded by the test's own process\"") } else { tests.to_string() };
+        std::fs::write(dir.join("lib_test.pat"), tests).unwrap();
+        std::fs::write(dir.join("pidlib.c"), c).unwrap();
+        if how == "link" {
+            let lib = if cfg!(target_os = "macos") { "libpidlib.dylib" } else { "libpidlib.so" };
+            let cc = Command::new("cc").args(["-shared", "-fPIC", "-o", lib, "pidlib.c"]).current_dir(&dir).status();
+            if !cc.map(|s| s.success()).unwrap_or(false) {
+                eprintln!("no C compiler: skipped");
+                let _ = std::fs::remove_dir_all(&base);
+                return;
+            }
+            std::fs::write(dir.join("pat.toml"), "[package]\nname = \"lib\"\n\n[build]\nlink = [\"pidlib\"]\n").unwrap();
+        } else {
+            let fork = match how {
+                "native_false" => "fork_safe = \"false\"\n",
+                "forked" => "fork_safe = \"true\"\n",
+                // a native that names a system library and says it is fork-safe
+                "forked_libs" => "libs = [\"m\"]\nfork_safe = \"true\"\n",
+                _ => "",
+            };
+            std::fs::write(dir.join("pat.toml"), format!("[package]\nname = \"lib\"\n\n[native]\nlib = \"pidlib\"\nc = [\"pidlib.c\"]\n{}", fork)).unwrap();
+        }
+        // (a bare file name does not find a manifest's [native] section:
+        // the project's root is the empty path, which cannot be resolved)
+        let f = if how == "link" { "lib_test.pat" } else { "./lib_test.pat" };
+        let (ok, out, err) = pat(&dir, &["test", f]);
+        assert!(!ok, "{}: {}{}", how, out, err);
+        for line in [
+            format!("{}::test_loaded_here ... ok", f),
+            format!("{}::test_loaded_here_too ... ok", f),
+            format!("{}::test_b ... FAILED", f),
+            format!("{}::test_c ... FAILED", f),
+            format!("---- {}::test_b ----\nout b\npanic: b broke", f),
+            "(terminated: signal: 6 (SIGABRT)".to_string(),
+            "2 passed, 2 failed".to_string(),
+        ] {
+            assert!(out.contains(&line), "{}: missing {:?} in\n{}{}", how, line, out, err);
+        }
+        assert!(!out.contains(wrong), "{}: {}", how, out);
+    }
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+/// A release executable of many functions, built as one module and as
+/// modules compiled apart (PAT_RELEASE_PARTS, each cached by its text):
+/// it prints what the interpreter prints, and after one function changes
+/// the rebuild prints the change (no module's stale object is reused).
+#[test]
+fn split_release_builds_rebuild_what_changed() {
+    let dir = std::env::temp_dir().join(format!("pat_cli_split_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let program = |k: i64| {
+        let mut src = String::from("\"\"\"Many functions.\"\"\"\n");
+        for i in 0..120 {
+            let body = if i == 77 { format!("x * {}", k) } else { format!("x + {}", i) };
+            src.push_str(&format!("\ndef f{}(x: int) -> int:\n    \"\"\"A step.\n\n    x: the value.\n    returns: the next.\n    \"\"\"\n    return {}\n", i, body));
+        }
+        src.push_str("\ndef main():\n    \"\"\"Chain the steps.\"\"\"\n    var x = 1\n");
+        for i in 0..120 {
+            src.push_str(&format!("    x = f{}(x) % 1000003\n", i));
+        }
+        src.push_str("    print(x)\n");
+        src
+    };
+    for k in [3, 5] {
+        std::fs::write(dir.join("m.pat"), program(k)).unwrap();
+        let (ok, want, err) = pat(&dir, &["run", "--interp", "m.pat"]);
+        assert!(ok, "{}", err);
+        for parts in ["1", "5"] {
+            let st = Command::new(env!("CARGO_BIN_EXE_patc")).args(["m.pat", "-o", "m", "--release"]).env("PAT_RELEASE_PARTS", parts).current_dir(&dir).output().unwrap();
+            assert!(st.status.success(), "{}", String::from_utf8_lossy(&st.stderr));
+            let run = Command::new(dir.join("m")).output().unwrap();
+            assert_eq!(String::from_utf8_lossy(&run.stdout), want, "k = {}, {} modules", k, parts);
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A release build's functions carry the target attributes clang gives
+/// the C runtime's (`"target-cpu"`, `"target-features"`): every
+/// `define` of the LLVM IR refers to the module's attribute group, so
+/// the runtime's helpers inline into the program (LLVM inlines only
+/// into a caller with the callee's features). Where `cc` is not clang
+/// the IR carries none, and the build is as before.
+#[test]
+fn release_ir_carries_the_runtime_target_attributes() {
+    let dir = std::env::temp_dir().join(format!("pat_cli_attrs_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let src = "\"\"\"Boxes.\"\"\"\n\ndef main():\n    \"\"\"Sum some boxed ints.\"\"\"\n    var xs: list[int] = []\n    for i in range(2000):\n        xs.append(i * 3)\n    var t = 0\n    for x in xs:\n        t += x\n    print(t)\n";
+    std::fs::write(dir.join("m.pat"), src).unwrap();
+    let st = Command::new(env!("CARGO_BIN_EXE_patc")).args(["m.pat", "-o", "m", "--release"]).current_dir(&dir).output().unwrap();
+    assert!(st.status.success(), "{}", String::from_utf8_lossy(&st.stderr));
+    let run = Command::new(dir.join("m")).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&run.stdout), "5997000\n");
+    let ir = std::fs::read_to_string(dir.join("m.ll")).unwrap();
+    let defines: Vec<&str> = ir.lines().filter(|l| l.starts_with("define ")).collect();
+    assert!(!defines.is_empty());
+    let clang = Command::new("cc").arg("--version").output().map(|o| String::from_utf8_lossy(&o.stdout).contains("clang")).unwrap_or(false);
+    if clang {
+        let group = ir.lines().find(|l| l.starts_with("attributes #0 = {")).expect("no attribute group");
+        assert!(group.contains("\"target-cpu\"="), "{}", group);
+        for d in &defines {
+            assert!(d.ends_with(" #0 {"), "{}", d);
+        }
+    } else {
+        assert!(!ir.contains("attributes #0"));
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// std.plot with French text (tests/data/plot/french.pat), in every
+/// mode: the PNG draws é, Œ, « », ß, ¿, … and € (the font holds Latin-1
+/// and French punctuation: each title's image differs from the one of
+/// its letters beyond ASCII as `?`); km's risk table and p-value take
+/// their labels (`risk_label`, `pval_label`), and a group's name in the
+/// risk table ends clear of the first count, which is centred on its
+/// tick.
+#[test]
+fn plot_draws_french_text_and_km_labels() {
+    let src = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/plot/french.pat")).unwrap();
+    let dir = std::env::temp_dir().join(format!("pat_cli_plotfr_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("f.pat"), src).unwrap();
+    let want = "négatif true\nprobabilité true\nŒuvre true\n«» true\nß¿ true\n…€ true\n";
+    let check_svg = |what: &str| {
+        let svg = std::fs::read_to_string(dir.join("km.svg")).unwrap();
+        assert!(svg.contains(">Effectifs à risque<") && svg.contains(">Test du log-rank : p = "), "{}: {}", what, svg);
+        assert!(!svg.contains("Number at risk") && !svg.contains("Log-rank"), "{}", what);
+        // the x of the first <text> holding `body` and carrying `attr`
+        let x_of = |body: &str, attr: &str| -> f64 {
+            let at = svg.match_indices(body).map(|(i, _)| i).find(|&i| svg[..i].rfind("<text").map(|t| svg[t..i].contains(attr)).unwrap_or(false)).unwrap();
+            let t = svg[..at].rfind("<text x=\"").unwrap() + 9;
+            svg[t..].split('"').next().unwrap().parse().unwrap()
+        };
+        let name = x_of(">IOScope 4 négatif<", "text-anchor=\"end\"");
+        let count = x_of(">93<", "text-anchor=\"middle\"");
+        // "93" at 11.2 px is 12.5 px wide: its left half, then a gap
+        assert!(count - name >= 6.2 + 2.0, "{}: the name ends at {}, the count is centred at {}", what, name, count);
+    };
+    for args in [vec!["run", "--interp", "f.pat"], vec!["run", "f.pat"]] {
+        let o = Command::new(env!("CARGO_BIN_EXE_pat")).args(&args).current_dir(&dir).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&o.stdout), want, "{:?}: {}", args, String::from_utf8_lossy(&o.stderr));
+        check_svg(&format!("{:?}", args));
+    }
+    for release in [false, true] {
+        let mut a = vec!["f.pat", "-o", "f"];
+        if release {
+            a.push("--release");
+        }
+        let st = Command::new(env!("CARGO_BIN_EXE_patc")).args(&a).current_dir(&dir).output().unwrap();
+        assert!(st.status.success(), "{}", String::from_utf8_lossy(&st.stderr));
+        let o = Command::new(dir.join("f")).current_dir(&dir).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&o.stdout), want, "release={}", release);
+        check_svg(&format!("release={}", release));
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `Figure.svg()` is the text `savefig` writes to an .svg file (a
+/// notebook prints it).
+#[test]
+fn plot_svg_is_what_savefig_writes() {
+    let dir = std::env::temp_dir().join(format!("pat_plot_svg_{}", std::process::id()));
+    let _ = std::fs::create_dir_all(&dir);
+    let svg = dir.join("f.svg");
+    let src = format!("\"\"\"Svg.\"\"\"\n\nfrom std.plot import Figure\nfrom std.fs import read_file\n\ndef main() throws IoError, ValueError:\n    \"\"\"Run.\n\n    throws IoError: the file.\n    throws ValueError: the figure.\n    \"\"\"\n    var fig = Figure(300, 200)\n    var ax = fig.add_axes()\n    ax.line([1.0, 2.0, 3.0], [1.0, 4.0, 9.0])\n    fig.attach(ax)\n    fig.savefig(\"{}\")\n    print(fig.svg() == read_file(\"{}\")?)\n", svg.display(), svg.display());
+    let file = dir.join("svg.pat");
+    std::fs::write(&file, src).unwrap();
+    for args in [&["run"][..], &["run", "--interp"][..]] {
+        let out = Command::new(env!("CARGO_BIN_EXE_pat")).args(args).arg(&file).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "true\n", "{:?}: {}", args, String::from_utf8_lossy(&out.stderr));
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A function compiled by an earlier snippet keeps its ABI when a later
+/// snippet calls it without its body: a `var self` method that passes
+/// `self` on takes the receiver's address (std.plot's `Figure.svg`, the
+/// library compiled with the first snippet, called by a later one).
+#[test]
+fn repl_calls_earlier_code_at_its_abi() {
+    let session = "print(0)\nfrom std.plot import Figure\nvar fig = Figure(320, 200)\nvar ax = fig.add_axes()\nax.line([1.0, 2.0, 3.0], [1.0, 4.0, 9.0])\nfig.attach(ax)\nprint(fig.svg().starts_with(\"<svg\"))\nprint(len(fig.svg()) > 500)\n";
+    let mut child = Command::new(env!("CARGO_BIN_EXE_pat"))
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("cannot run pat");
+    use std::io::Write;
+    child.stdin.take().unwrap().write_all(session.as_bytes()).unwrap();
+    let out = child.wait_with_output().unwrap();
+    let text = String::from_utf8_lossy(&out.stdout).to_string();
+    let mut lines: Vec<String> = text.lines().skip(1).map(|l| l.replace(">>> ", "").replace("... ", "")).collect();
+    lines.retain(|l| !l.trim().is_empty());
+    assert_eq!(lines, vec!["0", "true", "true"], "{}", String::from_utf8_lossy(&out.stderr));
+}
+
+/// The REPL borrow-checks its top level like a program: `a = 1` then
+/// `a += 1` is an error in the JIT REPL as in the interpreter and in a
+/// file (`var a = 1` then `a += 1` works).
+#[test]
+fn repl_rejects_assign_to_immutable_binding() {
+    let run = |args: &[&str], session: &str| {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_pat"))
+            .args(args)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .expect("cannot run pat");
+        use std::io::Write;
+        child.stdin.take().unwrap().write_all(session.as_bytes()).unwrap();
+        let out = child.wait_with_output().unwrap();
+        (String::from_utf8_lossy(&out.stdout).to_string(), String::from_utf8_lossy(&out.stderr).to_string())
+    };
+    let bad = "a = 1\na += 1\nprint(a)\n";
+    let good = "var a = 1\na += 1\nprint(a)\n";
+    for args in [&[][..], &["repl", "--interp"][..]] {
+        let (_, err) = run(args, bad);
+        assert!(err.contains("cannot assign to immutable binding `a` (bound in an earlier input)"), "{:?}: {}", args, err);
+        assert!(err.contains("help: declare it with `var a = ...`"), "{:?}: {}", args, err);
+        let (out, _) = run(args, good);
+        assert!(out.contains("2"), "{:?}: {}", args, out);
+    }
+}
+
+/// A REPL snippet sees the session as a file sees its module: `n = 7`
+/// after an earlier `var n` assigns it (at the top level, in a block and
+/// in a function body, as in a file), and a function compiled in a later
+/// snippet takes its signatures (a throwing call in a list literal).
+/// The JIT REPL and the interpreter's agree.
+#[test]
+fn repl_snippets_see_earlier_globals_and_signatures() {
+    let run = |args: &[&str], session: &str| {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_pat"))
+            .args(args)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .expect("cannot run pat");
+        use std::io::Write;
+        child.stdin.take().unwrap().write_all(session.as_bytes()).unwrap();
+        let out = child.wait_with_output().unwrap();
+        (String::from_utf8_lossy(&out.stdout).to_string(), String::from_utf8_lossy(&out.stderr).to_string())
+    };
+    let session = concat!(
+        "var n = 0\nn = 7\nn += 1\nprint(n)\n",
+        "if n > 1:\n    n = 20\n\nprint(n)\n",
+        "def set_n():\n    \"\"\"S.\"\"\"\n    n = 100\n\nset_n()\nprint(n)\n",
+        "def f() -> float throws ValueError:\n    \"\"\"F.\"\"\"\n    raise ValueError(\"x\")\n\n",
+        "def k() -> float:\n    \"\"\"K.\"\"\"\n    return 2.5\n\n",
+        "def g(bad: bool) -> list[float] throws ValueError:\n    \"\"\"G.\"\"\"\n    if bad:\n        return [f()]\n    return [k()]\n\n",
+        "print(g(false))\n",
+        "try:\n    g(true)\nexcept ValueError:\n    print(\"caught\")\n\n",
+    );
+    for args in [&[][..], &["repl", "--interp"][..]] {
+        let (out, err) = run(args, session);
+        let lines: Vec<&str> = out.lines().map(|l| l.trim_start_matches(|c| c == '>' || c == '.' || c == ' ')).filter(|l| !l.is_empty() && !l.starts_with("pat ")).collect();
+        assert_eq!(lines, ["8", "20", "100", "[2.5]", "caught"], "{:?}: {}\n{}", args, out, err);
+        assert!(!err.contains("error"), "{:?}: {}", args, err);
+    }
+}
+
+/// An error on an immutable binding names where it was bound and the
+/// fix that is valid pat there: `var x = ...` for a binding, `for var`
+/// for a loop variable, a local copy or a `var` parameter for a
+/// parameter, `var self` for the receiver, a local copy for a `case`
+/// or `except` binding. The same message in pat run, --interp and patc.
+#[test]
+fn immutable_binding_error_names_the_fix() {
+    let dir = std::env::temp_dir().join(format!("pat_cli_immut_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let class = "class P:\n    \"\"\"P.\n\n    x: x.\n    \"\"\"\n\n    x: int\n";
+    let cases: Vec<(String, &[&str])> = vec![
+        (
+            "def main():\n    \"\"\"Run.\"\"\"\n    x = 1\n    print(x)\n    x = 2\n".to_string(),
+            &["7:5", "cannot assign to immutable binding `x` (bound at line 5)", "help: declare it with `var x = ...` (line 5)"],
+        ),
+        (
+            "def main():\n    \"\"\"Run.\"\"\"\n    xs = [1]\n    xs.append(2)\n".to_string(),
+            &["cannot call mutating method `append` on immutable binding `xs` (bound at line 5)", "help: declare it with `var xs = ...` (line 5)"],
+        ),
+        (
+            "def main():\n    \"\"\"Run.\"\"\"\n    xs = [1]\n    xs[0] = 2\n".to_string(),
+            &["cannot index-assign to immutable binding `xs` (bound at line 5)", "help: declare it with `var xs = ...` (line 5)"],
+        ),
+        (
+            format!("{}\n\ndef main():\n    \"\"\"Run.\"\"\"\n    p = P(1)\n    p.x = 2\n", class),
+            &["cannot assign to field of immutable binding `p` (bound at line 14)", "help: declare it with `var p = ...` (line 14)"],
+        ),
+        (
+            "def main():\n    \"\"\"Run.\"\"\"\n    for i in [1, 2]:\n        i += 1\n".to_string(),
+            &["cannot mutate immutable binding `i` (bound at line 5)", "help: declare the loop variable with `for var i in ...` (line 5)"],
+        ),
+        (
+            "def main():\n    \"\"\"Run.\"\"\"\n    for i, x in enumerate([1, 2]):\n        i = x\n".to_string(),
+            &["cannot assign to immutable binding `i` (bound at line 5)", "help: declare the loop variable with `for var i in ...` (line 5)"],
+        ),
+        // a parameter is not rebound: `n = ...` and `n += ...`
+        (
+            "def f(n: int) -> int:\n    \"\"\"F.\n\n    n: n.\n    returns: r.\n    \"\"\"\n    n = 2\n    return n\n".to_string(),
+            &["9:5", "cannot assign to immutable binding `n` (a parameter)", "help: copy it into a local of another name (`var n2 = n`), or declare the parameter `n: var int` to change the caller's value"],
+        ),
+        (
+            "def f(s: str) -> str:\n    \"\"\"F.\n\n    s: s.\n    returns: r.\n    \"\"\"\n    s += \"!\"\n    return s\n".to_string(),
+            &["cannot mutate immutable binding `s` (a parameter)", "help: copy it into a local of another name (`var s2 = s`), or declare the parameter `s: var str` to change the caller's value"],
+        ),
+        (
+            "def f(q: ptr[int], r: ptr[int]):\n    \"\"\"F.\n\n    q: q.\n    r: r.\n    \"\"\"\n    q = r\n".to_string(),
+            &["cannot assign to immutable binding `q` (a parameter)", "`q: var ptr[int]`"],
+        ),
+        (
+            "def f(n: int, p: list[int]):\n    \"\"\"F.\n\n    n: n.\n    p: p.\n    \"\"\"\n    p.append(n)\n".to_string(),
+            &["cannot call mutating method `append` on a shared borrow of `p` (a parameter)", "help: copy it into a local of another name (`var p2 = p.clone()`), or declare the parameter `p: var list[int]` to change the caller's value"],
+        ),
+        (
+            "def f(n: int, p: list[int]):\n    \"\"\"F.\n\n    n: n.\n    p: p.\n    \"\"\"\n    if n > 0:\n        p = [n]\n    p.append(n)\n".to_string(),
+            &["cannot assign to immutable binding `p` (a parameter)", "help: copy it into a local of another name (`var p2 = p.clone()`), or declare the parameter `p: var list[int]` to change the caller's value"],
+        ),
+        (
+            format!("{}\n    def set(self):\n        \"\"\"Set.\"\"\"\n        self.x = 2\n", class),
+            &["cannot assign to field of a shared borrow of `self`", "help: take the receiver as `var self` in the method's signature"],
+        ),
+        (
+            "def main():\n    \"\"\"Run.\"\"\"\n    try:\n        print(1)\n    except ValueError as e:\n        e = ValueError(\"x\")\n".to_string(),
+            &["cannot assign to immutable binding `e` (bound by `except ... as`)", "help: copy it into a local of another name: `var e2 = e`"],
+        ),
+    ];
+    for (src, msgs) in &cases {
+        std::fs::write(dir.join("im.pat"), format!("\"\"\"R.\"\"\"\n\n{}", src)).unwrap();
+        let mut outs = Vec::new();
+        for args in [&["run", "im.pat"][..], &["run", "--interp", "im.pat"][..]] {
+            let st = Command::new(env!("CARGO_BIN_EXE_pat")).args(args).current_dir(&dir).output().unwrap();
+            assert!(!st.status.success(), "{:?}", args);
+            outs.push((format!("{:?}", args), String::from_utf8_lossy(&st.stderr).to_string()));
+        }
+        let st = Command::new(env!("CARGO_BIN_EXE_patc")).args(["im.pat", "-o", "imbin"]).current_dir(&dir).output().unwrap();
+        assert!(!st.status.success(), "patc: {}", src);
+        outs.push(("patc".to_string(), String::from_utf8_lossy(&st.stderr).to_string()));
+        for (mode, err) in &outs {
+            for m in msgs.iter() {
+                assert!(err.contains(m), "{}: want {:?} in\n{}", mode, m, err);
+            }
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A function binds each name once (spec/ownership.md §2): a `var`
+/// local, a loop variable, a `case` or `except` binding, a lambda's or a
+/// comprehension's variable declared where the name is bound (a
+/// parameter, the receiver, a local of this block or an enclosing one)
+/// is an error naming the earlier binding, in pat run, --interp and
+/// patc. Blocks that ended leave the name free (two `if` branches, two
+/// loops in a row), `_` binds again, a built-in's or an imported name is
+/// the local's silently, and a definition of the module's own name is a
+/// warning naming its line: that program runs alike in every mode.
+#[test]
+fn one_binding_per_name_in_a_function_in_every_mode() {
+    let dir = std::env::temp_dir().join(format!("pat_cli_onebind_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let class = "class P:\n    \"\"\"P.\n\n    x: x.\n    \"\"\"\n\n    x: int\n";
+    let cases: Vec<(String, &[&str])> = vec![
+        (
+            "def f(n: int) -> int:\n    \"\"\"F.\n\n    n: n.\n    returns: r.\n    \"\"\"\n    var n = n + 1\n    return n\n".to_string(),
+            &["9:5", "`n` is already bound in this function (the parameter `n`)", "help: give this binding another name (`n2`)"],
+        ),
+        (
+            "def main():\n    \"\"\"Run.\"\"\"\n    var x = 1\n    if x > 0:\n        var x = 2\n        print(x)\n".to_string(),
+            &["7:9", "`x` is already bound in this function (bound at line 5:5)", "help: give this binding another name (`x2`)"],
+        ),
+        (
+            "def main():\n    \"\"\"Run.\"\"\"\n    var i = 9\n    for i in range(2):\n        print(i)\n".to_string(),
+            &["`i` is already bound in this function (bound at line 5:5)"],
+        ),
+        (
+            "def main():\n    \"\"\"Run.\"\"\"\n    v = Some(1)\n    match v:\n        case Some(v):\n            print(v)\n        case None:\n            pass\n".to_string(),
+            &["`v` is already bound in this function (bound at line 5:5)"],
+        ),
+        (
+            "def main():\n    \"\"\"Run.\"\"\"\n    e = 1\n    try:\n        print(e)\n    except ValueError as e:\n        print(e)\n".to_string(),
+            &["`e` is already bound in this function (bound at line 5:5)"],
+        ),
+        (
+            "def main():\n    \"\"\"Run.\"\"\"\n    x = 1\n    f = lambda x: x + 1\n    print(f(x))\n".to_string(),
+            &["`x` is already bound in this function (bound at line 5:5)"],
+        ),
+        (
+            "def main():\n    \"\"\"Run.\"\"\"\n    i = 3\n    print([i * 2 for i in range(i)])\n".to_string(),
+            &["`i` is already bound in this function (bound at line 5:5)"],
+        ),
+        (
+            format!("{}\n    def moved(self) -> int:\n        \"\"\"M.\n\n        returns: r.\n        \"\"\"\n        var self = P(1)\n        return self.x\n", class),
+            &["`self` is already bound in this function (the receiver `self`)"],
+        ),
+    ];
+    for (src, msgs) in &cases {
+        std::fs::write(dir.join("sh.pat"), format!("\"\"\"R.\"\"\"\n\n{}", src)).unwrap();
+        let mut outs = Vec::new();
+        for args in [&["run", "sh.pat"][..], &["run", "--interp", "sh.pat"][..]] {
+            let st = Command::new(env!("CARGO_BIN_EXE_pat")).args(args).current_dir(&dir).output().unwrap();
+            assert!(!st.status.success(), "{:?}: {}", args, src);
+            outs.push((format!("{:?}", args), String::from_utf8_lossy(&st.stderr).to_string()));
+        }
+        let st = Command::new(env!("CARGO_BIN_EXE_patc")).args(["sh.pat", "-o", "shbin"]).current_dir(&dir).output().unwrap();
+        assert!(!st.status.success(), "patc: {}", src);
+        outs.push(("patc".to_string(), String::from_utf8_lossy(&st.stderr).to_string()));
+        for (mode, err) in &outs {
+            for m in msgs.iter() {
+                assert!(err.contains(m), "{}: want {:?} in\n{}", mode, m, err);
+            }
+        }
+    }
+    std::fs::write(dir.join("ok.pat"), SHADOW_OK).unwrap();
+    let want = "1\n0\n1\n2\n3\n6\n6 [0.0, 1.0, 2.0] 10 3\n[0, 1] [0, 2]\n";
+    let warning = "local `LIMIT` has the name of the module's constant `LIMIT` (line 5)";
+    for args in [&["run", "ok.pat"][..], &["run", "--interp", "ok.pat"][..]] {
+        let st = Command::new(env!("CARGO_BIN_EXE_pat")).args(args).current_dir(&dir).output().unwrap();
+        let err = String::from_utf8_lossy(&st.stderr);
+        assert!(st.status.success(), "{:?}: {}", args, err);
+        assert_eq!(String::from_utf8_lossy(&st.stdout), want, "{:?}", args);
+        assert!(err.contains(warning) && err.contains("ok.pat:24:5: warning"), "{:?}: {}", args, err);
+        assert_eq!(err.matches("warning").count(), 1, "{:?}: {}", args, err);
+    }
+    for release in [false, true] {
+        let mut args = vec!["ok.pat", "-o", "okbin"];
+        if release {
+            args.push("--release");
+        }
+        let st = Command::new(env!("CARGO_BIN_EXE_patc")).args(&args).current_dir(&dir).output().unwrap();
+        let err = String::from_utf8_lossy(&st.stderr);
+        assert!(st.status.success(), "{}", err);
+        assert!(err.contains(warning), "release {}: {}", release, err);
+        let run = Command::new(dir.join("okbin")).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&run.stdout), want, "release {}", release);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+const SHADOW_OK: &str = r#""""Names a function may take: a built-in's, an imported one, its own module's (a warning)."""
+
+from std.math import sqrt
+
+LIMIT = 3
+
+def total(xs: list[int]) -> int:
+    """Doc.
+
+    xs: numbers.
+    returns: their sum.
+    """
+    var len = 0
+    for x in xs:
+        len += x
+    return len
+
+def capped(n: int) -> int:
+    """Doc.
+
+    n: a number.
+    returns: twice it.
+    """
+    var LIMIT = n * 2
+    return LIMIT
+
+def roots(n: int) -> list[float]:
+    """Doc.
+
+    n: a count.
+    returns: floats.
+    """
+    sqrt = [float(i) for i in range(n)]
+    return sqrt
+
+def main():
+    """Main."""
+    if LIMIT > 2:
+        var x = 1
+        print(x)
+    else:
+        var x = 2
+        print(x)
+    for i in range(2):
+        print(i)
+    for i in range(2, 4):
+        print(i)
+    var k = 0
+    for _ in range(2):
+        for _ in range(3):
+            k += 1
+    print(k)
+    print(total([1, 2, 3]), roots(3), capped(5), LIMIT)
+    print([j for j in range(2)], [j * 2 for j in range(2)])
+"#;
+
+/// `fn` is reserved only where a type is expected and inside `extern`
+/// blocks (spec/grammar.md): a variable, a function, a parameter, a
+/// field and a method may be named `fn`, beside function types and an
+/// extern block's declarations, in every mode.
+#[test]
+fn fn_is_an_identifier_outside_extern() {
+    let dir = std::env::temp_dir().join(format!("pat_cli_fnid_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("f.pat"), FN_IDENT).unwrap();
+    let want = "3 4\n10\n12\n7 8\n5\n";
+    for args in [&["run", "f.pat"][..], &["run", "--interp", "f.pat"][..]] {
+        let st = Command::new(env!("CARGO_BIN_EXE_pat")).args(args).current_dir(&dir).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&st.stdout), want, "{:?}: {}", args, String::from_utf8_lossy(&st.stderr));
+        assert!(st.status.success(), "{:?}", args);
+    }
+    for rel in [&[][..], &["--release"][..]] {
+        let st = Command::new(env!("CARGO_BIN_EXE_patc")).args(["f.pat", "-o", "fbin"]).args(rel).current_dir(&dir).output().unwrap();
+        assert!(st.status.success(), "{}", String::from_utf8_lossy(&st.stderr));
+        let run = Command::new(dir.join("fbin")).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&run.stdout), want, "{:?}", rel);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+const FN_IDENT: &str = r#""""fn as an identifier."""
+
+extern "C":
+    fn labs(x: int) -> int
+
+
+class Box:
+    """A box.
+
+    fn: a number.
+    """
+
+    fn: int
+
+
+class Step:
+    """A step.
+
+    n: its size.
+    """
+
+    n: int
+
+    def fn(self) -> int:
+        """The size plus one.
+
+        returns: n + 1.
+        """
+        return self.n + 1
+
+
+def fn(x: int) -> int:
+    """Twice x.
+
+    x: a number.
+    returns: 2 * x.
+    """
+    return 2 * x
+
+
+def inc(x: int) -> int:
+    """Six more.
+
+    x: a number.
+    returns: x + 6.
+    """
+    return x + 6
+
+
+def apply(fn: fn(int) -> int, x: int) -> int:
+    """fn applied to x.
+
+    fn: the function.
+    x: its argument.
+    returns: fn(x).
+    """
+    return fn(x)
+
+
+def main():
+    """Run."""
+    var fn = 3
+    print(fn, fn + 1)
+    print(apply(lambda y: y * 10, 1))
+    g: fn(int) -> int = inc
+    print(apply(g, 6))
+    b = Box(7)
+    print(b.fn, Step(7).fn())
+    unsafe:
+        print(labs(-5))
+"#;
+
+/// Arithmetic panics on overflow in every build (spec/types.md): `+`,
+/// `-`, `*`, unary `-` and `+=` on ints, the same panic in the
+/// interpreter, the JIT and both compiled backends.
+#[test]
+fn int_overflow_panics_in_every_mode() {
+    let dir = std::env::temp_dir().join(format!("pat_cli_overflow_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let cases = [
+        ("big = 3037000499\n    print(big * big)\n    print(big * big * 2)", "9223372030926249001\n"),
+        ("m = -9223372036854775807 - 1\n    print(m)\n    print(-m)", "-9223372036854775808\n"),
+        ("var x = 9223372036854775800\n    x += 7\n    print(x)\n    x += 1", "9223372036854775807\n"),
+        ("y = -9223372036854775807\n    print(y - 1)\n    print(y - 2)", "-9223372036854775808\n"),
+    ];
+    for (i, (body, want)) in cases.iter().enumerate() {
+        let file = format!("o{}.pat", i);
+        std::fs::write(dir.join(&file), format!("\"\"\"Overflow.\"\"\"\n\ndef main():\n    \"\"\"Run.\"\"\"\n    {}\n", body)).unwrap();
+        for args in [&["run", "--interp", file.as_str()][..], &["run", file.as_str()][..]] {
+            let (ok, out, err) = pat(&dir, args);
+            assert!(!ok, "{:?} case {}: no panic", args, i);
+            assert_eq!(out, *want, "{:?} case {}", args, i);
+            assert!(err.contains("RuntimeError: integer overflow"), "{:?} case {}: {}", args, i, err);
+        }
+        for release in [false, true] {
+            let mut args = vec![file.as_str(), "-o", "obin"];
+            if release {
+                args.push("--release");
+            }
+            let st = Command::new(env!("CARGO_BIN_EXE_patc")).args(&args).current_dir(&dir).output().unwrap();
+            assert!(st.status.success(), "{}", String::from_utf8_lossy(&st.stderr));
+            let run = Command::new(dir.join("obin")).current_dir(&dir).output().unwrap();
+            assert!(!run.status.success(), "release={} case {}: no panic", release, i);
+            assert_eq!(String::from_utf8_lossy(&run.stdout), *want, "release={} case {}", release, i);
+            assert!(String::from_utf8_lossy(&run.stderr).contains("RuntimeError: integer overflow"), "release={} case {}", release, i);
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `patc --target wasm` builds a WASI module that wasmtime runs with the
+/// interpreter's output — 64-bit values in raw lists, dicts, fields and
+/// ranges on a 32-bit target, and the overflow panic; a program using
+/// what the target leaves out is refused with the feature named.
+/// Skipped without the WASI toolchain (wasi-libc, lld, wasmtime).
+#[test]
+fn wasm_target_runs_like_the_interpreter() {
+    if Command::new("wasmtime").arg("--version").output().map(|o| !o.status.success()).unwrap_or(true) {
+        eprintln!("no wasmtime: skipped");
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("pat_cli_wasm_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("w.pat"),
+        r#""""Wide values on a 32-bit target."""
+
+class P:
+    """A point with raw fields.
+
+    x: an integer coordinate
+    y: a float coordinate
+    """
+    x: int
+    y: float
+
+
+def main():
+    """Run."""
+    big = 3037000499
+    print(big * big, 2 ** 62, (-2) ** 63)
+    var xs: list[int] = [1 << 40, -(1 << 50), 7]
+    xs.append(9007199254740993)
+    print(xs, xs[3] - 1)
+    var d: dict[int, float] = {1 << 45: 0.5}
+    d[-(1 << 61)] = 0.25
+    print(d)
+    r = range(-9000000000000000000, 9000000000000000000, 3000000000000000000)
+    print(len(r), 3000000000000000000 in r, 3000000000000000001 in r, r[5])
+    var p = P(1 << 52, 2.5)
+    p.x = p.x + 1
+    print(p.x, p.y)
+    print(big * big * 2)
+"#,
+    )
+    .unwrap();
+    let st = Command::new(env!("CARGO_BIN_EXE_patc")).args(["w.pat", "-o", "w.wasm", "--target", "wasm"]).current_dir(&dir).output().unwrap();
+    let err = String::from_utf8_lossy(&st.stderr).to_string();
+    if !st.status.success() && (err.contains("needs a WASI sysroot") || err.contains("needs wasm-ld")) {
+        eprintln!("no WASI toolchain: skipped ({})", err.trim());
+        return;
+    }
+    assert!(st.status.success(), "{}", err);
+    let (_, want, want_err) = pat(&dir, &["run", "--interp", "w.pat"]);
+    let run = Command::new("wasmtime").args(["run", "w.wasm"]).current_dir(&dir).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&run.stdout), want);
+    assert!(!run.status.success());
+    assert_eq!(String::from_utf8_lossy(&run.stderr).lines().next(), want_err.lines().next());
+    std::fs::write(
+        dir.join("s.pat"),
+        "\"\"\"Spawn.\"\"\"\n\ndef work() -> int:\n    \"\"\"Work.\"\"\"\n    return 1\n\n\ndef main():\n    \"\"\"Run.\"\"\"\n    t = spawn work()\n    print(t.join())\n",
+    )
+    .unwrap();
+    // what WASI leaves out is refused with the feature named
+    std::fs::write(
+        dir.join("n.pat"),
+        "\"\"\"Net.\"\"\"\n\nfrom std.net import listen\n\n\ndef main() throws IoError:\n    \"\"\"Run.\n\n    throws IoError: io.\n    \"\"\"\n    var l = listen(\"127.0.0.1\", 0)?\n    print(l.port())\n",
+    )
+    .unwrap();
+    let st = Command::new(env!("CARGO_BIN_EXE_patc")).args(["n.pat", "-o", "n.wasm", "--target", "wasm"]).current_dir(&dir).output().unwrap();
+    assert!(!st.status.success());
+    let err = String::from_utf8_lossy(&st.stderr);
+    assert!(err.contains("does not support std.net"), "{}", err);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// On wasm, generators, tasks, channels, par_map and async run on the
+/// runtime's contexts (asyncify), a task's panic re-panics at its join
+/// as natively, and an `extern` C function links against WASI's libc
+/// (`int` is C's 32-bit `long` there): the interpreter's output. Skipped
+/// without the WASI toolchain or Binaryen's wasm-opt.
+#[test]
+fn wasm_target_runs_coroutines_and_externs() {
+    if Command::new("wasmtime").arg("--version").output().map(|o| !o.status.success()).unwrap_or(true)
+        || Command::new("wasm-opt").arg("--version").output().map(|o| !o.status.success()).unwrap_or(true)
+    {
+        eprintln!("no wasmtime or wasm-opt: skipped");
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("pat_cli_wasm_coro_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("c.pat"), WASM_CORO).unwrap();
+    let st = Command::new(env!("CARGO_BIN_EXE_patc")).args(["c.pat", "-o", "c.wasm", "--target", "wasm"]).current_dir(&dir).output().unwrap();
+    let err = String::from_utf8_lossy(&st.stderr).to_string();
+    if !st.status.success() && (err.contains("needs a WASI sysroot") || err.contains("needs wasm-ld")) {
+        eprintln!("no WASI toolchain: skipped ({})", err.trim());
+        return;
+    }
+    assert!(st.status.success(), "{}", err);
+    let (_, want, want_err) = pat(&dir, &["run", "--interp", "c.pat"]);
+    assert!(want.ends_with("joined\n"), "{}", want);
+    let run = Command::new("wasmtime").args(["run", "c.wasm"]).current_dir(&dir).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&run.stdout), want);
+    assert!(!run.status.success());
+    assert_eq!(String::from_utf8_lossy(&run.stderr).lines().last(), want_err.lines().last());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The browser host (runtime/web/pat_wasi.js), run by Node through
+/// runtime/web/run_node.mjs: arguments, standard input, files written,
+/// appended, renamed and listed in its in-memory file system, a file read
+/// from the directory, standard error and the exit status as in the
+/// interpreter. Skipped without Node or the WASI toolchain.
+#[test]
+fn wasm_runs_in_the_browser_host() {
+    if Command::new("node").arg("--version").output().map(|o| !o.status.success()).unwrap_or(true) {
+        eprintln!("no node: skipped");
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("pat_cli_wasm_web_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("w.pat"), WASM_WEB).unwrap();
+    std::fs::write(dir.join("given.txt"), "hello\n").unwrap();
+    let st = Command::new(env!("CARGO_BIN_EXE_patc")).args(["w.pat", "-o", "w.wasm", "--target", "wasm"]).current_dir(&dir).output().unwrap();
+    let err = String::from_utf8_lossy(&st.stderr).to_string();
+    if !st.status.success() && (err.contains("needs a WASI sysroot") || err.contains("needs wasm-ld")) {
+        eprintln!("no WASI toolchain: skipped ({})", err.trim());
+        return;
+    }
+    assert!(st.status.success(), "{}", err);
+    let run = |args: &[&str]| {
+        let _ = std::fs::remove_dir_all(dir.join("d"));
+        let _ = std::fs::remove_file(dir.join("a.txt"));
+        let mut child = Command::new(args[0]).args(&args[1..]).current_dir(&dir)
+            .stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped())
+            .spawn().unwrap();
+        use std::io::Write;
+        child.stdin.take().unwrap().write_all(b"1\n2\n39\n").unwrap();
+        let o = child.wait_with_output().unwrap();
+        (o.status.code(), String::from_utf8_lossy(&o.stdout).to_string(), String::from_utf8_lossy(&o.stderr).to_string())
+    };
+    let pat_bin = env!("CARGO_BIN_EXE_pat");
+    let want = run(&[pat_bin, "run", "--interp", "w.pat", "x", "-y"]);
+    assert_eq!(want.0, Some(3), "{:?}", want);
+    assert!(want.1.contains("sum 42") && want.1.contains("hello"), "{:?}", want);
+    let host = concat!(env!("CARGO_MANIFEST_DIR"), "/runtime/web/run_node.mjs");
+    let got = run(&["node", host, "w.wasm", "x", "-y"]);
+    assert_eq!(got, want);
+    // the program's writes stayed in the host's memory
+    assert!(!dir.join("d").exists() && !dir.join("a.txt").exists());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+const WASM_WEB: &str = r#""""The browser host's calls: arguments, input, files, directories, exit."""
+
+from std.args import argv
+from std.fs import open, read_file, write_file, mkdir, makedirs, rename, list_dir, remove, exists, is_dir, file_size
+
+
+def main() -> int:
+    """Exercise the host.
+
+    returns: the status.
+    """
+    print("args", argv())
+    var total = 0
+    while true:
+        var line = read_line().unwrap()
+        if line == "":
+            break
+        total += int(line)
+    print("sum", total)
+    write_file("a.txt", "one\n").unwrap()
+    var f = open("a.txt", "a").unwrap()
+    f.write("two\n").unwrap()
+    f.close()
+    print(read_file("a.txt").unwrap().split("\n"))
+    print("size", file_size("a.txt").unwrap())
+    mkdir("d").unwrap()
+    makedirs("d/e/f").unwrap()
+    rename("a.txt", "d/b.txt").unwrap()
+    print(list_dir("d").unwrap(), is_dir("d/e"), exists("a.txt"))
+    print(read_file("given.txt").unwrap().trim())
+    print(read_file("missing.txt").is_err())
+    remove("d/b.txt").unwrap()
+    print(list_dir("d").unwrap())
+    eprint("to stderr")
+    exit(3)
+    return 0
+"#;
+
+/// std.bgzf against htslib 1.19 (tests/data/bgzf, made by its make.sh
+/// with bgzip and tabix): 12 tabix region queries give tabix's lines
+/// (their count and SHA-256), the whole file reads back alike, `seek` to
+/// a line's virtual offset and `seek_offset` to an uncompressed offset
+/// (through the .gzi index) land where they should — in the interpreter,
+/// the JIT and both compiled backends.
+#[test]
+fn bgzf_random_access_and_tabix_match_htslib_in_every_mode() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let expected = std::fs::read_to_string(root.join("tests/data/bgzf/expected.txt")).unwrap();
+    let mut want = expected.clone();
+    want.push_str("true true\ntrue true\ntrue\ncannot open tests/data/bgzf/t.vcf.gz.tbi.missing\n");
+    let prog = "tests/data/bgzf/check.pat";
+    for args in [vec!["run", "--interp", prog], vec!["run", prog]] {
+        let o = Command::new(env!("CARGO_BIN_EXE_pat")).args(&args).current_dir(root).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&o.stdout), want, "{:?}: {}", args, String::from_utf8_lossy(&o.stderr));
+    }
+    for release in [false, true] {
+        let exe = std::env::temp_dir().join(format!("pat_cli_bgzf_{}_{}", std::process::id(), release));
+        let mut a = vec![prog.to_string(), "-o".to_string(), exe.display().to_string()];
+        if release {
+            a.push("--release".to_string());
+        }
+        let st = Command::new(env!("CARGO_BIN_EXE_patc")).args(&a).current_dir(root).output().unwrap();
+        assert!(st.status.success(), "{}", String::from_utf8_lossy(&st.stderr));
+        let o = Command::new(&exe).current_dir(root).output().unwrap();
+        let _ = std::fs::remove_file(&exe);
+        assert_eq!(String::from_utf8_lossy(&o.stdout), want, "release={}", release);
+    }
+}
+
+/// std.csv's csv_reader (runtime/std/csvreader.pat, every mode) gives
+/// read_csv's records on awkward files — blank lines, quoted fields over
+/// several lines, doubled quotes, CRLF ends inside and outside quotes, a
+/// stray quote mid-field, a quote never closed, no final newline, an
+/// empty file — and each record's first line number.
+#[test]
+fn csv_reader_streams_read_csvs_records_in_every_mode() {
+    let src = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/csv/reader.pat")).unwrap();
+    let dir = std::env::temp_dir().join(format!("pat_cli_csvreader_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("r.pat"), src).unwrap();
+    let want = "0 true 2 [1, 2]\n1 true 2 [1, 4]\n2 true 2 [1, 3]\n3 true 2 [1, 2]\n4 true 2 [1, 2]\n5 true 1 [1]\n6 true 1 [1]\n7 true 0 []\ntrue\n";
+    for args in [vec!["run", "--interp", "r.pat"], vec!["run", "r.pat"]] {
+        let o = Command::new(env!("CARGO_BIN_EXE_pat")).args(&args).current_dir(&dir).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&o.stdout), want, "{:?}: {}", args, String::from_utf8_lossy(&o.stderr));
+    }
+    for release in [false, true] {
+        let mut a = vec!["r.pat", "-o", "r"];
+        if release {
+            a.push("--release");
+        }
+        let st = Command::new(env!("CARGO_BIN_EXE_patc")).args(&a).current_dir(&dir).output().unwrap();
+        assert!(st.status.success(), "{}", String::from_utf8_lossy(&st.stderr));
+        let o = Command::new(dir.join("r")).current_dir(&dir).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&o.stdout), want, "release={}", release);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// read_df on text beyond ASCII (tests/data/csv/nonascii.pat): its
+/// cells are read_csv's fields for files of 1 to 20,000 records whose
+/// fields hold 2-, 3- and 4-byte characters, quoted over two lines or
+/// not, all columns or one, in every mode (the chunks are byte ranges,
+/// the file's length is its byte length).
+#[test]
+fn read_df_reads_text_beyond_ascii_in_every_mode() {
+    let src = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/csv/nonascii.pat")).unwrap();
+    let dir = std::env::temp_dir().join(format!("pat_cli_nonascii_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("n.pat"), src).unwrap();
+    let mut want = String::new();
+    for rows in [1, 3, 40, 1000, 20000] {
+        for quoted in [false, true] {
+            for only in [0, 1] {
+                want.push_str(&format!("{} {} {} {} true\n", rows, quoted, only, rows));
+            }
+        }
+    }
+    for args in [vec!["run", "--interp", "n.pat"], vec!["run", "n.pat"]] {
+        let o = Command::new(env!("CARGO_BIN_EXE_pat")).args(&args).current_dir(&dir).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&o.stdout), want, "{:?}: {}", args, String::from_utf8_lossy(&o.stderr));
+    }
+    for release in [false, true] {
+        let mut a = vec!["n.pat", "-o", "n"];
+        if release {
+            a.push("--release");
+        }
+        let st = Command::new(env!("CARGO_BIN_EXE_patc")).args(&a).current_dir(&dir).output().unwrap();
+        assert!(st.status.success(), "{}", String::from_utf8_lossy(&st.stderr));
+        let o = Command::new(dir.join("n")).current_dir(&dir).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&o.stdout), want, "release={}", release);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Summation as the references do it: `sum` of a list of floats is
+/// Python's compensated sum, `a.sum()` of float and float32 arrays and
+/// `a.mean()` NumPy's pairwise sum — tests/data/sum/sums.pat prints them
+/// for 147 sizes (to 100,003 elements; magnitudes 1e-6 to 1e6) and
+/// tests/data/sum/expected.txt holds Python 3.15's and NumPy 2.5's
+/// (tools/sum_refs.py): the same digits in the interpreter, the JIT and
+/// both compiled backends.
+#[test]
+fn sums_give_pythons_and_numpys_digits_in_every_mode() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let want = std::fs::read_to_string(root.join("tests/data/sum/expected.txt")).unwrap();
+    let prog = "tests/data/sum/sums.pat";
+    for args in [vec!["run", "--interp", prog], vec!["run", prog]] {
+        let o = Command::new(env!("CARGO_BIN_EXE_pat")).args(&args).current_dir(root).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&o.stdout), want, "{:?}: {}", args, String::from_utf8_lossy(&o.stderr));
+    }
+    for release in [false, true] {
+        let exe = std::env::temp_dir().join(format!("pat_cli_sums_{}_{}", std::process::id(), release));
+        let mut a = vec![prog.to_string(), "-o".to_string(), exe.display().to_string()];
+        if release {
+            a.push("--release".to_string());
+        }
+        let st = Command::new(env!("CARGO_BIN_EXE_patc")).args(&a).current_dir(root).output().unwrap();
+        assert!(st.status.success(), "{}", String::from_utf8_lossy(&st.stderr));
+        let o = Command::new(&exe).current_dir(root).output().unwrap();
+        let _ = std::fs::remove_file(&exe);
+        assert_eq!(String::from_utf8_lossy(&o.stdout), want, "release={}", release);
+    }
+}
+
+/// `s += t` and `s = s + t` append in place when s is a local whose
+/// string has no other holder (runtime pat_str_append): no copy, list,
+/// dict, tuple, capture or loop variable sees the change, a `var`
+/// parameter's caller does, `s += s` and non-ASCII text stay right —
+/// the compiled modes print what the interpreter (which copies) prints.
+#[test]
+fn string_appends_in_place_show_through_no_alias() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let prog = "tests/data/str/append.pat";
+    let run = |args: &[&str]| {
+        let o = Command::new(env!("CARGO_BIN_EXE_pat")).args(args).current_dir(root).output().unwrap();
+        String::from_utf8_lossy(&o.stdout).to_string()
+    };
+    let want = run(&["run", "--interp", prog]);
+    assert!(want.contains("abcccd") && want.contains("[x, y] [x!, y!]"), "{}", want);
+    assert_eq!(run(&["run", prog]), want);
+    for release in [false, true] {
+        let exe = std::env::temp_dir().join(format!("pat_cli_append_{}_{}", std::process::id(), release));
+        let mut a = vec![prog.to_string(), "-o".to_string(), exe.display().to_string()];
+        if release {
+            a.push("--release".to_string());
+        }
+        let st = Command::new(env!("CARGO_BIN_EXE_patc")).args(&a).current_dir(root).output().unwrap();
+        assert!(st.status.success(), "{}", String::from_utf8_lossy(&st.stderr));
+        let o = Command::new(&exe).output().unwrap();
+        let _ = std::fs::remove_file(&exe);
+        assert_eq!(String::from_utf8_lossy(&o.stdout), want, "release={}", release);
+    }
+}
+
+const WASM_CORO: &str = r#""""Coroutines on wasm."""
+
+from std.future import gather, sleep
+from std.sync import Channel
+
+extern "C":
+    fn strlen(s: str) -> int
+
+
+def squares(n: int) -> Iterator[int]:
+    """The squares below n.
+
+    n: how many.
+    returns: the squares.
+    """
+    for i in range(n):
+        yield i * i
+
+
+def produce(ch: Channel[int], n: int) -> int:
+    """Send 0..n, then close.
+
+    ch: the channel.
+    n: how many.
+    returns: n.
+    """
+    for i in range(n):
+        ch.send(i)
+    ch.close()
+    return n
+
+
+async def later(x: int) -> int:
+    """x after a short sleep.
+
+    x: the value.
+    returns: x.
+    """
+    await sleep(0.001)
+    return x
+
+
+def boom() -> int:
+    """Panic.
+
+    returns: never.
+    """
+    var xs: list[int] = []
+    return xs[3]
+
+
+def main():
+    """Run."""
+    print(list(squares(5)))
+    var ch: Channel[int] = Channel(2)
+    var t = spawn produce(ch, 5)
+    var total = 0
+    var more = true
+    while more:
+        match ch.recv():
+            case Some(v):
+                total += v
+            case None:
+                more = false
+    print(total, t.join())
+    print(par_map([1, 2, 3], lambda x: x * 10))
+    var fs: list[Future[int]] = [later(1), later(2)]
+    print(block_on(gather(fs)))
+    unsafe:
+        print(strlen("hello"))
+    var b = spawn boom()
+    print("joined")
+    b.join()
+"#;
+
+/// `--target x86_64-linux`: an unknown target and a library are refused
+/// with the targets named; with the target's sysroot (tools/sysroot.sh),
+/// both backends build a Linux x86-64 executable (its ELF header says
+/// so). Running it needs a Linux machine: tools/cross_sweep.sh. Skipped
+/// without a sysroot, and on an x86-64 Linux host (the target is the
+/// host there).
+#[test]
+fn cross_target_builds_a_linux_executable() {
+    let dir = std::env::temp_dir().join(format!("pat_cli_cross_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("x.pat"),
+        "\"\"\"Cross.\"\"\"\n\ndef main():\n    \"\"\"Run.\"\"\"\n    var t = spawn sum([i * i for i in range(10)])\n    print(\"sum\", await t)\n",
+    )
+    .unwrap();
+    let patc = |args: &[&str]| Command::new(env!("CARGO_BIN_EXE_patc")).args(args).current_dir(&dir).output().unwrap();
+    let st = patc(&["x.pat", "-o", "xbin", "--target", "sparc-solaris"]);
+    assert!(!st.status.success());
+    let err = String::from_utf8_lossy(&st.stderr).to_string();
+    assert!(err.contains("unknown target 'sparc-solaris'") && err.contains("x86_64-linux"), "{}", err);
+    if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+        eprintln!("the host is x86_64 Linux: skipped");
+        return;
+    }
+    let st = patc(&["x.pat", "-o", "xbin", "--target", "x86_64-linux"]);
+    let err = String::from_utf8_lossy(&st.stderr).to_string();
+    if !st.status.success() && err.contains("no sysroot") {
+        eprintln!("no x86_64 Linux sysroot: skipped ({})", err.trim());
+        return;
+    }
+    assert!(st.status.success(), "{}", err);
+    let st = patc(&["x.pat", "-o", "xrel", "--target", "x86_64-linux", "--release"]);
+    assert!(st.status.success(), "{}", String::from_utf8_lossy(&st.stderr));
+    for exe in ["xbin", "xrel"] {
+        let b = std::fs::read(dir.join(exe)).unwrap();
+        assert_eq!(&b[..4], b"\x7fELF", "{} is not ELF", exe);
+        // e_machine: 62, x86-64
+        assert_eq!(u16::from_le_bytes([b[18], b[19]]), 62, "{} is not x86-64", exe);
+    }
+    let st = patc(&["x.pat", "-o", "x.so", "--target", "x86_64-linux", "--lib"]);
+    assert!(!st.status.success());
+    assert!(String::from_utf8_lossy(&st.stderr).contains("--lib and --pymodule do not apply"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A global built by a comprehension, a local named like a type, a
+/// `tuple[...]` return, `int(c)` of a char, and a comparison whose error
+/// path cannot return: the same output in the interpreter, the JIT and
+/// both compiled backends (found porting pystone).
+#[test]
+fn globals_from_comprehensions_and_shadowed_type_names() {
+    let dir = std::env::temp_dir().join(format!("pat_cli_globals_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("g.pat"),
+        r#""""Globals."""
+
+var Grid: list[list[int]] = [[i * j for j in range(3)] for i in range(3)]
+
+
+def pair(x: int) -> tuple[int, str]:
+    """A pair.
+
+    x: a number
+    returns: the number and a letter
+    """
+    var Result = x + int('a')
+    return (Result, "z")
+
+
+def later(a: str, b: str) -> bool:
+    """Compare.
+
+    a: one
+    b: another
+    returns: whether a sorts after b
+    """
+    if a > b:
+        return true
+    else:
+        return false
+
+
+def main():
+    """Run."""
+    print(Grid[2][2], pair(1), later("b", "a"))
+"#,
+    )
+    .unwrap();
+    let want = "4 (98, z) true\n";
+    for args in [&["run", "g.pat"][..], &["run", "--interp", "g.pat"][..]] {
+        let (ok, out, err) = pat(&dir, args);
+        assert!(ok, "{:?}: {}", args, err);
+        assert_eq!(out, want, "{:?}", args);
+    }
+    for release in [false, true] {
+        let mut args = vec!["g.pat", "-o", "gbin"];
+        if release {
+            args.push("--release");
+        }
+        let st = Command::new(env!("CARGO_BIN_EXE_patc")).args(&args).current_dir(&dir).output().unwrap();
+        assert!(st.status.success(), "{}", String::from_utf8_lossy(&st.stderr));
+        let run = Command::new(dir.join("gbin")).current_dir(&dir).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&run.stdout), want, "release={}", release);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `std.time.perf_counter()`: a monotonic clock in seconds, in the
+/// interpreter, the JIT and both compiled backends.
+#[test]
+fn perf_counter_is_monotonic_in_every_mode() {
+    let dir = std::env::temp_dir().join(format!("pat_cli_time_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("t.pat"),
+        "\"\"\"Timing.\"\"\"\n\nfrom std.time import perf_counter\n\n\ndef main():\n    \"\"\"Run.\"\"\"\n    start = perf_counter()\n    var n = 0\n    for i in range(1000):\n        n += i\n    elapsed = perf_counter() - start\n    print(n, elapsed >= 0.0, elapsed < 5.0)\n",
+    )
+    .unwrap();
+    let want = "499500 true true\n";
+    for args in [&["run", "t.pat"][..], &["run", "--interp", "t.pat"][..]] {
+        let (ok, out, err) = pat(&dir, args);
+        assert!(ok, "{:?}: {}", args, err);
+        assert_eq!(out, want, "{:?}", args);
+    }
+    for release in [false, true] {
+        let mut args = vec!["t.pat", "-o", "tbin"];
+        if release {
+            args.push("--release");
+        }
+        let st = Command::new(env!("CARGO_BIN_EXE_patc")).args(&args).current_dir(&dir).output().unwrap();
+        assert!(st.status.success(), "{}", String::from_utf8_lossy(&st.stderr));
+        let run = Command::new(dir.join("tbin")).current_dir(&dir).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&run.stdout), want, "release={}", release);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Compile-time value parameters: one instance per value, the same
+/// output in the interpreter, the JIT and both compiled backends; a
+/// constant assert that fails is a compile error naming the values.
+#[test]
+fn value_parameters_in_every_mode() {
+    let dir = std::env::temp_dir().join(format!("pat_cli_values_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let src = r#""""Value parameters."""
+
+
+def count[K: int](seq: str) -> int:
+    """Count k-mers.
+
+    seq: the sequence
+    returns: the number of k-mers
+    """
+    assert K > 0 and K <= 32
+    return len(seq) - K + 1
+
+
+def mask[K: uint8]() -> uint64:
+    """The mask of a K-mer's bits.
+
+    returns: 2K ones
+    """
+    if K == 32:
+        return 0xFFFF_FFFF_FFFF_FFFF
+    return (uint64(1) << (2 * uint64(K))) - 1
+
+
+def both[K: int](seq: str) -> int:
+    """K-mers and (K+1)-mers.
+
+    seq: the sequence
+    returns: the sum of both counts
+    """
+    return count[K](seq) + count[K + 1](seq)
+
+
+def main():
+    """Run."""
+    print(count[3]("ACGTA"), count[1]("ACG"), both[2]("ACGTA"), mask[4](), mask[32]())
+"#;
+    std::fs::write(dir.join("v.pat"), src).unwrap();
+    std::fs::write(dir.join("bad.pat"), src.replace("count[1](\"ACG\")", "count[40](\"ACG\")")).unwrap();
+    let want = "3 3 7 255 18446744073709551615\n";
+    for args in [&["run", "v.pat"][..], &["run", "--interp", "v.pat"][..]] {
+        let (ok, out, err) = pat(&dir, args);
+        assert!(ok, "{:?}: {}", args, err);
+        assert_eq!(out, want, "{:?}", args);
+    }
+    for release in [false, true] {
+        let mut args = vec!["v.pat", "-o", "vbin"];
+        if release {
+            args.push("--release");
+        }
+        let st = Command::new(env!("CARGO_BIN_EXE_patc")).args(&args).current_dir(&dir).output().unwrap();
+        assert!(st.status.success(), "{}", String::from_utf8_lossy(&st.stderr));
+        let run = Command::new(dir.join("vbin")).current_dir(&dir).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&run.stdout), want, "release={}", release);
+    }
+    let (ok, _, err) = pat(&dir, &["run", "--interp", "bad.pat"]);
+    assert!(!ok);
+    assert!(err.contains("bad.pat:10:5: error: assert failed at compile time (with K = 40)"), "{}", err);
+    let st = Command::new(env!("CARGO_BIN_EXE_patc")).args(["bad.pat", "-o", "badbin"]).current_dir(&dir).output().unwrap();
+    assert!(!st.status.success());
+    assert!(String::from_utf8_lossy(&st.stderr).contains("assert failed at compile time (with K = 40)"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// std.math in the interpreter, the JIT and both compiled backends; a
+/// program's own function named like a builtin (`argv`) is the one
+/// called in every mode.
+#[test]
+fn std_math_and_shadowed_builtins_in_every_mode() {
+    let dir = std::env::temp_dir().join(format!("pat_cli_math_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("m.pat"),
+        r#""""std.math."""
+
+from std.math import sqrt, log, sin, pi
+
+
+extern "C":
+    fn cos(x: float) -> float
+
+
+def argv() -> int:
+    """A program's own argv.
+
+    returns: 1
+    """
+    return 1
+
+
+def main():
+    """Run."""
+    e = 3
+    print(sqrt(2.0), log(9.0) / log(3.0), sin(pi / 2.0), floor(-2.5), hypot(3.0, 4.0), isnan(nan))
+    print(argv(), e, tau / pi)
+    print(ceil(-2.5), trunc(-2.5), atan2(1.0, 1.0) * 4.0, isnan(1.0), isinf(-inf), isinf(nan), isfinite(inf), isfinite(nan), isfinite(-3.0))
+    unsafe:
+        print(cos(0.0))
+"#,
+    )
+    .unwrap();
+    let want = "1.4142135623730951 2.0 1.0 -3.0 5.0 true\n1 3 2.0\n-2.0 -2.0 3.141592653589793 false true false false false true\n1.0\n";
+    for args in [&["run", "m.pat"][..], &["run", "--interp", "m.pat"][..]] {
+        let (ok, out, err) = pat(&dir, args);
+        assert!(ok, "{:?}: {}", args, err);
+        assert_eq!(out, want, "{:?}", args);
+    }
+    for release in [false, true] {
+        let mut args = vec!["m.pat", "-o", "mbin"];
+        if release {
+            args.push("--release");
+        }
+        let st = Command::new(env!("CARGO_BIN_EXE_patc")).args(&args).current_dir(&dir).output().unwrap();
+        assert!(st.status.success(), "{}", String::from_utf8_lossy(&st.stderr));
+        let run = Command::new(dir.join("mbin")).current_dir(&dir).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&run.stdout), want, "release={}", release);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `pat test`: every `test_*` function runs as the entry of its own
+/// process, in the JIT and the interpreter alike; a failed assert, a
+/// panic and an escaping error each fail one test and show its output;
+/// a project's files are found without naming them.
+/// The `[build]` section of pat.toml drives the build: with
+/// `no_overflow_checks = "true"` and `release = "true"`, a plain
+/// `pat build` (no flags) produces a release binary whose int64 overflow
+/// wraps (exit code 0), where a default build panics (exit 1).
+#[test]
+fn manifest_build_section_drives_pat_build() {
+    let base = std::env::temp_dir().join(format!("pat_cli_build_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&base).unwrap();
+    let (ok, _, err) = pat(&base, &["new", "app"]);
+    assert!(ok, "{}", err);
+    let app = base.join("app");
+    std::fs::write(
+        app.join("src/main.pat"),
+        r#""""Overflow."""
+
+def main() -> int:
+    """int64 max + 1.
+
+    returns: the wrapped result (exit code = its low byte, 0).
+    """
+    var x: int = 9223372036854775807
+    return x + 1
+"#,
+    )
+    .unwrap();
+    // default: checked, panics (exit 1)
+    let (ok, _, _) = pat(&app, &["build"]);
+    assert!(ok);
+    let bin = app.join("target/debug/app");
+    let out = std::process::Command::new(&bin).output().unwrap();
+    assert_eq!(out.status.code(), Some(1), "default build should panic on overflow");
+    // with [build]: release + no_overflow_checks, no CLI flags needed
+    std::fs::write(
+        app.join("pat.toml"),
+        "[package]\nname = \"app\"\nentry = \"src/main.pat\"\n\n[build]\nrelease = \"true\"\nno_overflow_checks = \"true\"\n",
+    )
+    .unwrap();
+    let (ok, _, err) = pat(&app, &["build"]);
+    assert!(ok, "{}", err);
+    let bin = app.join("target/release/app");
+    assert!(bin.exists(), "manifest release = true should build to target/release");
+    let out = std::process::Command::new(&bin).output().unwrap();
+    assert_eq!(out.status.code(), Some(0), "manifest no_overflow_checks should wrap");
+    // pat run honors it too
+    let (ok, _, err) = pat(&app, &["run"]);
+    assert!(ok, "{}", err);
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+/// A file's tests from one compile: each in its own forked process, its
+/// output and its outcome its own (a crash ends only its test); a file
+/// with a `main` of its own runs a compile a test, as the interpreter does.
+#[test]
+fn test_runner_compiles_a_file_once() {
+    let base = std::env::temp_dir().join(format!("pat_cli_batch_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&base).unwrap();
+    let tests = r#""""Tests run from one compile."""
+
+extern "C":
+    fn abort()
+
+
+def test_a():
+    """Passes."""
+    print("out a")
+
+
+def test_b():
+    """A failed assert."""
+    print("out b")
+    assert 1 == 2, "b broke"
+
+
+def test_c():
+    """Killed by a signal."""
+    unsafe:
+        abort()
+
+
+def test_d() throws IoError, ValueError:
+    """Passes, after the crash.
+
+    throws IoError: never.
+    throws ValueError: never.
+    """
+    print("out d")
+"#;
+    std::fs::write(base.join("batch_test.pat"), tests).unwrap();
+    let with_main = format!("{}\n\ndef main():\n    \"\"\"Its own.\"\"\"\n    print(\"main\")\n", tests);
+    std::fs::write(base.join("main_test.pat"), with_main).unwrap();
+    for args in [&["test", "batch_test.pat"][..], &["test", "main_test.pat"][..], &["test", "--interp", "batch_test.pat"][..]] {
+        let (ok, out, _) = pat(&base, args);
+        assert!(!ok, "{:?}: {}", args, out);
+        let f = args.last().unwrap();
+        for line in [
+            format!("{}::test_a ... ok", f),
+            format!("{}::test_b ... FAILED", f),
+            format!("{}::test_c ... FAILED", f),
+            format!("{}::test_d ... ok", f),
+            format!("---- {}::test_b ----\nout b\npanic: b broke", f),
+            // Linux adds " (core dumped)" where core dumps are on
+            "(terminated: signal: 6 (SIGABRT)".to_string(),
+            "2 passed, 2 failed".to_string(),
+        ] {
+            assert!(out.contains(&line), "{:?}: missing {:?} in\n{}", args, line, out);
+        }
+        // a passing test's output is not shown; a failing one's is its own
+        assert!(!out.contains("out a") && !out.contains("out d") && !out.contains("\nmain\n"), "{:?}: {}", args, out);
+    }
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn test_runner_in_both_modes() {
+    let base = std::env::temp_dir().join(format!("pat_cli_test_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&base).unwrap();
+    let (ok, _, err) = pat(&base, &["new", "app"]);
+    assert!(ok, "{}", err);
+    let app = base.join("app");
+    std::fs::write(
+        app.join("calc_test.pat"),
+        r#""""Tests."""
+
+
+def add(a: int, b: int) -> int:
+    """Add.
+
+    a: one
+    b: another
+    returns: the sum
+    """
+    return a + b
+
+
+def fail(s: str) throws IoError:
+    """Raise.
+
+    s: the message
+    throws IoError: always.
+    """
+    raise IoError(s)
+
+
+def test_add():
+    """Passes."""
+    assert add(2, 2) == 4
+
+
+def test_assert():
+    """A failed assert."""
+    print("before")
+    assert add(2, 2) == 5, "two and two"
+
+
+def test_panic():
+    """An index out of bounds."""
+    var xs: list[int] = []
+    print(xs[3])
+
+
+def test_raises() throws IoError:
+    """An escaping error.
+
+    throws IoError: always.
+    """
+    fail("escaped")
+
+
+def test_big():
+    """A uint64 literal above 2^63, in the test's own body."""
+    var x: uint64 = 14267188828452192565
+    assert x == 0xC5FF3CA60F508135
+    assert str(x) == "14267188828452192565"
+"#,
+    )
+    .unwrap();
+    for mode in [&["test"][..], &["test", "--interp"][..]] {
+        let (ok, out, _) = pat(&app, mode);
+        assert!(!ok, "{:?}: {}", mode, out);
+        for line in [
+            "calc_test.pat::test_add ... ok",
+            "calc_test.pat::test_big ... ok",
+            "calc_test.pat::test_assert ... FAILED",
+            "calc_test.pat::test_panic ... FAILED",
+            "calc_test.pat::test_raises ... FAILED",
+            "tests/test_main.pat::test_hello ... ok",
+            "before\npanic: two and two",
+            "panic: IndexError: list index out of bounds",
+            "error: IoError: escaped",
+            "3 passed, 3 failed",
+        ] {
+            assert!(out.contains(line), "{:?}: missing {:?} in\n{}", mode, line, out);
+        }
+    }
+    // one file named; a test with a parameter is a load error
+    let (ok, out, _) = pat(&app, &["test", "src/main.pat"]);
+    assert!(ok, "{}", out);
+    assert!(out.contains("0 passed, 0 failed"), "{}", out);
+    std::fs::write(app.join("bad.pat"), "\"\"\"Bad.\"\"\"\n\n\ndef test_x(n: int):\n    \"\"\"Takes one.\n\n    n: a number\n    \"\"\"\n    assert n > 0\n").unwrap();
+    let (ok, out, _) = pat(&app, &["test", "bad.pat"]);
+    assert!(!ok);
+    assert!(out.contains("bad.pat ... ERROR") && out.contains("takes no parameters"), "{}", out);
+    // a test calling a method a std module defines in pat, and a builtin
+    std::fs::write(app.join("d.csv"), "x,y\n1,2\n3,4\n").unwrap();
+    std::fs::write(
+        app.join("std_test.pat"),
+        "\"\"\"Std.\"\"\"\n\nfrom std.dataframe import read_df\n\n\ndef test_schema() throws IoError, ValueError:\n    \"\"\"A DataFrame method.\n\n    throws IoError: no file.\n    throws ValueError: bad CSV.\n    \"\"\"\n    var df = read_df(\"d.csv\")\n    assert df.schema().len() == 2\n    assert max([1, 5, 2]) == 5\n",
+    )
+    .unwrap();
+    for mode in [&["test", "std_test.pat"][..], &["test", "--interp", "std_test.pat"][..]] {
+        let (ok, out, _) = pat(&app, mode);
+        assert!(ok && out.contains("std_test.pat::test_schema ... ok"), "{:?}: {}", mode, out);
+    }
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+/// std.csv, std.re and std.gzip: the same output in the interpreter, the
+/// JIT and both compiled backends, the same files written (gzip, BGZF),
+/// and the edge cases (quoting, empty matches, a bad separator) alike
+/// (a GzFile used in the wrong mode: `fault_channel_in_every_mode`).
+#[test]
+fn csv_regex_gzip_in_every_mode() {
+    let dir = std::env::temp_dir().join(format!("pat_cli_sci_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let src = r#""""CSV, regex and gzip."""
+
+from std.csv import csv_split, csv_join, read_csv, write_csv
+from std.re import regex
+from std.gzip import gz_open
+
+
+def main() throws IoError, ValueError:
+    """Run.
+
+    throws IoError: a file failed.
+    throws ValueError: a pattern is invalid.
+    """
+    print(csv_split("a,\"b,c\",\"say \"\"hi\"\"\",", ','), csv_split("x\ty\t\tz\r\n", '\t'), csv_split("", ','))
+    print(csv_join(["plain", "with,comma", "quote\"d", "line\nbreak"], ','))
+    write_csv("t.csv", [["id", "name"], ["1", "Ada, Countess"], ["2", "multi\nline"]], ',')?
+    rows = read_csv("t.csv", ',')?
+    print(len(rows), rows[2][1] == "multi\nline", rows[1])
+    r = regex("([ACGT]+)-([0-9]+)")?
+    print(r.matches("read ACGT-42 ok"), r.matches("nothing"), r.find("x GG-7 y TT-9"), r.find("none"))
+    print(r.groups("x GG-7 y"), regex("(a)|(b)")?.groups("b"), r.find_all("GG-7 TT-9 A-1"))
+    print(r.replace("GG-7 and TT-9", "\\2:\\1 \\\\"), regex("x*")?.replace("abc", "-"), regex("x*")?.replace("xa", "-"))
+    print(regex("[,;] *")?.split("a, b;c"), regex("x*")?.split("xa"), regex("x*")?.find_all("xa"))
+    print(regex("^a")?.find_all("aaa"), regex("é+")?.find_all("café éé"))
+    match regex("("):
+        case Err(_):
+            print("bad pattern")
+        case Ok(_):
+            print("compiled?")
+    var g = gz_open("t.txt.gz", "w")?
+    g.write("line one\nline two\n")?
+    g.close()
+    var h = gz_open("t.txt.gz", "r")?
+    print(h.read_line()?, h.lines()?, h.read_line()?)
+    var b = gz_open("t.vcf.gz", "bgzf")?
+    for i in range(20000):
+        b.write(f"chr1\t{i}\tACGT\n")?
+    b.close()
+    var c = gz_open("t.vcf.gz", "r")?
+    lines = c.lines()?
+    print(len(lines), lines[0], lines[19999])
+    var s = gz_open("t.vcf.gz", "r")?
+    var a = s.skip_line()
+    var first = s.line_text()
+    var b0 = s.line_byte(0)
+    var bl = s.line_byte(-1)
+    var nn = 0
+    while s.skip_line() >= 0:
+        nn += 1
+    print(a, first, b0, bl, nn, s.skip_line(), s.line_text() == "")
+    var q = gz_open("t.csv", "r")?
+    var l0 = q.next()
+    print(l0, q.line_byte(1), q.line_text(), q.skip_line(), q.line_text(), q.line_slice(3, 6), q.line_slice(0, 0) == "")
+    var p = gz_open("t.csv", "r")?
+    print(p.read()?)
+    print(gz_open("no/such/dir/x.gz", "w").is_err())
+    print(csv_split("a;b", '"'))
+"#;
+    std::fs::write(dir.join("t.pat"), src).unwrap();
+    let run = |mode: &str| -> (String, Vec<Vec<u8>>) {
+        for f in ["t.csv", "t.txt.gz", "t.vcf.gz"] {
+            let _ = std::fs::remove_file(dir.join(f));
+        }
+        let out = match mode {
+            "interp" | "jit" => {
+                let args: &[&str] = if mode == "interp" { &["run", "--interp", "t.pat"] } else { &["run", "t.pat"] };
+                let (_, out, err) = pat(&dir, args);
+                out + &err
+            }
+            _ => {
+                let mut args = vec!["t.pat", "-o", "tbin"];
+                if mode == "llvm" {
+                    args.push("--release");
+                }
+                let st = Command::new(env!("CARGO_BIN_EXE_patc")).args(&args).current_dir(&dir).output().unwrap();
+                assert!(st.status.success(), "{}", String::from_utf8_lossy(&st.stderr));
+                let r = Command::new(dir.join("tbin")).current_dir(&dir).output().unwrap();
+                String::from_utf8_lossy(&r.stdout).to_string() + &String::from_utf8_lossy(&r.stderr)
+            }
+        };
+        let files = ["t.csv", "t.txt.gz", "t.vcf.gz"].iter().map(|f| std::fs::read(dir.join(f)).unwrap_or_default()).collect();
+        (out, files)
+    };
+    let (want, want_files) = run("interp");
+    for line in [
+        "[a, b,c, say \"hi\", ] [x, y, , z] []",
+        "3 true [1, Ada, Countess]",
+        "7:GG \\ and 9:TT \\ -a-b-c- --a-",
+        "[a, b, c] [, , a, ] [x, , ]",
+        "[a] [é, éé]",
+        "Some([b, , b])",
+        "bad pattern",
+        "line one [line two] ",
+        "20000 chr1\t0\tACGT chr1\t19999\tACGT",
+        "11 chr1\t0\tACGT 99 84 19999 -1 true",
+        "Some(id,name) 100 id,name 17 1,\"Ada, Countess\" Ada true",
+        "true",
+        "panic: RuntimeError: a CSV separator is one ASCII character other than a quote or a line break",
+    ] {
+        assert!(want.contains(line), "missing {:?} in\n{}", line, want);
+    }
+    // the BGZF file ends with the standard end-of-file block
+    let eof = [31u8, 139, 8, 4, 0, 0, 0, 0, 0, 255, 6, 0, 66, 67, 2, 0, 27, 0, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    assert!(want_files[2].ends_with(&eof));
+    for mode in ["jit", "clif", "llvm"] {
+        let (out, files) = run(mode);
+        assert_eq!(out, want, "{}", mode);
+        assert_eq!(files, want_files, "{}: the files written", mode);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The fault channel (spec/types.md, "What `try` catches"): a closed
+/// file's read or write, a GzFile used in the wrong mode, `unwrap()` /
+/// `expect()` on an Err or a None panic with a RuntimeError — the same
+/// in the interpreter, the JIT and both compiled backends; an Err's
+/// panic carries the error's report.
+#[test]
+fn fault_channel_in_every_mode() {
+    let dir = std::env::temp_dir().join(format!("pat_cli_faults_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let src = r#""""Fault cases."""
+
+from std.args import argv
+from std.gzip import gz_open
+
+
+class ParseError:
+    """A parse failure.
+
+    msg: what failed.
+    """
+    msg: str
+
+    @trait(Error)
+    def message(self) -> str:
+        """The message.
+
+        returns: the text.
+        """
+        return self.msg
+
+
+def main() throws IoError:
+    """Run the case of the first argument.
+
+    throws IoError: a file could not be opened.
+    """
+    which = argv()[0]
+    var w = open("t.txt", "w")?
+    w.write("one\ntwo\n")?
+    w.close()
+    var f = open("t.txt", "r")?
+    print(f.read_line()?)
+    var p: Result[int, ParseError] = Err(ParseError("not a number"))
+    var v: Result[int, ValueError] = Err(ValueError("negative"))
+    var nothing: Option[int] = None
+    if which == "read":
+        f.close()
+        print(f.read_line()?)
+    elif which == "lines":
+        f.close()
+        for line in f:
+            print(line)
+    elif which == "write":
+        w.write("three\n")?
+    elif which == "gzread":
+        var g = gz_open("t.gz", "w")?
+        print(g.read_line()?)
+    elif which == "gzwrite":
+        var g = gz_open("t.gz", "w")?
+        g.close()
+        var h = gz_open("t.gz", "r")?
+        h.write("x")?
+    elif which == "unwrap":
+        print(p.unwrap())
+    elif which == "expect":
+        print(v.expect("the count"))
+    elif which == "none":
+        print(nothing.unwrap())
+    elif which == "expectnone":
+        print(nothing.expect("a value"))
+"#;
+    std::fs::write(dir.join("t.pat"), src).unwrap();
+    let st = Command::new(env!("CARGO_BIN_EXE_patc")).args(["t.pat", "-o", "tclif"]).current_dir(&dir).output().unwrap();
+    assert!(st.status.success(), "{}", String::from_utf8_lossy(&st.stderr));
+    let st = Command::new(env!("CARGO_BIN_EXE_patc")).args(["t.pat", "-o", "tllvm", "--release"]).current_dir(&dir).output().unwrap();
+    assert!(st.status.success(), "{}", String::from_utf8_lossy(&st.stderr));
+    for (case, want) in [
+        ("read", "panic: RuntimeError: file is closed"),
+        ("lines", "panic: RuntimeError: file is closed"),
+        ("write", "panic: RuntimeError: file is closed"),
+        ("gzread", "panic: RuntimeError: the file is not open for reading"),
+        ("gzwrite", "panic: RuntimeError: the file is not open for writing"),
+        ("unwrap", "panic: RuntimeError: called unwrap() on Err: ParseError: not a number"),
+        ("expect", "panic: RuntimeError: the count: ValueError: negative"),
+        ("none", "panic: RuntimeError: called unwrap() on None"),
+        ("expectnone", "panic: RuntimeError: a value"),
+    ] {
+        let (ok, out, err) = pat(&dir, &["run", "--interp", "t.pat", case]);
+        assert!(!ok && err.trim() == want, "interp {}: {}{}", case, out, err);
+        assert_eq!(out, "one\n", "interp {}", case);
+        let (_, jout, jerr) = pat(&dir, &["run", "t.pat", case]);
+        assert_eq!((jout.as_str(), jerr.trim()), (out.as_str(), want), "jit {}", case);
+        for bin in ["tclif", "tllvm"] {
+            let r = Command::new(dir.join(bin)).arg(case).current_dir(&dir).output().unwrap();
+            assert!(!r.status.success(), "{} {}", bin, case);
+            assert_eq!(String::from_utf8_lossy(&r.stdout), out, "{} {}", bin, case);
+            assert_eq!(String::from_utf8_lossy(&r.stderr).trim(), want, "{} {}", bin, case);
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A closed socket's read, write or accept panics with a RuntimeError
+/// (a fault, as a closed file's read) — the same in the interpreter, the
+/// JIT and both compiled backends.
+#[test]
+fn closed_socket_is_a_fault_in_every_mode() {
+    let dir = std::env::temp_dir().join(format!("pat_cli_sockets_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let src = r#""""Closed socket cases."""
+
+from std.args import argv
+from std.net import connect, listen
+
+
+async def run(which: str) -> str throws IoError:
+    """Use a closed socket.
+
+    which: the case.
+    returns: what was read.
+    throws IoError: a socket operation failed.
+    """
+    var l = listen("127.0.0.1", 0)?
+    var c = await connect("127.0.0.1", l.port())
+    var s = await l.accept()
+    print("connected")
+    if which == "read":
+        c.close()
+        return await c.read(10)
+    elif which == "write":
+        s.close()
+        await s.write("x")
+    elif which == "accept":
+        l.close()
+        var t = await l.accept()
+    return ""
+
+
+def main() throws IoError:
+    """Run the case of the first argument.
+
+    throws IoError: a socket operation failed.
+    """
+    print(block_on(run(argv()[0])))
+"#;
+    std::fs::write(dir.join("t.pat"), src).unwrap();
+    let st = Command::new(env!("CARGO_BIN_EXE_patc")).args(["t.pat", "-o", "tclif"]).current_dir(&dir).output().unwrap();
+    assert!(st.status.success(), "{}", String::from_utf8_lossy(&st.stderr));
+    let st = Command::new(env!("CARGO_BIN_EXE_patc")).args(["t.pat", "-o", "tllvm", "--release"]).current_dir(&dir).output().unwrap();
+    assert!(st.status.success(), "{}", String::from_utf8_lossy(&st.stderr));
+    for (case, want) in [
+        ("read", "panic: RuntimeError: read: the connection is closed"),
+        ("write", "panic: RuntimeError: write: the connection is closed"),
+        ("accept", "panic: RuntimeError: accept: the listener is closed"),
+    ] {
+        let (ok, out, err) = pat(&dir, &["run", "--interp", "t.pat", case]);
+        assert!(!ok && err.trim() == want, "interp {}: {}{}", case, out, err);
+        assert_eq!(out, "connected\n", "interp {}", case);
+        let (_, jout, jerr) = pat(&dir, &["run", "t.pat", case]);
+        assert_eq!((jout.as_str(), jerr.trim()), (out.as_str(), want), "jit {}", case);
+        for bin in ["tclif", "tllvm"] {
+            let r = Command::new(dir.join(bin)).arg(case).current_dir(&dir).output().unwrap();
+            assert!(!r.status.success(), "{} {}", bin, case);
+            assert_eq!(String::from_utf8_lossy(&r.stdout), out, "{} {}", bin, case);
+            assert_eq!(String::from_utf8_lossy(&r.stderr).trim(), want, "{} {}", bin, case);
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// ndarray: the same results and the same panics in the interpreter,
+/// the JIT and both compiled backends — shapes that differ, an index out
+/// of bounds, an overflow at the element type's width, an empty
+/// reduction, ragged lists, a division by zero, a matmul of mismatched
+/// shapes; float16 arithmetic rounds at every element operation.
+#[test]
+fn ndarray_in_every_mode() {
+    let dir = std::env::temp_dir().join(format!("pat_cli_ndarray_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let src = r#""""ndarray cases."""
+
+from std.args import argv
+
+
+def main():
+    """Run the case of the first argument."""
+    which = argv()[0]
+    var h: ndarray[float16, 1] = ndarray([0.1, 0.2, 0.3, 1000.0])
+    var w: ndarray[int8, 1] = ndarray([100, -100])
+    print(h * 3.0, h.sum(), (h / 7.0).mean(), w - 27, w.min(), w.argmin(), -w)
+    var g: ndarray[int, 2] = ndarray([[1, 2, 3], [4, 5, 6]])
+    print(g[1], g[:, 2], g[0:1, 1:], g[-1, -1], g[:, 1:].clone().reshape(4), g.broadcast_to((2, 2, 3)).sum())
+    if which == "shapes":
+        print(ndarray([1.0, 2.0]) + ndarray([1.0, 2.0, 3.0]))
+    elif which == "index":
+        print(ndarray([[1, 2], [3, 4]])[2, 0])
+    elif which == "overflow":
+        print(w + w)
+    elif which == "empty":
+        var e: ndarray[float, 1] = ndarray(0, 0.0)
+        print(e.sum(), e.size(), e)
+        print(e.min())
+    elif which == "ragged":
+        print(ndarray([[1, 2], [3]]))
+    elif which == "zero":
+        print(ndarray([4, 5]) / ndarray([2, 0]))
+    elif which == "matmul":
+        a = ndarray((2, 3), 1.0)
+        print(matmul(a, a))
+    elif which == "broadcast":
+        var b = ndarray([1.0, 2.0]).broadcast_to((3, 2))
+        print(b)
+        b[0, 0] = 5.0
+    elif which == "mapped":
+        save_npy("m.npy", ndarray([1, 2, 3]))
+        var m: ndarray[int, 1] = map_npy("m.npy").unwrap()
+        print(m, m.sum())
+        m[0] = 9
+    elif which == "noncontiguous":
+        g = ndarray((4, 4), 1)
+        print(g[:, 1:3].reshape(8))
+    elif which == "resize":
+        print(ndarray(range(6)).reshape((4, 2)))
+    elif which == "cannot":
+        print(ndarray([1, 2, 3]).broadcast_to((2, 2)))
+    elif which == "viewshape":
+        var gv = ndarray((3, 3), 0)
+        gv[0] = ndarray([1, 2])
+"#;
+    std::fs::write(dir.join("t.pat"), src).unwrap();
+    let st = Command::new(env!("CARGO_BIN_EXE_patc")).args(["t.pat", "-o", "tclif"]).current_dir(&dir).output().unwrap();
+    assert!(st.status.success(), "{}", String::from_utf8_lossy(&st.stderr));
+    let st = Command::new(env!("CARGO_BIN_EXE_patc")).args(["t.pat", "-o", "tllvm", "--release"]).current_dir(&dir).output().unwrap();
+    assert!(st.status.success(), "{}", String::from_utf8_lossy(&st.stderr));
+    for (case, want) in [
+        ("shapes", "panic: RuntimeError: ndarray shapes (2,) and (3,) differ"),
+        ("index", "panic: IndexError: ndarray index out of bounds"),
+        ("overflow", "panic: RuntimeError: integer overflow"),
+        ("empty", "panic: RuntimeError: min() of an empty ndarray"),
+        ("ragged", "panic: RuntimeError: ndarray(xs): the nested lists have unequal lengths"),
+        ("zero", "panic: RuntimeError: division by zero"),
+        ("matmul", "panic: RuntimeError: matmul of shapes (2, 3) and (2, 3)"),
+        ("broadcast", "panic: RuntimeError: this ndarray is read-only (a mapped file, a broadcast view or a Python array)"),
+        ("mapped", "panic: RuntimeError: this ndarray is read-only (a mapped file, a broadcast view or a Python array)"),
+        ("noncontiguous", "panic: RuntimeError: reshape of a non-contiguous view (clone() it first)"),
+        ("resize", "panic: RuntimeError: cannot reshape (6,) to 8 elements"),
+        ("cannot", "panic: RuntimeError: cannot broadcast (3,): extent 3 to 2"),
+        ("viewshape", "panic: RuntimeError: ndarray shapes (3,) and (2,) differ"),
+    ] {
+        let (ok, out, err) = pat(&dir, &["run", "--interp", "t.pat", case]);
+        assert!(!ok && err.contains(want), "interp {}: {}{}", case, out, err);
+        let first = out.lines().next().unwrap_or("").to_string();
+        assert_eq!(first, "[0.2998, 0.5996, 0.9004, 3000.0] 1000.5 35.74018096923828 [73, -127] -100 1 [-100, 100]");
+        let (_, jout, jerr) = pat(&dir, &["run", "t.pat", case]);
+        assert_eq!((jout.as_str(), jerr.trim()), (out.as_str(), err.trim()), "jit {}", case);
+        for bin in ["tclif", "tllvm"] {
+            let r = Command::new(dir.join(bin)).arg(case).current_dir(&dir).output().unwrap();
+            assert_eq!(String::from_utf8_lossy(&r.stdout), out, "{} {}", bin, case);
+            assert_eq!(String::from_utf8_lossy(&r.stderr).trim(), err.trim(), "{} {}", bin, case);
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `//` is floor division and `%` its remainder (the divisor's sign), on
+/// int, an integer kind and floats; `rem` is the truncated remainder;
+/// `//=`, `checked_mod` and an `operator //` impl; a zero divisor and
+/// `MIN // -1` panic — the same in every mode.
+#[test]
+fn floor_division_and_modulo_in_every_mode() {
+    let dir = std::env::temp_dir().join(format!("pat_cli_floordiv_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("d.pat"), FLOORDIV).unwrap();
+    let want = "7 2 3 1 1 3 true\n7 -2 -4 -1 1 -3 true\n-7 2 -4 1 -1 -3 true\n-7 -2 3 -1 -1 3 true\n\
+                -6 4 -2 2 -2 -1 true\n0 -3 0 0 0 0 true\n\
+                -4 1 -1 -3 true\n3 1 1 3\n\
+                -4.0 0.5 -0.5 -4.0 3.0 9.0 true\n-4.0 0.5\n\
+                -4 3 Some(1) Some(-1) None\nQ(v = 103)\n0 0 -9223372036854775808\n";
+    for args in [&["run", "d.pat"][..], &["run", "--interp", "d.pat"][..]] {
+        let st = Command::new(env!("CARGO_BIN_EXE_pat")).args(args).current_dir(&dir).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&st.stdout), want, "{:?}: {}", args, String::from_utf8_lossy(&st.stderr));
+        assert!(st.status.success(), "{:?}", args);
+    }
+    for rel in [&[][..], &["--release"][..]] {
+        let st = Command::new(env!("CARGO_BIN_EXE_patc")).args(["d.pat", "-o", "dbin"]).args(rel).current_dir(&dir).output().unwrap();
+        assert!(st.status.success(), "{}", String::from_utf8_lossy(&st.stderr));
+        let run = Command::new(dir.join("dbin")).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&run.stdout), want, "{:?}", rel);
+    }
+    // the panics: the operands come from a list (no folding)
+    let panics = [
+        ("xs[0] // xs[1]", "division by zero"),
+        ("xs[0] % xs[1]", "division by zero"),
+        ("xs[0].rem(xs[1])", "division by zero"),
+        ("(xs[2] - 1) // xs[3]", "integer overflow"),
+        ("int8(xs[4]) // int8(xs[3])", "integer overflow"),
+    ];
+    for (i, (expr, msg)) in panics.iter().enumerate() {
+        let file = format!("p{}.pat", i);
+        let src = format!(
+            "\"\"\"P.\"\"\"\n\ndef main():\n    \"\"\"Run.\"\"\"\n    var xs = [7, 0, -9223372036854775807, -1, -128]\n    print({})\n",
+            expr
+        );
+        std::fs::write(dir.join(&file), src).unwrap();
+        for args in [&["run", file.as_str()][..], &["run", "--interp", file.as_str()][..]] {
+            let st = Command::new(env!("CARGO_BIN_EXE_pat")).args(args).current_dir(&dir).output().unwrap();
+            assert!(!st.status.success(), "{:?}", args);
+            assert!(String::from_utf8_lossy(&st.stderr).contains(msg), "{:?}: {}", args, String::from_utf8_lossy(&st.stderr));
+        }
+        let st = Command::new(env!("CARGO_BIN_EXE_patc")).args([file.as_str(), "-o", "pbin"]).current_dir(&dir).output().unwrap();
+        assert!(st.status.success(), "{}", String::from_utf8_lossy(&st.stderr));
+        let run = Command::new(dir.join("pbin")).output().unwrap();
+        assert!(!run.status.success(), "{}", file);
+        assert!(String::from_utf8_lossy(&run.stderr).contains(msg), "{}: {}", file, String::from_utf8_lossy(&run.stderr));
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+const FLOORDIV: &str = r#""""Floor division and modulo."""
+
+class Q:
+    """A wrapper.
+
+    v: its value.
+    """
+    v: int
+
+    @trait(FloorDiv)
+    operator //(self, o: Q) -> Q:
+        """Floor-divide, offset.
+
+        o: the divisor.
+        returns: the quotient plus 100.
+        """
+        return Q(self.v // o.v + 100)
+
+def main():
+    """Run."""
+    var pairs = [(7, 2), (7, -2), (-7, 2), (-7, -2), (-6, 4), (0, -3)]
+    for p in pairs:
+        var a = p[0]
+        var b = p[1]
+        print(a, b, a // b, a % b, a.rem(b), a / b, (a // b) * b + a % b == a)
+    var s = int8(-7)
+    var t = int8(2)
+    print(s // t, s % t, s.rem(t), s / t, (s // t) * t + s % t == s)
+    var u = uint8(7)
+    print(u // uint8(2), u % uint8(2), u.rem(uint8(2)), u / uint8(2))
+    var x = -7.5
+    print(x // 2.0, x % 2.0, -x % -2.0, -x // -2.0, -x // 2.0, 1.0 // 0.1, (x // 2.0) * 2.0 + x % 2.0 == x)
+    var f = float32(-7.5)
+    print(f // float32(2.0), f % float32(2.0))
+    var n = -17
+    n //= 5
+    var m = -17
+    m %= 5
+    print(n, m, (-7).checked_mod(2), 7.checked_mod(-2), 7.checked_mod(0))
+    print(Q(7) // Q(2))
+    var lo = -9223372036854775807 - 1
+    print(lo % -1, lo.rem(-1), lo // 1)
+"#;
+
+#[test]
+fn fstring_expressions_in_every_mode() {
+    let dir = std::env::temp_dir().join(format!("pat_cli_fstring_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("f.pat"), FSTRINGS).unwrap();
+    let want = "x\n1 and 2\na, b, c\n42\n   1|\n3.14       42 {lit} 42   |\nq it's\n43 83 true\n[b, c]\nmulti 43 line\n44\na\nb\nc\n1\n5\n1 (1, 2) (1, 2) a \\d(1, 2) [2, 4]\n";
+    for args in [&["run", "f.pat"][..], &["run", "--interp", "f.pat"][..]] {
+        let st = Command::new(env!("CARGO_BIN_EXE_pat")).args(args).current_dir(&dir).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&st.stdout), want, "{:?}: {}", args, String::from_utf8_lossy(&st.stderr));
+        assert!(st.status.success(), "{:?}", args);
+    }
+    for rel in [&[][..], &["--release"][..]] {
+        let st = Command::new(env!("CARGO_BIN_EXE_patc")).args(["f.pat", "-o", "fbin"]).args(rel).current_dir(&dir).output().unwrap();
+        assert!(st.status.success(), "{}", String::from_utf8_lossy(&st.stderr));
+        let run = Command::new(dir.join("fbin")).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&run.stdout), want, "{:?}", rel);
+    }
+    // patfmt keeps the fields' code (a field spanning lines on one line);
+    // its output means the same and formats to itself
+    let st = Command::new(env!("CARGO_BIN_EXE_patfmt")).arg("f.pat").current_dir(&dir).output().unwrap();
+    let formatted = String::from_utf8_lossy(&st.stdout).to_string();
+    assert!(formatted.contains(r#"print(f"{d["key"]} and {d[":"]}")"#), "{}", formatted);
+    assert!(formatted.contains(r#"print(f"multi {n + 1} line")"#), "{}", formatted);
+    std::fs::write(dir.join("g.pat"), &formatted).unwrap();
+    let st = Command::new(env!("CARGO_BIN_EXE_patfmt")).arg("g.pat").current_dir(&dir).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&st.stdout), formatted);
+    let st = Command::new(env!("CARGO_BIN_EXE_pat")).args(["run", "--interp", "g.pat"]).current_dir(&dir).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&st.stdout), want);
+    let rejected = [
+        ("u.pat", "    print(f\"{n\")\n    print(2)\n", "u.pat:7:13: error: unterminated `{` in an f-string: expected `}`"),
+        ("s.pat", "    print(f\"a {n:>8\")\n", "s.pat:7:15: error: unterminated `{` in an f-string: expected `}`"),
+        ("e.pat", "    print(f\"a {n + } b\")\n", "bad f-string interpolation: expected an expression"),
+    ];
+    for (file, body, msg) in rejected {
+        std::fs::write(dir.join(file), format!("\"\"\"R.\"\"\"\n\n\ndef main():\n    \"\"\"Run.\"\"\"\n    var n = 1\n{}", body)).unwrap();
+        for args in [&["run", file][..], &["run", "--interp", file][..]] {
+            let st = Command::new(env!("CARGO_BIN_EXE_pat")).args(args).current_dir(&dir).output().unwrap();
+            assert!(!st.status.success(), "{:?}", args);
+            assert!(String::from_utf8_lossy(&st.stderr).contains(msg), "{:?}: {}", args, String::from_utf8_lossy(&st.stderr));
+        }
+        let st = Command::new(env!("CARGO_BIN_EXE_patc")).args([file, "-o", "rbin"]).current_dir(&dir).output().unwrap();
+        assert!(!st.status.success(), "{}", file);
+        assert!(String::from_utf8_lossy(&st.stderr).contains(msg), "{}: {}", file, String::from_utf8_lossy(&st.stderr));
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+const FSTRINGS: &str = r#""""F-string replacement fields are ordinary code (Python 3.12)."""
+
+
+def main():
+    """Run."""
+    var d = {"key": 1, ":": 2}
+    var xs = ["a", "b", "c"]
+    var x = 3.14159
+    var n = 42
+    var t = (1, 2)
+    print(f"{"x"}")
+    print(f"{d["key"]} and {d[":"]}")
+    print(f"{", ".join(xs)}")
+    print(f"{f"{n}"}")
+    print(f"{f"{d["key"]:>4}"}|")
+    print(f"{x:.2f} {n:>8} {{lit}} {n:<5}|")
+    print(f"{'q'} {"it's"}")
+    print(f"{n + 1} {n * 2 - 1} {n < 50}")
+    print(f"{xs[1:3]}")
+    print(f"""multi {
+        n
+        + 1
+    } line""")
+    print(f"{(n +
+        2)}")
+    print(f"{"\n".join(xs)}")
+    print(f'{d['key']}')
+    print(f"{ {"k": 5}["k"] }")
+    print(f"{(lambda: 1)()} {1, 2} {t} {"a" if true else "b"} {rf"\d{t}"} {[y * 2 for y in [1, 2]]}")
+"#;
+
+/// `//`, f-string fields and widening together, in every mode: `//` and
+/// `%` of an int and a float, `//` in an f-string field beside a
+/// same-quote string, a try-expression widened to float (its temporary
+/// converted), and an integer `//` widened is a compile error.
+#[test]
+fn floor_division_fstrings_and_widening_together() {
+    let dir = std::env::temp_dir().join(format!("pat_cli_together_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("m.pat"), TOGETHER).unwrap();
+    let want = "3.0 -4.0 2.0 3.0 3 q\n3.0 1.0 [7.0, 1.5] 7.0\n4.0\n";
+    for args in [&["run", "m.pat"][..], &["run", "--interp", "m.pat"][..]] {
+        let (ok, out, err) = pat(&dir, args);
+        assert!(ok, "{:?}: {}", args, err);
+        assert_eq!(out, want, "{:?}", args);
+    }
+    let st = Command::new(env!("CARGO_BIN_EXE_patc")).args(["m.pat", "-o", "mbin"]).current_dir(&dir).output().unwrap();
+    assert!(st.status.success(), "{}", String::from_utf8_lossy(&st.stderr));
+    let run = Command::new(dir.join("mbin")).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&run.stdout), want);
+    std::fs::write(dir.join("e.pat"), "\"\"\"E.\"\"\"\n\ndef main():\n    \"\"\"Run.\"\"\"\n    var a = 7\n    var f: float = a // 2\n    print(f)\n").unwrap();
+    let (ok, _, err) = pat(&dir, &["run", "e.pat"]);
+    assert!(!ok && err.contains("integer `//` is an integer quotient: write `float(a) // b`"), "{}", err);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+const TOGETHER: &str = r#""""M."""
+
+def g(k: int) -> int throws ValueError:
+    """G.
+
+    k: k.
+    returns: k.
+    throws ValueError: neg.
+    """
+    if k < 0:
+        raise ValueError("neg")
+    return k
+
+def main():
+    """Run."""
+    var n = 7
+    print(n // 2.0, -n // 2.0, n % 2.5, 7.5 // 2, f"{n // 2} {"q"}")
+    var f: float = try g(3) except 0
+    var h: float = try g(-3) except 1
+    print(f, h, [n, 1.5], max(n, 2.5))
+    print(try g(4) except 0.5)
+"#;
+
+/// Tuple assignment in every mode: a swap, a Fibonacci step, nested
+/// targets, a call's tuple, fields of `var self` and of a `var` object,
+/// list elements, owned values handed over (`x, y = y, x` then `move y`);
+/// assigning an immutable binding, a type mismatch and a wrong count are
+/// compile errors.
+#[test]
+fn tuple_assignment_in_every_mode() {
+    let dir = std::env::temp_dir().join(format!("pat_cli_tuple_assign_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("t.pat"), TUPLE_ASSIGN).unwrap();
+    let want = "55 89\ny x\n1 2 3\np [1, 2]\n4 3\n[2, 3] [1]\n[30, 20, 10]\n[[2], [1]]\n[f] [e]\n0 9\n";
+    for args in [&["run", "t.pat"][..], &["run", "--interp", "t.pat"][..]] {
+        let st = Command::new(env!("CARGO_BIN_EXE_pat")).args(args).current_dir(&dir).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&st.stdout), want, "{:?}: {}", args, String::from_utf8_lossy(&st.stderr));
+        assert!(st.status.success(), "{:?}", args);
+    }
+    for rel in [&[][..], &["--release"][..]] {
+        let st = Command::new(env!("CARGO_BIN_EXE_patc")).args(["t.pat", "-o", "tbin"]).args(rel).current_dir(&dir).output().unwrap();
+        assert!(st.status.success(), "{}", String::from_utf8_lossy(&st.stderr));
+        let run = Command::new(dir.join("tbin")).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&run.stdout), want, "{:?}", rel);
+    }
+    let rejected = [
+        ("i.pat", "    a = 1\n    var b = 2\n    a, b = b, a\n", "cannot assign to immutable binding `a`"),
+        ("m.pat", "    var a = 1\n    var b = 2\n    a, b = \"x\", a\n", "type mismatch: expected int, found str"),
+        ("n.pat", "    var a = 1\n    var b = 2\n    a, b = 1, 2, 3\n", "cannot assign 3 values to 2 targets"),
+        ("l.pat", "    xs = [1, 2]\n    a, b = xs\n", "cannot assign list[int] to 2 targets"),
+    ];
+    for (file, body, msg) in rejected {
+        std::fs::write(dir.join(file), format!("\"\"\"R.\"\"\"\n\ndef main():\n    \"\"\"Run.\"\"\"\n{}", body)).unwrap();
+        for args in [&["run", file][..], &["run", "--interp", file][..]] {
+            let st = Command::new(env!("CARGO_BIN_EXE_pat")).args(args).current_dir(&dir).output().unwrap();
+            assert!(!st.status.success(), "{:?}", args);
+            assert!(String::from_utf8_lossy(&st.stderr).contains(msg), "{:?}: {}", args, String::from_utf8_lossy(&st.stderr));
+        }
+        let st = Command::new(env!("CARGO_BIN_EXE_patc")).args([file, "-o", "rbin"]).current_dir(&dir).output().unwrap();
+        assert!(!st.status.success(), "{}", file);
+        assert!(String::from_utf8_lossy(&st.stderr).contains(msg), "{}: {}", file, String::from_utf8_lossy(&st.stderr));
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+const TUPLE_ASSIGN: &str = r#""""Tuple assignment."""
+
+class Point:
+    """A point.
+
+    x: the abscissa.
+    y: the ordinate.
+    """
+    x: int
+    y: int
+
+    def flip(var self):
+        """Swap the coordinates."""
+        self.x, self.y = self.y, self.x
+
+class Pair:
+    """Two lists.
+
+    a: the first.
+    b: the second.
+    """
+    a: list[int]
+    b: list[int]
+
+class Box:
+    """A box.
+
+    items: its items.
+    """
+    items: list[str]
+
+def pair() -> tuple[str, list[int]]:
+    """A pair.
+
+    returns: a name and its values.
+    """
+    return ("p", [1, 2])
+
+def main():
+    """Run."""
+    var a = 0
+    var b = 1
+    for i in range(10):
+        a, b = b, a + b
+    print(a, b)
+    var s = "x"
+    var t = "y"
+    s, t = t, s
+    print(s, t)
+    var c = 0
+    (a, (b, c)) = (1, (2, 3))
+    print(a, b, c)
+    n, vs = pair()
+    print(n, vs)
+    var q = Point(3, 4)
+    q.flip()
+    print(q.x, q.y)
+    var p = Pair([1], [2, 3])
+    p.a, p.b = p.b, p.a
+    print(p.a, p.b)
+    var xs = [10, 20, 30]
+    xs[0], xs[2] = xs[2], xs[0]
+    print(xs)
+    var ls = [[1], [2]]
+    ls[0], ls[1] = ls[1], ls[0]
+    print(ls)
+    var e = Box(["e"])
+    var f = Box(["f"])
+    e, f = f, e
+    g = move f
+    print(e.items, g.items)
+    var lo, hi = 9, 0
+    lo, hi = hi, lo
+    print(lo, hi)
+"#;
+
+#[test]
+fn list_insert_str_repeat_fs_dirs_json_in_every_mode() {
+    let dir = std::env::temp_dir().join(format!("pat_cli_insert_json_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("t.pat"), INSERT_JSON).unwrap();
+    std::os::unix::fs::symlink(".", dir.join("lnk")).unwrap();
+    for args in [&["run", "t.pat"][..], &["run", "--interp", "t.pat"][..]] {
+        let _ = std::fs::remove_dir_all(dir.join("d"));
+        let st = Command::new(env!("CARGO_BIN_EXE_pat")).args(args).current_dir(&dir).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&st.stdout), INSERT_JSON_OUT, "{:?}: {}", args, String::from_utf8_lossy(&st.stderr));
+    }
+    for rel in [&[][..], &["--release"][..]] {
+        let _ = std::fs::remove_dir_all(dir.join("d"));
+        let st = Command::new(env!("CARGO_BIN_EXE_patc")).args(["t.pat", "-o", "tbin"]).args(rel).current_dir(&dir).output().unwrap();
+        assert!(st.status.success(), "{}", String::from_utf8_lossy(&st.stderr));
+        let run = Command::new(dir.join("tbin")).current_dir(&dir).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&run.stdout), INSERT_JSON_OUT, "{:?}", rel);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+const INSERT_JSON: &str = r#""""list.insert and pop(i), str * int, the std.fs directory functions,
+read_head, realpath, getcwd, file_mode, chmod, write_bytes, is_link, stat and lstat,
+std.json."""
+
+from std.json import Json, json_loads, json_dumps
+
+
+def lists():
+    """insert clamps as Python; pop(i) is None out of range."""
+    var xs = [1, 2, 3]
+    xs.insert(1, 9)
+    xs.insert(-1, 8)
+    xs.insert(100, 7)
+    xs.insert(-100, 0)
+    print(xs)
+    var a = xs.pop(1)
+    var b = xs.pop(-1)
+    var c = xs.pop(10)
+    print(a, b, c, xs)
+    var ss = ["a", "b"]
+    ss.insert(0, "z")
+    ss.insert(2, "y")
+    print(ss)
+    var z = ss.pop(0)
+    print(z, ss)
+
+
+def strings():
+    """A string repeated, every target of `*=`."""
+    var s = "ab"
+    s *= 2
+    var xs = ["q"]
+    xs[0] *= 3
+    print("é-" * 2, 3 * "x", "[" + "-" * -1 + "]", s, xs, len("é" * 4))
+
+
+def files():
+    """Directories, renames and metadata."""
+    print(makedirs("d/x/y").is_ok(), makedirs("d/x/y").is_ok(), mkdir("d/x").is_err(), mkdir("d/z").is_ok())
+    write_file("d/f.txt", "hello").unwrap()
+    print(file_size("d/f.txt"), is_file("d/f.txt"), is_dir("d/f.txt"), is_dir("d/x"), mtime("d/f.txt").unwrap() > 1.7e9)
+    print(rename("d/f.txt", "d/g.txt").is_ok(), exists("d/f.txt"), rename("d/no", "d/q").is_err(), file_size("d/no").is_err())
+    print(list_dir("d"), list_dir("d/no").is_err())
+    write_file("d/h.txt", "a\x00bc").unwrap()
+    print(read_head("d/h.txt", 2), read_head("d/h.txt", 9).unwrap().len(), read_head("d/no", 1).is_err())
+    print(realpath("d/x/..").unwrap() == realpath("d").unwrap(), realpath("d").unwrap() == getcwd() + "/d", realpath("d/no").is_err())
+    print(chmod("d/h.txt", 0o751).is_ok(), file_mode("d/h.txt"), chmod("d/no", 0o600).is_err(), file_mode("d/no").is_err())
+    var raw: list[uint8] = [0, 255, 10, 128]
+    print(write_bytes("d/raw.bin", raw).is_ok(), read_bytes("d/raw.bin"), write_bytes("d/no/x", raw).is_err())
+    print(is_link("lnk"), is_dir("lnk"), is_link("d/x"), is_link("d/none"))
+    var s = stat("d/raw.bin").unwrap()
+    var l = lstat("lnk").unwrap()
+    print(s[0], s[1], s[2] > 1700000000000000000, l[0], stat("lnk").unwrap()[0], stat("d").unwrap()[0], stat("d/none").is_err(), lstat("d/none").is_err())
+
+
+def to_json() throws ValueError:
+    """Python's text, both ways.
+
+    throws ValueError: never (the bad texts are caught).
+    """
+    var v = json_loads("{\"b\": [1, 2.5, -0, 1e3, true, null, \"x\\ty\\u00e9\\ud83d\\ude00\"], \"a\": {}, \"d\": \"é\"}")
+    print(json_dumps(v))
+    print(json_dumps(v, indent = 1, sort_keys = true))
+    print(json_dumps(v, ensure_ascii = false))
+    print(v.get("b").unwrap().at(1).unwrap().as_float(), v.get("zz").is_none(), v.get("d").unwrap().as_str())
+    var o: dict[str, Json] = {}
+    o["n"] = JsonInt(3)
+    o["s"] = JsonStr("q\"\\")
+    print(json_dumps(JsonObject(o)))
+    for bad in ["", "[1,]", "{\"a\" 1}", "\"abc", "{1: 2}", "[1]x", "\n  tru"]:
+        try:
+            var r = json_loads(bad)
+            print("accepted", json_dumps(r))
+        except ValueError as e:
+            print(str(e))
+
+
+def main() throws ValueError:
+    """Each part.
+
+    throws ValueError: from json.
+    """
+    lists()
+    strings()
+    files()
+    to_json()
+"#;
+
+const INSERT_JSON_OUT: &str = r#"[0, 1, 9, 2, 8, 3, 7]
+Some(1) Some(7) None [0, 9, 2, 8, 3]
+[z, a, y, b]
+Some(z) [a, y, b]
+é-é- xxx [] abab [qqq] 4
+true true true true
+Ok(5) true false true true
+true false true true
+Ok([g.txt, x, z]) true
+Ok([97, 0]) 4 true
+true true true
+true Ok(489) true true
+true Ok([0, 255, 10, 128]) true
+true true false false
+file 4 true link dir dir true true
+{"b": [1, 2.5, 0, 1000.0, true, null, "x\ty\u00e9\ud83d\ude00"], "a": {}, "d": "\u00e9"}
+{
+ "a": {},
+ "b": [
+  1,
+  2.5,
+  0,
+  1000.0,
+  true,
+  null,
+  "x\ty\u00e9\ud83d\ude00"
+ ],
+ "d": "\u00e9"
+}
+{"b": [1, 2.5, 0, 1000.0, true, null, "x\tyé😀"], "a": {}, "d": "é"}
+Some(2.5) true Some(é)
+{"n": 3, "s": "q\"\\"}
+ValueError("Expecting value: line 1 column 1 (char 0)")
+ValueError("Illegal trailing comma before end of array: line 1 column 3 (char 2)")
+ValueError("Expecting ':' delimiter: line 1 column 6 (char 5)")
+ValueError("Unterminated string starting at: line 1 column 1 (char 0)")
+ValueError("Expecting property name enclosed in double quotes: line 1 column 2 (char 1)")
+ValueError("Extra data: line 1 column 4 (char 3)")
+ValueError("Expecting value: line 2 column 3 (char 3)")
+"#;
+
+/// std.net over a Unix domain socket, with bytes that are not UTF-8:
+/// `listen_unix`, `connect_unix`, `Conn.read_bytes` / `write_bytes`, the
+/// same in every mode (an existing path refused, a missing one an
+/// IoError worded as TCP's).
+#[test]
+fn unix_sockets_and_bytes_in_every_mode() {
+    let dir = std::env::temp_dir().join(format!("pat_cli_unix_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("t.pat"), UNIX_SOCKETS).unwrap();
+    let want = "0 true\n[[0, 255, 104, 200], [0, 255, 104, 200, 0, 255, 104, 200, 33]]\nIoError(\"connect s.sock: No such file or directory (os error 2)\")\n";
+    for args in [&["run", "t.pat"][..], &["run", "--interp", "t.pat"][..]] {
+        let st = Command::new(env!("CARGO_BIN_EXE_pat")).args(args).current_dir(&dir).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&st.stdout), want, "{:?}: {}", args, String::from_utf8_lossy(&st.stderr));
+    }
+    for rel in [&[][..], &["--release"][..]] {
+        let st = Command::new(env!("CARGO_BIN_EXE_patc")).args(["t.pat", "-o", "tbin"]).args(rel).current_dir(&dir).output().unwrap();
+        assert!(st.status.success(), "{}", String::from_utf8_lossy(&st.stderr));
+        let run = Command::new(dir.join("tbin")).current_dir(&dir).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&run.stdout), want, "{:?}", rel);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+const UNIX_SOCKETS: &str = r#""""Unix sockets and bytes."""
+
+from std.future import gather
+from std.net import listen_unix, connect_unix
+
+
+async def serve(l: Listener) -> list[uint8] throws IoError:
+    """Echo one message, its bytes doubled in count.
+
+    l: the listener.
+    returns: what it read.
+    throws IoError: a socket failed.
+    """
+    var c = await l.accept()
+    var b = await c.read_bytes(100)
+    var twice = b.clone()
+    twice.extend(b.clone())
+    await c.write_bytes(twice)
+    await c.write("!")
+    c.close()
+    return b
+
+
+async def client(path: str) -> list[uint8] throws IoError:
+    """Send bytes, read the answer to its end.
+
+    path: the socket.
+    returns: the answer.
+    throws IoError: a socket failed.
+    """
+    var c = await connect_unix(path)
+    var msg: list[uint8] = [0, 255, 104, 200]
+    await c.write_bytes(msg)
+    var out: list[uint8] = []
+    while true:
+        var r = await c.read_bytes(3)
+        if len(r) == 0:
+            break
+        out.extend(move r)
+    return out
+
+
+async def both(l: Listener) -> list[list[uint8]] throws IoError:
+    """Serve and connect at once.
+
+    l: the listener.
+    returns: the server's and the client's bytes.
+    throws IoError: a socket failed.
+    """
+    return await gather([serve(l), client("s.sock")])
+
+
+def main() throws IoError:
+    """Run it.
+
+    throws IoError: a socket failed.
+    """
+    if exists("s.sock"):
+        remove("s.sock")?
+    var l = listen_unix("s.sock")?
+    print(l.port(), listen_unix("s.sock").is_err())
+    print(block_on(both(l)))
+    l.close()
+    remove("s.sock")?
+    try:
+        block_on(connect_unix("s.sock"))
+    except IoError as e:
+        print(str(e))
+"#;
+
+#[test]
+fn string_literals_hold_nul_in_every_mode() {
+    let dir = std::env::temp_dir().join(format!("pat_cli_nul_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("t.pat"), NUL_LITERALS).unwrap();
+    let want = "1 3 3 1\n3 true\n";
+    for args in [&["run", "t.pat"][..], &["run", "--interp", "t.pat"][..]] {
+        let st = Command::new(env!("CARGO_BIN_EXE_pat")).args(args).current_dir(&dir).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&st.stdout), want, "{:?}: {}", args, String::from_utf8_lossy(&st.stderr));
+    }
+    for rel in [&[][..], &["--release"][..]] {
+        let st = Command::new(env!("CARGO_BIN_EXE_patc")).args(["t.pat", "-o", "tbin"]).args(rel).current_dir(&dir).output().unwrap();
+        assert!(st.status.success(), "{}", String::from_utf8_lossy(&st.stderr));
+        let run = Command::new(dir.join("tbin")).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&run.stdout), want, "{:?}", rel);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+const NUL_LITERALS: &str = r#""""A literal's NUL is a character of it."""
+
+
+def main():
+    """Lengths and a split on NUL."""
+    print("\x00".byte_len(), "a\x00b".byte_len(), len("a\x00b"), "\u0000".byte_len())
+    print(len("a\x00b\x00c".split("\x00")), "a\x00b" == "a" + str(char(0)) + "b")
+"#;
+
+/// A program's own `__clone` (a runtime library name) keeps the
+/// runtime's; trim_start and trim_end; an exception prints its message
+/// as it is; a float from 1e16 prints in the exponent form (Python's
+/// repr); a JSON integer beyond the int range reads as a float — the
+/// same in every mode. std.process (compiled modes): `env` and `poll`.
+#[test]
+fn own_runtime_names_trim_float_repr_process_env_poll_in_every_mode() {
+    let dir = std::env::temp_dir().join(format!("pat_cli_gaps_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("t.pat"), GAPS).unwrap();
+    std::fs::write(dir.join("p.pat"), GAPS_PROCESS).unwrap();
+    for args in [&["run", "t.pat"][..], &["run", "--interp", "t.pat"][..], &["run", "p.pat"][..]] {
+        let st = Command::new(env!("CARGO_BIN_EXE_pat")).args(args).current_dir(&dir).output().unwrap();
+        let want = if args.contains(&"p.pat") { GAPS_PROCESS_OUT } else { GAPS_OUT };
+        assert_eq!(String::from_utf8_lossy(&st.stdout), want, "{:?}: {}", args, String::from_utf8_lossy(&st.stderr));
+    }
+    for (src, want) in [("t.pat", GAPS_OUT), ("p.pat", GAPS_PROCESS_OUT)] {
+        let st = Command::new(env!("CARGO_BIN_EXE_patc")).args([src, "-o", "tbin"]).current_dir(&dir).output().unwrap();
+        assert!(st.status.success(), "{}", String::from_utf8_lossy(&st.stderr));
+        let run = Command::new(dir.join("tbin")).current_dir(&dir).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&run.stdout), want, "{}", src);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+const GAPS: &str = r#""""Runtime names, trims, exceptions, float repr, big JSON ints."""
+
+from std.json import json_loads, json_dumps, JsonNull, JsonInt
+
+
+class A:
+    """A value.
+
+    x: its number.
+    """
+
+    x: int
+
+
+def __clone(a: A) -> A:
+    """A's next.
+
+    a: the value.
+    returns: the next.
+    """
+    return A(a.x + 1)
+
+
+def main() throws ValueError:
+    """Run.
+
+    throws ValueError: not JSON.
+    """
+    var d = {"k": [1, 2]}
+    print(__clone(A(1)).x, d.get("k"))
+    print("[" + " \t a b \n".trim_start() + "]", "[" + " a b \r\n".trim_end() + "]", "[" + "\x0ca ".trim() + "]")
+    print(ValueError("x\\y\"z"))
+    try:
+        json_loads("\"a\\qb\"")
+    except ValueError as e:
+        print(e)
+    print([1e15, 1e16, -1e16, 12345678901234567.0, 2.0 ** 70, 9999999999999998.0, 1e-05, 123456789012345.6, 1.5e300])
+    print(f"{1e17}", str(2e16))
+    var v = json_loads("[18446744073709551615, 9223372036854775807, -9223372036854775808]")
+    print(json_dumps(v))
+    var w = json_loads("{\"a\": [1, {\"b\": null}]}")
+    print(json_dumps(w, separators = (",", ":")), json_dumps(w, indent = 0, separators = (";", "=")).replace("\n", "|"))
+    match JsonInt(1):
+        case JsonNull:
+            print("null")
+        case JsonInt(i):
+            print("int", i)
+        case _:
+            print("other")
+    for t in ["\"\\u12\"", "\"\\ud800\\u12\"", "[" * 600 + "]" * 600, "[" * 512 + "]" * 512]:
+        try:
+            print(len(json_dumps(json_loads(t))))
+        except ValueError as e:
+            print(e)
+"#;
+
+const GAPS_OUT: &str = "2 Some([1, 2])
+[a b \n] [ a b] [\x0ca]
+ValueError(\"x\\y\"z\")
+ValueError(\"Invalid \\escape: line 1 column 3 (char 2)\")
+[1000000000000000.0, 1e+16, -1e+16, 1.2345678901234568e+16, 1.1805916207174113e+21, 9999999999999998.0, 1e-05, 123456789012345.6, 1.5e+300]
+1e+17 2e+16
+[1.8446744073709552e+19, 9223372036854775807, -9223372036854775808]
+{\"a\":[1,{\"b\":null}]} {|\"a\"=[|1;|{|\"b\"=null|}|]|}
+int 1
+ValueError(\"Invalid \\uXXXX escape: line 1 column 3 (char 2)\")
+ValueError(\"Invalid \\uXXXX escape: line 1 column 9 (char 8)\")
+ValueError(\"maximum recursion depth exceeded while decoding a JSON array from a unicode string\")
+1024
+";
+
+const GAPS_PROCESS: &str = r#""""std.process: env and poll."""
+
+from std.process import start_process, run_process, env_var, set_env, unset_env
+
+
+def main() throws IoError:
+    """Run.
+
+    throws IoError: a child failed.
+    """
+    var r = run_process(["sh", "-c", "echo $PAT_A:$PAT_B; exit 2"], env = {"PAT_A": "a", "PAT_B": "b c"})?
+    print(r.status, r.out.trim())
+    var p = start_process(["sh", "-c", "sleep 0.2; exit 5"])?
+    print(p.poll())
+    while p.poll().is_none():
+        pass
+    print(p.poll(), p.wait(), p.wait())
+    var q = start_process(["true"])?
+    print(q.wait(), q.poll())
+    set_env("PAT_SET", "x y")
+    print(env_var("PAT_SET"), run_process(["sh", "-c", "echo $PAT_SET"])?.out.trim())
+    unset_env("PAT_SET")
+    print(env_var("PAT_SET"))
+"#;
+
+const GAPS_PROCESS_OUT: &str = "2 a:b c\nNone\nSome(5) 5 5\n0 Some(0)\nSome(x y) x y\nNone\n";
+
+/// `spawn_local(fut)` starts a future beside the caller on the running
+/// event loop (a server's connections); its handle, awaited, gives the
+/// result; a failure nobody awaits is reported on stderr; outside an
+/// event loop it runs at once — in every mode.
+#[test]
+fn spawn_local_starts_futures_in_every_mode() {
+    let dir = std::env::temp_dir().join(format!("pat_cli_spawn_local_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("t.pat"), SPAWN_LOCAL).unwrap();
+    let want = "started\ndone fast\ndone slow\n4\ndone inline\noutside\n6\n";
+    let err = "detached future failed: ValueError: boom";
+    for args in [&["run", "t.pat"][..], &["run", "--interp", "t.pat"][..]] {
+        let st = Command::new(env!("CARGO_BIN_EXE_pat")).args(args).current_dir(&dir).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&st.stdout), want, "{:?}: {}", args, String::from_utf8_lossy(&st.stderr));
+        assert!(String::from_utf8_lossy(&st.stderr).contains(err), "{:?}", args);
+    }
+    let st = Command::new(env!("CARGO_BIN_EXE_patc")).args(["t.pat", "-o", "tbin"]).current_dir(&dir).output().unwrap();
+    assert!(st.status.success(), "{}", String::from_utf8_lossy(&st.stderr));
+    let run = Command::new(dir.join("tbin")).current_dir(&dir).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&run.stdout), want);
+    assert!(String::from_utf8_lossy(&run.stderr).contains(err));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+const SPAWN_LOCAL: &str = r#""""spawn_local."""
+
+from std.future import spawn_local, sleep, block_on
+
+
+async def worker(name: str, delay: float) -> int:
+    """Sleep, print, return.
+
+    name: its name.
+    delay: how long.
+    returns: the name's length.
+    """
+    await sleep(delay)
+    print("done", name)
+    return len(name)
+
+
+async def failing() -> int throws ValueError:
+    """Fail after a while.
+
+    returns: never.
+    throws ValueError: always.
+    """
+    await sleep(0.01)
+    raise ValueError("boom")
+
+
+async def root() -> int throws ValueError:
+    """Start three, await one.
+
+    returns: a sum.
+    throws ValueError: a start.
+    """
+    var a = spawn_local(worker("slow", 0.05))
+    spawn_local(worker("fast", 0.01)).detach()
+    spawn_local(failing()).detach()
+    print("started")
+    var n = await a
+    await sleep(0.02)
+    return n
+
+
+def main() throws ValueError:
+    """Run.
+
+    throws ValueError: a start.
+    """
+    print(block_on(root()))
+    var h = spawn_local(worker("inline", 0.0))
+    print("outside")
+    print(block_on(h))
+"#;
+
+/// `patc --pymodule`: an export named like a std function (`column`,
+/// std.dataframe's) links qualified inside the program and keeps its
+/// name for Python, in both backends. Skipped without python3-config.
+#[test]
+fn a_python_module_export_named_like_std() {
+    if Command::new("python3-config").arg("--includes").output().map(|o| !o.status.success()).unwrap_or(true) {
+        eprintln!("skipped: python3-config not available");
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("pat_cli_pystd_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("cols.pat"),
+        "\"\"\"Columns.\"\"\"\n\nexport def column(x: ndarray[float, 2], j: int) -> float:\n    \"\"\"A column's sum.\n\n    x: the values\n    j: the column\n    returns: the sum of column j\n    \"\"\"\n    return x[:, j].sum()\n",
+    )
+    .unwrap();
+    for release in [false, true] {
+        let mut args = vec!["cols.pat", "--pymodule", "-o", "cols.so"];
+        if release {
+            args.push("--release");
+        }
+        let st = Command::new(env!("CARGO_BIN_EXE_patc")).args(&args).current_dir(&dir).output().unwrap();
+        assert!(st.status.success(), "{}", String::from_utf8_lossy(&st.stderr));
+        let code = "import array, cols\nprint(cols.column(memoryview(array.array('d', [1.0, 2.0, 3.0, 4.0])).cast('B').cast('d', (2, 2)), 1))";
+        let run = Command::new("python3").args(["-c", code]).current_dir(&dir).output().unwrap();
+        assert!(run.status.success(), "{}", String::from_utf8_lossy(&run.stderr));
+        assert_eq!(String::from_utf8_lossy(&run.stdout), "6.0\n", "release={}", release);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// std.python's arrays: `py_eval_array` takes a Python buffer of the
+/// expected element type and rank (array.array, a memoryview, a NumPy
+/// array), read-only, and outlives Python's name for it; another type,
+/// rank or layout is a ValueError naming the fix. `py_set_array` copies a
+/// pat array (a strided view too) into a new NumPy array — checked where
+/// the embedded Python has numpy. The same output in every mode. Skipped
+/// without python3 >= 3.12.
+#[test]
+fn embedded_python_exchanges_arrays() {
+    let ok = Command::new("python3")
+        .args(["-c", "import sys; sys.exit(0 if sys.version_info >= (3, 12) else 1)"])
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false);
+    if !ok {
+        eprintln!("skipped: python3 >= 3.12 not available");
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("pat_cli_pyarrays_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("a.pat"), PY_ARRAYS).unwrap();
+    let base = "[[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]] 21.0\n[7, 8, 9]\n\
+        ValueError(\"expected 2 dimensions for ndarray[float, 2], got 1\")\n\
+        ValueError(\"expected elements of dtype float64 for ndarray[float, 2], got format 'f' of 4 bytes\")\n\
+        ValueError(\"expected a C-contiguous array for ndarray[float, 2] (np.ascontiguousarray(x, dtype=np.float64) makes one), got <class 'list'>\")\n\
+        ValueError(\"name 'nope' is not defined\")\n6.0\n";
+    let with_numpy = format!(
+        "{}('ndarray', 'float64', (2, 3))\n[[10.0, 40.0], [20.0, 50.0], [30.0, 60.0]]\n[[1.0, 4.0], [2.0, 5.0], [3.0, 6.0]]\n\
+         ValueError(\"expected a C-contiguous array for ndarray[float, 2] (np.ascontiguousarray(x, dtype=np.float64) makes one), got <class 'numpy.ndarray'>\")\n",
+        base
+    );
+    let without = format!("{}no numpy\n", base);
+    let check = |out: &str, what: &str| {
+        assert!(out == with_numpy || out == without, "{}: {}", what, out);
+    };
+    let (ok, first, err) = pat(&dir, &["run", "--interp", "a.pat"]);
+    assert!(ok, "{}", err);
+    check(&first, "interp");
+    let (ok, out, err) = pat(&dir, &["run", "a.pat"]);
+    assert!(ok, "{}", err);
+    assert_eq!(out, first, "jit");
+    for release in [false, true] {
+        let mut args = vec!["a.pat", "-o", "abin"];
+        if release {
+            args.push("--release");
+        }
+        let st = Command::new(env!("CARGO_BIN_EXE_patc")).args(&args).current_dir(&dir).output().unwrap();
+        assert!(st.status.success(), "{}", String::from_utf8_lossy(&st.stderr));
+        let run = Command::new(dir.join("abin")).current_dir(&dir).output().unwrap();
+        assert!(run.status.success(), "{}", String::from_utf8_lossy(&run.stderr));
+        assert_eq!(String::from_utf8_lossy(&run.stdout), first, "release={}", release);
+    }
+    // the array is read-only: a write panics
+    std::fs::write(dir.join("w.pat"), "\"\"\"Write.\"\"\"\n\nfrom std.python import py_eval_array\n\ndef main() throws ValueError:\n    \"\"\"Run.\n\n    throws ValueError: a Python error.\n    \"\"\"\n    var a: ndarray[int32, 1] = py_eval_array(\"__import__('array').array('i', [1, 2])\")?\n    a[0] = int32(5)\n").unwrap();
+    let st = Command::new(env!("CARGO_BIN_EXE_patc")).args(["w.pat", "-o", "wbin"]).current_dir(&dir).output().unwrap();
+    assert!(st.status.success(), "{}", String::from_utf8_lossy(&st.stderr));
+    let run = Command::new(dir.join("wbin")).output().unwrap();
+    assert!(!run.status.success());
+    assert!(String::from_utf8_lossy(&run.stderr).contains("this ndarray is read-only"), "{}", String::from_utf8_lossy(&run.stderr));
+    let (ok, _, err) = pat(&dir, &["run", "--interp", "w.pat"]);
+    assert!(!ok && err.contains("this ndarray is read-only"), "{}", err);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+const PY_ARRAYS: &str = r#""""Arrays through std.python."""
+
+from std.python import py_run, py_eval, py_set_array, py_eval_array
+
+
+def show(r: Result[ndarray[float, 2], ValueError]) -> none:
+    """Print an array or the error.
+
+    r: the result.
+    """
+    match r:
+        case Ok(x):
+            print(x)
+        case Err(e):
+            print(e)
+
+
+def main() throws ValueError:
+    """Run.
+
+    throws ValueError: a Python error.
+    """
+    py_run("import array\nm = memoryview(array.array('d', [1.0, 2.0, 3.0, 4.0, 5.0, 6.0])).cast('B').cast('d', (2, 3))")?
+    var a: ndarray[float, 2] = py_eval_array("m")?
+    print(a, a.sum())
+    var c: ndarray[int32, 1] = py_eval_array("array.array('i', [7, 8, 9])")?
+    print(c)
+    show(py_eval_array("array.array('d', [1.0])"))
+    show(py_eval_array("array.array('f', [1.0] * 4)"))
+    show(py_eval_array("[1.0]"))
+    show(py_eval_array("nope"))
+    py_run("del m")?
+    print(a[1, 2])
+    match py_run("import numpy as np"):
+        case Ok(_):
+            py_set_array("x", a)?
+            py_run("y = (x * 10).T.copy()")?
+            print(py_eval("type(x).__name__, str(x.dtype), x.shape")?)
+            var y: ndarray[float, 2] = py_eval_array("y")?
+            print(y)
+            py_set_array("t", a.transpose())?
+            print(py_eval("t.tolist()")?)
+            show(py_eval_array("y.T"))
+        case Err(_):
+            print("no numpy")
+"#;
+
+/// A spawned task serving a socket under its own `block_on` while `main`
+/// talks to it under another: the interpreter gives the other contexts a
+/// turn before an executor pauses on its sockets (it hung there), so
+/// both modes answer.
+#[test]
+fn a_task_serves_while_main_connects_in_every_mode() {
+    let dir = std::env::temp_dir().join(format!("pat_cli_serve_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("s.pat"), SERVE_TASK).unwrap();
+    for args in [&["run", "s.pat"][..], &["run", "--interp", "s.pat"][..]] {
+        let (ok, out, err) = pat(&dir, args);
+        assert!(ok, "{:?}: {}", args, err);
+        assert_eq!(out, "pong:ping\nping\n", "{:?}", args);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+const SERVE_TASK: &str = r#""""Server task and client main."""
+
+from std.net import listen, connect, Listener
+
+
+async def serve(l: Listener) -> str throws IoError:
+    """Accept one connection and answer.
+
+    l: the listener.
+    returns: what it read.
+    throws IoError: io.
+    """
+    var c = await l.accept()
+    var got = await c.read(100)
+    await c.write("pong:" + got)
+    c.close()
+    return got
+
+
+async def ask(port: int) -> str throws IoError:
+    """Connect and ask.
+
+    port: the port.
+    returns: the answer.
+    throws IoError: io.
+    """
+    var c = await connect("127.0.0.1", port)
+    await c.write("ping")
+    var r = await c.read(100)
+    c.close()
+    return r
+
+
+def server(l: Listener) -> str throws IoError:
+    """The server, under its own block_on.
+
+    l: the listener.
+    returns: what it read.
+    throws IoError: io.
+    """
+    return block_on(serve(l))
+
+
+def main() throws IoError:
+    """Run.
+
+    throws IoError: io.
+    """
+    var l = listen("127.0.0.1", 0)?
+    var port = l.port()
+    var t = spawn server(l)
+    print(block_on(ask(port)))
+    print(t.join())
+"#;
+
+/// A `@kernel` may have the name of a std function (`matmul`, `inv`):
+/// its companions `<name>__wgsl()` and `<name>__params(...)` are there,
+/// in the program and imported from a module, and the WGSL entry point
+/// keeps the kernel's name. The source and the words are made without a
+/// GPU: `pat run`, `patc` and `patc --release`.
+#[test]
+fn kernel_named_like_a_std_function() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/gpu");
+    let want = "true true\ntrue true\n[4294967295] [1073741824]\n";
+    let (ok, out, err) = pat(&dir, &["run", "matmul.pat"]);
+    assert!(ok, "{}", err);
+    assert_eq!(out, want);
+    let bin = std::env::temp_dir().join(format!("pat_cli_kernel_name_{}", std::process::id()));
+    for rel in [&[][..], &["--release"][..]] {
+        let st = Command::new(env!("CARGO_BIN_EXE_patc")).arg("matmul.pat").arg("-o").arg(&bin).args(rel).current_dir(&dir).output().unwrap();
+        assert!(st.status.success(), "{:?}: {}", rel, String::from_utf8_lossy(&st.stderr));
+        let run = Command::new(&bin).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&run.stdout), want, "{:?}", rel);
+    }
+    let _ = std::fs::remove_file(&bin);
+    let _ = std::fs::remove_file(format!("{}.prog.o", bin.display()));
+    let _ = std::fs::remove_file(format!("{}.runtime.o", bin.display()));
+}
+
+/// The interpreter loads and checks a program that names std.gpu, and
+/// runs it up to the first std.gpu function that needs the compiled
+/// runtime: `gpu()` raises `GpuError` saying that the interpreter has
+/// no std.gpu (a program may catch it as a missing device); a function
+/// of std.gpu that is plain pat (`f32_bits`) runs. A module with
+/// `@kernel`s makes their WGSL and parameter words as the compiled
+/// modes do (tests/data/gpu/matmul.pat); every program of examples/gpu
+/// stops at its `gpu()`.
+#[test]
+fn interpreter_loads_std_gpu_programs() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let dir = std::env::temp_dir().join(format!("pat_cli_interp_gpu_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let no_gpu = "error: GpuError: the interpreter has no std.gpu: `gpu` runs compiled (`pat run`, `pat test`, `patc`)\n";
+    std::fs::write(dir.join("g.pat"), INTERP_GPU).unwrap();
+    let (ok, out, err) = pat(&dir, &["run", "--interp", "g.pat"]);
+    assert!(ok, "{}", err);
+    assert_eq!(out, "none\ncpu: the interpreter has no std.gpu: `gpu` runs compiled (`pat run`, `pat test`, `patc`)\n1065353216\n");
+    std::fs::write(dir.join("h.pat"), INTERP_GPU.replace("print(device(false))", "print(device(true))")).unwrap();
+    let (ok, out, err) = pat(&dir, &["run", "--interp", "h.pat"]);
+    assert!(!ok && out.is_empty() && err == no_gpu, "{}{}", out, err);
+    let (ok, out, err) = pat(&root.join("tests/data/gpu"), &["run", "--interp", "matmul.pat"]);
+    assert!(ok, "{}", err);
+    assert_eq!(out, "true true\ntrue true\n[4294967295] [1073741824]\n");
+    let mut files: Vec<PathBuf> = std::fs::read_dir(root.join("examples/gpu")).unwrap().map(|e| e.unwrap().path()).filter(|p| p.extension().is_some_and(|x| x == "pat")).collect();
+    files.sort();
+    for f in &files {
+        let (ok, _, err) = pat(&dir, &["run", "--interp", &f.to_string_lossy()]);
+        assert!(!ok && err.ends_with(no_gpu), "{}: {}", f.display(), err);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+const INTERP_GPU: &str = r#""""std.gpu named, run without a GPU."""
+
+from std.gpu import GpuError, f32_bits, gpu
+
+def device(on: bool) -> str throws GpuError:
+    """The device's description, when asked.
+
+    on: whether to open the device.
+    returns: its description, or "none".
+    throws GpuError: no device.
+    """
+    if on:
+        return gpu().info()
+    return "none"
+
+def fallback() -> str:
+    """The device, or the CPU.
+
+    returns: its name.
+    """
+    try:
+        return gpu().info()
+    except GpuError as e:
+        return "cpu: " + e.message()
+
+def main() throws GpuError:
+    """Print.
+
+    throws GpuError: no device.
+    """
+    print(device(false))
+    print(fallback())
+    print(f32_bits(1.0))
+"#;
+
+/// The programs of examples/gpu need a GPU to run, so the sweep skips
+/// them; each still passes the check (`pat check`, with the file as the
+/// project's entry) and compiles (`patc`, which lowers every kernel to
+/// WGSL), so they cannot rot unseen.
+#[test]
+fn gpu_examples_check_and_compile() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let base = std::env::temp_dir().join(format!("pat_cli_gpu_examples_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&base).unwrap();
+    let mut files: Vec<PathBuf> = std::fs::read_dir(root.join("examples/gpu")).unwrap().map(|e| e.unwrap().path()).filter(|p| p.extension().is_some_and(|x| x == "pat")).collect();
+    files.sort();
+    assert!(files.len() >= 6, "{:?}", files);
+    for f in &files {
+        std::fs::write(base.join("pat.toml"), format!("[package]\nname = \"g\"\nentry = \"{}\"\n", f.display())).unwrap();
+        let (ok, _, err) = pat(&base, &["check"]);
+        assert!(ok, "pat check {}: {}", f.display(), err);
+        let st = Command::new(env!("CARGO_BIN_EXE_patc")).arg(f).arg("-o").arg(base.join("bin")).current_dir(&base).output().unwrap();
+        assert!(st.status.success(), "patc {}: {}", f.display(), String::from_utf8_lossy(&st.stderr));
+    }
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+/// A function reads a module-level binding of its module wherever the
+/// binding is written (spec/modules.md, Namespaces).
+/// tests/data/globals/forward.pat: functions, a nested function, a
+/// method and a top-level lambda read bindings bound below them (a
+/// list, a computed int, a float and a str constant, a dict, a `var`
+/// changed): the four modes print the same. early_const.pat: a literal
+/// constant read by a function that an earlier top-level statement
+/// calls, before the constant's statement ran: the NameError naming the
+/// binding in every mode.
+#[test]
+fn module_level_bindings_read_wherever_bound() {
+    let dir = std::env::temp_dir().join(format!("pat_cli_forward_globals_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/globals");
+    for f in ["forward.pat", "early_const.pat"] {
+        std::fs::write(dir.join(f), std::fs::read_to_string(data.join(f)).unwrap()).unwrap();
+    }
+    let cases = [
+        ("forward", true, "1.5 6.25 coeffs:3:100 11.5\n2 2\n", ""),
+        ("early_const", false, "", "panic: NameError: undefined global `LIMIT`\n"),
+    ];
+    for (f, want_ok, want_out, want_err) in cases {
+        let file = format!("{}.pat", f);
+        for args in [&["run", "--interp", file.as_str()][..], &["run", file.as_str()][..]] {
+            let (ok, out, err) = pat(&dir, args);
+            assert_eq!((ok, out.as_str(), err.as_str()), (want_ok, want_out, want_err), "{:?}", args);
+        }
+        for (bin, flags) in [("dev", &[][..]), ("rel", &["--release"][..])] {
+            let exe = format!("{}_{}", f, bin);
+            let st = Command::new(env!("CARGO_BIN_EXE_patc")).args([file.as_str(), "-o", &exe]).args(flags).current_dir(&dir).output().unwrap();
+            assert!(st.status.success(), "{}", String::from_utf8_lossy(&st.stderr));
+            let run = Command::new(dir.join(&exe)).output().unwrap();
+            let got = (run.status.success(), String::from_utf8_lossy(&run.stdout).to_string(), String::from_utf8_lossy(&run.stderr).to_string());
+            assert_eq!((got.0, got.1.as_str(), got.2.as_str()), (want_ok, want_out, want_err), "{}", exe);
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Initialisation order and literal conversions.
+/// tests/data/globals/std_first.pat calls `main` at its top level, where
+/// std.random's constants are read: the std module's top-level
+/// statements run before the program's (spec/modules.md, Imports).
+/// conversions.pat binds constants as numeric conversions of literals
+/// after a top-level call, and two fixed-width `var` globals that a
+/// function changes. The interpreter, `pat run`, patc (dev and release)
+/// and the wasm target print the same.
+#[test]
+fn std_modules_initialize_first_and_conversions_fold() {
+    let dir = std::env::temp_dir().join(format!("pat_cli_init_order_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/globals");
+    let cases = [
+        ("std_first", "14 15 true\n14 15 true\n"),
+        ("conversions", "3 9223372036854775808 -1 1.5 3.0 7 255 -128 0.1 4294967295 0.25\n1 1 3.0 1.5 42 255 -127\n9223372036854775808 -1 1.5 3.0 7 255 -128 0.1 4294967297 1.0\n"),
+    ];
+    let wasm = Command::new("wasmtime").arg("--version").output().is_ok_and(|o| o.status.success());
+    for (f, want) in cases {
+        let file = format!("{}.pat", f);
+        std::fs::write(dir.join(&file), std::fs::read_to_string(data.join(&file)).unwrap()).unwrap();
+        for args in [&["run", "--interp", file.as_str()][..], &["run", file.as_str()][..]] {
+            let (ok, out, err) = pat(&dir, args);
+            assert!(ok, "{:?}: {}", args, err);
+            assert_eq!(out, want, "{:?}", args);
+        }
+        for (bin, flags) in [("dev", &[][..]), ("rel", &["--release"][..])] {
+            let exe = format!("{}_{}", f, bin);
+            let st = Command::new(env!("CARGO_BIN_EXE_patc")).args([file.as_str(), "-o", &exe]).args(flags).current_dir(&dir).output().unwrap();
+            assert!(st.status.success(), "{}", String::from_utf8_lossy(&st.stderr));
+            let run = Command::new(dir.join(&exe)).output().unwrap();
+            assert!(run.status.success(), "{}: {}", exe, String::from_utf8_lossy(&run.stderr));
+            assert_eq!(String::from_utf8_lossy(&run.stdout), want, "{}", exe);
+        }
+        if wasm {
+            let out = format!("{}.wasm", f);
+            let st = Command::new(env!("CARGO_BIN_EXE_patc")).args([file.as_str(), "-o", &out, "--target", "wasm"]).current_dir(&dir).output().unwrap();
+            let err = String::from_utf8_lossy(&st.stderr).to_string();
+            if !st.status.success() && (err.contains("needs a WASI sysroot") || err.contains("needs wasm-ld")) {
+                continue;
+            }
+            assert!(st.status.success(), "{}", err);
+            let run = Command::new("wasmtime").args(["run", out.as_str()]).current_dir(&dir).output().unwrap();
+            assert_eq!(String::from_utf8_lossy(&run.stdout), want, "{}", out);
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A list of simd values: a literal, a repeat, an element
+/// set (from the end too), insert, pop, iteration, clone, a slice,
+/// extend, append, a dict of simd values, simd[uint64, 8] items, the
+/// same in the four modes and on wasm.
+#[test]
+fn list_of_simd_values() {
+    let dir = std::env::temp_dir().join(format!("pat_cli_list_simd_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/simd/list_of_simd.pat");
+    std::fs::write(dir.join("ls.pat"), std::fs::read_to_string(src).unwrap()).unwrap();
+    let want = "6 4 2\n1 6 64\n3 101 16\n440\n101 1\n2 6\n6 4\n7.0\n8 2\n7 21\n";
+    for args in [&["run", "--interp", "ls.pat"][..], &["run", "ls.pat"][..]] {
+        let (ok, out, err) = pat(&dir, args);
+        assert!(ok, "{:?}: {}", args, err);
+        assert_eq!(out, want, "{:?}", args);
+    }
+    for (bin, flags) in [("ls_dev", &[][..]), ("ls_rel", &["--release"][..])] {
+        let st = Command::new(env!("CARGO_BIN_EXE_patc")).args(["ls.pat", "-o", bin]).args(flags).current_dir(&dir).output().unwrap();
+        assert!(st.status.success(), "{}", String::from_utf8_lossy(&st.stderr));
+        let run = Command::new(dir.join(bin)).output().unwrap();
+        assert!(run.status.success(), "{}: {}", bin, String::from_utf8_lossy(&run.stderr));
+        assert_eq!(String::from_utf8_lossy(&run.stdout), want, "{}", bin);
+    }
+    if Command::new("wasmtime").arg("--version").output().is_ok_and(|o| o.status.success()) {
+        let st = Command::new(env!("CARGO_BIN_EXE_patc")).args(["ls.pat", "-o", "ls.wasm", "--target", "wasm"]).current_dir(&dir).output().unwrap();
+        let err = String::from_utf8_lossy(&st.stderr).to_string();
+        if st.status.success() {
+            let run = Command::new("wasmtime").args(["run", "ls.wasm"]).current_dir(&dir).output().unwrap();
+            assert_eq!(String::from_utf8_lossy(&run.stdout), want, "wasm");
+        } else {
+            assert!(err.contains("needs a WASI sysroot") || err.contains("needs wasm-ld"), "{}", err);
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A module-level binding without `var` is immutable in a function body
+/// as at the top level (spec/ownership.md §2). tests/data/globals/reads.pat
+/// reads them from functions, a method, lambdas and a nested function,
+/// changes the `var` ones, and binds their names again (a parameter, a
+/// `var` local, a loop variable, a pattern, a lambda's parameter, a
+/// comprehension's variable): the four modes print the same. Each
+/// change of an immutable one in a function (a mutating method, of the
+/// binding or of a part of it, a store to an element, a rebinding of a
+/// list or of a scalar, an argument to a `var` or an `own` parameter, a
+/// lambda returning it, a return, another module's binding) fails the
+/// check under `pat run`, `pat run --interp`, `patc` and `pat check`,
+/// where the compiled modes changed the binding and the interpreter
+/// stopped at run time.
+#[test]
+fn module_level_bindings_immutable_in_functions() {
+    let dir = std::env::temp_dir().join(format!("pat_cli_imm_globals_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let src = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/globals/reads.pat")).unwrap();
+    std::fs::write(dir.join("g.pat"), src).unwrap();
+    let (ok, want, err) = pat(&dir, &["run", "--interp", "g.pat"]);
+    assert!(ok, "{}", err);
+    assert!(want.contains("[3, 1, 2, 4] [3, 1, 2] [[1, 2], [3]] {a: 1, b: 2} 10 hi [4, 5] 2 [one, two]\n"), "{}", want);
+    let (ok, out, err) = pat(&dir, &["run", "g.pat"]);
+    assert!(ok, "{}", err);
+    assert_eq!(out, want, "jit");
+    for (bin, flags) in [("dev", &[][..]), ("rel", &["--release"][..])] {
+        let st = Command::new(env!("CARGO_BIN_EXE_patc")).args(["g.pat", "-o", bin]).args(flags).current_dir(&dir).output().unwrap();
+        assert!(st.status.success(), "{}", String::from_utf8_lossy(&st.stderr));
+        let run = Command::new(dir.join(bin)).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&run.stdout), want, "{}", bin);
+    }
+    let head = "\"\"\"Doc.\"\"\"\n\nT = [1, 2, 3]\nROWS = [[1], [2]]\nN = 5\n\ndef take(xs: own list[int]):\n    \"\"\"Doc.\n\n    xs: a list.\n    \"\"\"\n    print(xs)\n\ndef grow(xs: var list[int]):\n    \"\"\"Doc.\n\n    xs: a list.\n    \"\"\"\n    xs.append(1)\n\n";
+    let main = |body: &str| format!("{}def f():\n    \"\"\"Doc.\"\"\"\n{}\n\ndef main():\n    \"\"\"Doc.\"\"\"\n    f()\n    print(T, N)\n", head, body);
+    let rejected: Vec<(&str, String, &str, &str)> = vec![
+        ("append", main("    T.append(4)"), "23:5", "cannot call mutating method `append` on immutable binding `T` (bound at line 3)\n  help: declare it with `var T = ...` (line 3)"),
+        ("store", main("    T[0] = 9"), "23:5", "cannot index-assign to immutable binding `T` (bound at line 3)"),
+        ("rebind", main("    T = [7, 8]"), "23:5", "cannot assign to immutable binding `T` (bound at line 3)\n  help: declare it with `var T = ...` (line 3)"),
+        ("scalar", main("    N = 6"), "23:5", "cannot assign to immutable binding `N` (bound at line 5)"),
+        ("part", main("    ROWS[0].append(3)"), "23:5", "cannot call mutating method `append` on immutable binding `ROWS` (bound at line 4)"),
+        ("var_param", main("    grow(T)"), "23:10", "cannot mutably borrow immutable binding `T` (bound at line 3)"),
+        ("own_param", main("    take(T)"), "23:10", "cannot move module-level binding `T` (bound at line 3)"),
+        ("lambda", main("    g = lambda: T\n    g().append(1)"), "23:17", "a lambda cannot return module-level binding `T`"),
+        ("returned", format!("{}def f() -> list[int]:\n    \"\"\"Doc.\n\n    returns: the table.\n    \"\"\"\n    return T\n\ndef main():\n    \"\"\"Doc.\"\"\"\n    var t = f()\n    t.append(1)\n    print(T)\n", head), "26:12", "cannot return module-level binding `T`"),
+        ("module", "\"\"\"Doc.\"\"\"\n\nimport m\n\ndef main():\n    \"\"\"Doc.\"\"\"\n    m.TABLE.append(4)\n    print(m.TABLE)\n".to_string(), "7:5", "cannot call mutating method `append` on immutable binding `TABLE` (bound at line 3 of its module)\n  help: declare it with `var TABLE = ...` in its module (line 3)"),
+    ];
+    for (name, src, at, want) in &rejected {
+        let p = dir.join(name);
+        std::fs::create_dir_all(&p).unwrap();
+        std::fs::write(p.join("pat.toml"), format!("[package]\nname = \"{}\"\nentry = \"main.pat\"\n", name)).unwrap();
+        std::fs::write(p.join("main.pat"), src).unwrap();
+        std::fs::write(p.join("m.pat"), "\"\"\"Doc.\"\"\"\n\nTABLE = [1, 2]\n").unwrap();
+        for args in [&["run", "main.pat"][..], &["run", "--interp", "main.pat"][..], &["check"][..]] {
+            let (ok, _, err) = pat(&p, args);
+            assert!(!ok, "{} {:?}: accepted", name, args);
+            assert!(err.contains(want) && err.contains(&format!("main.pat:{}: error: ", at)), "{} {:?}: {}", name, args, err);
+        }
+        let st = Command::new(env!("CARGO_BIN_EXE_patc")).args(["main.pat", "-o", "bin"]).current_dir(&p).output().unwrap();
+        let err = String::from_utf8_lossy(&st.stderr);
+        assert!(!st.status.success() && !p.join("bin").exists(), "{} patc: accepted", name);
+        assert!(err.contains(want) && err.contains(&format!("main.pat:{}: error: ", at)), "{} patc: {}", name, err);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A @kernel construct the WGSL emitter refuses is reported at its line
+/// and column, like a checker error: `file:line:col: error:` under `pat
+/// run`, `file: error: line:col:` from patc; the checker's own kernel
+/// errors (`in`, a buffer's element type, a write to a buffer declared
+/// without `var`) the same, the last under `pat check` too.
+#[test]
+fn kernel_errors_at_their_construct() {
+    let dir = std::env::temp_dir().join(format!("pat_cli_kernel_errors_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let src = |params: &str, line: &str| {
+        format!(
+            "\"\"\"Kernel errors.\"\"\"\n\nfrom std.gpu import GpuBuffer\n\nN = 16\n\n@kernel\ndef k({}, id: simd[int, 4]):\n    \"\"\"The case.\n\n    a: the data.\n    id: the invocation.\n    \"\"\"\n    var i = id[0]\n{}\n\ndef main():\n    \"\"\"Print it.\"\"\"\n    print(k__wgsl())\n",
+            params, line
+        )
+    };
+    let cases = [
+        ("step", src("a: var GpuBuffer[float32]", "    for j in range(0, N, 0):\n        a[i] = 1.0"), "15:26", "range()'s step is zero"),
+        ("pow", src("a: var GpuBuffer[int32]", "    a[i] = a[i] ** 17"), "15:12", "a @kernel computes an integer's `x ** k` for a literal k from 0 to 16"),
+        ("big", src("a: GpuBuffer[float32]", "    var big = 5000000000"), "15:15", "the literal 5000000000 does not fit a kernel's int"),
+        ("in", src("a: var GpuBuffer[float32]", "    if i in [1, 2]:\n        a[i] = 1.0"), "15:8", "a @kernel has no `in` or `not in`"),
+        ("elem", src("a: var GpuBuffer[int]", "    a[i] = a[i] + 1"), "7:1", "@kernel `k`: parameter `a`: a kernel reads GpuBuffer[int] as 32-bit words: the host holds 8-byte ints, use GpuBuffer[int32]"),
+        ("write", src("a: GpuBuffer[float32]", "    if i > 0:\n        a[i] += 1.0"), "16:9", "cannot write to the buffer `a`: a @kernel's buffer declared without `var` is read-only\n  help: declare it `a: var GpuBuffer[float32]`"),
+    ];
+    for (name, text, at, want) in &cases {
+        let file = format!("{}.pat", name);
+        std::fs::write(dir.join(&file), text).unwrap();
+        let (ok, _, err) = pat(&dir, &["run", file.as_str()]);
+        assert!(!ok, "{}: accepted", name);
+        assert!(err.contains(&format!("{}:{}: error: {}", file, at, want)), "{}: {}", name, err);
+        let st = Command::new(env!("CARGO_BIN_EXE_patc")).args([file.as_str(), "-o", "bin"]).current_dir(&dir).output().unwrap();
+        let err = String::from_utf8_lossy(&st.stderr);
+        assert!(!st.status.success(), "{} patc: accepted", name);
+        assert!(err.contains(&format!("{}:{}: error: {}", file, at, want)), "{} patc: {}", name, err);
+    }
+    // `pat check` (the checker, no WGSL) reports a write to a buffer
+    // declared without `var` at the write
+    std::fs::write(dir.join("pat.toml"), "[package]\nname = \"k\"\nentry = \"write.pat\"\n").unwrap();
+    let (ok, _, err) = pat(&dir, &["check"]);
+    assert!(!ok && err.contains("write.pat:16:9: error: cannot write to the buffer `a`"), "pat check: {}", err);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A function with a result whose body can reach its end without a
+/// `return` is a compile error in every mode, at the path that goes on
+/// (fixed bug: `f(-5)` was 0 compiled and none interpreted).
+#[test]
+fn a_function_with_a_result_returns_on_every_path() {
+    let dir = std::env::temp_dir().join(format!("pat_cli_end_without_return_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("f.pat"),
+        "\"\"\"One on one side.\"\"\"\n\ndef f(x: int) -> int:\n    \"\"\"One for a positive x.\n\n    x: the value.\n    returns: one.\n    \"\"\"\n    if x > 0:\n        return 1\n\ndef main():\n    \"\"\"Call it on both sides.\"\"\"\n    print(f(5), f(-5))\n",
+    )
+    .unwrap();
+    let want = "9:5: `f` can reach its end without a `return`: the `if` at line 9 has no `else` (when its condition is false, the path goes on to the end)\n  help: every path of a function with a result (`-> int`) ends in a `return` of its value, a `raise` or a `panic(...)`";
+    for args in [&["run", "f.pat"][..], &["run", "--interp", "f.pat"][..]] {
+        let (ok, out, err) = pat(&dir, args);
+        assert!(!ok && out.is_empty(), "{:?}: accepted: {}", args, out);
+        assert!(err.contains(&format!("f.pat:{}", want.replacen(": ", ": error: ", 1))), "{:?}: {}", args, err);
+    }
+    for extra in [&[][..], &["--release"][..]] {
+        let st = Command::new(env!("CARGO_BIN_EXE_patc")).args(["f.pat", "-o", "fbin"]).args(extra).current_dir(&dir).output().unwrap();
+        let err = String::from_utf8_lossy(&st.stderr);
+        assert!(!st.status.success() && !dir.join("fbin").exists(), "patc {:?}: accepted", extra);
+        assert!(err.contains(&format!("f.pat:{}", want.replacen(": ", ": error: ", 1))), "patc {:?}: {}", extra, err);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The float texts of a test: the two fields the compiled read_df once
+/// misread (fractional digits past the 19th scaled the value; a mantissa
+/// above 2^53 rounded twice), fixed hard cases, then decimal texts of 1 to
+/// 25 digits with a point and an exponent from -350 to 350, and the
+/// shortest repr of random doubles; each with its correctly rounded bits
+/// (Rust's parse).
+fn float_texts(n: usize) -> Vec<(String, u64)> {
+    let mut out: Vec<String> = [
+        "3.14159265358979323846",
+        "81435393652414055e-12",
+        "0.12345678901234567891",
+        "0.1000000000000000055511151231257827",
+        "123456789.123456789123",
+        "9007199254740993.0",
+        "9007199254740993e-5",
+        "18446744073709551615.0",
+        "1e-27",
+        "9999999999999999999e27",
+        "4.9e-324",
+        "2.4703282292062328e-324",
+        "1.7976931348623158e308",
+        "1e309",
+        "-0.0",
+        ".5",
+        "1.",
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect();
+    let mut x: u64 = 0x9e37_79b9_7f4a_7c15;
+    let mut next = || {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        x
+    };
+    while out.len() < n {
+        let r = next();
+        if r % 5 == 0 {
+            let f = f64::from_bits(next());
+            if f.is_finite() {
+                out.push(format!("{:?}", f));
+            }
+            continue;
+        }
+        let k = (r >> 8) as usize % 25 + 1;
+        let digits: String = (0..k).map(|_| char::from(b'0' + (next() % 10) as u8)).collect();
+        let p = (r >> 16) as usize % (k + 1);
+        let sign = if r >> 63 == 1 { "-" } else { "" };
+        let text = match (r >> 24) % 3 {
+            0 => format!("{}{}.{}", sign, &digits[..p], &digits[p..]),
+            1 => format!("{}{}.{}e{}", sign, &digits[..p], &digits[p..], (r >> 32) as i64 % 30),
+            _ => format!("{}{}.{}e{}", sign, &digits[..p], &digits[p..], (r >> 32) as i64 % 701 - 350),
+        };
+        out.push(if text.trim_start_matches('-') == "." { "0.5".to_string() } else { text });
+    }
+    out.into_iter().map(|s| {
+        let b = s.parse::<f64>().unwrap().to_bits();
+        (s, b)
+    }).collect()
+}
+
+/// read_df's float columns and `p.parse_float` give the value float(s)
+/// gives, correctly rounded (tests/data/csv/floats.pat): 20,000 texts in
+/// the interpreter, 2,000,000 in the JIT and both compiled backends.
+#[test]
+fn csv_floats_read_as_float_reads_them() {
+    let src = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/csv/floats.pat")).unwrap();
+    for (n, modes) in [(20_000, &["interp", "jit", "clif", "llvm"][..]), (2_000_000, &["jit", "clif", "llvm"][..])] {
+        let dir = std::env::temp_dir().join(format!("pat_cli_csv_floats_{}_{}", n, std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("t.pat"), &src).unwrap();
+        let mut csv = String::from("x,hi,lo\n");
+        for (s, b) in float_texts(n) {
+            csv.push_str(&format!("{},{},{}\n", s, b >> 32, b & 0xffff_ffff));
+        }
+        std::fs::write(dir.join("f.csv"), csv).unwrap();
+        let want = format!("{} fields: 0 differ through read_df, 0 through parse_float\n", n);
+        for mode in modes {
+            let out = match *mode {
+                "interp" | "jit" => {
+                    let mut a = vec!["run", "t.pat"];
+                    if *mode == "interp" {
+                        a.insert(1, "--interp");
+                    }
+                    Command::new(env!("CARGO_BIN_EXE_pat")).args(&a).current_dir(&dir).output().unwrap()
+                }
+                _ => {
+                    let mut a = vec!["t.pat", "-o", "t"];
+                    if *mode == "llvm" {
+                        a.push("--release");
+                    }
+                    let st = Command::new(env!("CARGO_BIN_EXE_patc")).args(&a).current_dir(&dir).output().unwrap();
+                    assert!(st.status.success(), "{}", String::from_utf8_lossy(&st.stderr));
+                    Command::new(dir.join("t")).current_dir(&dir).output().unwrap()
+                }
+            };
+            assert_eq!(String::from_utf8_lossy(&out.stdout), want, "{} texts, {}: {}", n, mode, String::from_utf8_lossy(&out.stderr));
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+/// `float(s)`, `s.parse_float()` and `p.parse_float(i, j)` give the same
+/// bits for every NaN and infinity spelling `float()` accepts: "-nan" is
+/// the NaN with the sign bit set, 0xfff8000000000000 (fixed bug: both
+/// `parse_float`s gave 0x7ff8000000000000, and on wasm `float("-nan")`
+/// too); the interpreter, the JIT, a dev and a release build and, where
+/// wasmtime and the WASI toolchain are installed, the wasm target print
+/// the same lines (tests/data/str/parse_float_nan.pat).
+/// `m.f` after `import std.json as m` is std.json's `f` in a module that
+/// defines its own `f` (an adapter wrapping the std function under its
+/// name): the module's `json_loads` counts the keys that std.json's
+/// `json_loads` reads, in the interpreter (which loads the alias of a std
+/// module written in pat), the JIT, and dev and release builds.
+#[test]
+fn a_std_module_alias_reaches_the_std_name_the_module_also_defines() {
+    let dir = std::env::temp_dir().join(format!("pat_cli_stdalias_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("a.pat"),
+        "\"\"\"An alias of std.json, and a function of one of its names.\"\"\"\n\nimport std.json as sj\n\n\
+         def json_loads(text: str) -> int throws ValueError:\n    \"\"\"The number of keys.\n\n    text: the text.\n    returns: it.\n    throws ValueError: not JSON.\n    \"\"\"\n    return len(sj.json_loads(text).as_dict().unwrap())\n\n\
+         def main() throws ValueError:\n    \"\"\"Print it, and a value through the alias.\n\n    throws ValueError: not JSON.\n    \"\"\"\n    print(json_loads(\"{\\\"a\\\": 1, \\\"b\\\": 2}\"))\n    print(sj.json_dumps(sj.json_loads(\"[1, 2]\")))\n",
+    )
+    .unwrap();
+    let want = "2\n[1, 2]\n";
+    let (ok, out, err) = pat(&dir, &["run", "--interp", "a.pat"]);
+    assert_eq!((ok, out.as_str(), err.as_str()), (true, want, ""), "interp");
+    let (ok, out, err) = pat(&dir, &["run", "a.pat"]);
+    assert_eq!((ok, out.as_str(), err.as_str()), (true, want, ""), "jit");
+    for (bin, flags) in [("dev", &[][..]), ("rel", &["--release"][..])] {
+        let st = Command::new(env!("CARGO_BIN_EXE_patc")).args(["a.pat", "-o", bin]).args(flags).current_dir(&dir).output().unwrap();
+        assert!(st.status.success(), "{}", String::from_utf8_lossy(&st.stderr));
+        let run = Command::new(dir.join(bin)).output().unwrap();
+        assert_eq!((run.status.success(), String::from_utf8_lossy(&run.stdout).as_ref()), (true, want), "{}", bin);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn parse_float_keeps_the_sign_of_a_nan_in_every_mode() {
+    let dir = std::env::temp_dir().join(format!("pat_cli_nansign_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/str");
+    std::fs::write(dir.join("n.pat"), std::fs::read_to_string(data.join("parse_float_nan.pat")).unwrap()).unwrap();
+    let want = "\
+        nan 7ff8000000000000 7ff8000000000000 7ff8000000000000 true\n\
+        NaN 7ff8000000000000 7ff8000000000000 7ff8000000000000 true\n\
+        -nan fff8000000000000 fff8000000000000 fff8000000000000 true\n\
+        +nan 7ff8000000000000 7ff8000000000000 7ff8000000000000 true\n\
+        -NAN fff8000000000000 fff8000000000000 fff8000000000000 true\n\
+        inf 7ff0000000000000 7ff0000000000000 7ff0000000000000 true\n\
+        -inf fff0000000000000 fff0000000000000 fff0000000000000 true\n\
+        +Inf 7ff0000000000000 7ff0000000000000 7ff0000000000000 true\n\
+        infinity 7ff0000000000000 7ff0000000000000 7ff0000000000000 true\n\
+        -Infinity fff0000000000000 fff0000000000000 fff0000000000000 true\n\
+        -1.5 bff8000000000000 bff8000000000000 bff8000000000000 true\n\
+        0 0000000000000000 0000000000000000 0000000000000000 true\n\
+        -0 8000000000000000 8000000000000000 8000000000000000 true\n\
+        fff8000000000000\n";
+    let (ok, out, err) = pat(&dir, &["run", "--interp", "n.pat"]);
+    assert_eq!((ok, out.as_str(), err.as_str()), (true, want, ""), "interp");
+    let (ok, out, err) = pat(&dir, &["run", "n.pat"]);
+    assert_eq!((ok, out.as_str(), err.as_str()), (true, want, ""), "jit");
+    for (bin, flags) in [("dev", &[][..]), ("rel", &["--release"][..])] {
+        let st = Command::new(env!("CARGO_BIN_EXE_patc")).args(["n.pat", "-o", bin]).args(flags).current_dir(&dir).output().unwrap();
+        assert!(st.status.success(), "{}", String::from_utf8_lossy(&st.stderr));
+        let run = Command::new(dir.join(bin)).output().unwrap();
+        assert_eq!(
+            (run.status.success(), String::from_utf8_lossy(&run.stdout).as_ref(), String::from_utf8_lossy(&run.stderr).as_ref()),
+            (true, want, ""),
+            "{}",
+            bin
+        );
+    }
+    if Command::new("wasmtime").arg("--version").output().map(|o| o.status.success()).unwrap_or(false) {
+        let st = Command::new(env!("CARGO_BIN_EXE_patc")).args(["n.pat", "-o", "n.wasm", "--target", "wasm"]).current_dir(&dir).output().unwrap();
+        let err = String::from_utf8_lossy(&st.stderr).to_string();
+        if st.status.success() {
+            let run = Command::new("wasmtime").args(["run", "n.wasm"]).current_dir(&dir).output().unwrap();
+            assert_eq!(String::from_utf8_lossy(&run.stdout), want, "wasm");
+        } else {
+            assert!(err.contains("needs a WASI sysroot") || err.contains("needs wasm-ld"), "{}", err);
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Runs `cmd` with each of `cases` as its last argument, eight at a time:
+/// each run's (success, stdout and stderr).
+fn run_cases(cmd: &[&str], dir: &PathBuf, cases: &[String]) -> Vec<(bool, String)> {
+    let mut res = Vec::new();
+    for chunk in cases.chunks(8) {
+        let kids: Vec<_> = chunk
+            .iter()
+            .map(|c| Command::new(cmd[0]).args(&cmd[1..]).arg(c).current_dir(dir).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn().unwrap())
+            .collect();
+        for k in kids {
+            let o = k.wait_with_output().unwrap();
+            res.push((o.status.success(), format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr))));
+        }
+    }
+    res
+}
+
+#[test]
+fn a_float_beyond_an_integer_type_panics_in_every_mode() {
+    // every float type into every integer type: the last values that fit
+    // at both ends convert by truncation, the first beyond them (2^63 for
+    // int) and NaN panic with an integer overflow
+    let dir = std::env::temp_dir().join(format!("pat_cli_f2i_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/values");
+    std::fs::write(dir.join("f.pat"), std::fs::read_to_string(data.join("float_to_int.pat")).unwrap()).unwrap();
+    let want = std::fs::read_to_string(data.join("float_to_int.out")).unwrap();
+    let cases: Vec<String> = (0..96).map(|k| k.to_string()).collect();
+    let pat_bin = env!("CARGO_BIN_EXE_pat");
+    let mut modes: Vec<(&str, Vec<String>)> = vec![
+        ("interp", vec![pat_bin.into(), "run".into(), "--interp".into(), "f.pat".into()]),
+        ("jit", vec![pat_bin.into(), "run".into(), "f.pat".into()]),
+    ];
+    for (bin, flags) in [("dev", &[][..]), ("rel", &["--release"][..])] {
+        let st = Command::new(env!("CARGO_BIN_EXE_patc")).args(["f.pat", "-o", bin]).args(flags).current_dir(&dir).output().unwrap();
+        assert!(st.status.success(), "{}", String::from_utf8_lossy(&st.stderr));
+        modes.push((bin, vec![dir.join(bin).to_string_lossy().to_string()]));
+    }
+    if Command::new("wasmtime").arg("--version").output().map(|o| o.status.success()).unwrap_or(false) {
+        let st = Command::new(env!("CARGO_BIN_EXE_patc")).args(["f.pat", "-o", "f.wasm", "--target", "wasm"]).current_dir(&dir).output().unwrap();
+        let err = String::from_utf8_lossy(&st.stderr).to_string();
+        if st.status.success() {
+            modes.push(("wasm", vec!["wasmtime".into(), "run".into(), "f.wasm".into()]));
+        } else {
+            assert!(err.contains("needs a WASI sysroot") || err.contains("needs wasm-ld"), "{}", err);
+        }
+    }
+    for (mode, cmd) in &modes {
+        let cmd: Vec<&str> = cmd.iter().map(|s| s.as_str()).collect();
+        let fit = Command::new(cmd[0]).args(&cmd[1..]).current_dir(&dir).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&fit.stdout), want, "{}", mode);
+        assert!(fit.status.success(), "{}: {}", mode, String::from_utf8_lossy(&fit.stderr));
+        for (k, (ok, out)) in run_cases(&cmd, &dir, &cases).into_iter().enumerate() {
+            assert_eq!((ok, out.as_str()), (false, "panic: RuntimeError: integer overflow\n"), "{} case {}", mode, k);
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// read_df reads nan, inf and infinity, signed and in any case, as floats
+/// with float(s)'s bits (tests/data/csv/nan_inf.pat, with na_values=[]);
+/// NA, an empty field and a longer or shorter word keep a column str
+///. With pandas' NA words nan, -nan and NaN are missing (the
+/// NaN 0x7ff8000000000000) and NA and an empty field leave a column float.
+#[test]
+fn read_df_reads_nan_and_infinity_as_floats_in_every_mode() {
+    let dir = std::env::temp_dir().join(format!("pat_cli_df_nan_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/csv");
+    std::fs::write(dir.join("t.pat"), std::fs::read_to_string(data.join("nan_inf.pat")).unwrap()).unwrap();
+    std::fs::write(dir.join("n.csv"), std::fs::read_to_string(data.join("nan_inf.csv")).unwrap()).unwrap();
+    let want = std::fs::read_to_string(data.join("nan_inf.out")).unwrap();
+    let (ok, out, err) = pat(&dir, &["run", "--interp", "t.pat"]);
+    assert_eq!((ok, out.as_str(), err.as_str()), (true, want.as_str(), ""), "interp");
+    let (ok, out, err) = pat(&dir, &["run", "t.pat"]);
+    assert_eq!((ok, out.as_str(), err.as_str()), (true, want.as_str(), ""), "jit");
+    for (bin, flags) in [("dev", &[][..]), ("rel", &["--release"][..])] {
+        let st = Command::new(env!("CARGO_BIN_EXE_patc")).args(["t.pat", "-o", bin]).args(flags).current_dir(&dir).output().unwrap();
+        assert!(st.status.success(), "{}", String::from_utf8_lossy(&st.stderr));
+        let run = Command::new(dir.join(bin)).current_dir(&dir).output().unwrap();
+        assert_eq!(
+            (run.status.success(), String::from_utf8_lossy(&run.stdout).as_ref(), String::from_utf8_lossy(&run.stderr).as_ref()),
+            (true, want.as_str(), ""),
+            "{}",
+            bin
+        );
+    }
+    if Command::new("wasmtime").arg("--version").output().map(|o| o.status.success()).unwrap_or(false) {
+        let st = Command::new(env!("CARGO_BIN_EXE_patc")).args(["t.pat", "-o", "t.wasm", "--target", "wasm"]).current_dir(&dir).output().unwrap();
+        let err = String::from_utf8_lossy(&st.stderr).to_string();
+        if st.status.success() {
+            let run = Command::new("wasmtime").args(["run", "--dir=.", "t.wasm"]).current_dir(&dir).output().unwrap();
+            assert_eq!(String::from_utf8_lossy(&run.stdout), want, "wasm");
+        } else {
+            assert!(err.contains("needs a WASI sysroot") || err.contains("needs wasm-ld"), "{}", err);
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Runs `prog` of tests/data/table in a copy of that directory in the
+/// interpreter, the JIT, a dev and a release build (each with 1 and 4
+/// threads) and on wasm (where wasmtime and a WASI sysroot are present):
+/// each prints the text of `want` (a file of the directory).
+fn table_in_every_mode(prog: &str, want: &str) {
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/table");
+    let want = std::fs::read_to_string(src.join(want)).unwrap();
+    let stem = prog.trim_end_matches(".pat");
+    let dir = std::env::temp_dir().join(format!("pat_cli_table_{}_{}", stem, std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    for e in std::fs::read_dir(&src).unwrap() {
+        let e = e.unwrap();
+        std::fs::copy(e.path(), dir.join(e.file_name())).unwrap();
+    }
+    let (ok, out, err) = pat(&dir, &["run", "--interp", prog]);
+    assert_eq!((ok, out.as_str(), err.as_str()), (true, want.as_str(), ""), "interp");
+    let (ok, out, err) = pat(&dir, &["run", prog]);
+    assert_eq!((ok, out.as_str(), err.as_str()), (true, want.as_str(), ""), "jit");
+    for (bin, flags) in [("dev", &[][..]), ("rel", &["--release"][..])] {
+        let st = Command::new(env!("CARGO_BIN_EXE_patc")).args([prog, "-o", bin]).args(flags).current_dir(&dir).output().unwrap();
+        assert!(st.status.success(), "{}: {}", bin, String::from_utf8_lossy(&st.stderr));
+        for threads in ["1", "4"] {
+            let run = Command::new(dir.join(bin)).env("PAT_THREADS", threads).current_dir(&dir).output().unwrap();
+            assert_eq!(
+                (run.status.success(), String::from_utf8_lossy(&run.stdout).as_ref(), String::from_utf8_lossy(&run.stderr).as_ref()),
+                (true, want.as_str(), ""),
+                "{} with {} threads",
+                bin,
+                threads
+            );
+        }
+    }
+    if Command::new("wasmtime").arg("--version").output().map(|o| o.status.success()).unwrap_or(false) {
+        let st = Command::new(env!("CARGO_BIN_EXE_patc")).args([prog, "-o", "t.wasm", "--target", "wasm"]).current_dir(&dir).output().unwrap();
+        let err = String::from_utf8_lossy(&st.stderr).to_string();
+        if st.status.success() {
+            let run = Command::new("wasmtime").args(["run", "--dir=.", "t.wasm"]).current_dir(&dir).output().unwrap();
+            assert_eq!(String::from_utf8_lossy(&run.stdout), want, "wasm");
+        } else {
+            assert!(err.contains("needs a WASI sysroot") || err.contains("needs wasm-ld"), "{}", err);
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// std.table's line readers (tests/data/table/lines.pat): the lines of
+/// files with a byte-order mark, CRLF and LF ends, empty lines, a line of
+/// `\r`s and a last line without its newline, read by 1 to 1,000 readers
+/// over meeting byte ranges from offset 0 and from past the first line,
+/// are the lines `split` finds, with their offsets; a LineIndex built by
+/// 7 tasks equals one pass and reads its lines back; scan_floats and
+/// scan_values read empty fields, runs of eight empty fields, NA, -0, 0,
+/// 1e400, -nan and blanks as their grammar says.
+#[test]
+fn table_line_readers_in_every_mode() {
+    table_in_every_mode("lines.pat", "lines.out");
+}
+
+/// Files opened, read, written and closed by 8 tasks at once
+/// (tests/data/table/files_in_tasks.pat): std.fs's flush of every stream
+/// before an open and another task's fclose take the C library's stream
+/// list and a stream's lock in opposite orders, so both go through one
+/// mutex (pat_files_settle, pat_fclose); std.table's readers hold
+/// descriptors with no stream.
+#[test]
+fn files_in_tasks_in_every_mode() {
+    table_in_every_mode("files_in_tasks.pat", "files_in_tasks.out");
+}
+
+/// read_df against pandas 3.1's read_csv (tests/data/table/expected.txt,
+/// written by make_expected.py): quoted fields (separators, line breaks,
+/// doubled quotes, text after the closing quote, a quote inside an
+/// unquoted field), pandas' NA words and none, a byte-order mark, CRLF
+/// and lone CR ends, blank and whitespace lines, short records, empty and
+/// repeated header names, int and float grammars (blanks around, signs,
+/// int64's ends, ints beyond it, 1e400, subnormals, -0), tab, semicolon,
+/// pipe and space separators, no header, bools in any case, text beyond
+/// ASCII, an empty file, a header alone, custom NA words, `only`, a table
+/// of 301 columns, a record longer than the header and a quote left open
+/// (ValueError); then files of several chunks whose columns' types are
+/// decided late and whose quoted fields hold line breaks
+/// (chunks_expected.txt), in every mode, with 1 and 4 threads.
+#[test]
+fn read_df_matches_pandas_in_every_mode() {
+    table_in_every_mode("frames.pat", "expected.txt");
+    table_in_every_mode("chunks.pat", "chunks_expected.txt");
+}
+
+/// Runs tests/data/`rel` in the interpreter, the JIT, a dev and a release
+/// build and on wasm (where wasmtime and a WASI sysroot are present): each
+/// prints `want` and succeeds.
+fn same_in_every_mode(rel: &str, want: &str) {
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data").join(rel);
+    let stem = src.file_stem().unwrap().to_string_lossy().to_string();
+    let dir = std::env::temp_dir().join(format!("pat_cli_modes_{}_{}", stem, std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("t.pat"), std::fs::read_to_string(&src).unwrap()).unwrap();
+    let (ok, out, err) = pat(&dir, &["run", "--interp", "t.pat"]);
+    assert_eq!((ok, out.as_str(), err.as_str()), (true, want, ""), "interp");
+    let (ok, out, err) = pat(&dir, &["run", "t.pat"]);
+    assert_eq!((ok, out.as_str(), err.as_str()), (true, want, ""), "jit");
+    for (bin, flags) in [("dev", &[][..]), ("rel", &["--release"][..])] {
+        let st = Command::new(env!("CARGO_BIN_EXE_patc")).args(["t.pat", "-o", bin]).args(flags).current_dir(&dir).output().unwrap();
+        assert!(st.status.success(), "{}: {}", bin, String::from_utf8_lossy(&st.stderr));
+        let run = Command::new(dir.join(bin)).current_dir(&dir).output().unwrap();
+        assert_eq!(
+            (run.status.success(), String::from_utf8_lossy(&run.stdout).as_ref(), String::from_utf8_lossy(&run.stderr).as_ref()),
+            (true, want, ""),
+            "{}",
+            bin
+        );
+    }
+    if Command::new("wasmtime").arg("--version").output().map(|o| o.status.success()).unwrap_or(false) {
+        let st = Command::new(env!("CARGO_BIN_EXE_patc")).args(["t.pat", "-o", "t.wasm", "--target", "wasm"]).current_dir(&dir).output().unwrap();
+        let err = String::from_utf8_lossy(&st.stderr).to_string();
+        if st.status.success() {
+            let run = Command::new("wasmtime").args(["run", "--dir=.", "t.wasm"]).current_dir(&dir).output().unwrap();
+            assert_eq!(String::from_utf8_lossy(&run.stdout), want, "wasm");
+        } else {
+            assert!(err.contains("needs a WASI sysroot") || err.contains("needs wasm-ld"), "{}", err);
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A method passed as a function value (`apply(b.shape)`, `var g =
+/// b.shape`, `ints.add` to a generic `each`, a method of an enum, of a
+/// generic class, one that throws) runs in every mode, holding the
+/// receiver its expression gave when it was taken (fixed bug: the
+/// compiled modes panicked with "AttributeError: no such field").
+#[test]
+fn a_method_value_runs_in_every_mode() {
+    let want = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/classes/method_values.out")).unwrap();
+    same_in_every_mode("classes/method_values.pat", &want);
+}
+
+/// A `ptr[simd[T, N]]` over a type parameter T compiles: a function with
+/// value parameters whose body needs T concrete is instanced at T's type
+/// as well as at its values, the need followed through a call of another
+/// such function (tests/data/values/ptr_simd_generic.pat; fixed bug: "a
+/// ptr[simd[T, N]] needs T a number type and N known" in the compiled
+/// modes).
+#[test]
+fn a_ptr_to_a_simd_of_a_type_parameter_runs_in_every_mode() {
+    let want = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/values/ptr_simd_generic.out")).unwrap();
+    same_in_every_mode("values/ptr_simd_generic.pat", &want);
+}
+
+/// tests/data/borrowing/ptr_field_store.pat: `q[i].field = v`, `q[i].field
+/// op= v` and `q[i].xs[j] = v` through an immutable `ptr` parameter are
+/// stores through the pointer; every mode prints the same line.
+#[test]
+fn a_field_write_through_a_ptr_parameter_runs_in_every_mode() {
+    same_in_every_mode("borrowing/ptr_field_store.pat", "126 0.375 [8, 2] 3 [5]\n");
+}
+
+/// std.stats' qnorm of the smallest p: its Halley step multiplied by
+/// exp(x^2 / 2), which overflows below p = 1e-310, and gave NaN (0 * inf)
+/// there (subnormal p); it goes through the logarithm now, in
+/// every mode (R: qnorm(1e-310) is -37.66306033194952, qnorm(5e-324)
+/// -38.46740561714434; pnorm's result is subnormal there, hence the last
+/// digits).
+#[test]
+fn qnorm_of_the_smallest_probabilities_in_every_mode() {
+    let dir = std::env::temp_dir().join(format!("pat_cli_qnorm_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("q.pat"),
+        "\"\"\"qnorm.\"\"\"\n\nfrom std.stats import qnorm\n\ndef main():\n    \"\"\"Run.\"\"\"\n    print(qnorm(1e-300), qnorm(1e-310), qnorm(5e-324), qnorm(0.025))\n",
+    )
+    .unwrap();
+    let want = "-37.0470962993612 -37.663060331949524 -38.46740568497968 -1.9599639845400556\n";
+    for args in [&["run", "q.pat"][..], &["run", "--interp", "q.pat"][..]] {
+        let (ok, out, err) = pat(&dir, args);
+        assert!(ok, "{:?}: {}", args, err);
+        assert_eq!(out, want, "{:?}", args);
+    }
+    for rel in [&[][..], &["--release"][..]] {
+        let st = Command::new(env!("CARGO_BIN_EXE_patc")).args(["q.pat", "-o", "qbin"]).args(rel).current_dir(&dir).output().unwrap();
+        assert!(st.status.success(), "patc {:?}: {}", rel, String::from_utf8_lossy(&st.stderr));
+        let run = Command::new(dir.join("qbin")).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&run.stdout), want, "patc {:?}", rel);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// std.parquet: the book's round trip (docs/book/fr/
+/// dataframe.md, a CSV read with read_df, written with write_parquet,
+/// read back with read_parquet) gives the same frame through the JIT
+/// (`pat run` loads the shim's shared library), a Cranelift build and an
+/// LLVM build (patc links the shim's archive with its system libraries);
+/// the interpreter raises the IoError spec/stdlib.md promises.
+#[test]
+fn parquet_round_trip_in_every_mode() {
+    let dir = std::env::temp_dir().join(format!("pat_cli_parquet_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("p.pat"), PARQUET).unwrap();
+    let want = "[order: int, customer: str, amount: float]\n3 true\n";
+    let (ok, out, err) = pat(&dir, &["run", "p.pat"]);
+    assert!(ok, "pat run: {}", err);
+    assert_eq!(out, want, "pat run");
+    let (ok, _, err) = pat(&dir, &["run", "--interp", "p.pat"]);
+    assert!(!ok && err.contains("IoError: write_parquet needs a compiled program"), "pat run --interp: {}", err);
+    for rel in [&[][..], &["--release"][..]] {
+        let st = Command::new(env!("CARGO_BIN_EXE_patc")).args(["p.pat", "-o", "pbin"]).args(rel).current_dir(&dir).output().unwrap();
+        assert!(st.status.success(), "patc {:?}: {}", rel, String::from_utf8_lossy(&st.stderr));
+        let run = Command::new(dir.join("pbin")).current_dir(&dir).output().unwrap();
+        assert!(run.status.success(), "patc {:?}: {}", rel, String::from_utf8_lossy(&run.stderr));
+        assert_eq!(String::from_utf8_lossy(&run.stdout), want, "patc {:?}", rel);
+    }
+    assert!(!dir.join("sales.parquet").exists());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+const PARQUET: &str = r#""""std.parquet: write a frame to parquet and read it back (compiled modes)."""
+
+from std.dataframe import read_df, read_parquet, write_parquet
+
+def main() throws IoError, ValueError:
+    """CSV -> frame -> parquet -> frame, compare.
+
+    throws IoError: a file cannot be written or read.
+    throws ValueError: a column is missing or a type mismatches.
+    """
+    write_csv("sales.csv", [
+        ["order", "customer", "amount"],
+        ["1", "ada", "42.50"],
+        ["2", "grace", "18.00"],
+        ["3", "ada", "60.00"],
+    ], ',')?
+    var df = read_df("sales.csv")
+    write_parquet(df, "sales.parquet")
+    var back = read_parquet("sales.parquet")
+    print(back.schema())
+    print(back.height, back == df)
+    remove("sales.csv")?
+    remove("sales.parquet")?
+"#;

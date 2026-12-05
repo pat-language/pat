@@ -1,0 +1,1 @@
+{"lib": "pyplot", "version": "3.8.0", "peak_rss_mb": 611, "ops": {"line_png": {"s": 0.264, "bytes": 119542}, "scatter_png": {"s": 0.939, "bytes": 242048}, "hist_png": {"s": 0.145, "bytes": 13186}, "heat_png": {"s": 0.22, "bytes": 546698}, "panels_png": {"s": 1.133, "bytes": 339664}, "line_svg": {"s": 0.065, "bytes": 421121}, "line_pdf": {"s": 0.073, "bytes": 173395}}}

@@ -1,0 +1,9 @@
+k,i,f,s,b,allna
+0,1,1.5,x,true,
+1,NA,N/A,NULL,false,nan
+2,3,,None,True,NaN
+3,#N/A,-nan,n/a,False,null
+4,5,-NaN,<NA>,TRUE,#NA
+5,-1.#IND,1.#QNAN,y,FALSE,-1.#QNAN
+6,7,#N/A N/A,1.#IND,true,None
+7,8,0.25,z,false,NA

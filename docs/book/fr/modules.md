@@ -1,0 +1,294 @@
+# Les modules et les paquets
+
+## Un programme, plusieurs fichiers
+
+Un **module** est un fichier `.pat`. Un programme, c'est le fichier d'entrée donné à `pat run` / `patc` — et, transitivement, tous les fichiers qu'il importe. Voici un petit projet de trois fichiers, une boutique :
+
+```
+shop/
+  main.pat      # l'entrée
+  cart.pat      # le panier
+  prices.pat    # le catalogue
+```
+
+```pat
+"""The catalog: item prices, and the VAT rate (private to this module)."""
+
+private VAT: float = 0.2
+
+var catalog: dict[str, float] = {"apple": 0.5, "bread": 1.2}
+
+def price_with_vat(item: str) -> float:
+    """The price of an item, VAT included.
+
+    item: the item's name.
+    returns: its price with VAT.
+    """
+    return catalog[item] * (1.0 + VAT)
+
+print("prices loaded")
+
+def main():
+    """This main is ignored: only the entry's main runs."""
+    print("prices main ran")
+```
+
+```pat
+"""The shopping cart."""
+
+import prices
+
+class Cart:
+    """A shopping cart.
+
+    items: the items, in order.
+    """
+    items: list[str] = []
+
+    def add(var self, item: str):
+        """Add an item to the cart.
+
+        item: the item's name.
+        """
+        self.items.append(item)
+
+    def total(self) -> float:
+        """The cart's total, VAT included.
+
+        returns: the sum of the items' prices.
+        """
+        var t = 0.0
+        for i in self.items:
+            t += prices.price_with_vat(i)
+        return t
+
+print("cart loaded")
+```
+
+```pat
+"""The shop's entry: build a cart and print its total."""
+
+import cart
+import prices as p
+from std.math import sqrt
+
+def main():
+    """Run."""
+    var c = cart.Cart()
+    c.add("apple")
+    c.add("bread")
+    c.add("apple")
+    print(c.total())
+    print(len(p.catalog), sqrt(2.25))
+```
+
+```sh
+$ cd shop && pat run --interp main.pat
+prices loaded
+cart loaded
+2.64
+2 1.5
+```
+
+## Importer : `import` et `from ... import ...`
+
+Trois formes d'import :
+
+- `import cart` charge `cart.pat` et lie le nom `cart` — l'alias par défaut est le **dernier composant** du chemin. On atteint ensuite `cart.Cart`, `cart.total`, etc. ;
+- `import prices as p` lie explicitement l'alias `p` (ici `p.catalog`, une variable globale du module `prices`, vue à travers l'alias) ;
+- `from std.math import sqrt` lie directement le nom `sqrt`. `std.*` est la bibliothèque standard : ce n'est jamais un fichier, et ses modules s'importent avec les mêmes formes (`import std.math`, puis `math.sqrt`).
+
+On lit bien dans la sortie que les modules s'initialisent **dans l'ordre des dépendances** : `prices` (importé par `cart`) s'exécute avant `cart`, et l'entrée s'exécute en dernier — chaque module exactement une fois, même importé par deux chemins (`prices` est importé par `cart` et par l'entrée : « prices loaded » n'apparaît qu'une fois). Seul le `main` de l'entrée s'exécute : celui de `prices.pat` est ignoré.
+
+Chaque fichier a sa docstring de module (obligatoire, comme vu dans l'introduction), et un fichier est un seul module, quel que soit le chemin qui l'importe.
+
+## Les espaces de noms : deux modules, les mêmes noms
+
+Deux modules peuvent définir les mêmes noms — ici deux `Vec2` et deux `origin` — chacun joignable à travers son propre module :
+
+```pat
+"""Flat vectors."""
+
+class Vec2:
+    """A 2D vector in cartesian form.
+
+    x: the horizontal component.
+    y: the vertical component.
+    """
+    x: float
+    y: float
+
+var origin = Vec2(0.0, 0.0)
+```
+
+```pat
+"""Polar vectors: the same names as flat, in their own namespace."""
+
+class Vec2:
+    """A 2D vector in polar form.
+
+    r: the radius.
+    t: the angle, in radians.
+    """
+    r: float
+    t: float
+
+var origin = Vec2(0.0, 0.0)
+```
+
+```pat
+"""Two modules defining the same names."""
+
+import flat
+import polar as pol
+
+def main():
+    """Run."""
+    var a: flat.Vec2 = flat.Vec2(3.0, 4.0)
+    var p: pol.Vec2 = pol.Vec2(2.0, 0.5)
+    print(a.x, a.y, p.r, p.t)
+    print(flat.origin.x, pol.origin.r)
+```
+
+```sh
+$ pat run --interp main.pat
+3.0 4.0 2.0 0.5
+0.0 0.0
+```
+
+`m.x` désigne le `x` du module lié à `m` — dans une expression, dans un type (`flat.Vec2`, `list[pol.Vec2]`) et dans un motif (`case m.Some(...)`) ; `m.x` où le module ne définit pas `x` est une erreur. À l'intérieur d'un module, ses propres noms se lisent sans qualification. Un nom défini dans plusieurs modules se lie sous son nom qualifié (`polar.Vec2`) dans les modules importés, tandis que l'entrée garde son nom ; `print` affiche toujours le nom déclaré (`Vec2(...)`), donc la sortie d'un programme ne dépend pas des autres modules qu'il importe. Le serveur de langage résout chaque usage vers la définition de son propre module.
+
+## `private` : les noms propres à un module
+
+Une liaison de niveau module déclarée `private` — ici le taux de TVA — n'existe que pour son propre module : `from prices import VAT` et `p.VAT` sont des erreurs de compilation, tandis que le module lui-même l'utilise sans qualification :
+
+```pat
+"""The shop's entry."""
+
+from prices import VAT
+
+def main():
+    """Run."""
+    print(VAT)   # ERREUR : VAT est privée dans le module prices
+```
+
+```sh
+$ pat run --interp main.pat
+main.pat:3:1: error: name `VAT` of module `prices` is private
+```
+
+(Avec l'alias, le même accès `p.VAT` produit : `name `VAT` of module `p` is private`.)
+
+## Les erreurs d'import
+
+Un nom que le module ne définit pas est une erreur à l'import :
+
+```pat
+"""The shop's entry."""
+
+import cart
+from cart import nope
+
+def main():
+    """Run."""
+    print(nope)
+```
+
+```sh
+$ pat run --interp main.pat
+main.pat:4:1: error: `cart` has no name `nope`
+```
+
+Importer un nom que le module définit lui-même est une erreur aussi — importez-le sous un autre nom :
+
+```pat
+"""The shop's entry."""
+
+import prices as p
+from prices import catalog
+
+var catalog = 1
+
+def main():
+    """Run."""
+    print(catalog)
+```
+
+```sh
+$ pat run --interp main.pat
+main.pat:4:1: error: `catalog` is imported from `prices` and defined in this module (import it under another name: `catalog as ...`)
+```
+
+Enfin, un cycle d'imports est refusé :
+
+```pat
+"""A."""
+
+import b
+```
+
+```pat
+"""B."""
+
+import a
+```
+
+```sh
+$ pat run --interp a.pat
+b.pat:3:1: error: import cycle: a.pat -> b.pat -> a.pat
+```
+
+## Les paquets : `pat.toml` et les dépendances
+
+Au-delà du répertoire du programme, un **projet** est un répertoire avec un manifeste `pat.toml` :
+
+```
+demo/
+  pat.toml            # le manifeste
+  src/
+    main.pat          # l'entrée (entry = "src/main.pat")
+```
+
+```toml
+[package]
+name = "shop"
+entry = "src/main.pat"
+
+[dependencies]
+geo = { path = "../geo/src" }   # un répertoire (projet ou simple dossier de modules)
+```
+
+`import geo.vectors` se résout alors en `<geo>/vectors.pat` — c'est-à-dire `../geo/src/vectors.pat` ici — et l'alias lié est le dernier composant, `vectors` :
+
+```pat
+"""The geo package's vectors."""
+
+class Vec2:
+    """A 2D vector.
+
+    x: the horizontal component.
+    y: the vertical component.
+    """
+    x: float
+    y: float
+
+var origin = Vec2(0.0, 0.0)
+```
+
+```pat
+"""The shop's entry, using the geo dependency."""
+
+import geo.vectors
+
+def main():
+    """Run."""
+    var v = vectors.Vec2(3.0, 4.0)
+    print(v.x, v.y, vectors.origin.x)
+```
+
+```sh
+$ cd shop && pat run --interp src/main.pat
+3.0 4.0 0.0
+```
+
+Les dépendances sont à chemin uniquement en v1 (pas de registre) ; le `pat.toml` d'une dépendance apporte ses propres dépendances (transitivement), et un même nom lié à deux répertoires différents est une erreur. À l'intérieur de `<geo>`, les modules du paquet s'importent entre eux par leurs noms nus (`import vectors`). Les outils trouvent le projet depuis le fichier qu'on leur donne : le `pat.toml` le plus proche dans le répertoire du fichier ou au-dessus — `patc file.pat`, `pat run file.pat` et le serveur de langage résolvent ainsi les imports d'un projet.

@@ -1,0 +1,1 @@
+{"lib": "lattice", "version": "0.23.1", "ops": {"line_png": {"s": 206.5, "bytes": 371549}, "scatter_png": {"s": 1.496, "bytes": 270223}, "hist_png": {"s": 0.87, "bytes": 32581}, "heat_png": {"s": 1.72, "bytes": 54165}, "line_svg": {"s": 0.097, "bytes": 2368242}}}

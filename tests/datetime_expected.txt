@@ -1,0 +1,180 @@
+td.neg1s -1 day, 23:59:59
+td.mix 2 days, 3:00:00.000005
+td.neg_us -1 day, 23:59:59.999999
+td.neg_mix -4 days, 18:53:00
+td.weeks 21 days, 0:00:01.500000
+td.zero 0:00:00
+td.one_day 1 day, 0:00:00
+td.big 999999999 days, 23:59:59.999999
+td.fields -4 67980 0
+td.total1 -1.0
+td.total2 183600.000005
+td.total3 -277620.0
+td.add 1 day, 1:00:01
+td.sub -1 day, 22:59:30
+td.neg -2 days, 23:59:59
+td.mul 1 day, 12:05:00
+td.mul_neg -1 day, 2:21:00
+td.lt true
+td.eq true
+td.ge false
+td.repr datetime.timedelta(days=-1, seconds=86399)
+td.repr0 datetime.timedelta(0)
+td.abs 3 days, 5:07:00
+td.from_s1 0:00:01.500000
+td.from_s2 -1 day, 23:59:57.750000
+td.from_s3 0:00:00
+td.from_s4 0:00:00.000002
+td.from_s5 1 day, 0:00:00
+date.leap1 2024-02-29
+date.leap2 2024-03-01
+date.noleap 2023-03-01
+date.1900 1900-03-01
+date.2000 2000-02-29
+date.newyear 2024-01-01
+date.back 2023-12-31
+date.back_month 2024-02-29
+date.hours 2024-02-01
+date.neg_hours 2024-01-30
+date.diff 366 days, 0:00:00
+date.diff_neg -366 days, 0:00:00
+date.ord1 1
+date.ord_max 3652059
+date.ord_now 739938
+date.from_ord 2021-07-29
+date.from_ord_max 9999-12-31
+date.from_ord_bad error: ordinal must be >= 1
+date.wd.2021-01-03 6 7 (2020, 53, 7)
+date.wd.2024-12-30 0 1 (2025, 1, 1)
+date.wd.2026-11-18 2 3 (2026, 47, 3)
+date.wd.2020-12-31 3 4 (2020, 53, 4)
+date.wd.0001-01-01 0 1 (1, 1, 1)
+date.small_year 0005-01-09
+date.lt true
+date.eq true
+date.make_feb29 error: day 29 must be in range 1..28 for month 2 in year 2023
+date.make_year0 error: year must be in 1..9999, not 0
+date.make_m13 error: month must be in 1..12, not 13
+date.replace error: day 31 must be in range 1..29 for month 2 in year 2024
+date.replace_ok 2024-01-01
+date.isocal 2021-01-03
+date.isocal_bad error: Invalid week: 53
+date.iso.2019-12-04 2019-12-04
+date.iso.20191204 2019-12-04
+date.iso.2021-W01-1 2021-01-04
+date.iso.2021W011 2021-01-04
+date.iso.2021-W52 2021-12-27
+date.iso.2023-02-30 error: day 30 must be in range 1..28 for month 2 in year 2023
+date.iso.2023-13-01 error: month must be in 1..12, not 13
+date.iso.2023-01 error: Invalid isoformat string: '2023-01'
+date.iso.2023-1-02 error: Invalid isoformat string: '2023-1-02'
+date.iso.0000-01-01 error: year must be in 1..9999, not 0
+date.iso.2023-01-0x error: Invalid isoformat string: '2023-01-0x'
+date.iso.2023/01/02 error: Invalid isoformat string: '2023/01/02'
+date.iso.2023-0102 error: Invalid isoformat string: '2023-0102'
+time.plain 15:30:00
+time.us 15:30:00.000250
+time.off 15:30:00.000250+01:00
+time.off_neg 09:05:07-05:30
+time.off_sec 09:05:07+00:00:30
+time.utc 23:59:59.999999+00:00
+time.spec.auto 07:08:09.123456
+time.spec.hours 07
+time.spec.minutes 07:08
+time.spec.seconds 07:08:09
+time.spec.milliseconds 07:08:09.123
+time.spec.microseconds 07:08:09.123456
+time.eq_off true
+time.lt_off true
+time.eq_naive_aware false
+time.make_bad error: minute must be in 0..59, not 60
+time.make_us error: microsecond must be in 0..999999, not 1000000
+time.iso.24:00 00:00:00
+time.iso.24:00:01 error: minute, second, and microsecond must be 0 when hour is 24
+time.iso.12:00+24:00 error: hour must be in 0..23, not 24
+time.iso.12 12:00:00
+time.iso.1230 12:30:00
+time.iso.12:30:15,5 12:30:15.500000
+time.iso.T12:00Z 12:00:00+00:00
+time.iso.12:00Z 12:00:00+00:00
+time.iso.12:00-00:00 12:00:00+00:00
+time.iso.12:00:00.1234567 12:00:00.123456
+time.iso.12:00+0130 12:00:00+01:30
+time.iso.12:60 error: minute must be in 0..59, not 60
+time.iso.04:23:01.000384 04:23:01.000384
+time.iso.04:23:01+04:00 04:23:01+04:00
+time.iso.T042301 04:23:01
+time.iso.1:00 error: Invalid isoformat string: '1:00'
+time.iso.12:00:00. error: Invalid isoformat string: '12:00:00.'
+time.iso.12:3 error: Invalid isoformat string: '12:3'
+time.iso.12:30: error: Invalid isoformat string: '12:30:'
+time.iso.12:00+1 error: Invalid isoformat string: '12:00+1'
+time.iso.12:00Z+01:00 error: Invalid isoformat string: '12:00Z+01:00'
+time.iso.25:00 error: hour must be in 0..23, not 25
+dt.iso 2018-12-22T14:00:00+00:00
+dt.str 2018-12-22 14:00:00+00:00
+dt.naive_us 2024-02-29 23:59:59.000005
+dt.sep 2024-02-29_08:01
+dt.end_year 2024-01-01 00:00:00
+dt.leap 2024-03-01 00:00:00
+dt.leap_back 2024-02-29 23:30:00
+dt.2100 2100-03-01 06:00:00
+dt.big_add 2027-05-19 03:25:45.000678
+dt.neg_add 1999-12-30 23:59:59.999999
+dt.keep_off 2025-01-01 01:00:00-05:00
+dt.sub_off 0:30:00
+dt.sub_off_neg 14:00:00
+dt.sub_naive -2 days, 23:59:59
+dt.sub_us 0:00:00.000002
+dt.eq_off true
+dt.lt_off true
+dt.gt_off false
+dt.eq_naive_aware false
+dt.lt_naive true
+dt.ts 1545487200.0
+dt.ts_us 1700000000.123456
+dt.ts_old -2208992400.0
+dt.fromts.0.0 1970-01-01 00:00:00+00:00
+dt.fromts.-1.5 1969-12-31 23:59:58.500000+00:00
+dt.fromts.5e-07 1970-01-01 00:00:00+00:00
+dt.fromts.1.5e-06 1970-01-01 00:00:00.000002+00:00
+dt.fromts.1000000000.0 2001-09-09 01:46:40+00:00
+dt.fromts.1700000000.123456 2023-11-14 22:13:20.123456+00:00
+dt.fromts.-86400.25 1969-12-30 23:59:59.750000+00:00
+dt.fromts.1544493600.999999 2018-12-11 02:00:00.999999+00:00
+dt.fromts_off 2018-12-11 07:30:00+05:30
+dt.astz 2018-12-22 06:00:00-08:00
+dt.astz2 2024-01-01 00:00:00+00:00
+dt.date 2018-12-22
+dt.time 14:00:00
+dt.timetz 14:00:00+00:00
+dt.combine 2024-02-29 01:02:03.000004+01:00
+dt.replace 2020-12-22 14:45:00+00:00
+dt.replace_bad error: day 29 must be in range 1..28 for month 2 in year 2023
+dt.naive 2018-12-22 14:00:00
+dt.weekday 5 6
+dt.make_bad error: hour must be in 0..23, not 25
+dt.make_off error: offset must be a timedelta strictly between -timedelta(hours=24) and timedelta(hours=24), not datetime.timedelta(days=1)
+dt.iso.2018-12-22T14:00:00+00:00 2018-12-22T14:00:00+00:00
+dt.iso.2023-02-30T00:00 error: day 30 must be in range 1..28 for month 2 in year 2023
+dt.iso.2023-12-31T24:00 2024-01-01T00:00:00
+dt.iso.2023-02-29T24:00 error: day 29 must be in range 1..28 for month 2 in year 2023
+dt.iso.2023-01-01 12:00 2023-01-01T12:00:00
+dt.iso.2023-01-01T12:00+25:00 error: hour must be in 0..23, not 25
+dt.iso.2023-01-01x12 2023-01-01T12:00:00
+dt.iso.2023-01-01T error: Invalid isoformat string: '2023-01-01T'
+dt.iso.2023-01-01 2023-01-01T00:00:00
+dt.iso.2023-01-01T12:00:00.000001-05:30 2023-01-01T12:00:00.000001-05:30
+dt.iso.20230101T1200Z 2023-01-01T12:00:00+00:00
+dt.iso.2023-W52-7T23:59 2023-12-31T23:59:00
+dt.iso.2023-01-01T12:00:00+01:00:30 2023-01-01T12:00:00+01:00:30
+dt.iso.2011-11-04T00:05:23.283 2011-11-04T00:05:23.283000
+dt.iso.2011-W01-2T00:05:23.283 2011-01-04T00:05:23.283000
+dt.iso.2011-11-04T00:05:23Z 2011-11-04T00:05:23+00:00
+dt.iso.20111104T000523 2011-11-04T00:05:23
+dt.iso.2011-11 error: Invalid isoformat string: '2011-11'
+dt.iso.2011-11-04T24:00:00.1 error: minute, second, and microsecond must be 0 when hour is 24
+dt.iso.9999-12-31T24:00 error: year must be in 1..9999, not 10000
+dt.iso.2011-11-04T12:30:45.123+05:00 2011-11-04T12:30:45.123000+05:00
+dt.iso.2011-11-04 12:30:45,5 2011-11-04T12:30:45.500000
+dt.iso.2011-11-04T1230 2011-11-04T12:30:00

@@ -1,0 +1,465 @@
+# pat tooling — projects, the build tool, the formatter, the editor
+
+## Projects
+
+A project is a directory with a `pat.toml` manifest, in the standard
+layout `pat new` scaffolds:
+
+```
+demo/
+  pat.toml            # the manifest
+  src/                # the package: src/main.pat is the entry, the modules
+  tests/              # a mini-project of its own, depending on ../src
+  .gitignore          # target/, build/
+```
+
+```toml
+[package]
+name = "demo"
+entry = "src/main.pat"      # default: main.pat, relative to the manifest
+description = "..."
+
+[pat]
+commit = "ffdacff..."       # the pat commit the project is built with
+
+[dependencies]
+geo = { path = "../geo/src" }   # a directory (a project or a bare directory of modules)
+```
+
+- `import geo.vectors` in the project resolves to `<geo>/vectors.pat`;
+  deeper paths map to directories (`geo.shapes.circle` →
+  `<geo>/shapes/circle.pat`). Inside `<geo>`, the modules import each
+  other from `<geo>` (`import vectors`), and `geo.vectors` and the bare
+  `vectors` are one module. A dependency's own `pat.toml` brings its
+  dependencies along (transitively): the manifest in its directory, or
+  the one above it whose entry file is inside it (`geo = { path =
+  "../geo/src" }`, the standard layout); one name bound to two different
+  directories is an error.
+- Only path dependencies in v1: no registry, no versions, no lock file.
+- The tools find the project from the file they are given: the nearest
+  `pat.toml` in the file's directory or above (so `patc file.pat` and
+  `pat run file.pat` resolve dependency imports inside a project too,
+  and the language server as well). `tests/` holds its own `pat.toml`
+  (`<name>_tests` depending on `<name> = { path = "../src" }`), so test
+  files import the package as `from <name>.<module> import ...` — the
+  same import a downstream program writes.
+- `[pat] commit` records the pat commit the project was last built and
+  checked with (the old `PAT_COMMIT` file, now built into the manifest).
+  Every project command warns when the running `pat` was built from a
+  different commit (the pin may be a short hash).
+- A `[build]` section carries the project's compile options, so a plain
+  `pat build` (or `patc <file>` inside the project) builds it right;
+  CLI flags override the manifest:
+
+  ```toml
+  [build]
+  release = "true"              # the default profile is release
+  no_overflow_checks = "true"   # int arithmetic wraps at 64 bits
+  link = ["m", "z"]             # extern C libraries (patc --link / pat run --link)
+  target = "wasm"               # wasm32-wasip1 (default: the host)
+  lib = "true"                  # a cdylib/staticlib (patc --lib)
+  pymodule = "true"             # a CPython extension module
+  cflags = "-g -O1"             # extra C compiler/linker flags (like PAT_CFLAGS)
+  ```
+
+  `pat run` honors the `no_overflow_checks` and `link` entries too (the
+  overflow flag is read while the MIR is lowered; the libraries are
+  loaded before the program runs).
+- A `[native]` section gives a package a library of its own in Rust,
+  whose C functions the package's `extern "C"` blocks declare (patui's
+  egui shim):
+
+  ```toml
+  [native]
+  crate = "native"              # the crate's directory (its Cargo.toml)
+  lib = "geo_native"            # its [lib] name
+  frameworks = ["AppKit"]       # macOS frameworks its static library needs
+  libs = ["objc"]               # system libraries it needs
+  ```
+
+  The crate sets `crate-type = ["staticlib", "cdylib"]`. Every program
+  of a project that has the package among its dependencies (or is the
+  package) builds the crate with `cargo build --release` first (cargo's
+  own check: quick when nothing changed); `patc` and `pat build` link
+  the static library with its frameworks and libraries, `pat run` and
+  `pat test` load the shared one (`pat test` builds it once, before its
+  test processes start, which load it). `pat test` forks a file's tests
+  from the process that compiled it, and a forked process may not be
+  able to use what a library set up outside its own memory (Metal's
+  ports and threads, a window system's connection, a driver's state),
+  which the manifest does not tell. A package's native is forked from
+  only when its `[native]` says `fork_safe = "true"`, the author's word
+  that its library works in a forked process, whatever frameworks or
+  system libraries it names; without the key (or with any other value)
+  each test of a file that loads it starts a fresh process instead (one
+  compile a test).
+
+  The library can also be C files, compiled by pat itself (no cargo),
+  alone or beside a crate:
+
+  ```toml
+  [native]
+  lib = "geo"                   # the C library: libgeo_c.a / libgeo_c.dylib
+  c = ["c/*.c", "vendor/x.c"]   # the C files (a `*` in a file name;
+                                # an array may span lines)
+  include = ["c/include"]       # their header directories
+  cflags = "-DNDEBUG"           # their compile flags (after -O2 -fPIC)
+  ```
+
+  Without `crate`, a section with `c` has no crate (with neither, the
+  crate is `native`). The objects go to `target/native-c/host/` (a cross
+  target's to `target/native-c/<triple>/`, compiled by its clang against
+  its sysroot); a C file is compiled again when it or a header it reads
+  changed (the compiler's dependency files), every one when the flags
+  changed, several at once. `patc` and `pat build` link
+  `libgeo_c.a`, `pat run` and `pat test` load `libgeo_c.dylib` (`.so`).
+
+## The `pat` command
+
+```
+pat new <name>          scaffold <name>/ (pat.toml, src/main.pat, tests/, .gitignore)
+pat run [args]          run the project's entry (compiled in memory)
+pat run file.pat [args] run a file (compiled in memory)
+pat run --interp ...    interpret instead (the reference semantics)
+pat run --link <lib> ... load a shared library for `extern "C"` functions
+pat build [--release] [--target T]   compile the project to target/debug/<name> (or target/release/; a cross target: target/<triple>/...)
+pat check               load, lint, link and check the entry's program, then
+                        every other file of the project (tests/, scripts, a
+                        module the entry does not import), each as its own
+                        program, as `pat test` and `pat run file.pat` load it
+pat fmt                 format every .pat file of the project in place
+                        (the project's files, for check, fmt and test: every
+                        .pat under its root but in target/, hidden
+                        directories, directories git ignores, and a
+                        subdirectory whose pat.toml makes it a program of its
+                        own: one that does not depend on the project's
+                        source, as the tests' package does)
+pat test [--interp] [files]  run the test functions of the project's
+                        files (or of the given files), each in a process
+                        of its own (forked from the file's one compile,
+                        or a fresh process where a fork-unsafe library is loaded)
+pat [repl]              the REPL: each snippet compiled in memory and run
+                        against the session (globals, functions, classes
+                        persist; a redefinition replaces; a panic is
+                        reported and the session goes on). The first
+                        snippet compiles the runtime library (about 2 s);
+                        each later one compiles only its own code and
+                        what a redefinition changes, and imports the rest
+                        (milliseconds). Ctrl-C while a snippet runs
+                        stops it (a panic, `interrupted`): its functions
+                        check for an interrupt at their entry and on each
+                        loop's back edge. PAT_TIME=1 prints each snippet's
+                        phase times, PAT_TIME=funcs the functions compiled
+pat repl --interp       the REPL on the interpreter
+```
+
+`pat run` checks the program, compiles it in memory with the
+Cranelift backend and runs it in the `pat` process, against the C
+runtime linked into `pat` at build time: no object files, no C
+compiler at run time. `pat run --interp` interprets the program's MIR
+instead: the reference semantics, the one implementation that does
+not share the C runtime with the compiled modes (the four-mode sweep
+compares them against it).
+
+`pat test` runs every module-level function whose name starts with
+`test_` in each file it is given, or in every file of the project when
+none is named. A test function takes no parameters (value and type
+parameters included) and is not `async`; it may declare `throws`. Each
+test runs in a process of its own, its file and imports loaded as for
+`pat run`. A file's tests share one compile: the file gets a generated
+`main` that calls the test a process is told to run, and each test runs
+in a process forked from the compiled one. A file with a `main` of its
+own, or with a test that returns a value, runs a compile a test, the
+test function as the program's entry (the file's `main` set aside), as
+every test does under `--interp`. So does a file whose program loads a
+foreign library into the compiling process (the project's `[build] link`
+libraries, std.gpu's shim, the packages' native libraries): a forked
+child keeps the library's memory but not what the library set up outside
+it (Metal's ports and threads, a driver's state), and its first call
+into the library can fail at random. Each of its tests starts from a
+fresh process that compiles and loads the file itself, the tests running
+in parallel as before; the report is the same. A package's native that
+says `fork_safe = "true"` is the exception: a file whose program loads
+no other foreign library is forked from. A test passes
+when it returns; a failed `assert`, a panic, an error escaping it, or a
+crash fails it, and the runner then shows what the test printed. The
+tests run in parallel, one process per core; the report lists them in
+file and source order (`file.pat::test_name ... ok`), then the output of
+each failure, then the count, and the exit status is non-zero when any
+test failed. A file that does not load or check, or that defines a
+`test_` function the runner cannot call bare, is reported once as
+`ERROR` and counts as a failure. `--interp` runs the tests in the
+interpreter.
+
+`patc file.pat [-o out] [--release] [--no-overflow-checks] [--lib] [--pymodule] [--link name]
+[--target wasm|x86_64-linux|aarch64-linux]` compiles one entry (spec/ownership.md §9 for the
+library and Python outputs); `patfmt` formats files (spec/style.md); `pat-lsp` is the
+language server (used by the VS Code extension in `editors/vscode/`):
+diagnostics on every edit (edits arrive incrementally), hover,
+go-to-definition, completion (after a dot, the members of the
+receiver's type; otherwise the names in scope, keywords and the
+prelude) and rename: a local in its function, a program item in every
+module, a field or a method by its owner's type (its definition, the
+uses whose receiver has that type, the constructor's keywords; a use of
+unknown receiver type makes the rename refuse when another type has a
+member of the same name). The program is analyzed with the runtime
+library appended (as `pat check` does), so a `from std.plot import
+Figure` resolves: hover and go-to-definition reach the library's
+source on disk (the runtime dir found from `$PAT_RUNTIME` or an
+ancestor of the `pat-lsp` executable — a build in the repo; else the
+sources are materialized under `~/.cache/pat-lsp/`), and a std file
+opened in the editor resolves its own names. Rename refuses a
+standard-library name.
+
+## The notebook kernel
+
+`pat kernel` serves a notebook (a notebook front end's engine) over JSON lines: one
+request a line on stdin, one answer a line on stdout (the first,
+`{"ready": true}`, once the runtime library is compiled). A notebook is
+a list of cells, each a transformation of the state: the names the
+cells bind or define. The cells run on the REPL's JIT session; what a
+cell prints goes to its `output`, not to the protocol.
+
+The engine takes each cell's effects from the checker (the borrow
+module's `cell_effects`): the names it **reads** (through the functions
+and the methods of the types it names too), the names it **binds**
+(bindings, assignments, definitions, imports) and the names it
+**mutates** (in place or consumed: `x.append(...)`, `x.f = ...`,
+`x[i] = ...`, a `var self` or `own self` method, a `var` or `own`
+argument, `move x`, a function body assigning a global). A local named
+like a global counts for the global: the analysis errs toward running
+more, never less.
+
+- Running a cell: each value it mutates is cloned first (the values kept
+  for the earlier cells stay as they were), the cell runs, and the
+  values it bound or mutated are kept.
+- Editing cell k (or inserting, deleting): the session goes back to the
+  state after cell k-1 (the session after the runtime library, then
+  cells 0..k-1 checked again, their values put back), runs cell k, then
+  each later cell runs when it reads or mutates a name changed so far,
+  else is checked again and its values put back (its output kept). A
+  cell that does not check reads every name. The state after an edit is
+  the state of the edited notebook run from the start.
+
+| request | answer |
+|---|---|
+| `{"op": "append", "source": s}` | `{"cell": c}` |
+| `{"op": "run_all", "cells": [s, ...]}` | the notebook replaced, run: `{"cells": [c, ...]}` |
+| `{"op": "edit", "index": k, "source": s}` | `{"ran": [k, ...], "cells": [...]}` |
+| `{"op": "insert", "index": k, "source": s}` | a cell before k: as `edit` |
+| `{"op": "delete", "index": k}` | as `edit` |
+| `{"op": "save_state", "path": p}` | the state written to p: `{"saved": p}` |
+| `{"op": "open_state", "path": p, "cells": [s, ...]}` | the notebook opened from a saved state: `{"ran": [...], "cells": [...]}` |
+| `{"op": "cells"}` | `{"cells": [...]}` |
+| `{"op": "state", "width": n}` | `{"state": [{"name", "type", "value", "bound_by", "changed_by"}, ...]}` (the value as `print` shows it, cut at n characters; null for a function or a type) |
+
+`save_state` writes each cell's source, effects, error and output, the
+values it bound or mutated (the runtime's value codec: numbers,
+strings, lists, tuples, sets, dicts, class instances, enums, ndarrays),
+and what the functions the cells defined read and mutate. A cell holding
+a value the codec cannot write (a function, a lock, a channel, a file,
+a generator) is marked. `open_state` puts back each cell whose source is
+the saved one at its place and whose reads no cell run before it
+changed: its values decoded, its output kept, nothing run; the other
+cells run as after an edit. The 50-cell notebook opens in 0.15 s,
+running none of them (a whole run: 0.7 s).
+
+A cell `c` is `{"index", "source", "error", "output", "ms", "ran",
+"reads", "binds", "mutates"}`: `error` is null, a check error, or
+`"panic"` (the panic's message is in `output`); `ran` says whether the
+request ran it.
+
+SIGINT stops the cell the kernel runs: its code checks for an interrupt
+at each function's entry and each loop's back edge, and the cell ends
+in a panic (`output` has `panic: interrupted`); the session goes on with
+its state (the earlier cells' values; what the stopped cell had already
+changed in place stays changed, as after any panic). A cell stops at the
+next check: compiled pat code is checked (the cells, their functions,
+the standard library's pat functions); a call into the C runtime (a
+long sort, a blocking read) finishes first. SIGINT between requests is ignored. The kernel exits when its parent
+process ends (its client gone while a cell runs). The checks cost
+about 3% in a tight loop. `tools/notebook_bench.py` times the engine on a 50-cell
+notebook: after the warm-up (about 2.5 s), a cell runs in about 14 ms.
+
+## The wasm target
+
+`patc file.pat -o file.wasm --target wasm` builds a WebAssembly module
+for WASI preview 1 (wasm32-wasip1) through the LLVM backend;
+`wasmtime run --dir=. file.wasm` runs it (`--dir` grants the files the
+program opens). The build needs a WASI sysroot (`brew install
+wasi-libc`, or `PAT_WASI_SYSROOT`) and `wasm-ld` (`brew install lld`).
+
+The target leaves out what WASI preview 1 cannot carry: `std.net` (no
+sockets to open), `std.python`, `std.gpu` and `std.process`. A program
+that uses one is refused at build time with the module named.
+Everything else — the values, ownership, errors, files, printing,
+generators, tasks and async (see Build flags), `extern` C functions
+from WASI's libc — behaves as in the other modes:
+`MODES=wasm tools/sweep.sh` runs the examples under wasmtime and
+compares them with the interpreter.
+
+### In a web page
+
+`runtime/web/pat_wasi.js` runs such a module in a browser, without a
+WASI runtime: an ES module with no dependencies that supplies the WASI
+calls pat's runtime makes. The program's current directory is an
+in-memory file system (files given before the run, files the program
+writes read back after); standard output and error go to callbacks,
+standard input is given up front.
+
+```js
+import { runPat } from "./pat_wasi.js";
+const wasm = await (await fetch("prog.wasm")).arrayBuffer();
+const { code, fs } = await runPat(wasm, {
+  args: ["prog", "--n", "3"], stdin: "", files: { "in.csv": "a,b\n1,2\n" },
+  stdout: text => console.log(text), stderr: text => console.error(text),
+});
+fs.readText("out.svg"); // a file the program wrote
+```
+
+A sleep busy-waits, so a page runs the program in a Worker
+(`runtime/web/worker.js`). `runtime/web/index.html` is a page that does
+so: pick a module, its arguments, standard input and input files, run
+it, download the files it wrote (`?wasm=URL&args=...&run` loads and
+starts one). Serve the directory over HTTP (`python3 -m http.server`):
+browsers do not load modules or workers from `file://`.
+
+`node runtime/web/run_node.mjs prog.wasm [args...]` runs a module
+through the same host in Node (a file the program opens for reading is
+taken from the current directory; its writes stay in memory). The wasm
+sweep runs every example this way too when `node` is installed
+(`web=same`).
+
+Values keep 64 bits on the 32-bit target: an `int` is an `i64`, and
+the runtime's element and argument arrays hold 64-bit slots whatever
+the pointer width.
+
+## Cross compilation
+
+`patc file.pat --target x86_64-linux` and `pat build --target
+x86_64-linux` build an executable for another system: Linux on x86-64
+(`x86_64-linux`, or the triple `x86_64-unknown-linux-gnu`) or on ARM64
+(`aarch64-linux`), from macOS or from the other Linux. Both backends
+cross-compile (Cranelift for a dev build, LLVM for `--release`, with
+link-time optimization). `pat build` puts the executable in
+`target/<triple>/release/` (or `debug/`), beside the host's.
+
+The build compiles the runtime and links with a clang that knows the
+target and lld (`-fuse-ld=lld`): `$PAT_CROSS_CC`, else Homebrew's LLVM
+clang (`brew install llvm lld`), else `clang`. It links against a
+**sysroot**, a copy of the target system's C library, kernel headers,
+zlib and GCC runtime: `$PAT_SYSROOT`, else
+`~/.pat/sysroots/<triple>`. `tools/sysroot.sh <ssh host>` makes one
+from a Debian or Ubuntu machine of the target's kind (about 50 MB,
+through `dpkg -L`). The executable runs on that machine and on systems
+with a glibc at least as recent.
+
+A package's native library (pat.toml `[native]`) is built with `cargo
+build --target`, linked by the same clang against the same sysroot (and
+its crates' C code compiled by it); Rust's standard library for the
+target comes from `rustup target add <triple>`. Its C files are compiled
+by that clang for the target.
+
+A cross build makes a program: `--lib` and `--pymodule` do not apply,
+and a program on `std.gpu` or `std.parquet` is refused (their shims
+are built for the host). `tools/cross_sweep.sh <ssh host>` compiles
+every example for the target in both modes, runs them on that machine
+and compares their outputs with the interpreter's here.
+
+## Build flags
+
+`patc` compiles the runtime with `-O2`, plus `-g` for a dev (Cranelift)
+build, once per (runtime sources, compiler and its version, flags): the
+objects are cached in the cargo target directory (`target/rt-cache`)
+and copied next to each build's output, so a build compiles the C
+runtime only after it changed (a small program's dev build: 2.1 s the
+first time, 0.1 s after; `cargo clean` empties the cache). `patc --release` compiles the program's LLVM module with `-O3`
+and adds `-flto` to it, to the runtime and to the link when the
+toolchain supports it (clang with a linker that reads LLVM bitcode,
+checked once): the runtime's small helpers then inline into the
+program. For that, the program's functions carry the target attributes
+clang gives the runtime's (`"target-cpu"`, `"target-features"`,
+`"tune-cpu"`; asked of the build's compiler once, with the build's
+flags; none when it is not clang, and none for wasm): LLVM inlines a
+callee only into a caller with the callee's features, and on macOS a
+function without them gets a CPU below clang's apple-m1 (with them:
+pystone 15.8M → 21.0M pystones/s, an object loop 2.45 → 1.12 s). The
+runtime inlines wherever LLVM's own heuristics choose, as on Linux, at
+twice the build time and size of a large program (examples/plot.pat
+12.8 → 24.8 s, 1.2 → 2.5 MB); selective inlining at equal speed made
+that build at most a fifth faster. A native executable is one module whose functions are all
+internal but `pat_main`, `pat_init` and the program's `export def`s (a
+linked C library may call those). With `PAT_RELEASE_PARTS=k` (up to 64)
+it is split into k modules instead (a function's module chosen by a
+hash of its name), compiled on every core with `-O3 -flto=thin`, the
+runtime with `-flto=thin` too, and linked by ThinLTO when the toolchain
+supports it (checked once); each module's object is cached in
+`target/rt-cache` by its text, so a rebuild compiles only the modules
+whose functions changed, and the runtime library's small operations
+are copied into every module, so their callers inline them before the
+link. The split build is the faster build and the slower program:
+functions do not inline across modules as they do within one
+(examples/plot.pat builds in 4.6 s split in 7 against 12 s; a genomics
+aligner runs 12% slower split in 16, a FASTQ toolkit 17%). A
+library (`--lib`, `--pymodule`) gets no `-flto`, since its objects go
+to another linker. The functions of the runtime library's domain
+modules (std.plot, std.dataframe, std.stats, std.datetime, std.json,
+std.parquet, std.process, std.pty, std.net, std.gpu) are inlined into
+their callers only when they have at most 100 instructions; the core
+operations (lists, dicts, sets, strings, files, formatting, arrays)
+are always inlined. `--target wasm` tries `-flto` with wasm-ld
+and builds without it when wasm-ld cannot read the compiler's bitcode.
+The LLVM module states the target triple clang uses.
+
+On the wasm target, a program that uses generators, tasks, channels or
+async is built a second way (the first link names them missing): the
+runtime with its contexts (`PAT_WASM_CORO`), the linked module then
+rewritten by Binaryen's `wasm-opt --asyncify`, which lets a context
+switch unwind the wasm stack and rewind another's. The pool's threads
+are green threads on WASI's one thread (one runs until it waits),
+spawned work and `par_map` give the same results, and a panic in a task
+is caught at its join as natively. Such a build needs `wasm-opt`
+(`brew install binaryen`) and is larger and slower than the plain one,
+which the other programs keep. A program's `extern` C functions link
+against WASI's libc: an `int` there is C's `long`, 32 bits on wasm32
+(values outside it are truncated), `int64` / `uint64` stay 64 bits.
+Left out on wasm: std.net, std.python, std.gpu, std.process.
+
+On Linux, a native executable (dev or release, cross-compiled too) is linked with mimalloc
+(runtime/vendor/mimalloc, vendored, MIT): it replaces the C library's
+`malloc`, `free`, `calloc` and `realloc` for the whole program, C code
+called through `extern` included, so memory still passes freely between
+the two. glibc's allocator takes locks and atomics once a program has
+threads; a threaded program allocating per item gains most (a genomics aligner: 13%
+fewer cycles on 8 threads). It is compiled once into the cargo target
+directory. A library (`--lib`, `--pymodule`) keeps its host's allocator,
+and so does a build under a sanitizer (`PAT_CFLAGS=-fsanitize=...`),
+which intercepts `malloc` itself. Other systems keep their own.
+
+## Environment
+
+| Variable | Effect |
+|---|---|
+| `PAT_THREADS` | the task pool's worker count (default: the CPU count) |
+| `PAT_CFLAGS` | extra flags for the C compiler and linker when `patc` builds the runtime and links a program, added after the default flags (the last `-O` wins), e.g. `-fsanitize=address -g` |
+| `PAT_MEMSTATS` | when set, a compiled program prints its live value counts per kind at exit |
+| `PAT_WASI_SYSROOT` | the WASI sysroot for `--target wasm` (default: Homebrew's wasi-libc) |
+| `PAT_SYSROOT` | the sysroot of a cross target (default: `~/.pat/sysroots/<triple>`, made by `tools/sysroot.sh`) |
+| `PAT_CROSS_CC` | the clang of a cross build (default: Homebrew's LLVM clang, else `clang`) |
+| `PAT_DEBUG_PTR` | when set, every `ptr[T]` dereference in a compiled program checks for a null pointer and panics (`RuntimeError: access through a null pointer`, as the interpreter always does) instead of faulting; off by default, cost when off is one predictable branch per deref |
+| `PAT_TIME` | when set, `pat run`, `patc` (dev builds) and the REPL print each compiler phase's time on stderr, `[time] <phase> <duration>`: load and parse, link and library (the runtime library appended), check, MIR (its statements, types, library instances and library rewrite), prune, LIR, Cranelift (IR building, inlining, compiling, finalizing; an object's emission), the runtime and link of a dev build. `PAT_TIME=funcs` also lists the functions compiled |
+| `PAT_CLIF_VERIFY` | when set, the compiler keeps Cranelift's IR verifier on in a release build (it is on in debug builds and off in release ones: the check costs `pat run` 20% on dataframe.pat); a Cranelift lowering bug shows up as a verifier error here |
+
+`tools/sweep.sh` runs every example in the four modes (interpreter,
+in-process JIT, Cranelift, LLVM) and reports whether the outputs are
+byte-identical against the interpreter's;
+`ASAN=1 tools/sweep.sh` does it with the runtime under
+AddressSanitizer (spec/ownership.md §11); `MODES=wasm tools/sweep.sh`
+runs them as wasm modules under wasmtime and, with `node` installed,
+under the browser host (an example the target refuses reports
+`wasm=unsupported`).
+
+## Not in v1
+
+A registry and versioned dependencies, a lock file,
+`pat build --lib` / `--pymodule` passthrough (use `patc`), build scripts.

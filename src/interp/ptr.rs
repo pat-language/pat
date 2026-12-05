@@ -1,0 +1,271 @@
+//! std.ptr's memory operations in the interpreter (spec/stdlib.md
+//! §std.ptr): scalars in real memory at their width, as the compiled
+//! modes keep them; a box type's elements, which are interpreter values
+//! and not addresses, in a table keyed by their address.
+
+use super::{exception, type_error, InterpResult, Interp, PtrVal, Signal, Value};
+use crate::check::Type;
+use crate::num::Num;
+use std::rc::Rc;
+
+/// What a pointer's elements are: a scalar at its width, or a value of
+/// a box type (8 bytes of address space, the value in the table).
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum PtrElem {
+    Int,
+    Float,
+    Bool,
+    Char,
+    Num(Num),
+    Boxed,
+    /// a `simd[T, N]`: N lanes of T packed (T's scalar element, N)
+    Simd(SimdLane, u32),
+}
+
+/// A simd lane's scalar element.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum SimdLane {
+    Int,
+    Float,
+    Num(Num),
+}
+
+impl SimdLane {
+    fn elem(self) -> PtrElem {
+        match self {
+            SimdLane::Int => PtrElem::Int,
+            SimdLane::Float => PtrElem::Float,
+            SimdLane::Num(k) => PtrElem::Num(k),
+        }
+    }
+}
+
+impl PtrElem {
+    /// The elements of a `ptr[T]`, from its type.
+    pub fn of(t: &Type) -> Option<PtrElem> {
+        match t {
+            Type::Ptr(e) => Some(match &**e {
+                Type::Int => PtrElem::Int,
+                Type::Float => PtrElem::Float,
+                Type::Bool => PtrElem::Bool,
+                Type::Char => PtrElem::Char,
+                Type::Num(k) => PtrElem::Num(*k),
+                Type::Simd(lane, n) => match (&**lane, &**n) {
+                    (Type::Int, Type::Const(n)) => PtrElem::Simd(SimdLane::Int, *n as u32),
+                    (Type::Float, Type::Const(n)) => PtrElem::Simd(SimdLane::Float, *n as u32),
+                    (Type::Num(k), Type::Const(n)) => PtrElem::Simd(SimdLane::Num(*k), *n as u32),
+                    _ => PtrElem::Boxed,
+                },
+                _ => PtrElem::Boxed,
+            }),
+            Type::Ref(x) | Type::MutRef(x) | Type::Own(x) => PtrElem::of(x),
+            _ => None,
+        }
+    }
+
+    pub fn width(self) -> usize {
+        match self {
+            PtrElem::Num(k) => k.bytes() as usize,
+            PtrElem::Simd(lane, n) => lane.elem().width() * n as usize,
+            _ => 8,
+        }
+    }
+}
+
+extern "C" {
+    fn calloc(n: usize, size: usize) -> *mut u8;
+    fn realloc(p: *mut u8, size: usize) -> *mut u8;
+    fn free(p: *mut u8);
+}
+
+fn unknown_elem() -> Signal {
+    type_error("the element type of this pointer is not known: annotate it (`var p: ptr[int] = ...`)".to_string())
+}
+
+fn null_access() -> Signal {
+    Signal::Panic(exception("RuntimeError", "access through a null pointer"))
+}
+
+impl Interp {
+    /// A pointer to the elements of type `t` (`alloc` / `ptr_at`'s).
+    pub(crate) fn ptr_new(&mut self, t: Option<&Type>, addr: usize) -> InterpResult<Value> {
+        let elem = t.and_then(PtrElem::of).ok_or_else(unknown_elem)?;
+        Ok(Value::Ptr(PtrVal { addr, owned: Rc::new(std::cell::Cell::new(false)), elem: Some(elem) }))
+    }
+
+    /// `alloc(n)`: room for n elements, zeroed.
+    pub(crate) fn ptr_alloc(&mut self, t: Option<&Type>, n: &Value) -> InterpResult<Value> {
+        let elem = t.and_then(PtrElem::of).ok_or_else(unknown_elem)?;
+        let n = match n {
+            Value::Int(n) if *n >= 0 => *n as usize,
+            _ => return Err(Signal::Panic(exception("RuntimeError", "alloc: a negative or non-int size"))),
+        };
+        let p = unsafe { calloc(n.max(1), elem.width()) };
+        if p.is_null() {
+            return Err(Signal::Panic(exception("RuntimeError", "out of memory")));
+        }
+        self.ptr_new(t, p as usize)
+    }
+
+    fn slot(p: &PtrVal, i: i64) -> InterpResult<(usize, PtrElem)> {
+        let elem = p.elem.ok_or_else(unknown_elem)?;
+        if p.addr == 0 {
+            return Err(null_access());
+        }
+        Ok(((p.addr as i64 + i * elem.width() as i64) as usize, elem))
+    }
+
+    /// `p[i]` (a box element: a new reference, the table keeps its own);
+    /// `p.take(i)` when `take` (the table's is moved out).
+    pub(crate) fn ptr_read(&mut self, p: &PtrVal, i: i64, take: bool) -> InterpResult<Value> {
+        let (at, elem) = Self::slot(p, i)?;
+        if let PtrElem::Simd(lane, n) = elem {
+            let w = lane.elem().width();
+            let mut lanes = Vec::with_capacity(n as usize);
+            for j in 0..n as usize {
+                let q = PtrVal { addr: at + j * w, owned: Rc::new(std::cell::Cell::new(false)), elem: Some(lane.elem()) };
+                lanes.push(self.ptr_read(&q, 0, false)?);
+            }
+            return Ok(Value::Simd(Rc::new(lanes)));
+        }
+        let a = at as *const u8;
+        Ok(unsafe {
+            match elem {
+                PtrElem::Simd(..) => unreachable!("read lane by lane above"),
+                PtrElem::Boxed => {
+                    let v = if take { self.ptr_boxes.remove(&at) } else { self.ptr_boxes.get(&at).cloned() };
+                    v.unwrap_or(Value::None)
+                }
+                PtrElem::Int => Value::Int((a as *const i64).read_unaligned()),
+                PtrElem::Float => Value::Float((a as *const f64).read_unaligned()),
+                PtrElem::Bool => Value::Bool((a as *const i64).read_unaligned() != 0),
+                PtrElem::Char => Value::Char(char::from_u32((a as *const i64).read_unaligned() as u32).unwrap_or('\0')),
+                PtrElem::Num(k) => match k {
+                    Num::F32 => Value::FloatN(k, (a as *const f32).read_unaligned() as f64),
+                    Num::F16 => Value::FloatN(k, super::array::f16_decode((a as *const u16).read_unaligned())),
+                    Num::BF16 => Value::FloatN(k, f32::from_bits(((a as *const u16).read_unaligned() as u32) << 16) as f64),
+                    _ => {
+                        let raw = match k.bytes() {
+                            1 => *a as i64,
+                            2 => (a as *const u16).read_unaligned() as i64,
+                            4 => (a as *const u32).read_unaligned() as i64,
+                            _ => (a as *const i64).read_unaligned(),
+                        };
+                        Value::IntN(k, k.wrap(raw as i128))
+                    }
+                },
+            }
+        })
+    }
+
+    /// `p[i] = v`.
+    pub(crate) fn ptr_write(&mut self, p: &PtrVal, i: i64, v: Value) -> InterpResult<()> {
+        let (at, elem) = Self::slot(p, i)?;
+        if let (PtrElem::Simd(lane, n), Value::Simd(lanes)) = (elem, &v) {
+            let w = lane.elem().width();
+            for (j, x) in lanes.iter().take(n as usize).enumerate() {
+                let q = PtrVal { addr: at + j * w, owned: Rc::new(std::cell::Cell::new(false)), elem: Some(lane.elem()) };
+                self.ptr_write(&q, 0, x.clone())?;
+            }
+            return Ok(());
+        }
+        let a = at as *mut u8;
+        let bad = || type_error("a value of another type stored through a pointer".to_string());
+        unsafe {
+            match (elem, v) {
+                (PtrElem::Boxed, v) => {
+                    self.ptr_boxes.insert(at, v);
+                }
+                (PtrElem::Int, Value::Int(x)) => (a as *mut i64).write_unaligned(x),
+                (PtrElem::Float, Value::Float(x)) => (a as *mut f64).write_unaligned(x),
+                (PtrElem::Float, Value::Int(x)) => (a as *mut f64).write_unaligned(x as f64),
+                (PtrElem::Bool, Value::Bool(x)) => (a as *mut i64).write_unaligned(x as i64),
+                (PtrElem::Char, Value::Char(x)) => (a as *mut i64).write_unaligned(x as i64),
+                (PtrElem::Num(k), Value::FloatN(_, x)) if k.is_float() => match k {
+                    Num::F32 => (a as *mut f32).write_unaligned(x as f32),
+                    Num::F16 => (a as *mut u16).write_unaligned(super::array::f16_encode(x)),
+                    _ => (a as *mut u16).write_unaligned(((x as f32).to_bits() >> 16) as u16),
+                },
+                (PtrElem::Num(k), Value::IntN(_, bits)) if k.is_int() => match k.bytes() {
+                    1 => *a = bits as u8,
+                    2 => (a as *mut u16).write_unaligned(bits as u16),
+                    4 => (a as *mut u32).write_unaligned(bits as u32),
+                    _ => (a as *mut i64).write_unaligned(bits),
+                },
+                _ => return Err(bad()),
+            }
+        }
+        Ok(())
+    }
+
+    /// The pointer methods (`resize`, `free`, `offset`, `addr`, `take`,
+    /// `meta`, `data`, `set_data`).
+    pub(crate) fn ptr_method(&mut self, p: &PtrVal, name: &str, args: &[Value]) -> InterpResult<Value> {
+        let int_arg = || match args.first() {
+            Some(Value::Int(n)) => Ok(*n),
+            _ => Err(type_error(format!("ptr.{}: expected an int", name))),
+        };
+        match name {
+            "addr" => Ok(Value::Int(p.addr as i64)),
+            // a hint: the interpreter's reads are not the bottleneck
+            "prefetch" => int_arg().map(|_| Value::None),
+            "offset" => {
+                let (at, _) = Self::slot(p, int_arg()?)?;
+                Ok(Value::Ptr(PtrVal { addr: at, owned: Rc::new(std::cell::Cell::new(false)), elem: p.elem }))
+            }
+            "take" => self.ptr_read(p, int_arg()?, true),
+            // an access of a memory class: an alias hint for the compilers
+            "meta" | "data" => self.ptr_read(p, int_arg()?, false),
+            "set_data" => {
+                let v = args.get(1).cloned().ok_or_else(|| type_error("ptr.set_data: expected an index and a value".to_string()))?;
+                self.ptr_write(p, int_arg()?, v)?;
+                Ok(Value::None)
+            }
+            // the float a byte range spells, the whole range
+            "parse_float" => {
+                let (i, j) = match args {
+                    [Value::Int(i), Value::Int(j)] => (*i, *j),
+                    _ => return Err(type_error("ptr.parse_float: expected two ints".to_string())),
+                };
+                let v = if j < i {
+                    None
+                } else {
+                    let bytes = unsafe { std::slice::from_raw_parts((p.addr as *const u8).offset(i as isize), (j - i) as usize) };
+                    super::builtins::parse_float_bytes(bytes)
+                };
+                Ok(match v {
+                    Some(f) => crate::interp::enum_val("Option", "Some", vec![Value::Float(f)]),
+                    None => crate::interp::enum_val("Option", "None", vec![]),
+                })
+            }
+            "to_str" => {
+                let n = int_arg()?.max(0) as usize;
+                let bytes = unsafe { std::slice::from_raw_parts(p.addr as *const u8, n) };
+                let s = std::str::from_utf8(bytes).map_err(|_| Signal::Panic(exception("RuntimeError", "ptr.to_str: the bytes are not UTF-8")))?;
+                Ok(Value::Str(Rc::new(s.to_string())))
+            }
+            "free" => {
+                unsafe { free(p.addr as *mut u8) };
+                Ok(Value::None)
+            }
+            "resize" => {
+                let elem = p.elem.ok_or_else(unknown_elem)?;
+                let n = int_arg()?.max(1) as usize;
+                let q = unsafe { realloc(p.addr as *mut u8, n * elem.width()) } as usize;
+                if q == 0 {
+                    return Err(Signal::Panic(exception("RuntimeError", "out of memory")));
+                }
+                // the box elements' table entries follow their values
+                if elem == PtrElem::Boxed && q != p.addr {
+                    for i in 0..n {
+                        if let Some(v) = self.ptr_boxes.remove(&(p.addr + i * 8)) {
+                            self.ptr_boxes.insert(q + i * 8, v);
+                        }
+                    }
+                }
+                Ok(Value::Ptr(PtrVal { addr: q, owned: Rc::new(std::cell::Cell::new(false)), elem: p.elem }))
+            }
+            _ => Err(type_error(format!("ptr has no method `{}`", name))),
+        }
+    }
+}

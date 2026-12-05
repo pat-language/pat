@@ -1,0 +1,1 @@
+{"lib": "dplyr", "ops": {"read_csv": {"s": 2.535}, "read_parquet": null, "filter": {"s": 0.105}, "groupby": {"s": 0.167}, "join": {"s": 0.578}, "sort_head": {"s": 0.585}, "expr_groupby": {"s": 0.165}, "write_parquet": null}}
