@@ -190,7 +190,7 @@ semantics; the sweep checks the compiled backends against it.
 
 ## Status
 
-v0.7.1 — early release: the core language, ownership model, concurrency,
+v0.7.2 — early release: the core language, ownership model, concurrency,
 FFI and tooling are in place and tested; the stdlib covers data frames,
 plots, statistics, JSON, dates, cryptography and processes; NumPy arrays
 cross the Python boundary both ways; programs compile to wasm and run in

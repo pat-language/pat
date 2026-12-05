@@ -603,6 +603,54 @@ v0.1.0 and v0.3.0:
   all inputs; read_df on one thread is about 2 times slower than
   pandas' C engine.
 
+- **v0.7.2** (2026-12-05, tag `v0.7.2`): the first public release,
+  licensed MIT OR Apache-2.0; module initialization order, constants,
+  and the GPU's kernels, buffers and sort.
+  - *Initialization*: std's modules run their top-level statements
+    before the program's. A numeric conversion of a literal
+    (`uint64(0x8000000000000000)`, `int32(-1)`, `float32(1.5)`) is a
+    constant folded into its reads, and a fixed-width global is a
+    plain word: 8 tasks drawing 2 million std.random numbers each take
+    0.044 s where a top-level `uint64(...)` binding made them take 3.7
+    s (contention on the global's count).
+  - *Kernels*: a `simd[T, N]` combines with a scalar of its lane type
+    (shifts and `& | ^` included), and `==`/`!=` of two vectors give
+    one bool; a fixed-size local array `[x] * N` (N a literal or a
+    module constant) with reads, writes, `len` and refills; a loop of
+    1 to 16 steps over a literal range that indexes one is unrolled;
+    `Workgroup[uint64, N]`; a kernel function takes its caller's
+    `GpuBuffer`, `var GpuBuffer`, `AtomicBuffer` and `Workgroup` by
+    name.
+  - *Buffers and batches*: `read_range`, `read_range_into` and
+    `write_range_from` move part of a buffer; `GpuBatch.run_indirect`
+    dispatches with workgroup counts a kernel wrote.
+  - *Sorting on the device*: `gpu_sorter(dev)` gives a stable radix
+    sort of key/value pairs, `sort_u32` and `sort_u64(batch, keys,
+    values, segment = 0, bits = ...)`, over a whole buffer or segments
+    of equal length, on the low `bits` bits of the key;
+    `f64_sort_key` and `f64_from_sort_key` order float64 bits. 10,000
+    segments of 20,000 uint64 keys with uint32 values: 397 ms on an
+    RTX 3060 (2,706 ms for pat's CPU sort on 8 threads), 819 ms on an
+    Apple M2 Pro (1,397 ms); on 16 bits, 100 ms and 208 ms.
+  - *Fixed*: a list of simd values in compiled code; `pat run
+    --interp` of a program that names std.gpu keeps the library's
+    kernels.
+  - Companion projects pinned to this release, their tests passing:
+    patapi (724 of 724 conformance requests), patcli, patdyn, patsql,
+    patty, patedit, patui, patplay.
+  - Checked: macOS sweep 60/60, ASan 60, wasm 58/2 (web host 58), all
+    tests; Linux sweep 60/60 on two machines, all tests; std.gpu on an
+    Apple M2 Pro (Metal) and an RTX 3060 (Vulkan), every kernel's
+    SPIR-V valid under `spirv-val`.
+
+  **Behaviour changes.** std's top-level statements run before the
+  program's, so a program calling `main()` at its top level reaches
+  std's globals. Every GPU buffer is created with the INDIRECT usage.
+
+  **Known limits**: as in v0.7.1; a kernel function returns a value
+  (a helper that only writes returns one its caller discards); 64-bit
+  atomics on Metal are max and min only.
+
 ## Plan
 
 What pat intends to do next, and the design questions still open. Each
