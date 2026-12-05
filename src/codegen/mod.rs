@@ -2545,6 +2545,10 @@ fn link_pymodule(mir: &crate::mir::MirModule, prog_o: &Path, runtime_os: &[PathB
     link_args.extend(shim_link_args(runtime_os, cfg!(target_os = "macos")));
     link_args.push(shim_o_str);
     link_args.push("-lz".to_string());
+    if !cfg!(target_os = "macos") {
+        // dlopen/dlsym (the runtime's BLAS lookup): in libdl before glibc 2.34
+        link_args.push("-ldl".to_string());
+    }
     link_args.push("-o".to_string());
     link_args.push(out.to_string_lossy().to_string());
     cc(&link_args.iter().map(|s| s.as_str()).collect::<Vec<_>>())
@@ -2948,6 +2952,10 @@ fn link_objects(progs: &[PathBuf], runtime_os: &[PathBuf], out: &Path, opts: &Bu
     // libm (the runtime's math; part of libc on macOS), zlib (std.gzip)
     args.push("-lm".to_string());
     args.push("-lz".to_string());
+    if target_is_linux() {
+        // dlopen/dlsym (the runtime's BLAS lookup): in libdl before glibc 2.34
+        args.push("-ldl".to_string());
+    }
     args.push("-o".to_string());
     args.push(out_s);
     cc(&args.iter().map(|s| s.as_str()).collect::<Vec<_>>())
