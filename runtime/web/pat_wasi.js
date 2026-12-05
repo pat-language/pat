@@ -408,6 +408,13 @@ export class PatHost {
       wasi_snapshot_preview1: new Proxy(wasi, {
         get: (t, name) => t[name] ?? (() => E.NOSYS),
       }),
+      // lld-19 does not synthesize __wasm_first_page_end (lld 20+ does) and
+      // wasi-libc's libc.a references it, so the module imports it from env;
+      // the first wasm page ends at 64 KiB.
+      env: new Proxy(
+        { __wasm_first_page_end: new WebAssembly.Global({ value: "i32", mutable: false }, 65536) },
+        { get: (t, name) => t[name] ?? (() => { throw new Error(`wasm: no import env.${String(name)}`); }) },
+      ),
     };
   }
 
