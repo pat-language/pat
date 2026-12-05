@@ -556,7 +556,7 @@ dependencies = [
 
 [[package]]
 name = "patc"
-version = "0.7.3"
+version = "0.7.4"
 dependencies = [
  "corosensei",
  "cranelift-codegen",

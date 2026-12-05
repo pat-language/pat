@@ -603,6 +603,21 @@ v0.1.0 and v0.3.0:
   all inputs; read_df on one thread is about 2 times slower than
   pandas' C engine.
 
+- **v0.7.4** (2026-12-05, tag `v0.7.4`): git dependencies.
+  - *Git dependencies*: `pat.toml` names a package by git URL
+    (`git = "..."`, or `github = "owner/repo"`) and a `tag`, `rev` or
+    `branch`, with `dir` for a package inside a repository. pat runs
+    the system `git`, picks one version per package by minimal version
+    selection (the highest of the tags the graph requires), records the
+    commits in `pat.lock`, and keeps the fetched trees in a shared cache
+    (`$XDG_CACHE_HOME/pat/git`). `pat fetch`, `pat update [name]`,
+    `--offline` (`PAT_OFFLINE=1`); a package states its oldest pat with
+    `[pat] version`. The language server reads the cache and never
+    fetches. spec/tooling.md, "Git dependencies".
+  - *Fixed*: patc links any program on glibc before 2.34 (Debian 11,
+    Ubuntu 20.04): libdl is linked on Linux. v0.7.3's Linux patc
+    failed there on `dlopen`/`dlsym`.
+
 - **v0.7.3** (2026-12-05, tag `v0.7.3`): prebuilt binaries.
   - *Relocatable installation*: pat, patc, patfmt and pat-lsp find
     their support files in `$PAT_HOME`, then in `<exe>/../lib/pat`
