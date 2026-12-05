@@ -1,0 +1,43 @@
+# Publishes editors/vscode to the Visual Studio Code Marketplace and Open
+# VSX when a tag vscode-v<version> is pushed (the version must equal
+# package.json's), or by hand from the Actions tab.
+# Secrets: VSCE_PAT (Marketplace, publisher pat-lang) and OVSX_PAT (Open VSX).
+name: VS Code extension
+
+on:
+  push:
+    tags: ["vscode-v*"]
+  workflow_dispatch:
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: editors/vscode
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Tag matches package.json
+        if: startsWith(github.ref, 'refs/tags/vscode-v')
+        run: |
+          v=$(node -p 'require("./package.json").version')
+          test "vscode-v$v" = "${GITHUB_REF_NAME}" || { echo "tag ${GITHUB_REF_NAME} != package.json $v"; exit 1; }
+      - run: npm ci
+      - run: npx --yes @vscode/vsce package
+      - name: Visual Studio Code Marketplace
+        run: npx --yes @vscode/vsce publish --packagePath pat-language-*.vsix
+        env:
+          VSCE_PAT: ${{ secrets.VSCE_PAT }}
+      - name: Open VSX
+        run: |
+          npx --yes ovsx create-namespace pat-lang -p "$OVSX_PAT" || true
+          npx --yes ovsx publish pat-language-*.vsix -p "$OVSX_PAT"
+        env:
+          OVSX_PAT: ${{ secrets.OVSX_PAT }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vsix
+          path: editors/vscode/pat-language-*.vsix

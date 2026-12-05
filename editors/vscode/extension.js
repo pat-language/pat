@@ -63,7 +63,11 @@ function activate(context) {
                 const whole = new vscode.Range(document.positionAt(0), document.positionAt(document.getText().length));
                 return [vscode.TextEdit.replace(whole, formatted)];
             } catch (e) {
-                vscode.window.showErrorMessage(`patfmt: ${e.message}`);
+                vscode.window.showErrorMessage(`patfmt: ${e.message}`, "Download pat").then((pick) => {
+                    if (pick === "Download pat") {
+                        vscode.env.openExternal(vscode.Uri.parse("https://github.com/pat-language/pat/releases/latest"));
+                    }
+                });
                 return [];
             }
         },
@@ -80,7 +84,19 @@ function activate(context) {
         documentSelector: [{ scheme: "file", language: "pat" }],
     };
     client = new LanguageClient("pat", "pat language server", serverOptions, clientOptions);
-    client.start().catch((e) => vscode.window.showErrorMessage(`pat-lsp: ${e.message}`));
+    const RELEASES = "https://github.com/pat-language/pat/releases/latest";
+    client.start().catch(async (e) => {
+        const pick = await vscode.window.showErrorMessage(
+            `pat-lsp could not start (${e.message}). Install pat and put its bin/ on the PATH, or set pat.toolPath.`,
+            "Download pat",
+            "Open settings",
+        );
+        if (pick === "Download pat") {
+            vscode.env.openExternal(vscode.Uri.parse(RELEASES));
+        } else if (pick === "Open settings") {
+            vscode.commands.executeCommand("workbench.action.openSettings", "pat.toolPath");
+        }
+    });
     context.subscriptions.push({ dispose: () => client && client.stop() });
 }
 

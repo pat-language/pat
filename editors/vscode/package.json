@@ -2,8 +2,29 @@
     "name": "pat-language",
     "displayName": "pat language",
     "description": "Syntax highlighting, patfmt formatting and the pat language server (diagnostics, hover, go to definition) for .pat files",
-    "version": "0.5.0",
-    "publisher": "pat",
+    "version": "0.7.3",
+    "publisher": "pat-lang",
+    "icon": "images/icon.png",
+    "galleryBanner": {
+        "color": "#1B5E20",
+        "theme": "dark"
+    },
+    "homepage": "https://pat-lang.org",
+    "repository": {
+        "type": "git",
+        "url": "https://github.com/pat-language/pat.git",
+        "directory": "editors/vscode"
+    },
+    "bugs": {
+        "url": "https://github.com/pat-language/pat/issues"
+    },
+    "keywords": [
+        "pat",
+        "language server",
+        "formatter",
+        "python-like",
+        "ownership"
+    ],
     "license": "(MIT OR Apache-2.0)",
     "engines": {
         "vscode": "^1.75.0"
@@ -18,7 +39,6 @@
             {
                 "id": "pat",
                 "aliases": [
-                    "pat",
                     "pat"
                 ],
                 "extensions": [
@@ -50,14 +70,14 @@
                 "pat.toolPath": {
                     "type": "string",
                     "default": "",
-                    "description": "Directory holding patfmt and pat-lsp. Empty: found on the PATH (e.g. /usr/local/bin)."
+                    "description": "Directory holding patfmt and pat-lsp (for example the bin/ of an extracted pat release). Empty: found on the PATH."
                 }
             }
         },
         "configurationDefaults": {
             "[pat]": {
                 "editor.formatOnSave": true,
-                "editor.defaultFormatter": "pat.pat-language",
+                "editor.defaultFormatter": "pat-lang.pat-language",
                 "editor.rulers": [
                     100
                 ]

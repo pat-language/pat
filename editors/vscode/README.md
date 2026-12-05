@@ -1,50 +1,60 @@
-# pat language — VS Code extension
+# pat for Visual Studio Code
 
-Syntax highlighting for `.pat` files, **Format Document** through `patfmt`,
-and the **pat language server** (`pat-lsp`): diagnostics on every edit (the
-docstring lint, type and borrow errors, across the program's modules), hover
-(a name's type; a function's signature and docstring summary), and go to
-definition across files.
+Language support for [pat](https://pat-lang.org), a compiled language with
+Python-like syntax and Rust-style ownership:
+
+- **Syntax highlighting** for `.pat` files, and for `pat` code blocks in
+  Markdown.
+- **Formatting** with `patfmt`: Format Document, and on every save by
+  default, with a ruler at column 100 (the width `patfmt` breaks lines at).
+- **The pat language server** (`pat-lsp`):
+  - diagnostics on every edit: type and borrow errors across the
+    program's modules, and the docstring lint;
+  - hover: a name's type, a function's signature and the summary of its
+    docstring;
+  - go to definition across files, the standard library included.
 
 ## Requirements
 
-`patfmt` and `pat-lsp` on the PATH (`/usr/local/bin`), or set `pat.toolPath`
-to the directory holding them (for example the repository's
-`target/debug`). Build and deploy them with:
+The extension runs pat's own tools, `patfmt` and `pat-lsp`. Install pat
+from a [release](https://github.com/pat-language/pat/releases/latest):
 
 ```sh
-cargo build --release
-cp target/release/pat target/release/patc target/release/patfmt target/release/pat-lsp /usr/local/bin/
+tar xzf pat-<version>-<platform>.tar.gz
+export PATH="$PWD/pat-<version>-<platform>/bin:$PATH"
 ```
 
-A `.pat` file is formatted on every save, with a ruler at column 100 (the
-width `patfmt` breaks long lines at): the extension sets these defaults for
-pat files. To turn format-on-save off, override it in `settings.json`:
+Archives exist for macOS on Apple silicon and Linux x86-64; on other
+platforms, build pat from source (`cargo build --release` in a clone of
+<https://github.com/pat-language/pat>). The extension finds the tools on
+the PATH, or in the directory set in the `pat.toolPath` setting (for
+example the `bin/` of an extracted release). When it cannot start them, it
+offers a link to the releases.
+
+## Settings
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `pat.toolPath` | empty (the PATH) | directory holding `patfmt` and `pat-lsp` |
+
+To turn format-on-save off for pat files, in `settings.json`:
 
 ```json
 "[pat]": { "editor.formatOnSave": false }
 ```
 
-## Run (development)
+## Develop the extension
 
-1. Open this directory (`editors/vscode/`) in VS Code.
-2. Press `F5` to launch an Extension Development Host window.
-3. Open any `.pat` file from the pat repository.
+1. Open `editors/vscode/` of the pat repository in VS Code.
+2. Run `npm install`, then press `F5` to launch an Extension Development
+   Host window.
+3. Open any `.pat` file.
 
-## Install (package)
+Package it with `npx @vscode/vsce package`, which writes
+`pat-language-<version>.vsix`; install that with
+`code --install-extension pat-language-<version>.vsix`.
 
-```sh
-cd editors/vscode
-npx --yes @vscode/vsce package   # produces pat-language-0.5.0.vsix
-code --install-extension pat-language-0.5.0.vsix
-```
+## License
 
-Then reload VS Code and open a `.pat` file.
-
-## Notes
-
-- The workspace `.vscode/settings.json` must NOT associate `*.pat` with
-  `python` — that pulls in Pylance diagnostics, which do not apply to pat.
-- Markdown: ` ```pat ` code blocks are colored with the pat grammar in the editor.
-- CamelCase identifiers are highlighted as types (pat convention: types and
-  enum variants are CamelCase).
+Licensed under either of the Apache License, Version 2.0 or the MIT
+license, at your option.
