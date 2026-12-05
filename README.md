@@ -50,9 +50,51 @@ Buzz
   REPL, `patc` compiler (Cranelift, with LLVM and wasm backends), `patfmt`
   formatter, `pat-lsp` language server, editor extensions in `editors/`.
 
+## Install
+
+Prebuilt archives for macOS (Apple silicon) and Linux (x86-64) are
+attached to each [release](https://github.com/pat-language/pat/releases):
+`pat-<version>-aarch64-apple-darwin.tar.gz` and
+`pat-<version>-x86_64-unknown-linux-gnu.tar.gz`. Extract one anywhere and
+put its `bin/` on the `PATH`:
+
+```console
+$ tar xzf pat-0.7.2-aarch64-apple-darwin.tar.gz
+$ export PATH="$PWD/pat-0.7.2-aarch64-apple-darwin/bin:$PATH"
+$ pat run hello.pat
+```
+
+The archive holds `bin/` (`pat`, `patc`, `patfmt`, `pat-lsp`) and
+`lib/pat/` (the C runtime's sources, the std.gpu and std.parquet shims,
+the wasm browser host); the binaries find `lib/pat` beside their own
+`bin/`, so the directory can be moved or linked from elsewhere as a
+whole (`ln -s .../bin/pat /usr/local/bin/pat` works). On macOS the
+binaries are signed ad hoc, not notarized: clear the quarantine a
+browser download sets with `xattr -dr com.apple.quarantine
+pat-<version>-aarch64-apple-darwin` (an archive fetched with `curl`
+has none).
+
+Requirements:
+
+- macOS 11 or later; Linux with glibc 2.31 or later (Debian 11, Ubuntu
+  20.04, RHEL 9 and their successors).
+- `pat run`, `pat run --interp`, the REPL, `pat test`, `patfmt` and
+  `pat-lsp` need nothing else.
+- `patc` and `pat build` link native executables with the system's C
+  compiler: `cc` on the `PATH` (Xcode's command-line tools on macOS:
+  `xcode-select --install`; gcc or clang on Linux, with the zlib
+  development files: `zlib1g-dev` or `zlib-devel`). The first build
+  compiles the C runtime into `~/.cache/pat` (fizzbuzz on an M2 Pro:
+  8.9 s the first time, 0.3 s after; `--release`: 5.8 s, then 0.9 s).
+- `--release` compiles LLVM IR: clang (`cc` on macOS is clang; on Linux
+  install `clang`).
+- `--target wasm`: `wasm-ld` (lld) and a WASI sysroot (`wasi-libc`,
+  spec/tooling.md); Node runs the result with `lib/pat/runtime/web/run_node.mjs`.
+- std.gpu: a Metal (macOS) or Vulkan (Linux) GPU driver.
+
 ## Quick start
 
-Build the toolchain from source (Rust stable):
+Or build the toolchain from source (Rust, the toolchain `rust-toolchain.toml` names):
 
 ```console
 $ cargo build --release     # produces pat, patc, patfmt, pat-lsp
@@ -167,7 +209,8 @@ op; see `bench/RESULTS.md` and `docs/design/dataframe.md`).
 ├── tests/      the compiler's test suite (Rust) and CLI tests
 ├── docs/       book (docs/book/fr), design notes, logo
 ├── bench/      benchmarks (pystone, kmer, fastq, dataframe engines vs polars…)
-└── tools/      sweep.sh (run every example in every mode), full_check.sh, gpu_check.sh
+└── tools/      sweep.sh (run every example in every mode), full_check.sh, gpu_check.sh,
+                dist.sh / dist_docker.sh / dist_check.sh (the release archives)
 ```
 
 ## Development

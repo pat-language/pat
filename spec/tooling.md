@@ -205,9 +205,10 @@ unknown receiver type makes the rename refuse when another type has a
 member of the same name). The program is analyzed with the runtime
 library appended (as `pat check` does), so a `from std.plot import
 Figure` resolves: hover and go-to-definition reach the library's
-source on disk (the runtime dir found from `$PAT_RUNTIME` or an
-ancestor of the `pat-lsp` executable — a build in the repo; else the
-sources are materialized under `~/.cache/pat-lsp/`), and a std file
+source on disk (the runtime dir found from `$PAT_RUNTIME`, an
+ancestor of the `pat-lsp` executable — a build in the repo — or the
+support files, "Installation and support files"; else the sources are
+materialized under `~/.cache/pat-lsp/`), and a std file
 opened in the editor resolves its own names. Rename refuses a
 standard-library name.
 
@@ -370,10 +371,12 @@ and compares their outputs with the interpreter's here.
 
 `patc` compiles the runtime with `-O2`, plus `-g` for a dev (Cranelift)
 build, once per (runtime sources, compiler and its version, flags): the
-objects are cached in the cargo target directory (`target/rt-cache`)
-and copied next to each build's output, so a build compiles the C
-runtime only after it changed (a small program's dev build: 2.1 s the
-first time, 0.1 s after; `cargo clean` empties the cache). `patc --release` compiles the program's LLVM module with `-O3`
+objects are cached in the cargo target directory (`target/rt-cache`;
+an installation's in `~/.cache/pat/rt-cache`, "Installation and
+support files") and copied next to each build's output, so a build
+compiles the C runtime only after it changed (a small program's dev
+build: 2.1 s the first time, 0.1 s after; `cargo clean` empties the
+cache). `patc --release` compiles the program's LLVM module with `-O3`
 and adds `-flto` to it, to the runtime and to the link when the
 toolchain supports it (clang with a linker that reads LLVM bitcode,
 checked once): the runtime's small helpers then inline into the
@@ -436,10 +439,69 @@ directory. A library (`--lib`, `--pymodule`) keeps its host's allocator,
 and so does a build under a sanitizer (`PAT_CFLAGS=-fsanitize=...`),
 which intercepts `malloc` itself. Other systems keep their own.
 
+## Installation and support files
+
+The binaries read a few files at run time, the **support files**: the C
+runtime's sources (`runtime/c`, and `runtime/vendor`: CORE-MATH, Ryu,
+mimalloc, zlib), which `patc` and `pat build` compile and link into each
+program; the std.gpu and std.parquet shims (static archives a compiled
+program links, shared libraries `pat run` loads); the standard library's
+`.pat` sources, which `pat-lsp` opens for go-to-definition; the wasm
+target's browser host (`runtime/web`). The standard library itself is
+compiled into the binaries, as is the C runtime of `pat run`'s JIT.
+
+The support files are found in this order:
+
+1. `$PAT_HOME`, a directory holding `runtime/` (and, for an
+   installation, `lib/`);
+2. `<exe>/../lib/pat`, beside the running executable's `bin/` (symbolic
+   links to the executable followed): an installation from a release
+   archive;
+3. the source tree the binary was built from, for a `cargo build` in the
+   repository (there the shims are built on demand from
+   `runtime/gpu-shim` and `runtime/parquet-shim`). A release archive's
+   binaries are built without it (`PAT_DIST`).
+
+A release archive (`tools/dist.sh`) is laid out as
+
+```
+pat-<version>-<triple>/
+  bin/pat bin/patc bin/patfmt bin/pat-lsp
+  lib/pat/runtime/{c,vendor,core,std,web}
+  lib/pat/lib/libpat_gpu_shim.{a,dylib|so} lib/pat/lib/libpat_parquet_shim.{a,dylib|so}
+  README.md LICENSE-MIT LICENSE-APACHE THIRD_PARTY.md VERSION
+```
+
+and works from any directory. What a build compiles once (the runtime's
+objects, mimalloc, zlib for wasm, a split release build's modules) is
+cached in the source tree's `target/` for a build in the repository,
+else in `$XDG_CACHE_HOME/pat` (default `~/.cache/pat`): an installation's
+own directory stays read-only.
+
+External tools: `pat run`, `pat run --interp`, the REPL, `pat test`,
+`patfmt` and `pat-lsp` need none. `patc` and `pat build` compile the C
+runtime and link with `cc` (`$CC`), and link `-lz` (on Linux the zlib
+development files); `--release` and `--target wasm` compile LLVM IR with
+clang; `--target wasm` also needs `wasm-ld` and a WASI sysroot;
+`--pymodule` needs `python3-config`. The C runtime is compiled on the
+user's machine rather than shipped precompiled: the linker is the C
+compiler anyway, and a release build's LTO needs the runtime as bitcode
+of the user's own clang.
+
+`tools/dist.sh` builds the archive for the host (macOS: for macOS 11 and
+later); `tools/dist_docker.sh` builds the Linux one in a Debian 11
+container, so it needs glibc 2.31 or later whatever the build machine's
+glibc; `tools/dist_check.sh <archive> --hide <tree>` extracts an archive
+into a fresh directory, hides the source tree, and runs every mode
+(`pat run`, `--interp`, `patc`, `--release`, wasm, `pat test`, the REPL,
+`pat build`, std.parquet, std.gpu, `patfmt`, `pat-lsp`) against the
+interpreter's output.
+
 ## Environment
 
 | Variable | Effect |
 |---|---|
+| `PAT_HOME` | the support files' directory (the C runtime's sources, the shims), in place of `<exe>/../lib/pat` or the source tree ("Installation and support files") |
 | `PAT_THREADS` | the task pool's worker count (default: the CPU count) |
 | `PAT_CFLAGS` | extra flags for the C compiler and linker when `patc` builds the runtime and links a program, added after the default flags (the last `-O` wins), e.g. `-fsanitize=address -g` |
 | `PAT_MEMSTATS` | when set, a compiled program prints its live value counts per kind at exit |
