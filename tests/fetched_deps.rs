@@ -207,3 +207,37 @@ fn language_server_reports_an_unfetched_dependency_on_its_import() {
     assert!(diag.path.ends_with("main.pat"));
     let _ = std::fs::remove_dir_all(&d);
 }
+
+#[test]
+fn check_fetches_for_a_nested_project() {
+    // app has no git dependency; its harness/ (a project of its own,
+    // depending on app's source as patapi's conformance harness does)
+    // depends on json by tag: `pat check` in app checks harness/'s file
+    // and fetches json for it
+    let d = base("nested");
+    let cache = d.join("cache");
+    let json = d.join("json");
+    repo(&json);
+    write_pkg(&json, "json", "", "json", "", "\"j\"");
+    commit(&json, "json");
+    vcs(&json, &["tag", "v1.0.0"]);
+    let app = d.join("app");
+    write_app(&app, "", "", "\"a\"");
+    let h = app.join("harness");
+    std::fs::create_dir_all(&h).unwrap();
+    std::fs::write(
+        h.join("pat.toml"),
+        format!("[package]\nname = \"harness\"\nentry = \"run.pat\"\n\n[dependencies]\napp = {{ path = \"..\" }}\njson = {{ git = \"{}\", tag = \"v1.0.0\" }}\n", json.display()),
+    )
+    .unwrap();
+    std::fs::write(h.join("run.pat"), "\"\"\"Harness.\"\"\"\nfrom json.json import f\n\ndef main():\n    \"\"\"Run.\"\"\"\n    print(f())\n").unwrap();
+    // the project's files are the ones git tracks
+    repo(&app);
+    commit(&app, "app");
+    let (ok, out, err) = pat(&app, &cache, &["check"], &[]);
+    assert!(ok, "{}{}", out, err);
+    assert!(err.contains("fetching json v1.0.0"), "{}", err);
+    assert!(h.join("pat.lock").is_file());
+    assert!(!app.join("pat.lock").exists());
+    let _ = std::fs::remove_dir_all(&d);
+}

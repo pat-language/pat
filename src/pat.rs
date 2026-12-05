@@ -386,9 +386,21 @@ fn cmd_check() -> ExitCode {
     // `pat run file.pat` load it
     let mut others = 0;
     let mut failed = false;
+    // a file of a project nested in this one (tests/, a conformance
+    // harness with its own pat.toml) loads with that project's
+    // dependencies: resolve and fetch them once, as for this one
+    let mut prepared: HashSet<PathBuf> = HashSet::new();
+    prepared.insert(p.root.canonicalize().unwrap_or_else(|_| p.root.clone()));
     for f in project::project_files(&p) {
         if seen.contains(&f.canonicalize().unwrap_or_else(|_| f.clone())) {
             continue;
+        }
+        if let Some(q) = f.parent().and_then(project::find_project) {
+            let root = q.root.canonicalize().unwrap_or_else(|_| q.root.clone());
+            if prepared.insert(root) && !fetch_deps(&q) {
+                failed = true;
+                continue;
+            }
         }
         others += 1;
         failed |= check_program(&f, &mut seen).is_none();
