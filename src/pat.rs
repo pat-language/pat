@@ -20,6 +20,9 @@
 //!   pat fmt                     format the project's .pat files in place
 //!   pat test [--interp] [files]  run the `test_*` functions (the project's
 //!                               files, or the given ones)
+//!   pat fetch                   resolve, lock and fetch the git dependencies
+//!   pat update [name]           the branches' tips again, or raise <name>'s tag
+//!   --offline (or PAT_OFFLINE=1)  any fetch the command needs is an error
 //!   pat                         interactive REPL (each snippet compiled
 //!                               in memory and run against the session)
 //!   pat repl                    same as above
@@ -31,7 +34,7 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-const USAGE: &str = "usage: pat run [--interp] <file.pat> [args] | pat run [--interp] [args] | pat new <name> | pat build [--release] | pat check | pat fmt | pat test [--interp] [files] | pat [repl] | pat kernel";
+const USAGE: &str = "usage: pat run [--interp] <file.pat> [args] | pat run [--interp] [args] | pat new <name> | pat build [--release] | pat check | pat fmt | pat test [--interp] [files] | pat fetch | pat update [name] | pat [repl] | pat kernel (--offline: no fetching)";
 
 extern "C" {
     /// The runtime's entry for a program compiled in memory (runtime.c,
@@ -85,7 +88,12 @@ fn notebook_runtime() -> patc::notebook::Runtime {
 }
 
 fn main() -> ExitCode {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let mut args: Vec<String> = std::env::args().skip(1).collect();
+    // --offline, before a program's file and its arguments
+    if let Some(k) = args.iter().take_while(|a| !a.ends_with(".pat")).position(|a| a == "--offline") {
+        args.remove(k);
+        patc::deps::set_offline();
+    }
     match args.first().map(|s| s.as_str()) {
         Some("run") => {
             // options before the file: --interp, --link <lib> (repeatable)
@@ -111,9 +119,19 @@ fn main() -> ExitCode {
             }
             let rest = &args[i..];
             match rest.first() {
-            Some(f) if f.ends_with(".pat") => run_file_stacked(Some(f), &rest[1..], interp, None),
+            Some(f) if f.ends_with(".pat") => {
+                if let Some(p) = project::find_project(Path::new(f)) {
+                    if !fetch_deps(&p) {
+                        return ExitCode::FAILURE;
+                    }
+                }
+                run_file_stacked(Some(f), &rest[1..], interp, None)
+            }
             _ => match current_project() {
                 Some(p) => {
+                    if !fetch_deps(&p) {
+                        return ExitCode::FAILURE;
+                    }
                     let entry = p.root.join(&p.entry).to_string_lossy().to_string();
                     run_file_stacked(Some(&entry), rest, interp, None)
                 }
@@ -128,6 +146,8 @@ fn main() -> ExitCode {
         Some("build") => cmd_build(&args[1..]),
         Some("check") => cmd_check(),
         Some("fmt") => cmd_fmt(),
+        Some("fetch") => cmd_fetch(),
+        Some("update") => cmd_update(args.get(1)),
         Some("test") => cmd_test(&args[1..]),
         Some("repl") if args.get(1).map(|a| a == "--interp").unwrap_or(false) => patc::repl::run(patc::repl::Backend::Interp),
         Some("kernel") => patc::notebook::kernel(notebook_runtime()),
@@ -154,6 +174,52 @@ fn current_project() -> Option<project::Project> {
         }
     }
     p
+}
+
+/// A project's git dependencies resolved, locked and in the cache
+/// (spec/tooling.md, "Git dependencies"); false (reported) on an error.
+fn fetch_deps(p: &project::Project) -> bool {
+    match patc::deps::prepare(p) {
+        Ok(()) => true,
+        Err(e) => {
+            eprintln!("{}", e);
+            false
+        }
+    }
+}
+
+/// `pat fetch`: resolve, lock and fetch every git dependency, no build.
+fn cmd_fetch() -> ExitCode {
+    let Some(p) = current_project() else { return ExitCode::FAILURE };
+    if !fetch_deps(&p) {
+        return ExitCode::FAILURE;
+    }
+    match patc::deps::read_lock(&p.root) {
+        Ok(Some(l)) => println!("{}: {} package(s) locked in {}", p.name, l.packages.len(), patc::deps::LOCK),
+        _ => println!("{}: no git dependencies", p.name),
+    }
+    ExitCode::SUCCESS
+}
+
+/// `pat update`: the branches' tips again; `pat update <name>`: the
+/// dependency's tag raised to its newest release of the same major.
+fn cmd_update(name: Option<&String>) -> ExitCode {
+    let Some(p) = current_project() else { return ExitCode::FAILURE };
+    match patc::deps::update(&patc::deps::Ctx::new(), &p, name.map(|n| n.as_str())) {
+        Ok(changes) => {
+            if changes.is_empty() {
+                println!("{}: up to date", p.name);
+            }
+            for c in changes {
+                println!("{}", c);
+            }
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("{}", e);
+            ExitCode::FAILURE
+        }
+    }
 }
 
 /// The build options of a project's `[build]` section (pat.toml), as the
@@ -207,6 +273,9 @@ fn cmd_new(name: Option<&String>) -> ExitCode {
 fn cmd_build(args: &[String]) -> ExitCode {
     let Some(p) = current_project() else { return ExitCode::FAILURE };
     warn_commit_pin(&p);
+    if !fetch_deps(&p) {
+        return ExitCode::FAILURE;
+    }
     // CLI flags override the manifest's [build] defaults
     let mut release = false;
     let mut opts = project_build_opts(&p);
@@ -306,6 +375,9 @@ fn cmd_build(args: &[String]) -> ExitCode {
 fn cmd_check() -> ExitCode {
     let Some(p) = current_project() else { return ExitCode::FAILURE };
     warn_commit_pin(&p);
+    if !fetch_deps(&p) {
+        return ExitCode::FAILURE;
+    }
     let entry = p.root.join(&p.entry);
     let mut seen: HashSet<PathBuf> = HashSet::new();
     let Some(modules) = check_program(&entry, &mut seen) else { return ExitCode::FAILURE };
@@ -470,6 +542,15 @@ fn cmd_test(args: &[String]) -> ExitCode {
         let Some(p) = current_project() else { return ExitCode::FAILURE };
         warn_commit_pin(&p);
         files = project::project_files(&p).iter().map(|f| f.to_string_lossy().to_string()).collect();
+    }
+    // the git dependencies of the files' projects, fetched once here
+    let mut fetched: HashSet<PathBuf> = HashSet::new();
+    for f in &files {
+        if let Some(p) = project::find_project(Path::new(f)) {
+            if fetched.insert(p.root.clone()) && !fetch_deps(&p) {
+                return ExitCode::FAILURE;
+            }
+        }
     }
     let cwd = std::env::current_dir().unwrap_or_default();
     let shown = |f: &str| Path::new(f).strip_prefix(&cwd).map(|r| r.to_string_lossy().to_string()).unwrap_or_else(|_| f.to_string());

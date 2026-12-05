@@ -8,6 +8,7 @@ pub const BUILD_COMMIT: &str = env!("PAT_BUILD_COMMIT");
 pub mod ast;
 pub mod check;
 pub mod codegen;
+pub mod deps;
 pub mod docstr;
 pub mod fmt;
 pub mod fmtspec;

@@ -140,8 +140,14 @@ pub fn load_program_with(entry: &Path, read: Reader) -> Result<Program, LoadErro
 /// Load with dependency roots (spec/tooling.md): `import geo.vectors`
 /// resolves to `<root of geo>/vectors.pat` when `geo` is a dependency.
 pub fn load_program_with_roots(entry: &Path, read: Reader, roots: &[(String, PathBuf)]) -> Result<Program, LoadError> {
+    load_program_with_missing(entry, read, roots, Vec::new())
+}
+
+/// Load with dependency roots, and the dependencies not fetched (name,
+/// message): an import of one is that message, at the import.
+fn load_program_with_missing(entry: &Path, read: Reader, roots: &[(String, PathBuf)], missing: Vec<(String, String)>) -> Result<Program, LoadError> {
     let root = entry.parent().map(|p| p.to_path_buf()).unwrap_or_else(|| PathBuf::from("."));
-    let mut loader = Loader { done: HashMap::new(), keys: HashMap::new(), in_progress: Vec::new(), order: Vec::new(), read, roots: roots.to_vec() };
+    let mut loader = Loader { done: HashMap::new(), keys: HashMap::new(), in_progress: Vec::new(), order: Vec::new(), read, roots: roots.to_vec(), missing };
     loader.load(entry, String::new(), Package { prefix: None, dir: root }, None)?;
     // the entry is loaded last (post-order); spans were numbered in load
     // order, which is the final order
@@ -151,17 +157,19 @@ pub fn load_program_with_roots(entry: &Path, read: Reader, roots: &[(String, Pat
 /// Load, discovering the project the entry belongs to (the nearest
 /// `pat.toml` above it) for its dependency roots.
 pub fn load_program_auto(entry: &Path, read: Reader) -> Result<Program, LoadError> {
-    let roots = match crate::project::find_project(entry) {
-        Some(p) => crate::project::dependency_roots(&p).map_err(|e| LoadError { path: e.path, line: 0, col: 0, message: e.message })?,
-        None => Vec::new(),
+    let (roots, missing) = match crate::project::find_project(entry) {
+        Some(p) => crate::project::dependency_roots_lenient(&p).map_err(|e| LoadError { path: e.path, line: 0, col: 0, message: e.message })?,
+        None => (Vec::new(), Vec::new()),
     };
-    load_program_with_roots(entry, read, &roots)
+    load_program_with_missing(entry, read, &roots, missing)
 }
 
 struct Loader<'a> {
     read: Reader<'a>,
     /// dependency name → directory
     roots: Vec<(String, PathBuf)>,
+    /// fetched dependencies the cache lacks: name, why
+    missing: Vec<(String, String)>,
     /// canonical path → dotted key (loaded)
     done: HashMap<PathBuf, String>,
     /// dotted key → canonical path (two files never share a key)
@@ -260,6 +268,9 @@ impl<'a> Loader<'a> {
         for (dotted, span) in user_imports(&ast0) {
             let dep_key = dotted.join(".");
             let Some((dep, key_of_dep, dep_pkg)) = self.resolve_import(path, &pkg, &dotted) else {
+                if let Some((_, why)) = self.missing.iter().find(|(n, _)| *n == dotted[0]) {
+                    return Err(LoadError::at(path, span, format!("cannot import `{}`: {}", dep_key, why)));
+                }
                 return Err(LoadError::at(
                     path,
                     span,

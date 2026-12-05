@@ -1,8 +1,9 @@
 //! Projects (spec/tooling.md): a directory with a `pat.toml` manifest —
-//! the package's name and entry file, and its path dependencies, whose
-//! modules import as `<dependency>.<module>`. The manifest is a small
-//! TOML subset: `[section]` headers, `key = "string"`, and inline
-//! tables `key = { path = "..." }`.
+//! the package's name and entry file, and its dependencies (a directory,
+//! or a git repository: src/deps.rs), whose modules import as
+//! `<dependency>.<module>`. The manifest is a small TOML subset:
+//! `[section]` headers, `key = "string"`, and inline tables
+//! `key = { path = "..." }`.
 //!
 //! ```toml
 //! [package]
@@ -13,8 +14,11 @@
 //! [pat]
 //! commit = "ffdacff..."      # the pat commit this project is built with
 //!
+//! version = "0.7.3"          # a package's oldest supported pat
+//!
 //! [dependencies]
 //! geo = { path = "../geo" }
+//! patty = { github = "pat-language/patty", tag = "v0.3.0" }
 //!
 //! [native]                   # code of its own the package's externs call
 //! crate = "native"           # a Rust crate's directory (holding Cargo.toml)
@@ -45,12 +49,71 @@ pub struct Project {
     /// the `[pat] commit` the project is pinned to (the PAT_COMMIT file
     /// of the early days, now built into the manifest)
     pub pat_commit: Option<String>,
+    /// the `[pat] version`: the oldest pat the package supports
+    pub pat_version: Option<String>,
     /// path dependencies: name → directory (absolute)
     pub deps: Vec<(String, PathBuf)>,
+    /// git dependencies (resolved through the project's pat.lock)
+    pub git_deps: Vec<GitDep>,
     /// the `[build]` section (defaults for pat build / patc / pat run)
     pub build: BuildOpts,
     /// the `[native]` section: the package's own Rust library
     pub native: Option<Native>,
+}
+
+/// What a git dependency names: a release tag, a commit, a branch.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum GitRef {
+    Tag(String),
+    Rev(String),
+    Branch(String),
+}
+
+impl GitRef {
+    /// The manifest's key: `tag`, `rev`, `branch`.
+    pub fn key(&self) -> &'static str {
+        match self {
+            GitRef::Tag(_) => "tag",
+            GitRef::Rev(_) => "rev",
+            GitRef::Branch(_) => "branch",
+        }
+    }
+
+    pub fn value(&self) -> &str {
+        match self {
+            GitRef::Tag(s) | GitRef::Rev(s) | GitRef::Branch(s) => s,
+        }
+    }
+
+    /// `tag v0.3.0`, `rev 1700b0d`, `branch main`.
+    pub fn describe(&self) -> String {
+        format!("{} {}", self.key(), self.value())
+    }
+
+    /// How a fetch names the version: the tag, the commit, the branch at
+    /// its commit.
+    pub fn label(&self, commit: &str) -> String {
+        let short = &commit[..commit.len().min(7)];
+        match self {
+            GitRef::Tag(t) => t.clone(),
+            GitRef::Rev(_) => short.to_string(),
+            GitRef::Branch(b) => format!("{}@{}", b, short),
+        }
+    }
+}
+
+/// A git dependency (`name = { git = "...", tag = "v1.2.0", dir = "lib" }`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct GitDep {
+    /// the name the importing project uses
+    pub name: String,
+    /// the URL git fetches from (a relative local path made absolute)
+    pub url: String,
+    /// the package's identity, the normalized URL
+    pub id: String,
+    pub at: GitRef,
+    /// the package's directory inside the repository ("" for its root)
+    pub dir: String,
 }
 
 /// A package's native library (`[native]`): a Rust crate built with
@@ -85,12 +148,19 @@ pub struct Native {
     /// over (Metal's ports and threads, a window system's connection,
     /// a driver's state) is not known from the manifest.
     pub fork_safe: bool,
+    /// where the builds go instead of the package's own `target/`
+    /// directories: a fetched package's, outside its checkout
+    pub target: Option<PathBuf>,
+    /// a fetched package's name: its first native build is announced
+    pub fetched: Option<String>,
 }
 
 impl Native {
     /// Build the crate and the C library (each one's check makes a fresh
     /// build quick): the static libraries and the shared ones.
     pub fn build(&self) -> Result<(Vec<PathBuf>, Vec<PathBuf>), String> {
+        let (a, so) = self.paths();
+        self.announce(a.iter().chain(&so).any(|p| !p.exists()));
         let (mut archives, mut shared) = (Vec::new(), Vec::new());
         if let Some(dir) = &self.dir {
             let (a, so) = self.build_crate(dir)?;
@@ -105,9 +175,41 @@ impl Native {
         Ok((archives, shared))
     }
 
+    /// A fetched package's first native build (its libraries missing)
+    /// prints one line: building it runs code its author wrote.
+    fn announce(&self, first: bool) {
+        let Some(name) = &self.fetched else { return };
+        if !first {
+            return;
+        }
+        let mut what = Vec::new();
+        if let Some(dir) = &self.dir {
+            let rel = dir.strip_prefix(&self.root).map(|r| r.to_string_lossy().to_string()).unwrap_or_else(|_| dir.display().to_string());
+            what.push(format!("Rust crate {}/", rel));
+        }
+        if !self.c.is_empty() {
+            what.push(format!("{} C file(s)", self.c.len()));
+        }
+        eprintln!("building native code of {} ({})", name, what.join(", "));
+    }
+
+    /// Where the builds go: the package's `target/`, or a fetched
+    /// package's build directory.
+    fn out_dir(&self) -> PathBuf {
+        self.target.clone().unwrap_or_else(|| self.root.join("target"))
+    }
+
+    /// The crate's cargo target directory.
+    fn cargo_dir(&self, dir: &Path) -> PathBuf {
+        match &self.target {
+            Some(t) => t.join("cargo"),
+            None => dir.join("target"),
+        }
+    }
+
     /// The C library's directory of objects (per target).
     fn c_dir(&self, t: Option<&crate::codegen::CrossTarget>) -> PathBuf {
-        self.root.join("target").join("native-c").join(t.map(|t| t.triple.as_str()).unwrap_or("host"))
+        self.out_dir().join("native-c").join(t.map(|t| t.triple.as_str()).unwrap_or("host"))
     }
 
     /// Compile the C files (those whose source or headers changed since
@@ -209,9 +311,12 @@ impl Native {
     /// Build the crate with cargo: its static and shared libraries.
     fn build_crate(&self, dir: &Path) -> Result<(PathBuf, PathBuf), String> {
         let manifest = dir.join("Cargo.toml");
-        let out = std::process::Command::new("cargo")
-            .args(["build", "--release", "--quiet", "--manifest-path"])
-            .arg(&manifest)
+        let mut cmd = std::process::Command::new("cargo");
+        cmd.args(["build", "--release", "--quiet", "--manifest-path"]).arg(&manifest);
+        if self.target.is_some() {
+            cmd.arg("--target-dir").arg(self.cargo_dir(dir));
+        }
+        let out = cmd
             .output()
             .map_err(|e| format!("cannot run cargo to build {}: {}", manifest.display(), e))?;
         if !out.status.success() {
@@ -229,6 +334,7 @@ impl Native {
     /// Build the crate and the C library for a cross target (`pat build
     /// --target`): their static libraries.
     pub fn build_for(&self, t: &crate::codegen::CrossTarget) -> Result<Vec<PathBuf>, String> {
+        self.announce(!self.c_dir(Some(t)).exists() && self.dir.as_ref().map_or(true, |d| !self.cargo_dir(d).join(t.rust_triple()).exists()));
         let mut out = Vec::new();
         if let Some(dir) = &self.dir {
             out.push(self.build_crate_for(dir, t)?);
@@ -260,6 +366,9 @@ impl Native {
         let c_flags = format!("--target={} --sysroot={}", t.triple, sysroot);
         let mut cmd = std::process::Command::new("cargo");
         cmd.args(["build", "--release", "--quiet", "--target", &triple, "--manifest-path"]).arg(&manifest);
+        if self.target.is_some() {
+            cmd.arg("--target-dir").arg(self.cargo_dir(dir));
+        }
         cmd.env(format!("CARGO_TARGET_{}_LINKER", up), &t.cc);
         cmd.env(
             format!("CARGO_TARGET_{}_RUSTFLAGS", up),
@@ -282,7 +391,7 @@ impl Native {
                 String::from_utf8_lossy(&out.stderr)
             ));
         }
-        let a = dir.join("target").join(&triple).join("release").join(format!("lib{}.a", self.lib));
+        let a = self.cargo_dir(dir).join(&triple).join("release").join(format!("lib{}.a", self.lib));
         if !a.exists() {
             return Err(format!("the native library build produced no {}", a.display()));
         }
@@ -326,7 +435,7 @@ impl Native {
 
     /// The crate's static and shared library.
     fn crate_paths(&self, dir: &Path) -> (PathBuf, PathBuf) {
-        let dir = dir.join("target").join("release");
+        let dir = self.cargo_dir(dir).join("release");
         let a = dir.join(format!("lib{}.a", self.lib));
         let so = dir.join(format!("lib{}.{}", self.lib, if cfg!(target_os = "macos") { "dylib" } else { "so" }));
         (a, so)
@@ -384,7 +493,15 @@ pub fn natives(project: &Project) -> Result<Vec<Native>, ProjectError> {
     add(&project.native);
     for (_, dir) in dependency_roots(project)? {
         if let Some(p) = package_of(&dir)? {
-            add(&p.native);
+            // a fetched package builds outside its checkout, and says so
+            let native = p.native.map(|mut n| {
+                if let Some(t) = crate::deps::fetched_build_dir(&n.root) {
+                    n.target = Some(t);
+                    n.fetched = Some(p.name.clone());
+                }
+                n
+            });
+            add(&native);
         }
     }
     Ok(out)
@@ -542,18 +659,70 @@ pub fn load_project(root: &Path) -> Result<Project, ProjectError> {
     let entry = BuildOpts::get_str(package, "entry").unwrap_or_else(|| "main.pat".to_string());
     let description = BuildOpts::get_str(package, "description");
     let pat_commit = m.get("pat").and_then(|p| BuildOpts::get_str(p, "commit"));
+    let pat_version = m.get("pat").and_then(|p| BuildOpts::get_str(p, "version"));
+    if let Some(v) = &pat_version {
+        if crate::deps::Version::parse(v).is_none() {
+            return Err(ProjectError { path: path.clone(), message: format!("[pat] version `{}` is not a version (0.7.3)", v) });
+        }
+    }
     let mut deps = Vec::new();
+    let mut git_deps = Vec::new();
     if let Some(d) = m.get("dependencies") {
         let mut names: Vec<&String> = d.keys().collect();
         names.sort();
         for dep in names {
             let t = &d[dep];
-            let Some(ManifestValue::Str(p)) = t.get("path") else {
-                return Err(ProjectError { path: path.clone(), message: format!("dependency `{}`: only path dependencies are supported (`{} = {{ path = \"...\" }}`)", dep, dep) });
+            let get = |k: &str| match t.get(k) {
+                Some(ManifestValue::Str(s)) => Some(s.clone()),
+                _ => None,
             };
-            let dir = root.join(p);
-            let dir = dir.canonicalize().map_err(|e| ProjectError { path: path.clone(), message: format!("dependency `{}`: {} ({})", dep, dir.display(), e) })?;
-            deps.push((dep.clone(), dir));
+            let err = |m: String| ProjectError { path: path.clone(), message: format!("dependency `{}`: {}", dep, m) };
+            let sources: Vec<&str> = ["path", "git", "github"].into_iter().filter(|k| get(k).is_some()).collect();
+            let versions: Vec<&str> = ["tag", "rev", "branch"].into_iter().filter(|k| get(k).is_some()).collect();
+            match sources.as_slice() {
+                ["path"] => {
+                    if let Some(k) = versions.first().copied().or(get("dir").map(|_| "dir")) {
+                        return Err(err(format!("`{}` goes with `git` or `github`, not `path`", k)));
+                    }
+                    let dir = root.join(get("path").unwrap());
+                    let dir = dir.canonicalize().map_err(|e| err(format!("{} ({})", dir.display(), e)))?;
+                    deps.push((dep.clone(), dir));
+                }
+                [src] => {
+                    let url = match *src {
+                        "github" => format!("https://github.com/{}", get("github").unwrap().trim_matches('/')),
+                        _ => get("git").unwrap(),
+                    };
+                    let at = match versions.as_slice() {
+                        ["tag"] => {
+                            let tag = get("tag").unwrap();
+                            if crate::deps::Version::parse_tag(&tag).is_none() {
+                                return Err(err(format!("tag `{}` is not `v` and a semantic version (v1.2.0)", tag)));
+                            }
+                            GitRef::Tag(tag)
+                        }
+                        ["rev"] => {
+                            let rev = get("rev").unwrap();
+                            if rev.len() < 7 || !rev.bytes().all(|b| b.is_ascii_hexdigit()) {
+                                return Err(err(format!("rev `{}` is not a commit (at least 7 hex digits)", rev)));
+                            }
+                            GitRef::Rev(rev.to_lowercase())
+                        }
+                        ["branch"] => GitRef::Branch(get("branch").unwrap()),
+                        [] => return Err(err("give its version: `tag`, `rev` or `branch`".to_string())),
+                        _ => return Err(err(format!("give one of `tag`, `rev`, `branch`, not {}", versions.join(" and ")))),
+                    };
+                    let dir = get("dir").unwrap_or_default().trim_matches('/').to_string();
+                    if Path::new(&dir).components().any(|c| !matches!(c, std::path::Component::Normal(_))) {
+                        return Err(err(format!("dir `{}` must be a path inside the repository", dir)));
+                    }
+                    let base = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+                    let (url, id) = crate::deps::normalize(&url, &base);
+                    git_deps.push(GitDep { name: dep.clone(), url, id, at, dir });
+                }
+                [] => return Err(err(format!("give its source: `{} = {{ path = \"...\" }}`, or `git` or `github` with a `tag`, `rev` or `branch`", dep))),
+                _ => return Err(err(format!("give one source, not {}", sources.join(" and ")))),
+            }
         }
     }
     let b = m.get("build").cloned().unwrap_or_default();
@@ -605,12 +774,14 @@ pub fn load_project(root: &Path) -> Result<Project, ProjectError> {
                 frameworks: BuildOpts::get_list(n, "frameworks"),
                 libs: BuildOpts::get_list(n, "libs"),
                 fork_safe: BuildOpts::get_str(n, "fork_safe").as_deref() == Some("true"),
+                target: None,
+                fetched: None,
             })
         }
         None => None,
     };
     let root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
-    Ok(Project { root, name, entry: PathBuf::from(entry), description, pat_commit, deps, build, native })
+    Ok(Project { root, name, entry: PathBuf::from(entry), description, pat_commit, pat_version, deps, git_deps, build, native })
 }
 
 /// The files a `[native] c` entry names: a path relative to the package,
@@ -680,27 +851,103 @@ pub fn find_project(start: &Path) -> Option<Project> {
     None
 }
 
+/// A package's `[pat] version` against this pat's: an older pat is an
+/// error naming both.
+pub fn check_pat_version(p: &Project) -> Result<(), ProjectError> {
+    let Some(want) = &p.pat_version else { return Ok(()) };
+    let have = env!("CARGO_PKG_VERSION");
+    match (crate::deps::Version::parse(want), crate::deps::Version::parse(have)) {
+        (Some(w), Some(h)) if h < w => Err(ProjectError {
+            path: p.root.join(MANIFEST),
+            message: format!("package `{}` needs pat {} or newer; this pat is {}", p.name, want, have),
+        }),
+        _ => Ok(()),
+    }
+}
+
 /// The import roots of a project: its dependencies and, transitively,
-/// theirs (a name bound to two different directories is an error).
+/// theirs (a name bound to two different directories is an error). A
+/// git dependency is the package pat.lock names, in the cache; one
+/// missing from the lock or the cache is an error saying to fetch it.
 pub fn dependency_roots(project: &Project) -> Result<Vec<(String, PathBuf)>, ProjectError> {
-    let mut roots: Vec<(String, PathBuf)> = Vec::new();
-    let mut pending: Vec<(String, PathBuf)> = project.deps.clone();
-    while let Some((name, dir)) = pending.pop() {
-        if let Some((_, prev)) = roots.iter().find(|(n, _)| *n == name) {
-            if prev != &dir {
-                return Err(ProjectError {
-                    path: project.root.join(MANIFEST),
-                    message: format!("dependency `{}` resolves to both {} and {}", name, prev.display(), dir.display()),
-                });
-            }
-            continue;
-        }
-        if let Some(sub) = package_of(&dir)? {
-            pending.extend(sub.deps);
-        }
-        roots.push((name, dir));
+    let (roots, missing) = dependency_roots_lenient(project)?;
+    if let Some((_, message)) = missing.into_iter().next() {
+        return Err(ProjectError { path: project.root.join(MANIFEST), message });
     }
     Ok(roots)
+}
+
+/// The import roots, and the git dependencies the cache lacks (name,
+/// message) instead of an error: the language server reports each on
+/// its import.
+pub fn dependency_roots_lenient(project: &Project) -> Result<(Vec<(String, PathBuf)>, Vec<(String, String)>), ProjectError> {
+    check_pat_version(project)?;
+    let mut roots: Vec<(String, PathBuf)> = Vec::new();
+    let mut missing: Vec<(String, String)> = Vec::new();
+    // a path dependency, with the fetched repository it must stay in
+    let mut pending: Vec<(String, PathBuf, Option<PathBuf>)> = project.deps.iter().map(|(n, d)| (n.clone(), d.clone(), None)).collect();
+    let mut git_pending: Vec<GitDep> = project.git_deps.clone();
+    let mut lock: Option<Option<crate::deps::Lock>> = None;
+    let bound = |roots: &Vec<(String, PathBuf)>, name: &str, dir: &Path| -> Result<bool, ProjectError> {
+        match roots.iter().find(|(n, _)| n == name) {
+            Some((_, prev)) if prev != dir => Err(ProjectError {
+                path: project.root.join(MANIFEST),
+                message: format!("dependency `{}` resolves to both {} and {}", name, prev.display(), dir.display()),
+            }),
+            Some(_) => Ok(true),
+            None => Ok(false),
+        }
+    };
+    loop {
+        if let Some((name, dir, repo)) = pending.pop() {
+            if let Some(repo) = &repo {
+                if !dir.starts_with(repo) {
+                    return Err(ProjectError {
+                        path: repo.join(MANIFEST),
+                        message: format!("the path dependency `{}` ({}) leaves its repository", name, dir.display()),
+                    });
+                }
+            }
+            if bound(&roots, &name, &dir)? {
+                continue;
+            }
+            if let Some(sub) = package_of(&dir)? {
+                check_pat_version(&sub)?;
+                pending.extend(sub.deps.into_iter().map(|(n, d)| (n, d, repo.clone())));
+                git_pending.extend(sub.git_deps);
+            }
+            roots.push((name, dir));
+        } else if let Some(g) = git_pending.pop() {
+            if missing.iter().any(|(n, _)| *n == g.name) {
+                continue;
+            }
+            let lock = match &lock {
+                Some(l) => l,
+                None => lock.insert(crate::deps::read_lock(&project.root)?),
+            };
+            let (pkg, checkout) = match crate::deps::locked_package(lock.as_ref(), &g) {
+                Ok(found) => found,
+                Err(message) => {
+                    missing.push((g.name.clone(), message));
+                    continue;
+                }
+            };
+            let sub = load_project(&pkg)?;
+            // the import root: the directory of the package's entry
+            let dir = sub.root.join(&sub.entry).parent().map(|d| d.to_path_buf()).unwrap_or_else(|| sub.root.clone());
+            let dir = dir.canonicalize().unwrap_or(dir);
+            if bound(&roots, &g.name, &dir)? {
+                continue;
+            }
+            check_pat_version(&sub)?;
+            pending.extend(sub.deps.into_iter().map(|(n, d)| (n, d, Some(checkout.clone()))));
+            git_pending.extend(sub.git_deps);
+            roots.push((g.name, dir));
+        } else {
+            break;
+        }
+    }
+    Ok((roots, missing))
 }
 
 /// Scaffold a project in the standard layout: `pat.toml`, the package
@@ -956,6 +1203,40 @@ mod tests {
         assert_eq!(names, vec!["json".to_string(), "web".to_string()]);
         // a bare directory of modules brings nothing
         assert!(package_of(&d.join("json/src")).unwrap().is_none());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn parses_git_dependencies_and_the_pat_version() {
+        let d = fresh_dir("gitdeps");
+        let head = "[package]\nname = \"app\"\n\n[pat]\nversion = \"0.1.0\"\n\n[dependencies]\n";
+        std::fs::write(d.join(MANIFEST), format!("{}patty = {{ github = \"pat-language/patty\", tag = \"v0.3.0\" }}\ngeo = {{ git = \"git@GitLab.example.com:team/geo.git\", rev = \"1700B0D\", dir = \"lib/\" }}\n", head)).unwrap();
+        let p = load_project(&d).unwrap();
+        assert_eq!(p.pat_version.as_deref(), Some("0.1.0"));
+        assert!(check_pat_version(&p).is_ok());
+        let patty = p.git_deps.iter().find(|g| g.name == "patty").unwrap();
+        assert_eq!(patty.url, "https://github.com/pat-language/patty");
+        assert_eq!(patty.id, "github.com/pat-language/patty");
+        assert_eq!(patty.at, GitRef::Tag("v0.3.0".to_string()));
+        let geo = p.git_deps.iter().find(|g| g.name == "geo").unwrap();
+        assert_eq!((geo.id.as_str(), &geo.at, geo.dir.as_str()), ("gitlab.example.com/team/geo", &GitRef::Rev("1700b0d".to_string()), "lib"));
+        for (dep, want) in [
+            ("x = { git = \"u\", tag = \"v1.0.0\", branch = \"main\" }", "one of"),
+            ("x = { git = \"u\" }", "give its version"),
+            ("x = { git = \"u\", tag = \"1.0.0\" }", "semantic version"),
+            ("x = { git = \"u\", rev = \"abc\" }", "at least 7"),
+            ("x = { git = \"u\", tag = \"v1.0.0\", dir = \"../up\" }", "inside the repository"),
+            ("x = { path = \".\", tag = \"v1.0.0\" }", "goes with"),
+            ("x = { tag = \"v1.0.0\" }", "give its source"),
+        ] {
+            std::fs::write(d.join(MANIFEST), format!("{}{}\n", head, dep)).unwrap();
+            let e = load_project(&d).unwrap_err().message;
+            assert!(e.contains(want), "{}: {}", dep, e);
+        }
+        // a newer pat than this one
+        std::fs::write(d.join(MANIFEST), "[package]\nname = \"app\"\n\n[pat]\nversion = \"999.0.0\"\n").unwrap();
+        let e = check_pat_version(&load_project(&d).unwrap()).unwrap_err().message;
+        assert!(e.contains("needs pat 999.0.0 or newer; this pat is"), "{}", e);
         let _ = std::fs::remove_dir_all(&d);
     }
 

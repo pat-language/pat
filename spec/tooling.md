@@ -24,6 +24,7 @@ commit = "ffdacff..."       # the pat commit the project is built with
 
 [dependencies]
 geo = { path = "../geo/src" }   # a directory (a project or a bare directory of modules)
+patty = { github = "pat-language/patty", tag = "v0.3.0" }   # a git repository
 ```
 
 - `import geo.vectors` in the project resolves to `<geo>/vectors.pat`;
@@ -35,7 +36,9 @@ geo = { path = "../geo/src" }   # a directory (a project or a bare directory of 
   the one above it whose entry file is inside it (`geo = { path =
   "../geo/src" }`, the standard layout); one name bound to two different
   directories is an error.
-- Only path dependencies in v1: no registry, no versions, no lock file.
+- Path dependencies and git dependencies ("Git dependencies" below): no
+  registry; a git dependency's tag is its version, `pat.lock` records
+  what was fetched.
 - The tools find the project from the file they are given: the nearest
   `pat.toml` in the file's directory or above (so `patc file.pat` and
   `pat run file.pat` resolve dependency imports inside a project too,
@@ -114,6 +117,152 @@ geo = { path = "../geo/src" }   # a directory (a project or a bare directory of 
   changed, several at once. `patc` and `pat build` link
   `libgeo_c.a`, `pat run` and `pat test` load `libgeo_c.dylib` (`.so`).
 
+### Git dependencies
+
+A dependency can come from a git repository. The project names it, pat
+fetches it, and `pat.lock` records exactly what was fetched:
+
+```toml
+[dependencies]
+patty = { git = "https://github.com/pat-language/patty", tag = "v0.3.0" }
+geo   = { github = "someone/geo", tag = "v1.2.0", dir = "lib" }
+tools = { git = "git@gitlab.example.com:team/tools.git", rev = "4f1c2ab" }
+local = { path = "../local/src" }
+```
+
+- **Source.** `git` takes any URL `git clone` accepts (https, ssh,
+  `git@host:path`, a local path). `github = "owner/repo"` is short for
+  `git = "https://github.com/owner/repo"`. pat runs the system `git`, so
+  private repositories work with the user's own credentials (SSH keys,
+  credential helpers).
+- **Version.** Exactly one of:
+  - `tag = "vX.Y.Z"`: a release, a git tag of the form `v` + semantic
+    version. It is a *minimum* (see Version selection).
+  - `rev = "<commit>"`: an exact commit (at least 7 hex digits, a
+    commit reachable from one of the repository's branches or tags).
+  - `branch = "<name>"`: the branch's tip when the lock was made.
+- **Package root.** The dependency's directory is the repository's root,
+  or `dir` inside it. Its `pat.toml` names its entry and its own
+  dependencies; `import <name>.<module>` resolves inside the package
+  directory exactly as for a path dependency (the directory holding the
+  entry file, `src/` in the standard layout).
+- **Identity.** A package is identified by its normalized URL: scheme,
+  `.git` suffix and trailing slash removed, host lowercased
+  (`github.com/pat-language/patty`). The key in `[dependencies]` is the
+  name the importing project uses; two names for one URL, or one name for
+  two URLs, is an error.
+- **Transitive dependencies.** A fetched package's own git dependencies
+  are fetched too. Its path dependencies must stay inside its repository;
+  one that leaves it is an error. The project's own path dependencies
+  belong to its graph: their git dependencies are resolved and locked
+  with the project's (the `tests/` mini-project, a project of its own,
+  has its own `pat.lock`).
+
+#### Version selection
+
+pat picks one version of each package, by minimal version selection:
+
+- Every `tag` requirement in the graph (the project's and every fetched
+  package's) is a minimum. The selected version of a package is the
+  highest of its minimums. Nothing newer than a stated minimum is chosen
+  unless a manifest asks for it.
+- Versions compare by semantic version (`v0.10.0` > `v0.9.3`); a
+  pre-release (`v1.0.0-rc1`) is below its release.
+- A package required both by `tag` and by `rev`/`branch`, or by two
+  different `rev`s, resolves only if the top-level project names it with
+  `rev` or `branch`: the top-level choice wins. Otherwise it is an error
+  naming both requirements.
+- A different major version (`v1` and `v2` of one URL) is an error; a
+  project that needs both names two packages.
+
+#### The lock file
+
+`pat.lock`, beside `pat.toml`, records the resolved graph and is
+committed with the project. It holds the git requirements it was
+resolved from (those of the project's own manifests: its `pat.toml` and
+its path dependencies'), then one entry a package of the graph:
+
+```toml
+# written by pat; edit pat.toml instead
+
+[[requirement]]
+name = "patty"
+url = "github.com/pat-language/patty"
+tag = "v0.3.0"
+dir = ""
+
+[[package]]
+name = "patty"
+url = "github.com/pat-language/patty"         # the identity
+git = "https://github.com/pat-language/patty"  # where it is fetched from
+version = "v0.3.0"          # or rev = "..." / branch = "..."
+commit = "1700b0d4c2e5f0a9b8d7e6f5a4b3c2d1e0f9a8b7"
+dir = ""
+```
+
+- While the project's own manifests name the requirements the lock
+  records, builds use the locked commits and never re-resolve: the
+  cache gets what it lacks, nothing else is looked up.
+- A locked tag that now names another commit (the tag was moved) is an
+  error naming the tag and both commits. It shows when the tag is
+  fetched again: the cache lacks the package, or the lock is being
+  remade.
+- pat rewrites the lock when those requirements change (an entry added,
+  removed, or its tag, rev, branch or dir changed): the graph is
+  resolved again, every tag and every unchanged branch keeping its
+  locked commit, so only the changed entries move.
+- `pat update` re-resolves every `branch` entry; `pat update <name>`
+  raises `<name>`'s tag in `pat.toml` to its newest release (pre-releases
+  aside) of the same major version, then relocks.
+
+#### The cache
+
+Fetched repositories live in `$XDG_CACHE_HOME/pat/git` (else
+`~/.cache/pat/git`), shared by every project:
+
+- `git/db/<url>.git`: a bare clone, fetched again only when a needed tag
+  or commit is missing from it.
+- `git/src/<url>@<commit>/`: the checked-out tree of one commit, written
+  whole then renamed (parallel builds never see a partial tree), and
+  never modified after.
+- `git/build/<url>@<commit>/`: the native build of a package that has a
+  `[native]` section (cargo's target directory, the C objects), kept out
+  of its tree.
+
+#### Commands
+
+- `pat build`, `pat run`, `pat test`, `pat check` and `patc` fetch what
+  the lock names and the cache lacks (relocking first when the
+  requirements changed), printing one line per package version fetched
+  (`fetching patty v0.3.0 (github.com/pat-language/patty)`). Resolving
+  fetches every version a requirement names, the ones not selected
+  included: their manifests carry requirements too.
+- The language server reads the cache and never fetches: a dependency
+  missing from the cache is one diagnostic on the import, saying to run
+  `pat fetch`.
+- `pat fetch` resolves, locks and fetches everything without building.
+- A project whose graph has no git dependency is untouched: no lock, no
+  cache.
+- `--offline` (or `PAT_OFFLINE=1`) makes any needed fetch an error; the
+  cache and the lock are used as they are.
+
+#### The pat version
+
+A project's `[pat] commit` pins the pat it is built with; the top-level
+project's pin is the one checked. A package states the oldest pat it
+supports with `[pat] version = "0.7.3"`; building it with an older pat is
+an error naming both versions (every package of the graph is checked,
+the project's own and its path dependencies' included).
+
+#### Native code in a dependency
+
+A fetched package with a `[native]` section builds its Rust crate or C
+sources on the user's machine, as the package's own build does, into
+the cache's `git/build/`; building a dependency runs code its author
+wrote. pat prints one line when it first builds a dependency's native
+code, its libraries missing (`building native code of patty (Rust
+crate native/)`); a later build, cargo's quick check, prints nothing.
+
 ## The `pat` command
 
 ```
@@ -138,6 +287,11 @@ pat test [--interp] [files]  run the test functions of the project's
                         files (or of the given files), each in a process
                         of its own (forked from the file's one compile,
                         or a fresh process where a fork-unsafe library is loaded)
+pat fetch               resolve, lock and fetch the git dependencies (no build)
+pat update [name]       the git dependencies' branches at their tips again; with
+                        a name, its tag raised to the newest release of its
+                        major version (pat.toml edited), then the lock remade
+pat <command> --offline any fetch the command needs is an error (PAT_OFFLINE=1)
 pat [repl]              the REPL: each snippet compiled in memory and run
                         against the session (globals, functions, classes
                         persist; a redefinition replaces; a panic is
@@ -502,6 +656,8 @@ interpreter's output.
 | Variable | Effect |
 |---|---|
 | `PAT_HOME` | the support files' directory (the C runtime's sources, the shims), in place of `<exe>/../lib/pat` or the source tree ("Installation and support files") |
+| `PAT_OFFLINE` | when set (not `0`), a fetch of a git dependency is an error, as with `--offline`; the cache and `pat.lock` are used as they are |
+| `XDG_CACHE_HOME` | the cache's parent directory: git dependencies go under `$XDG_CACHE_HOME/pat/git` (default `~/.cache/pat/git`) |
 | `PAT_THREADS` | the task pool's worker count (default: the CPU count) |
 | `PAT_CFLAGS` | extra flags for the C compiler and linker when `patc` builds the runtime and links a program, added after the default flags (the last `-O` wins), e.g. `-fsanitize=address -g` |
 | `PAT_MEMSTATS` | when set, a compiled program prints its live value counts per kind at exit |
@@ -523,5 +679,6 @@ under the browser host (an example the target refuses reports
 
 ## Not in v1
 
-A registry and versioned dependencies, a lock file,
+A registry or package index, a mirror or proxy of the repositories,
+`pat vendor`, downloads declared with a hash in a manifest,
 `pat build --lib` / `--pymodule` passthrough (use `patc`), build scripts.

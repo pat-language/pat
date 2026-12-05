@@ -28,6 +28,7 @@ fn main() -> ExitCode {
             "--hir" => show_hir = true,
             "--check" => check_only = true,
             "--release" => release = true,
+            "--offline" => patc::deps::set_offline(),
             "--lib" => opts.lib = true,
             "--no-overflow-checks" => opts.no_overflow_checks = true,
             "--pymodule" => opts.pymodule = true,
@@ -65,7 +66,7 @@ fn main() -> ExitCode {
                 output = Some(args[i].clone());
             }
             "-h" | "--help" => {
-                eprintln!("usage: patc <file.pat> [--tokens] [--ast] [--hir] [--check] [-o <out>] [--release] [--no-overflow-checks] [--lib] [--pymodule] [--link <name>] [--target wasm|x86_64-linux|aarch64-linux]");
+                eprintln!("usage: patc <file.pat> [--tokens] [--ast] [--hir] [--check] [-o <out>] [--release] [--no-overflow-checks] [--lib] [--pymodule] [--link <name>] [--target wasm|x86_64-linux|aarch64-linux] [--offline]");
                 return ExitCode::SUCCESS;
             }
             _ if path.is_none() => path = Some(arg.to_string()),
@@ -83,6 +84,11 @@ fn main() -> ExitCode {
     // a file inside a project: the manifest's [build] section provides the
     // defaults (CLI flags override)
     if let Some(p) = patc::project::find_project(Path::new(&path)) {
+        // the git dependencies resolved, locked and fetched
+        if let Err(e) = patc::deps::prepare(&p) {
+            eprintln!("{}", e);
+            return ExitCode::FAILURE;
+        }
         let b = &p.build;
         release = release || b.release;
         opts.no_overflow_checks = opts.no_overflow_checks || b.no_overflow_checks;
