@@ -671,12 +671,74 @@ pub fn gpu_shim_dylib() -> Result<PathBuf, String> {
     shim_file("gpu", if cfg!(target_os = "macos") { "libpat_gpu_shim.dylib" } else { "libpat_gpu_shim.so" })
 }
 
+/// The directory of pat's support files: the C runtime's sources
+/// (`runtime/c`, `runtime/vendor`), the browser host of the wasm target
+/// (`runtime/web`) and, in an installation, the prebuilt std.gpu and
+/// std.parquet shims (`lib/`). `$PAT_HOME`, else `<exe>/../lib/pat` (an
+/// installation from a release archive: `bin/patc` beside `lib/pat`,
+/// symbolic links to the executable followed), else the source tree the
+/// binary was built from (a `cargo build` in the repository; a release
+/// archive's binaries, built with `PAT_DIST` set, name none).
+pub fn pat_home() -> PathBuf {
+    static HOME: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    HOME.get_or_init(|| {
+        if let Ok(h) = std::env::var("PAT_HOME") {
+            if !h.is_empty() {
+                return PathBuf::from(h);
+            }
+        }
+        let beside = std::env::current_exe()
+            .ok()
+            .and_then(|e| e.canonicalize().ok())
+            .and_then(|e| Some(e.parent()?.parent()?.join("lib/pat")))
+            .unwrap_or_else(|| PathBuf::from("lib/pat"));
+        let source = env!("PAT_SOURCE_DIR");
+        if beside.join("runtime/c/runtime.c").is_file() || source.is_empty() {
+            return beside;
+        }
+        PathBuf::from(source)
+    })
+    .clone()
+}
+
+/// Whether the support files are a source tree (the shims' sources, a
+/// `target/` directory of its own) rather than an installation.
+fn home_is_source_tree() -> bool {
+    pat_home().join("Cargo.toml").is_file()
+}
+
+/// Where builds keep what they compile once (the runtime's objects,
+/// mimalloc, zlib for wasm, a release build's modules): the source
+/// tree's `target/`; for an installation `$XDG_CACHE_HOME/pat`, else
+/// `~/.cache/pat` (the installation's own directory may be read-only).
+pub(crate) fn cache_dir() -> PathBuf {
+    if home_is_source_tree() {
+        return pat_home().join("target");
+    }
+    std::env::var("XDG_CACHE_HOME")
+        .ok()
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| std::env::var("HOME").ok().filter(|v| !v.is_empty()).map(|h| PathBuf::from(h).join(".cache")))
+        .unwrap_or_else(std::env::temp_dir)
+        .join("pat")
+}
+
 /// One of a shim's build files (the archive or the shared library) of
 /// runtime/<kind>-shim (std.gpu's, std.parquet's), built with cargo if a
 /// shim source is newer than it, installed in target/ (copied whole, then
 /// renamed: builds in parallel never read a partial file).
 fn shim_file(kind: &str, name: &str) -> Result<PathBuf, String> {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let home = pat_home();
+    if !home_is_source_tree() {
+        // an installation ships its shims prebuilt
+        let lib = home.join("lib").join(name);
+        if lib.is_file() {
+            return Ok(lib);
+        }
+        return Err(format!("std.{} needs its shim, {}, which this installation of pat does not have", kind, lib.display()));
+    }
+    let root = home.as_path();
     let lib = root.join("target").join(name);
     let dir = format!("runtime/{}-shim", kind);
     // the cached file serves while no shim source is newer
@@ -894,7 +956,7 @@ pub fn library_index_of_file(file: usize) -> Option<usize> {
 /// The directory of the runtime library's sources on disk, when found:
 /// `$PAT_RUNTIME` (the repo root, or the `runtime` dir itself), else an
 /// ancestor of the running executable that has the library (a build in
-/// the repo: `target/release/pat-lsp` → the repo root).
+/// the repo: `target/release/pat-lsp` → the repo root), else `pat_home`.
 pub fn runtime_dir() -> Option<PathBuf> {
     static DIR: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
     DIR.get_or_init(|| {
@@ -913,7 +975,11 @@ pub fn runtime_dir() -> Option<PathBuf> {
                 }
             }
         }
-        std::env::current_exe().ok()?.ancestors().skip(1).find(|a| has(a)).map(|a| a.to_path_buf())
+        if let Some(a) = std::env::current_exe().ok().and_then(|e| e.ancestors().skip(1).find(|a| has(a)).map(|a| a.to_path_buf())) {
+            return Some(a);
+        }
+        // an installation's copy (pat_home: `lib/pat/runtime/...`)
+        Some(pat_home()).filter(|h| has(h))
     })
     .clone()
 }
@@ -2650,7 +2716,7 @@ fn host_triple() -> Option<String> {
 /// (erfinv.c, on CORE-MATH's erfc.c), then std.math's correctly rounded
 /// functions (core_math_sources).
 pub(crate) fn runtime_sources() -> Vec<PathBuf> {
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("runtime/c");
+    let dir = pat_home().join("runtime/c");
     let mut v = vec![dir.join("runtime.c"), dir.join("platform.c"), dir.join("math.c"), dir.join("erfinv.c")];
     v.extend(core_math_sources());
     v
@@ -2671,7 +2737,7 @@ pub(crate) fn core_math_sources() -> Vec<PathBuf> {
         }
     }
     let mut v = Vec::new();
-    walk(&Path::new(env!("CARGO_MANIFEST_DIR")).join("runtime/vendor/core-math/src"), &mut v);
+    walk(&pat_home().join("runtime/vendor/core-math/src"), &mut v);
     v.sort();
     v
 }
@@ -2769,8 +2835,7 @@ pub(crate) fn cached_c_object(src: &Path, compiler: &[String], args: &[String], 
     }
     h.write(compiler_version(compiler).as_bytes());
     h.write(env!("CARGO_PKG_VERSION").as_bytes());
-    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let dir = root.join("target").join("rt-cache");
+    let dir = cache_dir().join("rt-cache");
     let stem = src.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
     let cached = dir.join(format!("{}-{:016x}.o", stem, h.finish()));
     if !cached.exists() {
@@ -2799,15 +2864,15 @@ fn mimalloc_object() -> Option<std::path::PathBuf> {
     if !target_is_linux() || extra_cflags().iter().any(|f| f.starts_with("-fsanitize")) {
         return None;
     }
-    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let (root, cache) = (pat_home(), cache_dir());
     // one object per target (a cross target's beside the host's)
     let suffix = cross_target().map(|t| format!(".{}", t.triple)).unwrap_or_default();
-    let obj = root.join("target").join(format!("mimalloc-2.1.7{}.o", suffix));
+    let obj = cache.join(format!("mimalloc-2.1.7{}.o", suffix));
     if obj.exists() {
         return Some(obj);
     }
-    std::fs::create_dir_all(root.join("target")).ok()?;
-    let tmp = root.join("target").join(format!("mimalloc-2.1.7{}.{}.o", suffix, std::process::id()));
+    std::fs::create_dir_all(&cache).ok()?;
+    let tmp = cache.join(format!("mimalloc-2.1.7{}.{}.o", suffix, std::process::id()));
     let include = root.join("runtime/vendor/mimalloc/include");
     let src = root.join("runtime/vendor/mimalloc/src/static.c");
     let ok = cc_command()
@@ -4049,7 +4114,7 @@ fn compile_parts(texts: &[String]) -> Result<Vec<PathBuf>, String> {
     compiler.extend(probe.get_args().map(|a| a.to_string_lossy().to_string()));
     let flags = ["-O3", "-flto=thin", "-Wno-override-module"];
     let version = compiler_version(&compiler);
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("target").join("rt-cache");
+    let dir = cache_dir().join("rt-cache");
     std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {}", dir.display(), e))?;
     let objects: Vec<PathBuf> = texts
         .iter()
@@ -9646,7 +9711,7 @@ def main():
         assert_eq!(calls.get(), 4);
         let _ = std::fs::remove_dir_all(&dir);
         // this test's entries out of the shared cache
-        let cache = Path::new(env!("CARGO_MANIFEST_DIR")).join("target/rt-cache");
+        let cache = cache_dir().join("rt-cache");
         for e in std::fs::read_dir(&cache).into_iter().flatten().flatten() {
             if e.file_name().to_string_lossy().starts_with("unit-") {
                 let _ = std::fs::remove_file(e.path());

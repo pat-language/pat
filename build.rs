@@ -21,6 +21,15 @@ fn main() {
     // Ryu's sources, which runtime.c includes (runtime/vendor/ryu)
     println!("cargo:rerun-if-changed=runtime/vendor/ryu");
     println!("cargo:rerun-if-changed=build.rs");
+    // the source tree, where a build in the repository finds the
+    // runtime's sources (src/codegen/mod.rs, pat_home); none for a
+    // release archive's binaries (tools/dist.sh sets PAT_DIST), which
+    // find them beside themselves
+    println!("cargo:rerun-if-env-changed=PAT_DIST");
+    let source_dir = if std::env::var_os("PAT_DIST").is_some() { String::new() } else { std::env::var("CARGO_MANIFEST_DIR").unwrap_or_default() };
+    println!("cargo:rustc-env=PAT_SOURCE_DIR={}", source_dir);
+    // the C objects' minimum macOS (tools/dist.sh sets it)
+    println!("cargo:rerun-if-env-changed=MACOSX_DEPLOYMENT_TARGET");
     let out = PathBuf::from(std::env::var("OUT_DIR").expect("OUT_DIR"));
     let lib = out.join("libpat_runtime_jit.a");
     let mut objs = Vec::new();
@@ -123,14 +132,17 @@ fn main() {
     parquet_shim();
     // the pat commit this binary was built from, so a project's
     // `[pat] commit` pin can be compared against it
-    let commit = Command::new("git")
+    // (`PAT_BUILD_COMMIT` names it for a build outside a git checkout:
+    // tools/dist_docker.sh's copy of the tree)
+    println!("cargo:rerun-if-env-changed=PAT_BUILD_COMMIT");
+    let commit = std::env::var("PAT_BUILD_COMMIT").ok().filter(|c| !c.is_empty()).or_else(|| Command::new("git")
         .args(["rev-parse", "HEAD"])
         .output()
         .ok()
         .filter(|o| o.status.success())
         .and_then(|o| String::from_utf8(o.stdout).ok())
         .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
+        .filter(|s| !s.is_empty()))
         .unwrap_or_else(|| "unknown".to_string());
     // rebuilt when the commit changes: HEAD (a checkout), the branch's
     // ref (a commit moves it, not HEAD) and packed-refs; each where git

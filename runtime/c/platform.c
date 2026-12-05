@@ -7,6 +7,11 @@
  */
 #include "internal.h"
 
+#if !defined(__wasi__) && !defined(RTLD_DEFAULT)
+/* glibc before 2.34 declares it only under _GNU_SOURCE (its value there) */
+#define RTLD_DEFAULT ((void *)0)
+#endif
+
 /* ----- std.sync's platform layer (runtime/std/sync.pat has the rest) ----- */
 
 /* a lock: a mutex (rw 0) or an rwlock (rw 1) */
@@ -3591,6 +3596,10 @@ int main(int argc, char **argv) {
 #include <sys/wait.h>
 #include <fcntl.h>
 extern char **environ;
+#if defined(__GLIBC__)
+/* in glibc since 2.29; declared only under _GNU_SOURCE before 2.34 */
+int posix_spawn_file_actions_addchdir_np(posix_spawn_file_actions_t *__restrict, const char *__restrict);
+#endif
 
 /* Start `args` (the arguments, separated by \x1f) in `cwd` ("": the
  * current directory), its stdin, stdout and stderr on pipes: out[0] its

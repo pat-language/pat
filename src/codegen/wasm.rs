@@ -491,7 +491,7 @@ fn runtime_sources() -> Vec<std::path::PathBuf> {
 /// functions). CORE-MATH's functions take and return C's double and
 /// float, as the IR declares them: no shim.
 fn runtime_proto_sources() -> Vec<std::path::PathBuf> {
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("runtime/c");
+    let dir = super::pat_home().join("runtime/c");
     vec![dir.join("runtime.c"), dir.join("platform.c"), dir.join("internal.h")]
 }
 
@@ -557,13 +557,13 @@ pub(crate) fn build(ir: &str, out: &Path, externs: &[&crate::ast::ExternFn]) -> 
 /// linker keeps only what the program calls. None when it does not
 /// compile (std.gzip is then reported missing, as before).
 fn zlib_object(target: &[String], ld: &Path) -> Option<PathBuf> {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let obj = root.join("target").join("zlib-1.3.1.wasm32-wasip1.o");
+    let cache = super::cache_dir();
+    let obj = cache.join("zlib-1.3.1.wasm32-wasip1.o");
     if obj.exists() {
         return Some(obj);
     }
-    let src = root.join("runtime/vendor/zlib");
-    let tmp = root.join("target").join(format!("zlib-1.3.1.{}", std::process::id()));
+    let src = super::pat_home().join("runtime/vendor/zlib");
+    let tmp = cache.join(format!("zlib-1.3.1.{}", std::process::id()));
     std::fs::create_dir_all(&tmp).ok()?;
     let files = [
         "adler32", "compress", "crc32", "deflate", "gzclose", "gzlib", "gzread", "gzwrite", "infback", "inffast", "inflate",
@@ -633,7 +633,7 @@ fn compile_and_link(ll: &str, runtime_cs: &[std::path::PathBuf], sysroot: &Path,
             a.extend(CORE_MATH_WASM_FLAGS.iter().map(|s| s.to_string()));
         }
         // zlib's header (std.bgzf's block reader), from the vendored sources
-        a.push(format!("-I{}", Path::new(env!("CARGO_MANIFEST_DIR")).join("runtime/vendor/zlib").display()));
+        a.push(format!("-I{}", super::pat_home().join("runtime/vendor/zlib").display()));
         a.push(runtime_c.display().to_string());
         // compiled once per sources and flags (the cache in the target
         // directory), as for a native build
