@@ -51,7 +51,7 @@ There are three ways to run a Pat program: the interactive loop (REPL), the just
 With the interactive loop (the simplest way to test a statement):
 ```sh
 pat
-pat 0.7.2 — interactive, compiled in memory (ctrl-D to exit)
+pat 0.7.3 — interactive, compiled in memory (ctrl-D to exit)
 >>> print("Hello world!")
 Hello world!
 >>> 
