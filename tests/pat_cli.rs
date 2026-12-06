@@ -7728,6 +7728,173 @@ fn qnorm_of_the_smallest_probabilities_in_every_mode() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Run pat with a deadline: a pool that hangs fails the test instead of
+/// hanging cargo (the child is killed at the deadline).
+fn pat_within(dir: &PathBuf, args: &[&str], secs: u64) -> (bool, String, String) {
+    use std::io::Read;
+    let mut child = Command::new(env!("CARGO_BIN_EXE_pat"))
+        .args(args)
+        .current_dir(dir)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("cannot run pat");
+    // the pipes drained meanwhile: a full one would stall the child
+    let mut so = child.stdout.take().unwrap();
+    let mut se = child.stderr.take().unwrap();
+    let ro = std::thread::spawn(move || {
+        let mut s = String::new();
+        let _ = so.read_to_string(&mut s);
+        s
+    });
+    let re = std::thread::spawn(move || {
+        let mut s = String::new();
+        let _ = se.read_to_string(&mut s);
+        s
+    });
+    let start = std::time::Instant::now();
+    let status = loop {
+        if let Some(st) = child.try_wait().unwrap() {
+            break st;
+        }
+        if start.elapsed().as_secs() >= secs {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("pat {:?} still running after {} s", args, secs);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    };
+    (status.success(), ro.join().unwrap(), re.join().unwrap())
+}
+
+/// A task queued while a temporary worker lingers starts on the idle
+/// permanent worker. One worker runs a task the program's thread joins,
+/// so a temporary worker stands in and runs the task queued behind it;
+/// the join ends while the stand-in still runs, so the stand-in then
+/// lingers declining work (more stand-ins than waiters). Every round
+/// queues a task then while the program's thread polls for its effect
+/// (it never joins: nothing else would wake a worker). In `pat run`, and
+/// under `pat test` (each test in a forked child), with many small tasks
+/// spawned and joined, nested, and par_map's.
+#[test]
+fn a_task_queued_beside_a_lingering_worker_starts() {
+    let dir = std::env::temp_dir().join(format!("pat_pool_wakes_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let lib = r#"from std.sync import Atomic
+from std.task import par_map, set_threads
+from std.time import perf_counter
+
+def __long(started: Atomic, release: Atomic):
+    """Run until released.
+
+    started: set once running.
+    release: waited for.
+    """
+    started.store(1)
+    while release.load() == 0:
+        pass
+
+def __short(release: Atomic):
+    """Release the long task.
+
+    release: set.
+    """
+    release.store(1)
+
+def __mark(done: Atomic):
+    """Mark.
+
+    done: set.
+    """
+    done.store(1)
+
+def wake_round() -> bool:
+    """A stand-in made for a join and left lingering, then a task queued.
+
+    returns: whether the task started within ten seconds.
+    """
+    var started = Atomic(0)
+    var release = Atomic(0)
+    var a = spawn __long(started.clone(), release.clone())
+    while started.load() == 0:
+        pass
+    var b = spawn __short(release.clone())
+    a.join()
+    b.join()
+    var done = Atomic(0)
+    var c = spawn __mark(done.clone())
+    var t0 = perf_counter()
+    while done.load() == 0:
+        if perf_counter() - t0 > 10.0:
+            c.detach()
+            return false
+    c.join()
+    return true
+
+def rounds() -> int:
+    """The rounds, on one worker.
+
+    returns: the first round whose task did not start, -1 when all did.
+    """
+    set_threads(1)
+    for i in range(200):
+        if not wake_round():
+            return i
+    return -1
+
+def __leaf(n: int) -> int:
+    """A small task.
+
+    n: a number.
+    returns: its double.
+    """
+    return 2 * n
+
+def __node(n: int) -> int:
+    """A task joining two.
+
+    n: a number.
+    returns: the sum of its leaves.
+    """
+    var x = spawn __leaf(n)
+    var y = spawn __leaf(n + 1)
+    return x.join() + y.join()
+
+def many() -> int:
+    """Many small tasks, nested, and par_map's.
+
+    returns: their total.
+    """
+    var s = 0
+    for r in range(20):
+        var ts: list[Task[int]] = []
+        for i in range(50):
+            ts.append(spawn __node(i))
+        for t in ts:
+            s += t.join()
+        for v in par_map(list(range(100)), __leaf):
+            s += v
+    return s
+"#;
+    let main = format!("\"\"\"The pool's wakes.\"\"\"\n\n{}\ndef main():\n    \"\"\"Run.\"\"\"\n    print(rounds(), many())\n", lib);
+    std::fs::write(dir.join("wakes.pat"), main).unwrap();
+    let (ok, out, err) = pat_within(&dir, &["run", "wakes.pat"], 120);
+    assert!(ok, "{}", err);
+    assert_eq!(out, "-1 298000\n", "{}", err);
+    let tests = format!(
+        "\"\"\"The pool's wakes, in forked children.\"\"\"\n\n{}\ndef test_rounds():\n    \"\"\"Every queued task starts.\"\"\"\n    assert rounds() == -1\n\ndef test_many():\n    \"\"\"Many small tasks.\"\"\"\n    assert many() == 298000\n\ndef test_both():\n    \"\"\"Both, on one worker.\"\"\"\n    assert rounds() == -1\n    assert many() == 298000\n",
+        lib
+    );
+    std::fs::write(dir.join("test_wakes.pat"), tests).unwrap();
+    for _ in 0..3 {
+        let (ok, out, err) = pat_within(&dir, &["test", "test_wakes.pat"], 120);
+        assert!(ok && out.contains("3 passed, 0 failed"), "{}{}", out, err);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// std.parquet: the book's round trip (docs/book/fr/
 /// dataframe.md, a CSV read with read_df, written with write_parquet,
 /// read back with read_parquet) gives the same frame through the JIT

@@ -366,7 +366,8 @@ static __thread Exec *t_exec = NULL;
 /* a Future: an async function's trampoline + its arguments */
 
 static pthread_mutex_t g_pool_mu = PTHREAD_MUTEX_INITIALIZER;
-static pthread_cond_t g_work_cv = PTHREAD_COND_INITIALIZER; /* work queued */
+static pthread_cond_t g_work_cv = PTHREAD_COND_INITIALIZER; /* work queued: the permanent workers */
+static pthread_cond_t g_linger_cv = PTHREAD_COND_INITIALIZER; /* work queued: the lingering temporary ones */
 static pthread_cond_t g_done_cv = PTHREAD_COND_INITIALIZER; /* a task completed */
 static TaskData *g_q_head = NULL, *g_q_tail = NULL;
 static TaskData *g_all_head = NULL, *g_all_tail = NULL;
@@ -585,6 +586,10 @@ static TaskData *queue_pop(void) {
 /* the threads of the pool not running a task (g_pool_mu held): the
  * workers waiting for work, and those just started */
 static long g_pool_idle = 0;
+/* the temporary workers among them lingering on g_linger_cv: the rest
+ * of the idle threads either wait on g_work_cv (permanent workers) or
+ * look at the queue before they wait */
+static long g_pool_lingering = 0;
 
 /* the threads waiting with their place given up (in join for a task
  * another thread runs, in a channel's send or recv), and the temporary
@@ -604,6 +609,7 @@ static void pool_wait_begin(void) {
     if (!g_q_head) return;
     if (g_pool_idle > 0) {
         pthread_cond_broadcast(&g_work_cv);
+        if (g_pool_lingering) pthread_cond_broadcast(&g_linger_cv);
     } else if (g_pool_temps < g_pool_waiting) {
         g_pool_temps++;
         pool_add_worker(1);
@@ -700,7 +706,18 @@ static void pool_quiet_check(void) {
  * while it stands in for a waiter (no more stand-ins than waiters); out
  * of work or of a waiter to stand in for, it lingers a millisecond (a
  * thread that waits again soon reuses it rather than starting one),
- * then ends, so the pool returns to its size. */
+ * then ends, so the pool returns to its size.
+ * Wakes: a task queued while a permanent worker is idle wakes one.
+ * Permanent workers wait on g_work_cv, lingering temporary ones on
+ * g_linger_cv. Keep them apart: a lingering worker declines a task
+ * while there are more stand-ins than waiters, so on one shared
+ * condition the task's one signal could reach it and be spent while a
+ * permanent worker slept beside the task (until the next submission or
+ * join, forever for a thread polling for the task's effect).
+ * task_submit signals g_work_cv while a permanent worker may be idle
+ * (g_pool_idle > g_pool_lingering: the other idle threads look at the
+ * queue before they wait), else g_linger_cv; a waiter giving its place
+ * up (pool_wait_begin) wakes both. */
 static void *pool_worker(void *arg) {
     int temporary = arg != NULL;
 #if !defined(PAT_WASM_CORO) && !(defined(PAT_LIB) && !defined(PAT_JIT))
@@ -720,15 +737,18 @@ static void *pool_worker(void *arg) {
                         until.tv_nsec -= 1000000000;
                     }
                     lingering = 1;
+                    g_pool_lingering++;
                 }
-                if (pthread_cond_timedwait(&g_work_cv, &g_pool_mu, &until) != 0
+                if (pthread_cond_timedwait(&g_linger_cv, &g_pool_mu, &until) != 0
                     && (!g_q_head || g_pool_temps > g_pool_waiting)) {
+                    g_pool_lingering--;
                     g_pool_idle--;
                     g_pool_temps--;
                     pthread_mutex_unlock(&g_pool_mu);
                     return NULL;
                 }
             }
+            if (lingering) g_pool_lingering--;
         } else {
             while (!g_q_head) pthread_cond_wait(&g_work_cv, &g_pool_mu);
         }
@@ -808,7 +828,10 @@ static TaskData *task_submit(void *tramp, Slot *caps, Slot *args, int64_t nargs)
     t->all_prev = g_all_tail;
     if (g_all_tail) g_all_tail->all_next = t; else g_all_head = t;
     g_all_tail = t;
-    pthread_cond_signal(&g_work_cv);
+    /* wake a thread that will take it (see pool_worker's wakes): a
+     * permanent worker while one may be idle, else a lingering one */
+    if (g_pool_idle > g_pool_lingering) pthread_cond_signal(&g_work_cv);
+    else if (g_pool_lingering) pthread_cond_signal(&g_linger_cv);
     pthread_mutex_unlock(&g_pool_mu);
     return t;
 }
