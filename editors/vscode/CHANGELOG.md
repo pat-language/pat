@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.7.4
+
+- Published with pat v0.7.4; from now on the extension takes the version
+  of each pat release.
+
 ## 0.7.3
 
 - First release on the Visual Studio Code Marketplace and Open VSX, with
