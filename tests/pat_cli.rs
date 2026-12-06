@@ -4370,9 +4370,12 @@ def main():
 }
 
 /// `patc --target wasm --web` links a browser-callable module: the program's
-/// `export def`s and `malloc`/`free` are exported, and undefined `extern`
-/// symbols become `env` imports (the plain wasm link GCs the exports and
-/// refuses the externs). Skipped without the WASI toolchain and node.
+/// `export def`s and `malloc`/`free` are exported, and the functions
+/// declared under `extern "env":` become `env` imports (the plain wasm
+/// link GCs the exports and refuses the externs, pointing at --web); any
+/// other undefined function stays a link error; run as a page runs it,
+/// what an export prints reaches the host; --web without the wasm target
+/// is refused. Skipped without the WASI toolchain and node.
 #[test]
 fn wasm_web_flag_exports_entry_points() {
     if Command::new("node").arg("--version").output().map(|o| !o.status.success()).unwrap_or(true) {
@@ -4443,7 +4446,44 @@ WebAssembly.compile(fs.readFileSync("plain.wasm")).then(m => {
         let out = Command::new("node").arg("-e").arg(script).current_dir(&dir).output().unwrap();
         let text = String::from_utf8_lossy(&out.stdout).to_string();
         assert!(!text.contains("on_event"), "plain wasm link keeps no on_event export: {}", text);
+    } else {
+        // the refusal points at --web for the host's functions
+        assert!(String::from_utf8_lossy(&st.stderr).contains("--web"), "{}", String::from_utf8_lossy(&st.stderr));
     }
+    // run it as a page would: `_start` (main's setup), then an event whose
+    // payload the host writes with the module's malloc; what the event
+    // prints reaches the host (flushed when the export returns)
+    let run = r#"const fs = require("fs");
+const { WASI } = require("wasi");
+const wasi = new WASI({ version: "preview1", returnOnExit: true, args: ["w"], env: {} });
+let inst;
+const env = new Proxy({}, { get: (_, k) => k === "__wasm_first_page_end" ? new WebAssembly.Global({ value: "i32" }, 65536) : (k === "dom_probe" ? (x) => x * 10 : undefined) });
+WebAssembly.instantiate(fs.readFileSync("w.wasm"), { wasi_snapshot_preview1: wasi.wasiImport, env }).then(r => {
+  inst = r.instance;
+  wasi.start(inst);
+  const bytes = Buffer.from("hi\0");
+  const p = inst.exports.malloc(bytes.length);
+  new Uint8Array(inst.exports.memory.buffer, p, bytes.length).set(bytes);
+  inst.exports.on_event(7n, BigInt(p));
+  inst.exports.free(p);
+});"#;
+    let out = Command::new("node").arg("--no-warnings").arg("-e").arg(run).current_dir(&dir).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "setup\nprobe 70 hi\n");
+    // only `extern "env":` functions become imports: another undefined
+    // C function is still a link error
+    std::fs::write(
+        dir.join("c.pat"),
+        "\"\"\"C.\"\"\"\n\nextern \"C\":\n    fn no_such_c_function(x: int) -> int\n\ndef main():\n    \"\"\"Run.\"\"\"\n    unsafe:\n        print(no_such_c_function(1))\n",
+    )
+    .unwrap();
+    let st = Command::new(env!("CARGO_BIN_EXE_patc")).args(["c.pat", "-o", "c.wasm", "--target", "wasm", "--web"]).current_dir(&dir).output().unwrap();
+    assert!(!st.status.success());
+    assert!(String::from_utf8_lossy(&st.stderr).contains("no_such_c_function"), "{}", String::from_utf8_lossy(&st.stderr));
+    // --web is the wasm target's
+    let st = Command::new(env!("CARGO_BIN_EXE_patc")).args(["w.pat", "-o", "w.bin", "--web"]).current_dir(&dir).output().unwrap();
+    assert!(!st.status.success());
+    assert!(String::from_utf8_lossy(&st.stderr).contains("--target wasm"), "{}", String::from_utf8_lossy(&st.stderr));
     let _ = std::fs::remove_dir_all(&dir);
 }
 

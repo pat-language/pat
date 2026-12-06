@@ -496,7 +496,7 @@ fn runtime_proto_sources() -> Vec<std::path::PathBuf> {
 }
 
 /// Compile the IR and the runtime for wasm32-wasip1 and link them.
-pub(crate) fn build(ir: &str, out: &Path, externs: &[&crate::ast::ExternFn], exports: &[String], web: bool) -> Result<(), String> {
+pub(crate) fn build(ir: &str, out: &Path, externs: &[&crate::ast::ExternFn], exports: &[String], env_imports: &[String], web: bool) -> Result<(), String> {
     let runtime_cs = runtime_sources();
     let mut src = String::new();
     for c in &runtime_proto_sources() {
@@ -534,8 +534,8 @@ pub(crate) fn build(ir: &str, out: &Path, externs: &[&crate::ast::ExternFn], exp
     // with link-time optimization when wasm-ld reads the compiler's
     // bitcode (they come from different LLVM releases); without it
     // otherwise
-    let attempt = |coro: bool| match compile_and_link(&ll, &runtime_cs, &sysroot, &ld, &base, true, coro, web, exports) {
-        Err(Link::Other(_)) => compile_and_link(&ll, &runtime_cs, &sysroot, &ld, &base, false, coro, web, exports),
+    let attempt = |coro: bool| match compile_and_link(&ll, &runtime_cs, &sysroot, &ld, &base, true, coro, web, exports, env_imports) {
+        Err(Link::Other(_)) => compile_and_link(&ll, &runtime_cs, &sysroot, &ld, &base, false, coro, web, exports, env_imports),
         r => r,
     };
     // generators, tasks, channels and async need the runtime's contexts
@@ -611,7 +611,7 @@ fn wasm_opt() -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
-fn compile_and_link(ll: &str, runtime_cs: &[std::path::PathBuf], sysroot: &Path, ld: &Path, base: &str, lto: bool, coro: bool, web: bool, exports: &[String]) -> Result<(), Link> {
+fn compile_and_link(ll: &str, runtime_cs: &[std::path::PathBuf], sysroot: &Path, ld: &Path, base: &str, lto: bool, coro: bool, web: bool, exports: &[String], env_imports: &[String]) -> Result<(), Link> {
     let target = vec!["--target=wasm32-wasip1".to_string(), format!("--sysroot={}", sysroot.display())];
     let prog_o = format!("{}.prog.o", base);
     let cc = Path::new("cc");
@@ -666,8 +666,12 @@ fn compile_and_link(ll: &str, runtime_cs: &[std::path::PathBuf], sysroot: &Path,
     if web {
         // a browser-callable module: the host calls the program's
         // `export def`s and moves strings through the C allocator, and
-        // its own `extern` functions arrive as `env` imports
-        args.push("--allow-undefined".to_string());
+        // the functions declared under `extern "env":` arrive as `env`
+        // imports; any other undefined symbol stays a link error
+        let allowed = format!("{}.env-imports", base);
+        std::fs::write(&allowed, env_imports.iter().map(|n| format!("{}\n", n)).collect::<String>())
+            .map_err(|e| Link::Other(format!("cannot write {}: {}", allowed, e)))?;
+        args.push(format!("--allow-undefined-file={}", allowed));
         for e in exports {
             args.push(format!("--export={}", e));
         }
@@ -692,7 +696,13 @@ fn compile_and_link(ll: &str, runtime_cs: &[std::path::PathBuf], sysroot: &Path,
             // the coroutine build provides some: try it, its own error
             // names only the rest
             let fixable = !coro && missing.iter().any(|f| coro_feature(f));
-            return Err(Link::Missing(format!("the wasm target does not support {} yet", missing.join(", ")), fixable));
+            // the host's own functions: a browser-callable module
+            let hint = if !web && !env_imports.is_empty() {
+                format!(" (`extern \"env\":` functions are the host's: link with --web to import them)")
+            } else {
+                String::new()
+            };
+            return Err(Link::Missing(format!("the wasm target does not support {} yet{}", missing.join(", "), hint), fixable));
         }
         return Err(Link::Other(format!("wasm-ld failed: {}", e.trim())));
     }

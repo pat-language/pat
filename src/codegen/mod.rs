@@ -3971,6 +3971,9 @@ pub fn compile_with(src: &str, out: &Path, opts: &BuildOptions) -> Result<(), St
 }
 
 fn compile_mir_with(lowered: &Lowered, out: &Path, opts: &BuildOptions) -> Result<(), String> {
+    if opts.web {
+        return Err("--web links a browser-callable wasm module: add --target wasm (or target = \"wasm\" under [build])".to_string());
+    }
     set_overflow_checks(opts);
     let mir = &lowered.mir;
     check_cross(mir, opts)?;
@@ -4011,6 +4014,9 @@ pub fn compile_release_with(src: &str, out: &Path, opts: &BuildOptions) -> Resul
 }
 
 fn compile_release_mir_with(lowered: &Lowered, out: &Path, opts: &BuildOptions) -> Result<(), String> {
+    if opts.web && !opts.wasm {
+        return Err("--web links a browser-callable wasm module: add --target wasm (or target = \"wasm\" under [build])".to_string());
+    }
     set_overflow_checks(opts);
     let mir = &lowered.mir;
     check_cross(mir, opts)?;
@@ -4070,7 +4076,17 @@ fn compile_release_mir_with(lowered: &Lowered, out: &Path, opts: &BuildOptions) 
                 _ => None,
             })
             .collect();
-        return wasm::build(&ir, out, &externs, &exports, opts.web);
+        // the functions the program declares under `extern "env":`, the
+        // host's (a browser-callable module imports them from `env`)
+        let env_imports: Vec<String> = mir
+            .stmts
+            .iter()
+            .flat_map(|s| match &s.kind {
+                crate::mir::MirStmtKind::Extern { abi, fns } if abi == "env" => fns.iter().map(|f| extern_symbol(&f.name).to_string()).collect(),
+                _ => Vec::new(),
+            })
+            .collect();
+        return wasm::build(&ir, out, &externs, &exports, &env_imports, opts.web);
     }
     let triple = opts.target.as_ref().map(|t| t.triple.clone()).or_else(host_triple);
     if let Some(t) = &triple {

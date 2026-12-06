@@ -62,6 +62,7 @@ patty = { github = "pat-language/patty", tag = "v0.3.0" }   # a git repository
   target = "wasm"               # wasm32-wasip1 (default: the host)
   lib = "true"                  # a cdylib/staticlib (patc --lib)
   pymodule = "true"             # a CPython extension module
+  web = "true"                  # with target = "wasm": a browser-callable module (--web)
   cflags = "-g -O1"             # extra C compiler/linker flags (like PAT_CFLAGS)
   ```
 
@@ -503,6 +504,39 @@ sweep runs every example this way too when `node` is installed
 Values keep 64 bits on the 32-bit target: an `int` is an `i64`, and
 the runtime's element and argument arrays hold 64-bit slots whatever
 the pointer width.
+
+### A browser-callable module: `--web`
+
+`patc file.pat -o app.wasm --target wasm --web` (`pat build --target
+wasm --web`, or `web = "true"` with `target = "wasm"` under `[build]`)
+links a module the page calls into after it started, as a UI does:
+
+- the program's `export def`s are exported under their names, with
+  `malloc` and `free`, which the host uses to pass strings in;
+- the functions declared under `extern "env":` are imports from the
+  module `env`, the host's to supply (DOM calls and the like); any
+  other undefined function is still a link error. Without `--web` such
+  a function is refused, and the error points at `--web`.
+
+```pat
+extern "env":
+    fn dom_set_text(handle: int, text: str)
+
+export def on_event(msg_id: int, payload: str) -> none:
+    """Called by the page for each event."""
+    ...
+```
+
+`_start` runs `main` once (the setup); the instance stays alive and the
+host calls the exports afterwards. Across the boundary an exported
+function's `int`, `str` and `ptr` parameters and results are `i64` (a
+`BigInt` in JavaScript; a `str` is the address of NUL-terminated UTF-8
+bytes in the module's memory, which the host writes with `malloc`), a
+`float` an `f64`, a `bool` an `i32`. An extern's `int` parameter is the
+C `long` of wasm32, an `i32`, and its `str` a 32-bit address. What an
+exported function prints is flushed to the host when the function
+returns. `--web` applies to the wasm target only: with another target
+it is an error.
 
 ## Cross compilation
 
