@@ -179,6 +179,16 @@ fn main() -> ExitCode {
         println!("{:#?}", hir_module);
     }
     if check_only {
+        // the runtime library's pat definitions (sorted, the std modules
+        // written in pat) belong to the program, as `pat check` and the
+        // builds see them
+        let hir_module = match patc::codegen::with_runtime_library(&hir_module) {
+            Ok(h) => h,
+            Err(e) => {
+                eprintln!("{}: error: {}", path, e);
+                return ExitCode::FAILURE;
+            }
+        };
         return match check::check(&hir_module) {
             Ok(()) => {
                 println!("{}: checked OK", path);

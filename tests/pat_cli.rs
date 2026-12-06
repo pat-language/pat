@@ -613,6 +613,25 @@ fn match_expression_unit_variants_in_every_mode() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// `patc --check` sees the runtime library's pat definitions (`sorted`
+/// and the like) as `pat check` and the builds do, and still reports a
+/// real error.
+#[test]
+fn patc_check_sees_the_runtime_library() {
+    let dir = std::env::temp_dir().join(format!("pat_cli_patc_check_lib_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("ok.pat"), "\"\"\"Sorted.\"\"\"\n\ndef main():\n    \"\"\"Run.\"\"\"\n    print(sorted([3, 1, 2]), sorted([\"b\", \"a\"], reverse = true))\n").unwrap();
+    std::fs::write(dir.join("bad.pat"), "\"\"\"Bad.\"\"\"\n\ndef main():\n    \"\"\"Run.\"\"\"\n    var x: int = sorted([1])\n").unwrap();
+    let patc = |f: &str| Command::new(env!("CARGO_BIN_EXE_patc")).args([f, "--check"]).current_dir(&dir).output().unwrap();
+    let ok = patc("ok.pat");
+    assert!(ok.status.success(), "{}", String::from_utf8_lossy(&ok.stderr));
+    let bad = patc("bad.pat");
+    assert!(!bad.status.success());
+    assert!(String::from_utf8_lossy(&bad.stderr).contains("bad.pat:5:"), "{}", String::from_utf8_lossy(&bad.stderr));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A simd shift whose count is outside the lane's width, an integer
 /// lane divided by zero or the least value divided by -1 panic as the
 /// scalars do, at the first lane that fails, in every mode: the
