@@ -181,29 +181,98 @@ true true
 
 No dedicated I/O threads: `listen(host, port)` and `connect(host, port)` return sockets whose `accept`, `read`, `write` are **futures** to `await`, and `http_get(url)` returns the body of a 2xx response — all of it on the concurrency chapter's event loop, dozens of waits on a single thread.
 
-## The rest of the library
+## Module reference
 
-| module | contents |
-| --- | --- |
-| `std.args` | `argv()`, `getopt` (command-line options) |
-| `std.io` | `print`, `eprint`, `read_line` (stdin), `exit(code)` |
-| `std.collections` | `list`, `dict`, `set` methods (`append`, `get`, `insert`, `pop`, ...) |
-| `std.str`, `std.char` | `str` and `char` methods (`split`, `trim_end`, `upper`, ...), and Rust's float texts (`rust_display`, `rust_exp`, `rust_debug`) |
-| `std.option`, `std.result` | `Option` and `Result` (`unwrap`, `unwrap_or`, `is_some`, `map`, ...) |
-| `std.sync` | `Arc`, `Rc`, `Mutex`, `RwLock`, `Channel`, `Atomic` (ownership and concurrency chapters) |
-| `std.gzip` | gzip/BGZF files (zlib) |
-| `std.array` | native typed arrays |
-| `std.task`, `std.future` | thread pool and event loop (concurrency chapter) |
-| `std.ptr` | raw pointers, FFI (ownership chapter) |
-| `std.dataframe`, `std.parquet` | column tables, in memory; CSV and parquet reading |
-| `std.plot` | scientific figures, SVG and PNG |
-| `std.stats` | statistics, composed transforms, distances |
-| `std.datetime` | dates, times and durations (Python's `datetime`) |
-| `std.random` | seedable ChaCha8/12/20 and Pcg32 generators, rand 0.8's draws bit for bit |
-| `std.hash` | SipHash-1-3, SipHash-2-4, FNV-1a 64 |
-| `std.yaml` | YAML 1.2 to `Json` (`pyyaml = true` for PyYAML reading), `yaml_dumps` |
-| `std.crypto` | hashes, MACs, passwords, base64, randomness (entropy — seeded draws are in `std.random`) |
-| `std.python` | embed Python (`py_run`, `py_eval`) |
-| `std.gpu` | GPU compute via wgpu (Vulkan, Metal, DX12) |
+Every module is imported the same way — `from std.X import ...` — and every public function is documented in the module's source, `runtime/std/<module>.pat`; the full API of each module is specified in `spec/stdlib.md`. `Result` for what can fail, `Option` for what can be missing. The modules with a chapter of their own (data frames, figures, the GPU, ownership, concurrency) are marked with a cross-reference.
 
-Every module is read like the others: `from std.X import ...`, documented functions, `Result` for what can fail, `Option` for what can be missing.
+### `std.io` — console I/O
+
+`print(args...)` writes one whole line, space-separated and newline-terminated (Python's `end=` and `sep=` are compile errors: build the text first); `eprint` writes to stderr, stdout flushed first; `read_line() -> Result[str, IoError]` reads one line of stdin; `exit(code)` ends the program at once with that status, flushing stdout, stderr and open files. Most of these are prelude names.
+
+### `std.collections` — `list[T]`, `dict[K, V]`, `set[T]`
+
+The methods of the three container types. `list`: `append`, `extend`, `get` (an `Option`), `pop`, `insert`, `reserve`, `clear`, `swap`, `sort`, `contains`, `iter`, `map`, `filter`, `fold`, indexing `a[i]` and slicing `a[i:j]`. `dict`: `set`, `get` (an `Option`), `contains`, `keys`, `values`, `items`, `remove`, `clear`, reading `d[k]` (panics with `KeyError` when missing); a key type must be `Hash + Eq`. `set`: `{1, 2}` literal, `add`, `contains`, `remove`, `len`.
+
+### `std.str` and `std.char` — text
+
+`str`: `len`, `+` and `==`, `s * n`, slicing `s[i:j]` (in code points), `s[i]` yields a `char`, `split`, `join`, `contains`, `starts_with`/`ends_with`, `trim`/`trim_start`/`trim_end`, `lower`/`upper`, `replace`, `parse_float` (an `Option[float]`), `reversed`, `format(x, spec)` — plus Rust's float texts `rust_display`, `rust_exp`, `rust_debug` (module `std.floatfmt`). `char`: the `'a'` literal (exactly one character), the `char(x)` constructor, `str(c)`, `c + d -> str`.
+
+### `std.option` and `std.result` — `Option[T]` and `Result[T, E]`
+
+`Option`: `is_some`/`is_none`, `unwrap` (panics on `None`), `expect`, `unwrap_or`, `take`, `map`, `and_then`, `or_else`. `Result`: `is_ok`/`is_err`, `unwrap`, `unwrap_or`, `map`, `map_err`, `and_then`, and `?` — early return on `Err`, converting the error through `From`. See the enums and errors chapters.
+
+### Iterators — `Iterator[T]`
+
+A function declared `-> Iterator[T]` that `yield`s returns a generator. `next(var self) -> Option[T]` runs the body to its next `yield` (so `for x in gen` works), plus `throw` (raise at the `yield`) and `close`. See the generators chapter.
+
+### `std.args` — the command line
+
+`argv() -> list[str]` — the process arguments, without the program name. `getopt(args, valued)` splits a command line as glibc's getopt does: options anywhere, short letters grouped (`-2s13`), a valued option's argument joined (`-s13`) or the next one, `--name` a long flag, `--name=v` its value, `--` ends the options. It returns the flags met, the valued options' arguments and the remaining arguments, in order; a valued option without an argument raises `ValueError`.
+
+### `std.sync`, `std.task` and `std.future` — shared state, tasks, futures
+
+`Arc[T]`/`Rc[T]` (reference-counted sharing), `Mutex[T]`/`RwLock[T]` (the guard unlocks when dropped; poisoning on panic), `Channel[T]` (a queue between tasks: `send`, `recv`, `close`; `Channel(0)` is unbounded), `Atomic`. `spawn(f) -> Task[T]` runs `f` on the thread pool (no GIL); `join()` blocks and re-raises a failed task's exception; `await task` waits without blocking a thread. `async def f(...) -> T` returns a `Future[T]`; `block_on(fut)` runs one future on the event loop; `gather(futs)` runs many concurrently. See the ownership and concurrency chapters.
+
+### `std.csv` — delimited text files
+
+`read_csv(path, sep) -> Result[list[list[str]], IoError]` reads every record (a quoted field may span lines, blank lines are skipped, CRLF accepted); `write_csv(path, rows, sep)` writes one `csv_join` line per row; `csv_split`/`csv_join` handle one record. For a file of any size in constant memory, the streaming `csv_reader` (module `std.csvreader`) gives `for rec in r`.
+
+### `std.gzip` and `std.bgzf` — compressed files
+
+`gz_open(path, mode) -> Result[GzFile, IoError]`: `"r"` reads gzip, BGZF (the blocked gzip of `.vcf.gz`, BAM's container) or plain text, from a file or a pipe; `"w"` writes gzip, `"bgzf"` writes BGZF. A `GzFile` is an iterator of lines (`read_line`, `next`, `read`, `write`, `close`) with in-place access to the line being read (`line_text`, `line_slice`, `line_byte`, `skip_line`) for a parser that keeps a few lines of many. `std.bgzf` adds random access: `bgzf_open` → `BgzfReader` with `tell`/`seek` on htslib's virtual offsets, and `tabix_open` → `Tabix.fetch(chrom, beg, end)` for region queries over the `.tbi` index.
+
+### `std.yaml` — YAML text
+
+`yaml_loads(text)` and `yaml_loads_all(text)` read YAML 1.2 into `std.json`'s `Json` (so YAML and JSON share their accessors), `pyyaml = true` reads like PyYAML's `safe_load`; `yaml_dumps(v)` writes block YAML.
+
+### `std.array` — native arrays
+
+The functions over `ndarray[T, N]`: `matmul`, `inv`, `eigh`, the matrix power `a ** n`, and NumPy files `save_npy` / `load_npy` / `map_npy`.
+
+### `std.pty` — a program on a pseudo-terminal
+
+Compiled modes, macOS and Linux: `start_pty(argv, cols = 80, rows = 24, cwd = "")` → a `Pty` with its `pid`, to read and write what a terminal emulator does with a shell — the program leads its own session, gets SIGWINCH on a resize and SIGINT on ^C.
+
+### `std.python` — embedding Python
+
+`py_run(code) -> Result[none, ValueError]` runs statements in Python's `__main__` (state persists across calls); `py_eval(expr) -> Result[str, ValueError]` evaluates an expression and returns `str()` of its value; `py_set_array(name, a)` copies an `ndarray` into a new NumPy array bound to `name`. Compiled modes, with CPython linked.
+
+### `std.ptr` — raw pointers and FFI
+
+`ptr[T]` is raw and non-owning (`null()`, `is_null`, address comparison); `own ptr[T]` is owning, freed on drop, and handed to a C function's `own ptr` parameter without a double free. Indexing `p[i]` / `p[i] = v`; with `PAT_DEBUG_PTR=1`, compiled programs check null and bounds first. See the ownership chapter.
+
+### `std.dataframe`, `std.table` and `std.parquet`
+
+Columnar data frames, parallel reading of large delimited files, parquet I/O. See the [data tables page](/book/dataframe).
+
+### `std.plot`
+
+Scientific figures, SVG and PNG. See the [figures page](/book/plot).
+
+### `std.stats` — statistics
+
+Descriptive: `mean`, `variance`/`sd`, `median`, `quantile`, `iqr`, `mad`, `rank`, `cor` (pearson, spearman, kendall). Distributions with R's names and tails: `dnorm pnorm qnorm`, `pt qt`, `pchisq qchisq`, `pf qf`, `pbeta qbeta pgamma`, `dbinom pbinom`, `dpois ppois`, `dhyper phyper`. Tests return a `TestResult` (`statistic`, `p`, `df`, `estimate`, `lo`, `hi`, `method`, `alternative`): `t_test` (Welch by default), `wilcoxon_test`, `kruskal_test`, `anova_oneway`, `fisher_test`, `chisq_test`, `chisq_gof`, `binom_test`, `cor_test`, `ks_test`, `permanova`. Plus `p_adjust` (`"BH"`, `"BY"`, `"bonferroni"`, `"holm"`, ...), compositional transforms and distances. Each function matches its reference (R 4.6, vegan, scipy) on recorded cases.
+
+### `std.datetime` — dates, times and durations
+
+Python's `datetime` module with Python's semantics and text, in pure pat: `Date`, `Time`, `DateTime`, `TimeDelta`, constructed by fields (by position or by name); `make_date`, `make_time`, `make_datetime`, `make_timedelta` check the ranges with Python's `ValueError` messages.
+
+### `std.crypto` — hashes, MACs, passwords, base64, randomness
+
+Bytes are `list[uint8]` (Python's `bytes`); `encode_utf8` / `decode_utf8` convert text. Hashes: `sha256`, `sha256_hex`, `blake2b` (keyed, so a MAC). `hmac_sha256` (RFC 2104, JWT's HS256); `compare_digest` for constant-time comparison. Argon2 (RFC 9106): `argon2` (raw tag), `argon2id_hash` (the PHC string), `argon2_verify`. Base64 (RFC 4648): `b64encode`/`b64decode`; `hexlify`/`unhexlify`. `random_bytes(n)` from the operating system (seeded draws are in `std.random`). The same bytes in the interpreter and every compiled mode.
+
+### `std.random` — seedable generators
+
+A generator is an `Rng` whose draws are Rust's rand 0.8 bit for bit, in every mode: `chacha8(seed)`, `chacha12(seed)`, `chacha20(seed)`, `chacha_from_key(key)`, `pcg32(seed)`, `os_seed()` from the OS. Draws: `next_u32`/`next_u64`, `random() -> float`, `uniform(a, b)`, `randrange(a, b)`, `gen_bool(p)`, `choose(xs)`, `shuffle(xs)`, `sample(n, k)`.
+
+### `std.hash` — SipHash and FNV-1a
+
+`Hasher`s giving Rust's `Hasher` 64-bit hashes: `siphasher13(k0, k1)` (Rust's `DefaultHasher`), `siphasher24(k0, k1)`, `fnv1a64_hasher()`. `write(data)`, `write_u8` to `write_u64`, `write_str`, `finish() -> uint64`, `clone()`.
+
+### `std.gpu`
+
+GPU compute through wgpu. See the [GPU page](/book/gpu).
+
+### Built-in error types
+
+Not a module: the error types the whole library shares. Any type implementing `trait Error` (a `message()` method) can be `raise`d. Two kinds — the **declared errors** `IoError` and `ValueError`, listed in a function's `throws`, propagated with `?` and caught by `try`; and the **faults** (`RuntimeError`, `IndexError`, `KeyError`, `AssertError`, `TypeError`, `NameError`, `AttributeError`, `PoisonError`, `ImportError`), which are panics only and caught by no `try`. Every `Result[..., IoError]` or `throws ValueError` in the modules above uses these types. See the errors chapter.

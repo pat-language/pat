@@ -14,13 +14,13 @@ Here are the main differences:
 - Pat is neutral, belongs to no commercial structure and will remain so. Mojo is the property of Modular and therefore of Qualcomm.
 - Mojo aims to be a natural extension of Python; Pat aims to be close to Python but changes a few points to gain better grammatical purity: thus Python's `None` has two roles that Pat distinguishes: `none` (lowercase, like the basic types `int`, `float`, `bool` and the canonical values `true` and `false`) for "nothing", value and type, and `None` for the empty `Option`,
 - Mojo reuses Python's typical functions such as `__add__()`, `__init__()`, whereas Pat prefers to avoid magic functions (whose effect is tied to the name by convention) in favor of explicit declarations: `operator +()`.
-- Mojo is under the Apache 2.0 license (with the LLVM exceptions), Pat under a [license to be determined].
+- Mojo is under the Apache 2.0 license (with the LLVM exceptions), Pat is dual-licensed under Apache 2.0 or MIT, at your option.
 
 The two languages resemble each other in many respects:
 - both are compiled,
 - they use the notion of ownership,
 - they are strongly typed with many specific types (`Float32` in Mojo, `float32` in Pat),
-- classes with their attributes [to be completed]
+- both declare classes with their attributes in the class body (in Pat: `x: float` under `class Vec:`).
 
 ## Introduction
 
@@ -372,3 +372,7 @@ def main():
 ```
 
 The redefinable operators are `+ - * / // % ** ^ & | << >>`, unary minus and bitwise complement (`-a`, `~a`), comparisons `== != < > <= >=`, read indexing `a[i]` (`Index`, `operator []`) and write indexing `a[i] = v` (`IndexMut`, `def set`), the call `f(args)` (`Call`, `operator ()`) and membership `x in c` (`Contains`, `def contains`); a comparison that builds a value of any type is declared `Compare` (`operator >[T](self, other: T) -> R`).
+
+## The name
+
+The name Pat is short and nice, and was also chosen as a tribute to the late Patrick Lecointre (1972-2024), a family member of one of the creators of the language. Pat inherits from Patrick a deep friendliness, strong values and honor — making Pat a friendly yet rigorous language — and an elegant outlook demanding a neat style, from which Pat derives its strong coding rules and readability. On a lighter note, though none of the language's founders are Irish, we think Ireland is a great country and Irish people are very cool.

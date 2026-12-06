@@ -181,29 +181,98 @@ true true
 
 Pas de threads d'I/O dédiés : `listen(host, port)` et `connect(host, port)` rendent des sockets dont `accept`, `read`, `write` sont des **futurs** à `await`er, et `http_get(url)` rend le corps d'une réponse 2xx — tout cela sur la boucle d'événements du chapitre concurrence, des dizaines d'attentes sur un seul thread.
 
-## Le reste de la bibliothèque
+## Référence des modules
 
-| module | contenu |
-| --- | --- |
-| `std.args` | `argv()`, `getopt` (options en ligne de commande) |
-| `std.io` | `print`, `eprint`, `read_line` (stdin), `exit(code)` |
-| `std.collections` | méthodes de `list`, `dict`, `set` (`append`, `get`, `insert`, `pop`, ...) |
-| `std.str`, `std.char` | méthodes de `str` et `char` (`split`, `trim_end`, `upper`, ...), et les textes flottants de Rust (`rust_display`, `rust_exp`, `rust_debug`) |
-| `std.option`, `std.result` | `Option` et `Result` (`unwrap`, `unwrap_or`, `is_some`, `map`, ...) |
-| `std.sync` | `Arc`, `Rc`, `Mutex`, `RwLock`, `Channel`, `Atomic` (chapitres propriété et concurrence) |
-| `std.gzip` | fichiers gzip/BGZF (zlib) |
-| `std.array` | tableaux typés natifs |
-| `std.task`, `std.future` | pool de threads et boucle d'événements (chapitre concurrence) |
-| `std.ptr` | pointeurs bruts, FFI (chapitre propriété) |
-| `std.dataframe`, `std.parquet` | tableaux en colonnes, en mémoire ; lecture CSV et parquet |
-| `std.plot` | figures scientifiques, SVG et PNG |
-| `std.stats` | statistiques, transforms composés, distances |
-| `std.datetime` | dates, heures et durées (le `datetime` de Python) |
-| `std.random` | générateurs semables ChaCha8/12/20 et Pcg32, les tirages de rand 0.8 au bit près |
-| `std.hash` | SipHash-1-3, SipHash-2-4, FNV-1a 64 |
-| `std.yaml` | YAML 1.2 vers `Json` (`pyyaml = true` pour la lecture de PyYAML), `yaml_dumps` |
-| `std.crypto` | hachages, MAC, mots de passe, base64, hasard (entropie — les tirages semés sont dans `std.random`) |
-| `std.python` | embarquer Python (`py_run`, `py_eval`) |
-| `std.gpu` | calcul GPU via wgpu (Vulkan, Metal, DX12) |
+Chaque module s'importe de la même façon — `from std.X import ...` — et chaque fonction publique est documentée dans la source du module, `runtime/std/<module>.pat` ; l'API complète de chaque module est spécifiée dans `spec/stdlib.md`. Un `Result` pour ce qui peut échouer, un `Option` pour ce qui peut manquer. Les modules qui ont leur propre chapitre (data frames, figures, GPU, propriété, concurrence) renvoient à ce chapitre.
 
-Chaque module se lit comme les autres : `from std.X import ...`, des fonctions documentées, des `Result` pour ce qui peut échouer, des `Option` pour ce qui peut manquer.
+### `std.io` — entrées-sorties console
+
+`print(args...)` écrit une ligne entière, séparée par des espaces et terminée par un saut de ligne (les `end=` et `sep=` de Python sont des erreurs de compilation : construire le texte d'abord) ; `eprint` écrit sur stderr, stdout vidé d'abord ; `read_line() -> Result[str, IoError]` lit une ligne de stdin ; `exit(code)` termine le programme sur-le-champ avec ce statut, après avoir vidé stdout, stderr et les fichiers ouverts. La plupart sont des noms du prelude.
+
+### `std.collections` — `list[T]`, `dict[K, V]`, `set[T]`
+
+Les méthodes des trois types de conteneurs. `list` : `append`, `extend`, `get` (un `Option`), `pop`, `insert`, `reserve`, `clear`, `swap`, `sort`, `contains`, `iter`, `map`, `filter`, `fold`, l'indexation `a[i]` et le tranchage `a[i:j]`. `dict` : `set`, `get` (un `Option`), `contains`, `keys`, `values`, `items`, `remove`, `clear`, la lecture `d[k]` (panique avec `KeyError` si absente) ; le type des clés doit être `Hash + Eq`. `set` : le littéral `{1, 2}`, `add`, `contains`, `remove`, `len`.
+
+### `std.str` et `std.char` — le texte
+
+`str` : `len`, `+` et `==`, `s * n`, le tranchage `s[i:j]` (en points de code), `s[i]` rend un `char`, `split`, `join`, `contains`, `starts_with`/`ends_with`, `trim`/`trim_start`/`trim_end`, `lower`/`upper`, `replace`, `parse_float` (un `Option[float]`), `reversed`, `format(x, spec)` — plus les textes flottants de Rust `rust_display`, `rust_exp`, `rust_debug` (module `std.floatfmt`). `char` : le littéral `'a'` (exactement un caractère), le constructeur `char(x)`, `str(c)`, `c + d -> str`.
+
+### `std.option` et `std.result` — `Option[T]` et `Result[T, E]`
+
+`Option` : `is_some`/`is_none`, `unwrap` (panique sur `None`), `expect`, `unwrap_or`, `take`, `map`, `and_then`, `or_else`. `Result` : `is_ok`/`is_err`, `unwrap`, `unwrap_or`, `map`, `map_err`, `and_then`, et `?` — retour anticipé sur `Err`, en convertissant l'erreur via `From`. Voir les chapitres enums et erreurs.
+
+### Itérateurs — `Iterator[T]`
+
+Une fonction déclarée `-> Iterator[T]` qui `yield` rend un générateur. `next(var self) -> Option[T]` exécute le corps jusqu'au prochain `yield` (donc `for x in gen` fonctionne), plus `throw` (lever à la position du `yield`) et `close`. Voir le chapitre générateurs.
+
+### `std.args` — la ligne de commande
+
+`argv() -> list[str]` — les arguments du processus, sans le nom du programme. `getopt(args, valued)` découpe une ligne de commande comme le getopt de glibc : options n'importe où, lettres courtes groupées (`-2s13`), argument d'une option valuée accolé (`-s13`) ou suivant, `--name` un drapeau long, `--name=v` sa valeur, `--` termine les options. Elle rend les drapeaux rencontrés, les arguments des options valuées et les arguments restants, dans l'ordre ; une option valuée sans argument lève un `ValueError`.
+
+### `std.sync`, `std.task` et `std.future` — état partagé, tâches, futurs
+
+`Arc[T]`/`Rc[T]` (partage compté), `Mutex[T]`/`RwLock[T]` (le verrou se débloque à la chute du guard ; empoisonnement en cas de panique), `Channel[T]` (une file entre tâches : `send`, `recv`, `close` ; `Channel(0)` est non bornée), `Atomic`. `spawn(f) -> Task[T]` exécute `f` sur le pool de threads (sans GIL) ; `join()` bloque et relance l'exception d'une tâche en échec ; `await task` attend sans bloquer de thread. `async def f(...) -> T` rend un `Future[T]` ; `block_on(fut)` exécute un futur sur la boucle d'événements ; `gather(futs)` en exécute plusieurs en parallèle. Voir les chapitres propriété et concurrence.
+
+### `std.csv` — fichiers texte délimités
+
+`read_csv(path, sep) -> Result[list[list[str]], IoError]` lit tous les enregistrements (un champ entre guillemets peut s'étendre sur plusieurs lignes, les lignes vides sont ignorées, les fins CRLF acceptées) ; `write_csv(path, rows, sep)` écrit une ligne `csv_join` par rangée ; `csv_split`/`csv_join` gèrent un seul enregistrement. Pour un fichier de n'importe quelle taille en mémoire constante, le lecteur fluxant `csv_reader` (module `std.csvreader`) donne `for rec in r`.
+
+### `std.gzip` et `std.bgzf` — fichiers compressés
+
+`gz_open(path, mode) -> Result[GzFile, IoError]` : `"r"` lit du gzip, du BGZF (le gzip par blocs des `.vcf.gz`, conteneur du BAM) ou du texte brut, depuis un fichier ou un pipe ; `"w"` écrit du gzip, `"bgzf"` écrit du BGZF. Un `GzFile` est un itérateur de lignes (`read_line`, `next`, `read`, `write`, `close`) avec un accès en place à la ligne en cours (`line_text`, `line_slice`, `line_byte`, `skip_line`) pour un parseur qui garde quelques lignes parmi beaucoup. `std.bgzf` ajoute l'accès aléatoire : `bgzf_open` → `BgzfReader` avec `tell`/`seek` sur les offsets virtuels d'htslib, et `tabix_open` → `Tabix.fetch(chrom, beg, end)` pour les requêtes de région sur l'index `.tbi`.
+
+### `std.yaml` — le texte YAML
+
+`yaml_loads(text)` et `yaml_loads_all(text)` lisent du YAML 1.2 dans le `Json` de `std.json` (YAML et JSON partagent donc leurs accesseurs), `pyyaml = true` lit comme le `safe_load` de PyYAML ; `yaml_dumps(v)` écrit du YAML en bloc.
+
+### `std.array` — tableaux natifs
+
+Les fonctions sur `ndarray[T, N]` : `matmul`, `inv`, `eigh`, la puissance de matrice `a ** n`, et les fichiers NumPy `save_npy` / `load_npy` / `map_npy`.
+
+### `std.pty` — un programme sur un pseudo-terminal
+
+Modes compilés, macOS et Linux : `start_pty(argv, cols = 80, rows = 24, cwd = "")` → un `Pty` avec son `pid`, à lire et écrire comme le fait un émulateur de terminal avec un shell — le programme mène sa propre session, reçoit SIGWINCH au redimensionnement et SIGINT sur ^C.
+
+### `std.python` — embarquer Python
+
+`py_run(code) -> Result[none, ValueError]` exécute des instructions dans le `__main__` de Python (l'état persiste entre les appels) ; `py_eval(expr) -> Result[str, ValueError]` évalue une expression et rend `str()` de sa valeur ; `py_set_array(name, a)` copie un `ndarray` dans un nouveau tableau NumPy lié à `name`. Modes compilés, avec CPython lié.
+
+### `std.ptr` — pointeurs bruts et FFI
+
+`ptr[T]` est brut et non possédé (`null()`, `is_null`, comparaison d'adresses) ; `own ptr[T]` est possédé, libéré à la chute, et transmis au paramètre `own ptr` d'une fonction C sans double libération. Indexation `p[i]` / `p[i] = v` ; avec `PAT_DEBUG_PTR=1`, les programmes compilés vérifient d'abord null et bornes. Voir le chapitre propriété.
+
+### `std.dataframe`, `std.table` et `std.parquet`
+
+Data frames en colonnes, lecture parallèle de gros fichiers délimités, entrées-sorties parquet. Voir la [page data tables](/book/dataframe).
+
+### `std.plot`
+
+Figures scientifiques, SVG et PNG. Voir la [page figures](/book/plot).
+
+### `std.stats` — statistiques
+
+Descriptives : `mean`, `variance`/`sd`, `median`, `quantile`, `iqr`, `mad`, `rank`, `cor` (pearson, spearman, kendall). Distributions avec les noms et les queues de R : `dnorm pnorm qnorm`, `pt qt`, `pchisq qchisq`, `pf qf`, `pbeta qbeta pgamma`, `dbinom pbinom`, `dpois ppois`, `dhyper phyper`. Les tests rendent un `TestResult` (`statistic`, `p`, `df`, `estimate`, `lo`, `hi`, `method`, `alternative`) : `t_test` (Welch par défaut), `wilcoxon_test`, `kruskal_test`, `anova_oneway`, `fisher_test`, `chisq_test`, `chisq_gof`, `binom_test`, `cor_test`, `ks_test`, `permanova`. Plus `p_adjust` (`"BH"`, `"BY"`, `"bonferroni"`, `"holm"`, ...), les transforms composés et les distances. Chaque fonction correspond à sa référence (R 4.6, vegan, scipy) sur des cas enregistrés.
+
+### `std.datetime` — dates, heures et durées
+
+Le module `datetime` de Python avec la sémantique et le texte de Python, en pat pur : `Date`, `Time`, `DateTime`, `TimeDelta`, construits par leurs champs (par position ou par nom) ; `make_date`, `make_time`, `make_datetime`, `make_timedelta` vérifient les bornes avec les messages `ValueError` de Python.
+
+### `std.crypto` — hachages, MAC, mots de passe, base64, hasard
+
+Les octets sont des `list[uint8]` (le `bytes` de Python) ; `encode_utf8` / `decode_utf8` convertissent le texte. Hachages : `sha256`, `sha256_hex`, `blake2b` (avec clé, donc un MAC). `hmac_sha256` (RFC 2104, le HS256 des JWT) ; `compare_digest` pour une comparaison en temps constant. Argon2 (RFC 9106) : `argon2` (tag brut), `argon2id_hash` (la chaîne PHC), `argon2_verify`. Base64 (RFC 4648) : `b64encode`/`b64decode` ; `hexlify`/`unhexlify`. `random_bytes(n)` depuis le système d'exploitation (les tirages semés sont dans `std.random`). Les mêmes octets dans l'interpréteur et tous les modes compilés.
+
+### `std.random` — générateurs semables
+
+Un générateur est un `Rng` dont les tirages sont ceux de rand 0.8 de Rust au bit près, dans tous les modes : `chacha8(seed)`, `chacha12(seed)`, `chacha20(seed)`, `chacha_from_key(key)`, `pcg32(seed)`, `os_seed()` depuis le système. Tirages : `next_u32`/`next_u64`, `random() -> float`, `uniform(a, b)`, `randrange(a, b)`, `gen_bool(p)`, `choose(xs)`, `shuffle(xs)`, `sample(n, k)`.
+
+### `std.hash` — SipHash et FNV-1a
+
+Des `Hasher` donnant les hachages 64 bits du `Hasher` de Rust : `siphasher13(k0, k1)` (le `DefaultHasher` de Rust), `siphasher24(k0, k1)`, `fnv1a64_hasher()`. `write(data)`, `write_u8` à `write_u64`, `write_str`, `finish() -> uint64`, `clone()`.
+
+### `std.gpu`
+
+Calcul GPU via wgpu. Voir la [page GPU](/book/gpu).
+
+### Types d'erreur intégrés
+
+Ce n'est pas un module : ce sont les types d'erreur que toute la bibliothèque partage. Tout type implémentant le `trait Error` (une méthode `message()`) peut être `raise`. Deux sortes — les **erreurs déclarées** `IoError` et `ValueError`, listées dans le `throws` d'une fonction, propagées avec `?` et attrapées par `try` ; et les **fautes** (`RuntimeError`, `IndexError`, `KeyError`, `AssertError`, `TypeError`, `NameError`, `AttributeError`, `PoisonError`, `ImportError`), qui ne sont que des paniques, attrapées par aucun `try`. Chaque `Result[..., IoError]` ou `throws ValueError` des modules ci-dessus utilise ces types. Voir le chapitre erreurs.
