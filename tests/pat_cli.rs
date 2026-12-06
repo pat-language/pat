@@ -632,6 +632,47 @@ fn patc_check_sees_the_runtime_library() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// `m.f` names module m's `f` even where a local binding is also named
+/// `f`: a variable, a parameter or a loop variable, inside a lambda too.
+#[test]
+fn module_qualified_names_are_not_captured_by_locals() {
+    let dir = std::env::temp_dir().join(format!("pat_cli_mod_shadow_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let doc = |w: &str| format!("\"\"\"{}.\n\n    a: a.\n    returns: it.\n    \"\"\"\n", w);
+    std::fs::write(
+        dir.join("scoring.pat"),
+        format!("\"\"\"S.\"\"\"\n\ndef score(a: int) -> int:\n    {}    return a * 2\n\nvar step = 5\n", doc("Double")),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("dp.pat"),
+        format!(
+            "\"\"\"D.\"\"\"\nimport scoring\nimport scoring as sc\n\ndef back(a: int) -> int:\n    {}    var score = 1\n    score += scoring.score(a)\n    for step in range(2):\n        score += sc.step + step\n    return again(score)\n\ndef again(score: int) -> int:\n    {}    var f = lambda a: sc.score(score) + a\n    return f(score)\n",
+            doc("Back"),
+            doc("Again")
+        ),
+    )
+    .unwrap();
+    std::fs::write(dir.join("main.pat"), "\"\"\"M.\"\"\"\nimport dp\n\ndef main():\n    \"\"\"Run.\"\"\"\n    print(dp.back(3))\n").unwrap();
+    // score = 1 + 6 + (5 + 0) + (5 + 1) = 18; again(18) = 36 + 18
+    let want = "54\n";
+    for args in [&["run", "main.pat"][..], &["run", "--interp", "main.pat"][..]] {
+        let (ok, out, err) = pat(&dir, args);
+        assert!(ok, "{:?}: {}", args, err);
+        assert_eq!(out, want, "{:?}", args);
+    }
+    for (bin, extra) in [("mbin", None), ("mrel", Some("--release"))] {
+        let mut args = vec!["main.pat", "-o", bin];
+        args.extend(extra);
+        let st = Command::new(env!("CARGO_BIN_EXE_patc")).args(&args).current_dir(&dir).output().unwrap();
+        assert!(st.status.success(), "{}", String::from_utf8_lossy(&st.stderr));
+        let run = Command::new(dir.join(bin)).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&run.stdout), want, "{}", bin);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// An import from std names a std module and, in `from std.X import n`,
 /// a name pat defines: anything else is an error at the import line in
 /// every mode, before the program runs.

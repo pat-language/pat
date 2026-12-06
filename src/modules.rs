@@ -421,74 +421,93 @@ pub fn link(program: &Program) -> Result<HirModule, LoadError> {
             }
         }
     }
-    // a `@kernel`'s companion `<name>__wgsl` links as the kernel does
-    for m in &program.modules {
-        for s in &m.ast.stmts {
-            if let StmtKind::FuncDef(f) = &s.kind {
-                if f.decorators.iter().any(|d| d.name == "kernel") && crate::mir_wgsl::kernel_entry(&f.ret) {
-                    let own = linked.get(&m.key).and_then(|n| n.get(&f.name)).cloned();
-                    if let Some(q) = own {
-                        linked.entry(m.key.clone()).or_default().insert(format!("{}__wgsl", f.name), format!("{}__wgsl", q));
+    // `m.x` where a local `x` is in scope: `x` links qualified, so the
+    // local cannot capture it (lowering again with the new names)
+    let mut requalified: HashSet<String> = HashSet::new();
+    let (doc, stmts) = loop {
+        let mut captured: HashSet<String> = HashSet::new();
+        // a `@kernel`'s companion `<name>__wgsl` links as the kernel does
+        for m in &program.modules {
+            for s in &m.ast.stmts {
+                if let StmtKind::FuncDef(f) = &s.kind {
+                    if f.decorators.iter().any(|d| d.name == "kernel") && crate::mir_wgsl::kernel_entry(&f.ret) {
+                        let own = linked.get(&m.key).and_then(|n| n.get(&f.name)).cloned();
+                        if let Some(q) = own {
+                            linked.entry(m.key.clone()).or_default().insert(format!("{}__wgsl", f.name), format!("{}__wgsl", q));
+                        }
                     }
                 }
             }
         }
-    }
-    let linked_name = |key: &str, name: &str| linked.get(key).and_then(|n| n.get(name)).cloned().unwrap_or_else(|| name.to_string());
-    let mut globals = HashSet::new();
-    let mut variants = HashSet::new();
-    for m in &program.modules {
-        for s in &m.ast.stmts {
-            match &s.kind {
-                StmtKind::Binding { target, .. } => {
-                    for n in crate::ast::target_names(target) {
-                        globals.insert(linked_name(&m.key, &n));
+        let linked_name = |key: &str, name: &str| linked.get(key).and_then(|n| n.get(name)).cloned().unwrap_or_else(|| name.to_string());
+        let mut globals = HashSet::new();
+        let mut variants = HashSet::new();
+        for m in &program.modules {
+            for s in &m.ast.stmts {
+                match &s.kind {
+                    StmtKind::Binding { target, .. } => {
+                        for n in crate::ast::target_names(target) {
+                            globals.insert(linked_name(&m.key, &n));
+                        }
                     }
-                }
-                StmtKind::EnumDef(e) => {
-                    for v in &e.variants {
-                        variants.insert(linked_name(&m.key, &v.name));
+                    StmtKind::EnumDef(e) => {
+                        for v in &e.variants {
+                            variants.insert(linked_name(&m.key, &v.name));
+                        }
                     }
+                    _ => {}
                 }
-                _ => {}
             }
         }
-    }
-    let mut stmts = Vec::new();
-    let mut doc = None;
-    let entry_index = program.modules.len().saturating_sub(1);
-    for (i, m) in program.modules.iter().enumerate() {
-        let ctx = ImportContext {
-            exports: &exports,
-            public_exports: &public,
-            private_names: &privates,
-            module_key: m.key.clone(),
-            imports: &m.imports,
-            linked: &linked,
-            globals: &globals,
-            variants: &variants,
-        };
-        let hir = crate::hir::lower_with_imports(&m.ast, &ctx).map_err(|e| LoadError {
-            path: m.path.clone(),
-            line: e.span.map(|s| s.line).unwrap_or(0),
-            col: e.span.map(|s| s.col).unwrap_or(0),
-            message: e.message,
-        })?;
-        if i == entry_index {
-            doc = hir.doc.clone();
-        }
-        for s in hir.stmts {
-            match &s.kind {
-                HirStmtKind::Import { path, .. } | HirStmtKind::ImportFrom { path, .. }
-                    if path.first().map(|p| p.as_str()) != Some("std") =>
-                {
-                    continue;
-                }
-                _ => {}
+        let mut stmts = Vec::new();
+        let mut doc = None;
+        let entry_index = program.modules.len().saturating_sub(1);
+        for (i, m) in program.modules.iter().enumerate() {
+            let ctx = ImportContext {
+                exports: &exports,
+                public_exports: &public,
+                private_names: &privates,
+                module_key: m.key.clone(),
+                imports: &m.imports,
+                linked: &linked,
+                globals: &globals,
+                variants: &variants,
+            };
+            let (hir, shadowed) = crate::hir::lower_with_imports_shadowed(&m.ast, &ctx).map_err(|e| LoadError {
+                path: m.path.clone(),
+                line: e.span.map(|s| s.line).unwrap_or(0),
+                col: e.span.map(|s| s.col).unwrap_or(0),
+                message: e.message,
+            })?;
+            captured.extend(shadowed);
+            if i == entry_index {
+                doc = hir.doc.clone();
             }
-            stmts.push(s);
+            for s in hir.stmts {
+                match &s.kind {
+                    HirStmtKind::Import { path, .. } | HirStmtKind::ImportFrom { path, .. }
+                        if path.first().map(|p| p.as_str()) != Some("std") =>
+                    {
+                        continue;
+                    }
+                    _ => {}
+                }
+                stmts.push(s);
+            }
         }
-    }
+        let fresh: Vec<String> = captured.into_iter().filter(|t| !requalified.contains(t)).collect();
+        if fresh.is_empty() {
+            break (doc, stmts);
+        }
+        for t in fresh {
+            for m in program.modules.iter().filter(|m| !m.key.is_empty()) {
+                if exports[&m.key].contains(&t) && !linked.get(&m.key).is_some_and(|n| n.contains_key(&t)) {
+                    linked.entry(m.key.clone()).or_default().insert(t.clone(), format!("{}.{}", m.key, t));
+                }
+            }
+            requalified.insert(t);
+        }
+    };
     // a pattern names a variant of any module's enum
     let mut out = HirModule { doc, stmts };
     let known = crate::hir::variant_names(&out);

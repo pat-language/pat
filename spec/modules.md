@@ -75,7 +75,9 @@ match polar.quadrant(p):
 
 - `m.x` names the `x` of the module bound to `m`, in an expression, in a
   type (`m.Vec2`, `list[m.Vec2]`) and in a pattern (`m.Some`,
-  `m.Big(n)`). `m.x` where `m` does not define `x` is an error. A
+  `m.Big(n)`), also where a local binding named `x` is in scope
+  (`var score = 1` then `score += scoring.score(n)`). `m.x` where `m`
+  does not define `x` is an error. A
   module-level binding declared `private` (spec/ownership.md#5b) is
   defined for its own module only: `from m import x` and `m.x` on it are
   errors ("name `x` of module `m` is private").

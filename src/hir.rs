@@ -682,6 +682,16 @@ pub struct ImportContext<'a> {
 /// name the module does not define, or of a name this module defines
 /// itself, is an error.
 pub fn lower_with_imports(module: &Module, ctx: &ImportContext) -> Result<HirModule, HirError> {
+    lower_with_imports_shadowed(module, ctx).map(|(m, _)| m)
+}
+
+/// `lower_with_imports`, and the linked names that an `m.x` of this
+/// module reaches where a local binding of the same name is in scope:
+/// each must link under a name of its own (`link` qualifies it).
+pub fn lower_with_imports_shadowed(
+    module: &Module,
+    ctx: &ImportContext,
+) -> Result<(HirModule, std::collections::HashSet<String>), HirError> {
     let expanded = crate::ast::expand_aliases(module);
     let module = expanded.as_ref().unwrap_or(module);
     let mut l = Lowerer {
@@ -709,20 +719,34 @@ pub fn lower_with_imports(module: &Module, ctx: &ImportContext) -> Result<HirMod
             }
         }
     }
-    if !l.names.is_empty() || !l.dotted.is_empty() {
-        let mut r = Renamer { names: &l.names, dotted: &l.dotted, globals: ctx.globals, variants: ctx.variants, scopes: Vec::new() };
+    let mut shadowed = std::collections::HashSet::new();
+    if !l.names.is_empty() || !l.dotted.is_empty() || !l.module_aliases.is_empty() {
+        let mut r = Renamer {
+            names: &l.names,
+            dotted: &l.dotted,
+            globals: ctx.globals,
+            variants: ctx.variants,
+            scopes: Vec::new(),
+            shadowed: std::cell::RefCell::new(std::collections::HashSet::new()),
+        };
         r.stmts(&mut stmts);
+        shadowed = r.shadowed.into_inner();
     }
     let mut out = HirModule { doc: module.doc.clone(), stmts };
     let known = variant_names(&out);
     resolve_patterns(&mut out, &known);
-    Ok(out)
+    Ok((out, shadowed))
 }
 
 /// The mark of a std module's name reached through its alias (`m.f`
 /// after `import std.x as m`) in a module that defines `f` itself: the
 /// Renamer drops it and leaves the name to the std definition.
 const STD_PIN: &str = "\u{1}std:";
+
+/// The mark of a user module's name reached through its alias (`m.f`):
+/// the Renamer drops it, and reports the name when a local binding of
+/// the same name would capture it (`link` then links it qualified).
+const MOD_PIN: &str = "\u{1}mod:";
 
 /// The names Python's builtins lower from (std.builtins).
 pub(crate) const BUILTINS: &[&str] = &["abs", "min", "max", "sum", "round", "sorted", "any", "all", "enumerate", "zip"];
@@ -1639,7 +1663,7 @@ impl Lowerer {
                         if !public {
                             return Err(self.err(format!("name `{}` of module `{}` is private", name, alias)));
                         }
-                        return Ok(HirExprKind::Name(self.linked_name(key, name)));
+                        return Ok(HirExprKind::Name(format!("{}{}", MOD_PIN, self.linked_name(key, name))));
                     }
                 }
                 HirExprKind::Attr {
@@ -1994,6 +2018,8 @@ struct Renamer<'a> {
     globals: &'a std::collections::HashSet<String>,
     variants: &'a std::collections::HashSet<String>,
     scopes: Vec<std::collections::HashSet<String>>,
+    /// the `m.x` targets a local of the same name captures
+    shadowed: std::cell::RefCell<std::collections::HashSet<String>>,
 }
 
 impl Renamer<'_> {
@@ -2013,6 +2039,13 @@ impl Renamer<'_> {
     fn value(&self, n: &mut String) {
         if let Some(plain) = n.strip_prefix(STD_PIN) {
             *n = plain.to_string();
+            return;
+        }
+        if let Some(target) = n.strip_prefix(MOD_PIN) {
+            if self.local(target) {
+                self.shadowed.borrow_mut().insert(target.to_string());
+            }
+            *n = target.to_string();
             return;
         }
         if !self.local(n) {
