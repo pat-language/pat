@@ -810,6 +810,7 @@ struct RuntimeFns {
     str_from_cstr: FuncId,
     unbox_float: FuncId,
     ensure_init: FuncId,
+    export_leave: FuncId,
     py_run: FuncId,
     py_eval: FuncId,
     tuple_new: FuncId,
@@ -1042,6 +1043,7 @@ fn declare_runtime_fns<M: Module>(module: &mut M) -> Result<RuntimeFns, String> 
         str_from_cstr: declare_rt(module, "pat_str_from_cstr", &[p], Some(p))?,
         unbox_float: declare_rt(module, "pat_unbox_float", &[p], Some(types::F64))?,
         ensure_init: declare_rt(module, "pat_ensure_init", &[], None)?,
+        export_leave: declare_rt(module, "pat_export_leave", &[], None)?,
         py_run: declare_rt(module, "pat_py_run", &[p], Some(p))?,
         py_eval: declare_rt(module, "pat_py_eval", &[p], Some(p))?,
         tuple_new: declare_rt(module, "pat_tuple_new", &[p, p], Some(p))?,
@@ -6708,6 +6710,9 @@ impl<M: Module> Codegen<M> {
             self.disarm_temp(&mut builder, v);
         }
         let rtv = TV { v: r, repr: abi.1 };
+        // the host may read what the call printed (wasm: nothing else
+        // flushes stdio after `_start`)
+        self.call_rt(&mut builder, self.rt.export_leave, &[])?;
         if ret_array {
             if rtv.repr != Repr::Boxed {
                 return Err(format!("export `{}`: an ndarray result is not returned boxed", f.name));

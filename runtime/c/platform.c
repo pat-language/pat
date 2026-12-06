@@ -3475,6 +3475,18 @@ void pat_ensure_init(void) {
     pthread_mutex_unlock(&g_init_mu);
 }
 
+/* an exported function's return to its caller (the C-ABI wrapper calls
+ * it last). On wasm the host calls exports after `_start` has returned:
+ * nothing else flushes stdio then, so what the call printed is flushed
+ * here; natively stdio is flushed at exit, and a host calling exports in
+ * a loop pays nothing */
+void pat_export_leave(void) {
+#if defined(__wasi__)
+    fflush(stdout);
+    fflush(stderr);
+#endif
+}
+
 /* run a program: its arguments, the registrations, `main`, an escaping
  * error reported, every task drained, the result released */
 static int pat_run_program(int argc, char **argv, Word (*mainf)(void), int64_t throws) {
