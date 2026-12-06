@@ -1,4 +1,4 @@
-"""`.clone()` of containers holding a class with its own `clone`: a dict, tuples of 2 to 8 elements, an Option, a Result, nested
+"""`.clone()` of containers holding a class with its own `clone`: a dict, tuples of 2 to 10 elements, an Option, a Result, nested
 containers, a derived class's and an enum's fields, a set; each copy
 gets its own buffer, so writing it leaves the original as it was and
 each buffer is freed once."""
@@ -136,3 +136,11 @@ def main():
     var u8 = t8.clone()
     u8[7].put(29)
     print("tuple8", t8[7].get(), u8[7].get())
+    var t9 = (make(30), 1, 2, 3, 4, 5, 6, 7, "eight")
+    var u9 = t9.clone()
+    u9[0].put(31)
+    print("tuple9", t9[0].get(), u9[0].get())
+    var t10 = (0, 1, 2, 3, 4, 5, 6, 7, 8, make(32))
+    var u10 = t10.clone()
+    u10[9].put(33)
+    print("tuple10", t10[9].get(), u10[9].get())

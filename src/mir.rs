@@ -465,13 +465,9 @@ pub fn clone_instance(t: &crate::check::Type) -> Option<(String, Vec<crate::chec
         Type::Option(e) => ("__option_clone", vec![(**e).clone()]),
         Type::Result(a, b) => ("__result_clone", vec![(**a).clone(), (**b).clone()]),
         Type::Array(e, _) => ("__array_clone", vec![(**e).clone()]),
-        Type::Tuple(ts) if ts.len() == 2 => ("__tuple2_clone", ts.clone()),
-        Type::Tuple(ts) if ts.len() == 3 => ("__tuple3_clone", ts.clone()),
-        Type::Tuple(ts) if ts.len() == 4 => ("__tuple4_clone", ts.clone()),
-        Type::Tuple(ts) if ts.len() == 5 => ("__tuple5_clone", ts.clone()),
-        Type::Tuple(ts) if ts.len() == 6 => ("__tuple6_clone", ts.clone()),
-        Type::Tuple(ts) if ts.len() == 7 => ("__tuple7_clone", ts.clone()),
-        Type::Tuple(ts) if ts.len() == 8 => ("__tuple8_clone", ts.clone()),
+        // runtime/core/value.pat's up to 8 fields, then those
+        // codegen::type_formatters writes for the program's tuples
+        Type::Tuple(ts) if ts.len() >= 2 => return Some((tuple_clone_name(ts.len()), ts.iter().map(library_elem).collect())),
         // an Arc or an Rc: the same box, shared
         Type::Class(n, _) if (n == "Arc" || n == "Rc") && sync_of(t).is_some() => return Some(("__sync_share".to_string(), vec![t.clone()])),
         // a Channel or an Atomic: the same one, shared
@@ -487,6 +483,11 @@ pub fn clone_instance(t: &crate::check::Type) -> Option<(String, Vec<crate::chec
         _ => args.iter().map(library_elem).collect(),
     };
     Some((f.to_string(), args))
+}
+
+/// The deep copy of a tuple of `n` fields.
+pub fn tuple_clone_name(n: usize) -> String {
+    format!("__tuple{}_clone", n)
 }
 
 /// std.sync's types (runtime/std/sync.pat): a concrete one's name and its
@@ -2505,7 +2506,7 @@ impl Lowerer<'_> {
         for (f, args) in fmts {
             // a type's formatter is instanced only when the program has
             // it (a runtime type, `Mutex[int]`, has none)
-            if (f.starts_with("__fmt_type__") || f.starts_with("__clone_type__")) && !self.generic_fns.contains_key(&f) {
+            if (f.starts_with("__fmt_type__") || f.starts_with("__clone_type__") || f.starts_with("__tuple")) && !self.generic_fns.contains_key(&f) {
                 continue;
             }
             want(&f, args, &mut out);

@@ -1719,6 +1719,29 @@ fn type_formatters(hir: &crate::hir::HirModule, formats: bool) -> Result<crate::
             body.join("\n")
         ));
     }
+    // the deep copies of tuples wider than runtime/core/value.pat's: as
+    // wide as the program's tuple expressions and `zip` calls
+    let mut widest = 0;
+    crate::hir::stmts_expr_where(&hir.stmts, &mut |e| {
+        match &e.kind {
+            crate::hir::HirExprKind::Tuple(xs) => widest = widest.max(xs.len()),
+            crate::hir::HirExprKind::Call { func, args, .. } if matches!(&func.kind, crate::hir::HirExprKind::Name(n) if n == "zip") => widest = widest.max(args.len()),
+            _ => {}
+        }
+        false
+    });
+    for n in 9..=widest {
+        let tps: Vec<String> = (0..n).map(|i| format!("T{}", i)).collect();
+        let copies: Vec<String> = (0..n).map(|i| format!("__clone(t[{}])", i)).collect();
+        src.push_str(&format!(
+            "\ndef {}[{}](t: ({})) -> ({}):\n    \"\"\"A deep copy.\n\n    t: the tuple.\n    returns: its fields' copies.\n    \"\"\"\n    return ({})\n",
+            crate::mir::tuple_clone_name(n),
+            tps.join(", "),
+            tps.join(", "),
+            tps.join(", "),
+            copies.join(", ")
+        ));
+    }
     let tokens = crate::lexer::lex_file(&src, library_file_id(RUNTIME_LIBRARY.len())).map_err(|e| format!("type formatters: lex: {}", e.message))?;
     let module = crate::parser::parse(tokens).map_err(|e| format!("type formatters: parse: {}", e.message))?;
     let mut out = crate::hir::lower(&module).map_err(|e| format!("type formatters: lower: {}", e.message))?;
@@ -5557,7 +5580,7 @@ mod tests {
     #[test]
     fn own_clone_of_every_container_in_every_mode() {
         let src = include_str!("../../examples/own_clone.pat");
-        let want = "dict 1 9\ntuple2 2 8\ntuple3 4 7\noption 5 6\nresult 10 11\ndict of list 12 13\nlist of dict 14 15\ndict of tuple 16 17\ntuple4 18 19\nclass of dict 20 21 22 23\nenum of dict 24\nset 2 3\ntuple8 28 29\n";
+        let want = "dict 1 9\ntuple2 2 8\ntuple3 4 7\noption 5 6\nresult 10 11\ndict of list 12 13\nlist of dict 14 15\ndict of tuple 16 17\ntuple4 18 19\nclass of dict 20 21 22 23\nenum of dict 24\nset 2 3\ntuple8 28 29\ntuple9 30 31\ntuple10 32 33\n";
         assert_eq!(interp_output(src), want);
         let (out, err, code) = compile_and_run("own_clone_all", src);
         assert_eq!((out.as_str(), code), (want, 0), "{}", err);
