@@ -2380,6 +2380,24 @@ impl Checker {
         self.scopes.iter().enumerate().any(|(i, s)| s.contains_key(name) && (!in_fn || i > 0))
     }
 
+    /// Is `name` defined among pat's builtins (what `from std.X import
+    /// name` may bring in)?
+    fn is_builtin_name(&self, name: &str) -> bool {
+        const BUILTIN_TYPES: &[&str] = &[
+            "Arc", "Rc", "Mutex", "RwLock", "MutexGuard", "RwLockReadGuard", "RwLockWriteGuard", "Channel",
+            "Atomic", "Task", "Future", "Option", "Result", "ptr", "tuple", "CoopMat", "File", "Conn", "Listener",
+            "Device", "GpuBuffer", "Kernel", "Iterator", "range",
+        ];
+        BUILTIN_TYPES.contains(&name)
+            || self.scopes.iter().any(|s| s.contains_key(name))
+            || self.classes.contains_key(name)
+            || self.enums.contains_key(name)
+            || self.trait_defs.contains_key(name)
+            || self.traits.iter().any(|t| t == name)
+            || self.functions.contains_key(name)
+            || self.constructors.contains_key(name)
+    }
+
     /// Look up a name, instantiating its quantified variables with fresh
     /// ones (so a generalized binding can be used at many types).
     pub(crate) fn lookup(&mut self, name: &str) -> Option<Type> {
@@ -4565,6 +4583,16 @@ impl Checker {
                 Ok(())
             }
             HirStmtKind::Break | HirStmtKind::Continue | HirStmtKind::Pass => Ok(()),
+            HirStmtKind::ImportFrom { path, names } if path.first().map(|p| p.as_str()) == Some("std") => {
+                // a std name is one of pat's builtins: a function, class,
+                // enum, trait or builtin type the checker knows
+                for n in names {
+                    if !self.is_builtin_name(&n.name) {
+                        return Err(self.err(format!("`{}` has no name `{}`", path.join("."), n.name), stmt.span));
+                    }
+                }
+                Ok(())
+            }
             HirStmtKind::Import { .. } | HirStmtKind::ImportFrom { .. } => Ok(()),
             HirStmtKind::Expr { expr } => {
                 self.check_expr(expr)?;

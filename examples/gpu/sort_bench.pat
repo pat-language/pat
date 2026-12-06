@@ -29,7 +29,7 @@ from std.gpu import (
 )
 from std.task import par_map, set_threads
 from std.time import perf_counter
-from std.sys import argv
+from std.args import argv
 
 @kernel(WorkgroupSize[256, 1, 1])
 def k_fill(

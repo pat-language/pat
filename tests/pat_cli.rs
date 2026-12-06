@@ -632,6 +632,38 @@ fn patc_check_sees_the_runtime_library() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// An import from std names a std module and, in `from std.X import n`,
+/// a name pat defines: anything else is an error at the import line in
+/// every mode, before the program runs.
+#[test]
+fn unknown_std_imports_are_errors() {
+    let dir = std::env::temp_dir().join(format!("pat_cli_std_imports_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let cases = [
+        ("name.pat", "from std.process import turlututu", "name.pat:3:1: error: `std.process` has no name `turlututu`"),
+        ("module.pat", "import std.nosuchmod", "module.pat:3:1: error: no std module `std.nosuchmod`"),
+        ("frommod.pat", "from std.sys import argv", "frommod.pat:3:1: error: no std module `std.sys`"),
+    ];
+    for (f, import, want) in cases {
+        std::fs::write(dir.join(f), format!("\"\"\"I.\"\"\"\n\n{}\n\nprint(\"ran\")\n", import)).unwrap();
+        for args in [&["run", f][..], &["run", "--interp", f][..]] {
+            let (ok, out, err) = pat(&dir, args);
+            assert!(!ok && !out.contains("ran") && err.contains(want), "{:?}: {}", args, err);
+        }
+        let c = Command::new(env!("CARGO_BIN_EXE_patc")).args([f, "--check"]).current_dir(&dir).output().unwrap();
+        assert!(!c.status.success() && String::from_utf8_lossy(&c.stderr).contains(want), "{}", String::from_utf8_lossy(&c.stderr));
+    }
+    std::fs::write(
+        dir.join("ok.pat"),
+        "\"\"\"I.\"\"\"\n\nfrom std.args import argv\nfrom std.sync import Mutex, Arc\nfrom std.json import json_dumps as js, JsonInt\nimport std.math\n\nprint(len(argv()), js(JsonInt(1)))\n",
+    )
+    .unwrap();
+    let (ok, out, err) = pat(&dir, &["run", "ok.pat"]);
+    assert!(ok && out == "0 1\n", "{}{}", out, err);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A simd shift whose count is outside the lane's width, an integer
 /// lane divided by zero or the least value divided by -1 panic as the
 /// scalars do, at the first lane that fails, in every mode: the

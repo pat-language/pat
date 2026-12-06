@@ -786,6 +786,21 @@ impl Lowerer {
         let written = path.join(".");
         self.imports.get(&written).cloned().unwrap_or(written)
     }
+
+    /// `std.X` names one of the std modules: those spec/stdlib.md
+    /// documents and those runtime/std/ writes in pat.
+    fn check_std_module(&self, path: &[String]) -> LResult<()> {
+        const STD_MODULES: &[&str] = &[
+            "args", "array", "bgzf", "char", "collections", "crypto", "csv", "dataframe", "datetime", "fs",
+            "future", "gpu", "gz", "gzip", "hash", "http", "io", "json", "math", "net", "option", "parquet",
+            "plot", "process", "ptr", "pty", "python", "random", "re", "result", "stats", "str", "sync",
+            "table", "task", "time", "yaml",
+        ];
+        match path {
+            [_, m] if STD_MODULES.contains(&m.as_str()) => Ok(()),
+            _ => Err(self.err(format!("no std module `{}`", path.join(".")))),
+        }
+    }
 }
 
 type LResult<T> = Result<T, HirError>;
@@ -1233,6 +1248,7 @@ impl Lowerer {
                     }
                     self.module_aliases.insert(bound, key);
                 } else {
+                    self.check_std_module(path)?;
                     // `m.x` of a std module is its builtin `x`
                     let bound = alias.clone().unwrap_or_else(|| path.last().cloned().unwrap_or_default());
                     self.module_aliases.insert(bound, path.join("."));
@@ -1267,6 +1283,7 @@ impl Lowerer {
                         }
                     }
                 } else {
+                    self.check_std_module(path)?;
                     // a std name under another name is the builtin
                     for n in names {
                         if let Some(a) = &n.alias {

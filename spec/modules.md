@@ -34,7 +34,13 @@ from modules.shapes.circle import Circle, area as circle_area
   ```
 - `std.*` is the builtin standard library, never a file; its modules
   import in the same forms (`import std.math`, then `math.sqrt`;
-  `from std.fs import exists as file_exists`).
+  `from std.fs import exists as file_exists`). The module must be a std
+  module, and each name `from std.X import`
+  brings in must be one pat defines; otherwise the import line is a
+  compile error (`` no std module `std.sys` ``, `` `std.process` has no
+  name `turlututu` ``). The name is checked against all of pat's
+  builtins, not against module X alone: importing a real name from the
+  wrong std module compiles.
 - A module loads once. Modules initialize in dependency order: an
   imported module's top-level statements run before the importer's, each
   exactly once; the entry's run last, then its `main`. The std modules
