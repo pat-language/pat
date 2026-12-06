@@ -603,6 +603,33 @@ v0.1.0 and v0.3.0:
   all inputs; read_df on one thread is about 2 times slower than
   pandas' C engine.
 
+- **v0.7.5** (2026-12-06, tag `v0.7.5`): browser modules, local
+  replacement, fixes.
+  - *Browser-callable wasm*: `patc --release --target wasm --web` (or
+    `web = "true"` under `[build]`) links a module a page calls: it
+    imports the `extern "env":` functions from the host, exports
+    `malloc`, `free` and each `export def`, and what an exported
+    function prints reaches the host when it returns. spec/tooling.md,
+    "A browser-callable module: `--web`".
+  - *Local replacement*: a path dependency of the project (or of one of
+    its path dependencies) replaces every git dependency of the same
+    name in the graph, which is then neither fetched nor locked.
+    `pat check` fetches for the nested projects it checks.
+  - *An agent skill* for pat in `skill/pat`, its examples checked
+    against the release by `tools/check_skill.sh`.
+  - *Errors at the import*: `import std.X` of a module that does not
+    exist, and `from std.X import n` of a name pat does not define, are
+    compile errors at the import line in every mode.
+  - *Fixed*: a match expression matches unit variants by their bare
+    names (`match d: case Up: ...` in an expression); `patc --check`
+    sees the runtime library's pat functions (`sorted`); `m.f(...)`
+    calls module m's `f` where a local named `f` is in scope; a tuple of
+    9 or more fields clones an element class by its own `clone`; a task
+    queued while a temporary worker lingered after a join could wait for
+    the next spawn or join (forever for a program polling for it).
+  - The VS Code extension is published with each release, with the
+    release's version.
+
 - **v0.7.4** (2026-12-05, tag `v0.7.4`): git dependencies.
   - *Git dependencies*: `pat.toml` names a package by git URL
     (`git = "..."`, or `github = "owner/repo"`) and a `tag`, `rev` or
