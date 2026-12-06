@@ -496,7 +496,7 @@ fn runtime_proto_sources() -> Vec<std::path::PathBuf> {
 }
 
 /// Compile the IR and the runtime for wasm32-wasip1 and link them.
-pub(crate) fn build(ir: &str, out: &Path, externs: &[&crate::ast::ExternFn]) -> Result<(), String> {
+pub(crate) fn build(ir: &str, out: &Path, externs: &[&crate::ast::ExternFn], exports: &[String], web: bool) -> Result<(), String> {
     let runtime_cs = runtime_sources();
     let mut src = String::new();
     for c in &runtime_proto_sources() {
@@ -534,8 +534,8 @@ pub(crate) fn build(ir: &str, out: &Path, externs: &[&crate::ast::ExternFn]) -> 
     // with link-time optimization when wasm-ld reads the compiler's
     // bitcode (they come from different LLVM releases); without it
     // otherwise
-    let attempt = |coro: bool| match compile_and_link(&ll, &runtime_cs, &sysroot, &ld, &base, true, coro) {
-        Err(Link::Other(_)) => compile_and_link(&ll, &runtime_cs, &sysroot, &ld, &base, false, coro),
+    let attempt = |coro: bool| match compile_and_link(&ll, &runtime_cs, &sysroot, &ld, &base, true, coro, web, exports) {
+        Err(Link::Other(_)) => compile_and_link(&ll, &runtime_cs, &sysroot, &ld, &base, false, coro, web, exports),
         r => r,
     };
     // generators, tasks, channels and async need the runtime's contexts
@@ -611,7 +611,7 @@ fn wasm_opt() -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
-fn compile_and_link(ll: &str, runtime_cs: &[std::path::PathBuf], sysroot: &Path, ld: &Path, base: &str, lto: bool, coro: bool) -> Result<(), Link> {
+fn compile_and_link(ll: &str, runtime_cs: &[std::path::PathBuf], sysroot: &Path, ld: &Path, base: &str, lto: bool, coro: bool, web: bool, exports: &[String]) -> Result<(), Link> {
     let target = vec!["--target=wasm32-wasip1".to_string(), format!("--sysroot={}", sysroot.display())];
     let prog_o = format!("{}.prog.o", base);
     let cc = Path::new("cc");
@@ -663,6 +663,17 @@ fn compile_and_link(ll: &str, runtime_cs: &[std::path::PathBuf], sysroot: &Path,
     // the C stack (the program's frames live in linear memory)
     args.push("-z".to_string());
     args.push("stack-size=8388608".to_string());
+    if web {
+        // a browser-callable module: the host calls the program's
+        // `export def`s and moves strings through the C allocator, and
+        // its own `extern` functions arrive as `env` imports
+        args.push("--allow-undefined".to_string());
+        for e in exports {
+            args.push(format!("--export={}", e));
+        }
+        args.push("--export=malloc".to_string());
+        args.push("--export=free".to_string());
+    }
     args.push("-o".to_string());
     args.push(base.to_string());
     if let Err(e) = run(ld, &args) {

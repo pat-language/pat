@@ -4275,6 +4275,84 @@ def main():
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// `patc --target wasm --web` links a browser-callable module: the program's
+/// `export def`s and `malloc`/`free` are exported, and undefined `extern`
+/// symbols become `env` imports (the plain wasm link GCs the exports and
+/// refuses the externs). Skipped without the WASI toolchain and node.
+#[test]
+fn wasm_web_flag_exports_entry_points() {
+    if Command::new("node").arg("--version").output().map(|o| !o.status.success()).unwrap_or(true) {
+        eprintln!("no node: skipped");
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("pat_cli_wasm_webflag_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("w.pat"),
+        r#""""A web entry point."""
+
+extern "env":
+    fn dom_probe(x: int) -> int
+
+export def on_event(msg_id: int, payload: str) -> none:
+    """Handle an event.
+
+    msg_id: which message.
+    payload: its text.
+    """
+    unsafe:
+        var r = dom_probe(msg_id)
+        print(f"probe {r} {payload}")
+
+def main():
+    """Setup."""
+    print("setup")
+"#,
+    )
+    .unwrap();
+    let st = Command::new(env!("CARGO_BIN_EXE_patc"))
+        .args(["w.pat", "-o", "w.wasm", "--target", "wasm", "--web"])
+        .current_dir(&dir)
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&st.stderr).to_string();
+    if !st.status.success() && (err.contains("needs a WASI sysroot") || err.contains("needs wasm-ld")) {
+        eprintln!("no WASI toolchain: skipped ({})", err.trim());
+        return;
+    }
+    assert!(st.status.success(), "{}", err);
+    // the exports and env imports are in the module
+    let script = r#"const fs = require("fs");
+WebAssembly.compile(fs.readFileSync("w.wasm")).then(m => {
+  const ex = WebAssembly.Module.exports(m).map(e => e.name);
+  const im = WebAssembly.Module.imports(m).filter(i => i.module === "env").map(i => i.name);
+  console.log(ex.join(",") + "|" + im.join(","));
+});"#;
+    let out = Command::new("node").arg("-e").arg(script).current_dir(&dir).output().unwrap();
+    let text = String::from_utf8_lossy(&out.stdout).to_string();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let (exports, imports) = text.trim().split_once('|').unwrap();
+    for name in ["on_event", "malloc", "free"] {
+        assert!(exports.split(',').any(|e| e == name), "export {} in {}", name, exports);
+    }
+    assert!(imports.split(',').any(|i| i == "dom_probe"), "env import in {}", imports);
+    // without --web the same program is refused at its link (the extern is
+    // not in WASI's libc) or GCs the export: --web is what makes it callable
+    let st = Command::new(env!("CARGO_BIN_EXE_patc")).args(["w.pat", "-o", "plain.wasm", "--target", "wasm"]).current_dir(&dir).output().unwrap();
+    let plain_ok = st.status.success();
+    if plain_ok {
+        let script = r#"const fs = require("fs");
+WebAssembly.compile(fs.readFileSync("plain.wasm")).then(m => {
+  console.log(WebAssembly.Module.exports(m).map(e => e.name).join(","));
+});"#;
+        let out = Command::new("node").arg("-e").arg(script).current_dir(&dir).output().unwrap();
+        let text = String::from_utf8_lossy(&out.stdout).to_string();
+        assert!(!text.contains("on_event"), "plain wasm link keeps no on_event export: {}", text);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// On wasm, generators, tasks, channels, par_map and async run on the
 /// runtime's contexts (asyncify), a task's panic re-panics at its join
 /// as natively, and an `extern` C function links against WASI's libc

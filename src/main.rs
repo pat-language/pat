@@ -30,6 +30,7 @@ fn main() -> ExitCode {
             "--release" => release = true,
             "--offline" => patc::deps::set_offline(),
             "--lib" => opts.lib = true,
+            "--web" => opts.web = true,
             "--no-overflow-checks" => opts.no_overflow_checks = true,
             "--pymodule" => opts.pymodule = true,
             "--target" => {
@@ -66,7 +67,7 @@ fn main() -> ExitCode {
                 output = Some(args[i].clone());
             }
             "-h" | "--help" => {
-                eprintln!("usage: patc <file.pat> [--tokens] [--ast] [--hir] [--check] [-o <out>] [--release] [--no-overflow-checks] [--lib] [--pymodule] [--link <name>] [--target wasm|x86_64-linux|aarch64-linux] [--offline]");
+                eprintln!("usage: patc <file.pat> [--tokens] [--ast] [--hir] [--check] [-o <out>] [--release] [--no-overflow-checks] [--lib] [--pymodule] [--link <name>] [--target wasm|x86_64-linux|aarch64-linux] [--web] [--offline]");
                 return ExitCode::SUCCESS;
             }
             _ if path.is_none() => path = Some(arg.to_string()),

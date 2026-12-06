@@ -34,7 +34,7 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-const USAGE: &str = "usage: pat run [--interp] <file.pat> [args] | pat run [--interp] [args] | pat new <name> | pat build [--release] | pat check | pat fmt | pat test [--interp] [files] | pat fetch | pat update [name] | pat [repl] | pat kernel (--offline: no fetching)";
+const USAGE: &str = "usage: pat run [--interp] <file.pat> [args] | pat run [--interp] [args] | pat new <name> | pat build [--release] [--web] | pat check | pat fmt | pat test [--interp] [files] | pat fetch | pat update [name] | pat [repl] | pat kernel (--offline: no fetching)";
 
 extern "C" {
     /// The runtime's entry for a program compiled in memory (runtime.c,
@@ -231,6 +231,7 @@ fn project_build_opts(p: &project::Project) -> patc::codegen::BuildOptions {
         link: b.link.clone(),
         pymodule: b.pymodule,
         wasm: b.target.as_deref() == Some("wasm"),
+        web: b.web,
         no_overflow_checks: b.no_overflow_checks,
         cflags: b.cflags.clone(),
         link_args: Vec::new(),
@@ -286,6 +287,7 @@ fn cmd_build(args: &[String]) -> ExitCode {
             "--no-overflow-checks" => opts.no_overflow_checks = true,
             "--lib" => opts.lib = true,
             "--pymodule" => opts.pymodule = true,
+            "--web" => opts.web = true,
             "--link" => {
                 i += 1;
                 match args.get(i) {

@@ -1911,6 +1911,10 @@ pub struct BuildOptions {
     pub pymodule: bool,
     /// `--target wasm`: a wasm32-wasip1 module (LLVM backend)
     pub wasm: bool,
+    /// `--web` (with `--target wasm`): link a browser-callable module —
+    /// export the program's `export def`s plus `malloc`/`free`, and allow
+    /// undefined symbols so `extern` functions become `env` imports
+    pub web: bool,
     /// `--no-overflow-checks`: `int` arithmetic wraps at 64 bits in
     /// place of panicking on overflow (spec/types.md)
     pub no_overflow_checks: bool,
@@ -4058,7 +4062,15 @@ fn compile_release_mir_with(lowered: &Lowered, out: &Path, opts: &BuildOptions) 
                 _ => Vec::new(),
             })
             .collect();
-        return wasm::build(&ir, out, &externs);
+        let exports: Vec<String> = mir
+            .stmts
+            .iter()
+            .filter_map(|s| match &s.kind {
+                crate::mir::MirStmtKind::FuncDef(f) if f.is_export => Some(export_symbol(&f.name).to_string()),
+                _ => None,
+            })
+            .collect();
+        return wasm::build(&ir, out, &externs, &exports, opts.web);
     }
     let triple = opts.target.as_ref().map(|t| t.triple.clone()).or_else(host_triple);
     if let Some(t) = &triple {

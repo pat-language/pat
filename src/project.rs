@@ -524,6 +524,10 @@ pub struct BuildOpts {
     pub lib: bool,
     /// `pymodule = "true"`: build a CPython extension module
     pub pymodule: bool,
+    /// `web = "true"` (with `target = "wasm"`): link a browser-callable
+    /// module (the program's `export def`s plus malloc/free are exported,
+    /// undefined symbols become `env` imports)
+    pub web: bool,
     /// `cflags = "..."`: extra C compiler/linker flags (like PAT_CFLAGS)
     pub cflags: Vec<String>,
 }
@@ -737,6 +741,7 @@ pub fn load_project(root: &Path) -> Result<Project, ProjectError> {
         target: BuildOpts::get_str(&b, "target"),
         lib: BuildOpts::get_bool(&b, "lib"),
         pymodule: BuildOpts::get_bool(&b, "pymodule"),
+        web: BuildOpts::get_bool(&b, "web"),
         cflags: BuildOpts::get_list(&b, "cflags"),
     };
     let native = match m.get("native") {
