@@ -346,6 +346,62 @@ pub fn walk_children<'a>(e: &'a HirExpr, f: &mut dyn FnMut(&'a HirExpr)) {
     }
 }
 
+/// `walk_children` for a mutable expression: the direct subexpressions
+/// (a block's statements excepted: only its value).
+pub fn walk_children_mut(e: &mut HirExpr, f: &mut dyn FnMut(&mut HirExpr)) {
+    use HirExprKind as K;
+    match &mut e.kind {
+        K::Int(_) | K::Float(_) | K::NumLit(..) | K::Str(_) | K::Char(_) | K::Bool(_) | K::None | K::Name(_)
+        | K::Move { .. } | K::ClosureNew { .. } => {}
+        K::List(xs) | K::Tuple(xs) | K::Set(xs) => xs.iter_mut().for_each(|x| f(x)),
+        K::Dict(entries) => {
+            for (k, v) in entries {
+                f(k);
+                f(v);
+            }
+        }
+        K::BinOp { l, r, .. } => {
+            f(l);
+            f(r);
+        }
+        K::UnaryOp { e, .. } | K::Not(e) => f(e),
+        K::BoolOp { values, .. } => values.iter_mut().for_each(|x| f(x)),
+        K::Compare { operands, .. } => operands.iter_mut().for_each(|x| f(x)),
+        K::Cond { test, body, orelse } => {
+            f(test);
+            f(body);
+            f(orelse);
+        }
+        K::TryExpr { body, fallback, .. } => {
+            f(body);
+            f(fallback);
+        }
+        K::Lambda { body, .. } => f(body),
+        K::Call { func, args, keywords } => {
+            f(func);
+            args.iter_mut().for_each(|x| f(x));
+            keywords.iter_mut().for_each(|(_, x)| f(x));
+        }
+        K::Attr { value, .. } => f(value),
+        K::Index { value, index } => {
+            f(value);
+            f(index);
+        }
+        K::Slice { value, lower, upper } => {
+            f(value);
+            if let Some(l) = lower {
+                f(l);
+            }
+            if let Some(u) = upper {
+                f(u);
+            }
+        }
+        K::Await { expr } | K::Spawn { expr } | K::Propagate { expr } | K::Display { expr } => f(expr),
+        K::Block { value, .. } => f(value),
+        K::EnumCheck { value, .. } | K::EnumPayload { value, .. } | K::ErrorIs { value, .. } => f(value),
+    }
+}
+
 pub fn walk_expr(e: &HirExpr, f: &mut dyn FnMut(&HirExpr)) {
     f(e);
     match &e.kind {
@@ -2529,6 +2585,10 @@ pub fn repl_underscore_stmts(expr: &HirExpr, span: Span) -> Vec<HirStmt> {
     ]
 }
 
+/// Turn a bare name in a pattern into a unit variant when a variant of
+/// that name is known, in every match: a match statement's cases and a
+/// match expression's arms (a block expression holding a match
+/// statement), wherever the expression sits.
 pub fn resolve_patterns(module: &mut HirModule, known: &std::collections::HashSet<String>) {
     fn pattern(p: &mut HirPattern, known: &std::collections::HashSet<String>) {
         match p {
@@ -2540,29 +2600,64 @@ pub fn resolve_patterns(module: &mut HirModule, known: &std::collections::HashSe
                     pattern(s, known);
                 }
             }
-            _ => {}
+            HirPattern::Literal(e) => expr(e, known),
+            HirPattern::Wildcard | HirPattern::Binding(_) => {}
         }
+    }
+    fn expr(e: &mut HirExpr, known: &std::collections::HashSet<String>) {
+        if let HirExprKind::Block { stmts: body, .. } = &mut e.kind {
+            stmts(body, known);
+        }
+        walk_children_mut(e, &mut |c| expr(c, known));
     }
     fn stmts(ss: &mut [HirStmt], known: &std::collections::HashSet<String>) {
         for s in ss {
             match &mut s.kind {
-                HirStmtKind::Match { cases, .. } => {
+                HirStmtKind::Binding { value, .. } | HirStmtKind::Raise { value } => expr(value, known),
+                HirStmtKind::Assign { target, value } | HirStmtKind::AugAssign { target, value, .. } => {
+                    expr(target, known);
+                    expr(value, known);
+                }
+                HirStmtKind::Assert { test, msg } => {
+                    expr(test, known);
+                    if let Some(m) = msg {
+                        expr(m, known);
+                    }
+                }
+                HirStmtKind::Return { value: v } | HirStmtKind::Panic { msg: v } => {
+                    if let Some(v) = v {
+                        expr(v, known);
+                    }
+                }
+                HirStmtKind::Expr { expr: e } => expr(e, known),
+                HirStmtKind::Match { expr: e, cases, .. } => {
+                    expr(e, known);
                     for c in cases {
                         pattern(&mut c.pattern, known);
+                        if let Some(g) = &mut c.guard {
+                            expr(g, known);
+                        }
                         stmts(&mut c.body, known);
                     }
                 }
                 HirStmtKind::FuncDef(f) => stmts(&mut f.body, known),
                 HirStmtKind::ClassDef(c) => stmts(&mut c.methods, known),
                 HirStmtKind::EnumDef(e) => stmts(&mut e.methods, known),
-                HirStmtKind::OperatorDef { body, .. }
-                | HirStmtKind::While { body, .. }
-                | HirStmtKind::For { body, .. }
-                | HirStmtKind::Unsafe { body } => stmts(body, known),
-                HirStmtKind::Block { stmts: body, .. } => stmts(body, known),
-                HirStmtKind::If { body, elifs, orelse, .. } => {
+                HirStmtKind::OperatorDef { body, .. } | HirStmtKind::Unsafe { body } => stmts(body, known),
+                HirStmtKind::While { cond, body } => {
+                    expr(cond, known);
                     stmts(body, known);
-                    for (_, b) in elifs {
+                }
+                HirStmtKind::For { iter, body, .. } => {
+                    expr(iter, known);
+                    stmts(body, known);
+                }
+                HirStmtKind::Block { stmts: body, .. } => stmts(body, known),
+                HirStmtKind::If { cond, body, elifs, orelse } => {
+                    expr(cond, known);
+                    stmts(body, known);
+                    for (c, b) in elifs {
+                        expr(c, known);
                         stmts(b, known);
                     }
                     if let Some(b) = orelse {
@@ -2578,7 +2673,14 @@ pub fn resolve_patterns(module: &mut HirModule, known: &std::collections::HashSe
                         stmts(b, known);
                     }
                 }
-                _ => {}
+                HirStmtKind::Del { .. }
+                | HirStmtKind::Break
+                | HirStmtKind::Continue
+                | HirStmtKind::Pass
+                | HirStmtKind::Import { .. }
+                | HirStmtKind::ImportFrom { .. }
+                | HirStmtKind::TraitDef(_)
+                | HirStmtKind::Extern { .. } => {}
             }
         }
     }

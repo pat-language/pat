@@ -538,6 +538,81 @@ fn negative_slice_bounds_in_every_mode() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+const MATCH_EXPR_VARIANTS: &str = r#""""A match expression matches unit variants by their bare names."""
+
+enum Msg:
+    """Actions.
+
+    Increment: one up.
+    Decrement: one down.
+    Reset: back to zero.
+    """
+    Increment
+    Decrement
+    Reset
+
+def step(msg: Msg) -> int:
+    """The step of an action.
+
+    msg: the action.
+    returns: its step.
+    """
+    return match msg:
+        case Increment: 1
+        case Decrement: -1
+        case Reset: 0
+
+def name_of(pair: tuple[Msg, int]) -> str:
+    """A pair's label.
+
+    pair: an action and a count.
+    returns: the label.
+    """
+    var label = match pair:
+        case (Decrement, n) if n > 1: f"down {n}"
+        case (Decrement, _): "down"
+        case _: "other"
+    return label
+
+def main():
+    """Run."""
+    print(step(Increment), step(Decrement), step(Reset))
+    var up = match Decrement:
+        case Increment: "up"
+        case _: "not up"
+    print(f"{up}")
+    print(name_of((Decrement, 3)), name_of((Decrement, 1)), name_of((Increment, 3)))
+    print([Increment, Reset, Decrement].map(lambda m: step(m)))
+"#;
+
+/// A bare name in a match expression's arm is the unit variant of that
+/// name when one is in reach, as in a match statement, wherever the
+/// expression sits (a return, a binding, a guarded tuple pattern, a
+/// lambda's call),
+/// in every mode.
+#[test]
+fn match_expression_unit_variants_in_every_mode() {
+    let dir = std::env::temp_dir().join(format!("pat_cli_matchexpr_variants_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("m.pat"), MATCH_EXPR_VARIANTS).unwrap();
+    let want = "1 -1 0\nnot up\ndown 3 down other\n[1, 0, -1]\n";
+    for args in [&["run", "m.pat"][..], &["run", "--interp", "m.pat"][..]] {
+        let (ok, out, err) = pat(&dir, args);
+        assert!(ok, "{:?}: {}", args, err);
+        assert_eq!(out, want, "{:?}", args);
+    }
+    for (bin, extra) in [("mbin", None), ("mrel", Some("--release"))] {
+        let mut args = vec!["m.pat", "-o", bin];
+        args.extend(extra);
+        let st = Command::new(env!("CARGO_BIN_EXE_patc")).args(&args).current_dir(&dir).output().unwrap();
+        assert!(st.status.success(), "{}", String::from_utf8_lossy(&st.stderr));
+        let run = Command::new(dir.join(bin)).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&run.stdout), want, "{}", bin);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A simd shift whose count is outside the lane's width, an integer
 /// lane divided by zero or the least value divided by -1 panic as the
 /// scalars do, at the first lane that fails, in every mode: the
