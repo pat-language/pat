@@ -1,0 +1,6 @@
+f(a[i], {k: v})          ok (depth 2)
+((x)                     error: '(' from col 1 is never closed
+a + b)                   error: col 6: unexpected ')'
+[{(})]                   error: col 4: '}' closes '(' from col 3
+plain text               ok (depth 0)
+{[()()]}                 ok (depth 3)
