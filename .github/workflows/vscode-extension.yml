@@ -3,31 +3,19 @@
 # publishes the extension as <version> (package.json is set from the tag),
 # a version already published is skipped. Also by hand from the Actions
 # tab (publishes package.json's version).
-# Marketplace: Trusted Publishing (GitHub OIDC), no secret; the publisher
-# pat-lang has a policy for repository pat-language/pat and this workflow
-# file (vscode-extension.yml), no environment. Open VSX: secret OVSX_PAT;
-# the monthly run checks it, so a revoked token fails here before a release.
+# Both registries trust this workflow by GitHub OIDC (trusted publishing),
+# no secret: the Marketplace publisher pat-lang and the Open VSX namespace
+# pat-lang each have a policy for repository pat-language/pat and the
+# workflow file vscode-extension.yml, no environment.
 name: VS Code extension
 
 on:
   push:
     tags: ["v*"]
   workflow_dispatch:
-  schedule:
-    - cron: "17 6 1 * *"
 
 jobs:
-  tokens:
-    if: github.event_name == 'schedule'
-    runs-on: ubuntu-latest
-    steps:
-      - name: Open VSX token
-        run: npx --yes ovsx verify-pat pat-lang -p "$OVSX_PAT"
-        env:
-          OVSX_PAT: ${{ secrets.OVSX_PAT }}
-
   publish:
-    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -48,9 +36,7 @@ jobs:
       - name: Visual Studio Code Marketplace
         run: npx --yes @vscode/vsce publish --oidc --packagePath pat-language-*.vsix --skip-duplicate
       - name: Open VSX
-        run: npx --yes ovsx publish pat-language-*.vsix -p "$OVSX_PAT" --skip-duplicate
-        env:
-          OVSX_PAT: ${{ secrets.OVSX_PAT }}
+        run: npx --yes ovsx publish --trusted-publishing --packagePath pat-language-*.vsix --skip-duplicate
       - uses: actions/upload-artifact@v4
         with:
           name: vsix
