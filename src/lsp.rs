@@ -1132,10 +1132,17 @@ mod tests {
         let d = definition(&a, &entry, Pos { line, character: ch }).unwrap();
         // (a decorated method starts at its decorator)
         assert_eq!(d.line, src.lines().position(|l| l.contains("@staticmethod")).unwrap() + 1);
+        // `Box[str]("s")`: the class
+        let line = src.lines().position(|l| l.contains("var c = Box[str]")).unwrap();
+        let ch = src.lines().nth(line).unwrap().find("Box[").unwrap();
+        let h = hover(&a, &entry, Pos { line, character: ch }).unwrap();
+        assert!(h.contains("class Box") && h.contains("A box."), "{}", h);
+        let d = definition(&a, &entry, Pos { line, character: ch }).unwrap();
+        assert_eq!(d.line, src.lines().position(|l| l.contains("class Box")).unwrap() + 1);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    const FORMS: &str = "\"\"\"Forms.\"\"\"\n\nclass P:\n    \"\"\"A point.\n\n    x: abscissa.\n    \"\"\"\n    x: int\n\n    @staticmethod\n    def origin() -> P:\n        \"\"\"The origin.\n\n        returns: it.\n        \"\"\"\n        return P(0)\n\n    def bump(var self):\n        \"\"\"Move right.\"\"\"\n        self.x += 1\n\nclass Box[T = int]:\n    \"\"\"A box.\n\n    item: its item.\n    \"\"\"\n    item: T\n\ndef main():\n    \"\"\"Run.\"\"\"\n    var b: Box = Box(1)\n    var o = P.origin()\n    var f: fn(P) -> none = lambda var p: p.bump()\n    f(o)\n    print(o.x, b.item)\n";
+    const FORMS: &str = "\"\"\"Forms.\"\"\"\n\nclass P:\n    \"\"\"A point.\n\n    x: abscissa.\n    \"\"\"\n    x: int\n\n    @staticmethod\n    def origin() -> P:\n        \"\"\"The origin.\n\n        returns: it.\n        \"\"\"\n        return P(0)\n\n    def bump(var self):\n        \"\"\"Move right.\"\"\"\n        self.x += 1\n\nclass Box[T = int]:\n    \"\"\"A box.\n\n    item: its item.\n    \"\"\"\n    item: T\n\ndef main():\n    \"\"\"Run.\"\"\"\n    var b: Box = Box(1)\n    var c = Box[str](\"s\")\n    var o = P.origin()\n    var f: fn(P) -> none = lambda var p: p.bump()\n    f(o)\n    print(o.x, b.item, c.item)\n";
 
     #[test]
     fn import_errors_point_at_the_name() {

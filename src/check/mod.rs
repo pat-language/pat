@@ -278,6 +278,9 @@ pub struct Checker {
     /// inference (`Graph({}, {})` of `class Graph[V = CellVal]`), with
     /// the default each takes if the block does not fix it
     pub(crate) pending_defaults: Vec<(Type, Type)>,
+    /// `f[int](x)`: the type arguments the call gives, taken by its
+    /// instantiation
+    pub(crate) explicit_type_args: Option<Vec<Type>>,
     /// each generic function's type parameters' defaults, by name
     pub(crate) fn_type_defaults: HashMap<String, Vec<(String, TypeExpr)>>,
     /// the type arguments of the user method with type parameters the
@@ -694,6 +697,7 @@ impl Checker {
             pending_bounds: Vec::new(),
             late_bounds: Vec::new(),
             pending_defaults: Vec::new(),
+            explicit_type_args: None,
             fn_type_defaults: HashMap::new(),
             last_method_type_args: None,
             current_throws: Vec::new(),

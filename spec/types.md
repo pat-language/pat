@@ -460,9 +460,18 @@ def mul[R: int, K: int, C: int](a: Matrix[R, K], b: Matrix[K, C]) -> Matrix[R, C
   x`) generalizes like any immutable binding.
 - **Constructor type arguments are inferred** from the call arguments:
   `list(range(3))` is a `list[int]`; `Pair(1, "one")` is
-  `Pair[int, str](1, "one")`. There is no explicit `T[args](...)` form: an
-  empty collection is pinned by an annotation (`var xs: list[int] = []`)
-  or by a later use.
+  `Pair[int, str](1, "one")`. An empty collection is pinned by an
+  annotation (`var xs: list[int] = []`) or by a later use.
+- **Explicit type arguments.** `Graph[CellVal]({}, 0, [])` constructs a
+  `Graph[CellVal]`: a generic class's constructor takes its type arguments
+  in brackets, and the call's arguments are checked against them.
+  `empty[str]()` calls a generic function at `T = str` (a static method
+  too: `Box.make[int](5)`). A missing argument with a default takes it
+  (`Pair[int](1, 2)` is a `Pair[int, int]`); the count and the bounds
+  are checked. Inside a generic body the brackets name its parameters
+  (`Box[T]([])`). The built-in collections take an annotation instead
+  (`var xs: list[int] = []`), and `Graph[CellVal]` alone, not called, is
+  a type value, as `Graph` is.
   The collection literals (`[1, 2, 3]`, `{"k": v}`, `{1, 2}`) are the
   preferred form for non-empty collections (see grammar.md, Constructors).
 

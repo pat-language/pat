@@ -777,6 +777,30 @@ fn explicit_constructor_type_args_are_rejected() {
     check_src("def main():\n    var t = list[int]\n    print(t)\n").unwrap();
 }
 
+/// `Graph[CellVal](...)` constructs a `Graph[CellVal]`, `f[int](x)`
+/// calls f at T = int: the arguments are checked against those types, a
+/// missing defaulted one takes its default, the count and the bounds are
+/// checked.
+#[test]
+fn explicit_type_arguments() {
+    let g = "class D:\n    n: int\n\nclass G[V: Hash]:\n    vals: list[V]\n\nclass P[A, B = A]:\n    a: A\n    b: B\n\ndef f[T](x: T) -> list[T]:\n    return []\n\n";
+    let ok = format!("{}def main():\n    var g = G[str]([])\n    var e = f[float](1.5)\n    var p = P[int](1, 2)\n    var s: str = g.vals[0]\n    var x: float = e[0]\n    var q: P[int, int] = p\n    print(s, x, q.a)\n", g);
+    assert!(check_src(&ok).is_ok(), "{:?}", check_src(&ok));
+    for (body, want) in [
+        ("var g = G[str]([1])", "type mismatch"),
+        ("var e = f[str](1)", "type mismatch"),
+        ("var g = G[D]([])", "type D does not satisfy the bound `V: Hash`"),
+        ("var p = P[int, int, int](1, 2)", "`P` takes 2 type argument(s), given 3"),
+        ("var d = D[int](1)", "`D` has no type parameters: call it `D(...)`"),
+        ("var g = G[1]([])", "`G[...]` takes types in its brackets"),
+        ("var p: P[str] = P[int](1, 1)", "type mismatch"),
+    ] {
+        let src = format!("{}def main():\n    {}\n", g, body);
+        let err = check_src(&src).unwrap_err();
+        assert!(err.contains(want), "{}: {}", body, err);
+    }
+}
+
 #[test]
 fn display_impl_has_one_shape() {
     check_src("class P:\n    x: int\n\n    @trait(Display)\n    def fmt(self) -> str:\n        return \"p\"\n").unwrap();

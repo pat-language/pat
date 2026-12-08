@@ -459,9 +459,10 @@ var ys: list[int] = []  # empty: the annotation pins the element type
 var zs = []  # empty: pinned by a later use (zs.append(1))
 ```
 
-There is no explicit `T[args](...)` constructor form (`list[int]()` is a
-compile error pointing at the annotation): the annotation is the one way
-to pin a type, and it is checked.
+A program class takes explicit type arguments, `Pair[int, str](1, "one")`,
+and so does a generic function, `empty[str]()` (spec/types.md, Generics).
+A built-in collection is pinned by its annotation, `var ys: list[int] =
+[]` (`list[int]()` is a compile error pointing at it).
 
 **Style:** prefer the literal form for non-empty collections — it is more
 compact and hermetic (it cannot be shadowed by a user-defined name):

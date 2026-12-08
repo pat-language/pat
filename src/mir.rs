@@ -3376,6 +3376,21 @@ impl Lowerer<'_> {
                 }
             }
         }
+        // `f[int](x)`, `Box[T](xs)` of a generic function or class: the checker fixed its type
+        // arguments, the call is `f(x)`'s
+        if let HirExprKind::Call { func, args, keywords } = &expr.kind {
+            if let HirExprKind::Index { value, .. } = &func.kind {
+                if let HirExprKind::Name(fname) = &value.kind {
+                    if (self.generic_fns.contains_key(fname) || self.generic_classes.contains_key(fname)) && !self.value_fns.contains_key(fname) && !self.value_classes.contains_key(fname) && !self.in_any_scope(fname) {
+                        let call = HirExpr {
+                            kind: HirExprKind::Call { func: value.clone(), args: args.clone(), keywords: keywords.clone() },
+                            span: expr.span,
+                        };
+                        return self.lower_expr(out, &call, hoist);
+                    }
+                }
+            }
+        }
         // `mul(a, b)` of a function with value parameters the checker
         // inferred from the arguments' types: the call of that instance
         if let HirExprKind::Call { func, args, keywords } = &expr.kind {

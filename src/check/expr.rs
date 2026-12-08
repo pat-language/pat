@@ -413,9 +413,21 @@ impl Checker {
                         return Ok(r);
                     }
                 }
-                // `T[args](...)` is not a constructor form (ROADMAP decision:
-                // the annotation pins an empty collection — `var xs:
-                // list[int] = []`; a non-empty one infers its arguments)
+                // `Graph[CellVal](...)`: a generic class's constructor, a
+                // generic function, at the type arguments given
+                if let HirExprKind::Index { value, index } = &func.kind {
+                    if let HirExprKind::Name(name) = &value.kind {
+                        let local = self.scopes.iter().skip(1).any(|s| s.contains_key(name.as_str()));
+                        if !local {
+                            if let Some(t) = self.check_explicit_type_args(name, index, value, args, keywords, expr.span)? {
+                                return Ok(t);
+                            }
+                        }
+                    }
+                }
+                // `list[int](...)` is not a constructor form (ROADMAP
+                // decision: the annotation pins an empty collection — `var
+                // xs: list[int] = []`; a non-empty one infers its arguments)
                 if let HirExprKind::Index { value, .. } = &func.kind {
                     if let HirExprKind::Name(name) = &value.kind {
                         if self.constructors.contains_key(name) || self.classes.contains_key(name) {
@@ -485,6 +497,12 @@ impl Checker {
                             .collect();
                         if let Some(ds) = self.fn_type_defaults.get(&name).cloned() {
                             self.note_type_defaults(&ds, &sig.type_params, &mapping);
+                        }
+                        // `f[int](x)`: the type arguments given
+                        if let Some(given) = self.explicit_type_args.take() {
+                            for (n, t) in sig.type_params.iter().zip(given) {
+                                self.unify(&mapping[n], &t, expr.span)?;
+                            }
                         }
                         let params = sig
                             .params
@@ -1199,6 +1217,84 @@ impl Checker {
         let ret = self.substitute(&sig.ret, &mapping);
         let order = sig.type_params.iter().map(|n| mapping[n].clone()).collect();
         (Type::Function(params, Box::new(ret)), order)
+    }
+
+    /// `C[T](...)` of a generic class, `f[T](x)` of a generic function:
+    /// the call at the type arguments given (the missing ones take their
+    /// defaults). None when `name` is neither (the caller goes on).
+    fn check_explicit_type_args(
+        &mut self,
+        name: &str,
+        index: &HirExpr,
+        callee: &HirExpr,
+        args: &[HirExpr],
+        keywords: &[(String, HirExpr)],
+        span: Span,
+    ) -> CResult<Option<Type>> {
+        let tps: Vec<TypeParam> = if let Some(c) = self.classes.get(name) {
+            c.type_params.clone()
+        } else if let Some(f) = self.functions.get(name).filter(|f| f.value_params.is_empty() && !f.type_params.is_empty()) {
+            let names = f.type_params.clone();
+            let ds = self.fn_type_defaults.get(name).cloned().unwrap_or_default();
+            names.into_iter().map(|n| TypeParam { default: ds.iter().find(|(d, _)| *d == n).map(|(_, t)| t.clone()), name: n, bounds: vec![] }).collect()
+        } else {
+            return Ok(None);
+        };
+        let is_class = self.classes.contains_key(name);
+        if tps.is_empty() {
+            return Err(self.err(format!("`{0}` has no type parameters: call it `{0}(...)`", name), index.span));
+        }
+        // a class with value parameters is pinned by its annotation
+        if is_class && !self.split_value_params(&tps).1.is_empty() {
+            return Ok(None);
+        }
+        let written: Vec<&HirExpr> = match &index.kind {
+            HirExprKind::Tuple(xs) => xs.iter().collect(),
+            _ => vec![index],
+        };
+        let mut given = Vec::new();
+        for w in written {
+            let Some(te) = expr_type_expr(w) else {
+                return Err(self.err(format!("`{}[...]` takes types in its brackets", name), w.span));
+            };
+            let t = self.resolve_type(&te, &self.annotation_params());
+            if matches!(t, Type::Const(_)) {
+                return Err(self.err(format!("`{}[...]` takes types in its brackets", name), w.span));
+            }
+            self.validate_type(&t, w.span)?;
+            given.push(t);
+        }
+        // the defaults of the arguments not given
+        let names: Vec<String> = tps.iter().map(|p| p.name.clone()).collect();
+        let written_count = given.len();
+        for p in tps.iter().skip(written_count) {
+            let Some(d) = &p.default else { break };
+            let mapping: HashMap<String, Type> = names.iter().cloned().zip(given.iter().cloned()).collect();
+            let t = self.substitute(&self.resolve_type(d, &names), &mapping);
+            given.push(t);
+        }
+        if given.len() != tps.len() || written_count > tps.len() {
+            return Err(self.err(format!("`{}` takes {} type argument(s), given {}", name, tps.len(), written_count), index.span));
+        }
+        if !is_class {
+            self.explicit_type_args = Some(given);
+            let call = HirExpr { kind: HirExprKind::Call { func: Box::new(callee.clone()), args: args.to_vec(), keywords: keywords.to_vec() }, span };
+            let r = self.check_expr(&call);
+            self.explicit_type_args = None;
+            return r.map(Some);
+        }
+        for (p, t) in tps.iter().zip(&given) {
+            for b in &p.bounds {
+                let bname = crate::check::type_expr_name(b);
+                if !matches!(t, Type::TypeParam(_)) && !self.type_satisfies_bound(t, &bname) {
+                    return Err(self.err(format!("type {} does not satisfy the bound `{}: {}`", self.fmt(t), p.name, bname), index.span));
+                }
+            }
+        }
+        let t = self.check_constructor(name, args, keywords, span)?;
+        let want = Type::Class(name.to_string(), given);
+        self.unify(&want, &t, span)?;
+        Ok(Some(want))
     }
 
     /// Check the trait bounds recorded by method resolution (receiver
@@ -2380,4 +2476,25 @@ fn type_mentions(t: &Type, p: &str) -> bool {
         Type::Simd(t, n) | Type::Array(t, n) => type_mentions(t, p) || type_mentions(n, p),
         _ => false,
     }
+}
+
+/// A type written in an expression's place: `CellVal`, `list[int]`,
+/// `dict[str, int]`, `(int, str)`, `3` (a value parameter's value) in
+/// `Graph[CellVal](...)`'s brackets. None for any other expression.
+fn expr_type_expr(e: &HirExpr) -> Option<TypeExpr> {
+    Some(match &e.kind {
+        HirExprKind::Name(n) => TypeExpr::Name(n.clone()),
+        HirExprKind::None => TypeExpr::Name("none".to_string()),
+        HirExprKind::Int(v) => TypeExpr::Const(*v as i128),
+        HirExprKind::Tuple(xs) => TypeExpr::Tuple(xs.iter().map(expr_type_expr).collect::<Option<Vec<_>>>()?),
+        HirExprKind::Index { value, index } => {
+            let HirExprKind::Name(n) = &value.kind else { return None };
+            let args = match &index.kind {
+                HirExprKind::Tuple(xs) => xs.iter().map(expr_type_expr).collect::<Option<Vec<_>>>()?,
+                _ => vec![expr_type_expr(index)?],
+            };
+            TypeExpr::Generic { name: n.clone(), args }
+        }
+        _ => return None,
+    })
 }

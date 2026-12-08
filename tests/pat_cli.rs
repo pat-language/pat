@@ -1830,6 +1830,122 @@ def main():
     print(len(z.vals), len(w), z, pp.a + pp.b)
 "#;
 
+/// Explicit type arguments: `Graph[CellVal](...)` constructs a
+/// `Graph[CellVal]`, a missing defaulted argument takes its default,
+/// `empty[str]()` calls a generic function at T = str, and `Box[T](...)`
+/// inside a generic function or method uses its type parameter, in every
+/// mode.
+#[test]
+fn explicit_type_arguments_in_every_mode() {
+    let dir = std::env::temp_dir().join(format!("pat_cli_ctor_type_args_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("t.pat"), TYPE_ARGS).unwrap();
+    let want = "1 0\na [3]\n[z] 1 [a, a]\n[2.0] [5]\n";
+    for args in [&["run", "t.pat"][..], &["run", "--interp", "t.pat"][..]] {
+        let (ok, out, err) = pat(&dir, args);
+        assert!(ok, "{:?}: {}", args, err);
+        assert_eq!(out, want, "{:?}", args);
+    }
+    for release in [false, true] {
+        let mut args = vec!["t.pat", "-o", "tbin"];
+        if release {
+            args.push("--release");
+        }
+        let st = Command::new(env!("CARGO_BIN_EXE_patc")).args(&args).current_dir(&dir).output().unwrap();
+        assert!(st.status.success(), "{}", String::from_utf8_lossy(&st.stderr));
+        let run = Command::new(dir.join("tbin")).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&run.stdout), want, "release {}", release);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+const TYPE_ARGS: &str = r#""""Explicit type arguments: constructors and generic functions."""
+
+enum CellVal:
+    """A cell's value."""
+    I(int)
+    S(str)
+
+class Graph[V: Clone]:
+    """A graph of cells.
+
+    vals: the values.
+    next_id: the next cell id.
+    order: the cells in order.
+    """
+    vals: dict[int, V]
+    next_id: int
+    order: list[int]
+
+class Pair[A, B = A]:
+    """A pair.
+
+    a: the first.
+    b: the second.
+    """
+    a: A
+    b: B
+
+class Box[T]:
+    """A box.
+
+    items: its items.
+    """
+    items: list[T]
+
+    def twin(self) -> Box[T]:
+        """Another empty box.
+
+        returns: it.
+        """
+        return Box[T]([])
+
+    @staticmethod
+    def make(x: own T) -> Box[T]:
+        """A box of one item.
+
+        x: the item.
+        returns: the box.
+        """
+        return Box[T]([move x])
+
+def empty[T]() -> list[T]:
+    """An empty list.
+
+    returns: it.
+    """
+    return []
+
+def boxes[T: Clone](x: T) -> list[Box[T]]:
+    """Two boxes of x.
+
+    x: the item.
+    returns: the boxes.
+    """
+    var b = Box[T]([])
+    b.items.append(x.clone())
+    return [b, Box[T]([x.clone(), x.clone()])]
+
+def main():
+    """Entry."""
+    var g = Graph[CellVal]({}, 0, [])
+    g.vals[0] = I(3)
+    print(len(g.vals), g.next_id)
+    var p = Pair[int](1, 2)
+    var q = Pair[str, list[int]]("a", [])
+    q.b.append(p.a + p.b)
+    print(q.a, q.b)
+    var e = empty[str]()
+    e.append("z")
+    var bs = boxes[str]("a")
+    print(e, len(bs[0].items), bs[1].items)
+    var t = Box[float]([1.5]).twin()
+    t.items.append(2)
+    var m: Box[int] = Box.make[int](5)
+    print(t.items, m.items)
+"#;
+
 /// A box read from a shared parameter (or its fields) is not held while
 /// later arguments run: nothing can give that place a new value, and the
 /// hold is an atomic count on an object threads share (an aligner's index, 8

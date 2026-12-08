@@ -1797,6 +1797,14 @@ mod tests {
         assert_eq!(format_source(src).unwrap(), src);
     }
 
+    /// Explicit type arguments of a constructor and a generic function
+    /// print back as written.
+    #[test]
+    fn explicit_type_arguments_round_trip() {
+        let src = "\"\"\"D.\"\"\"\n\ndef main():\n    \"\"\"M.\"\"\"\n    var g = Graph[CellVal]({}, {}, 0, [])\n    var p = Pair[str, list[int]](\"a\", [])\n    var e = empty[dict[str, int]]()\n";
+        assert_eq!(format_source(src).unwrap(), src);
+    }
+
     /// The runtime's own files are as patfmt writes them (a file's
     /// header comments above its docstring, the loader reads them there).
     #[test]
