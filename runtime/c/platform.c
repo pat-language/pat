@@ -3691,6 +3691,13 @@ static char **proc_env(char *env_copy) {
     return envp;
 }
 
+/* Held from the creation of a spawn's descriptors until each is marked
+ * close-on-exec or closed in the parent (std.process, std.pty): a child
+ * another thread starts meanwhile would inherit them. A pty master held
+ * open by another program keeps its session from hanging up, and a pipe's
+ * write end held by another program keeps its reader from the end. */
+static pthread_mutex_t g_spawn_mu = PTHREAD_MUTEX_INITIALIZER;
+
 int64_t pat_proc_spawn(const char *args, const char *cwd, const char *env, int64_t *out) {
     signal(SIGPIPE, SIG_IGN);
     size_t n = 1;
@@ -3707,8 +3714,10 @@ int64_t pat_proc_spawn(const char *args, const char *cwd, const char *env, int64
             argv[k++] = p + 1;
         }
     int in[2] = {-1, -1}, o[2] = {-1, -1}, e[2] = {-1, -1};
+    pthread_mutex_lock(&g_spawn_mu);
     if (pipe(in) || pipe(o) || pipe(e)) {
         int err = errno;
+        pthread_mutex_unlock(&g_spawn_mu);
         for (int i = 0; i < 2; i++) {
             if (in[i] >= 0) close(in[i]);
             if (o[i] >= 0) close(o[i]);
@@ -3750,6 +3759,7 @@ int64_t pat_proc_spawn(const char *args, const char *cwd, const char *env, int64
     close(in[0]);
     close(o[1]);
     close(e[1]);
+    pthread_mutex_unlock(&g_spawn_mu);
     free(argv);
     free(copy);
     if (rc) {
@@ -3869,6 +3879,8 @@ int64_t pat_pty_start(const char *args, int64_t cols, int64_t rows, const char *
     int master = -1, slave = -1, pipefd[2] = {-1, -1}, stop[2] = {-1, -1};
     char *env_copy = NULL;
     char **envp = NULL;
+    pthread_mutex_lock(&g_spawn_mu);
+    int spawn_locked = 1;
     if (!err) {
         master = posix_openpt(O_RDWR | O_NOCTTY);
         if (master < 0 || grantpt(master) != 0 || unlockpt(master) != 0) err = errno ? errno : EIO;
@@ -3931,6 +3943,12 @@ int64_t pat_pty_start(const char *args, int64_t cols, int64_t rows, const char *
             (void)w;
             _exit(127);
         }
+        /* the slave is the child's alone: closed before another thread
+         * may start a child */
+        close(slave);
+        slave = -1;
+        pthread_mutex_unlock(&g_spawn_mu);
+        spawn_locked = 0;
         if (pid < 0) {
             err = errno;
         } else {
@@ -3954,6 +3972,7 @@ int64_t pat_pty_start(const char *args, int64_t cols, int64_t rows, const char *
             }
         }
     }
+    if (spawn_locked) pthread_mutex_unlock(&g_spawn_mu);
     if (pipefd[0] >= 0) close(pipefd[0]);
     if (pipefd[1] >= 0) close(pipefd[1]);
     if (slave >= 0) close(slave);
