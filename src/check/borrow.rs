@@ -2125,14 +2125,28 @@ impl<'a> BorrowChecker<'a> {
                 Ok(())
             }
             HirStmtKind::Match { expr, cases, .. } => {
-                self.check_expr(expr)?;
                 // the bindings own what they bind when the subject is
                 // owned by the match (`match move p`, a call's result),
                 // else they borrow it
-                let owned = !matches!(
-                    expr.kind,
-                    HirExprKind::Name(_) | HirExprKind::Attr { .. } | HirExprKind::Index { .. }
-                ) && self.ref_call_owners(expr).is_none();
+                let is_place = |s: &Self, e: &HirExpr| {
+                    matches!(e.kind, HirExprKind::Name(_) | HirExprKind::Attr { .. } | HirExprKind::Index { .. })
+                        || s.ref_call_owners(e).is_some()
+                };
+                let owned = match &expr.kind {
+                    // a tuple written as the subject is the match's own: it
+                    // is matched, never stored, so its elements are read
+                    // where they are (`match (a, b):` on two parameters)
+                    HirExprKind::Tuple(elems) => {
+                        for e in elems {
+                            self.check_expr(e)?;
+                        }
+                        !elems.iter().any(|e| is_place(self, e))
+                    }
+                    _ => {
+                        self.check_expr(expr)?;
+                        !is_place(self, expr)
+                    }
+                };
                 let borrow = if owned { BorrowKind::Owned } else { BorrowKind::Shared };
                 for case in cases {
                     let snapshot = self.bindings.clone();

@@ -170,7 +170,11 @@ element; a `Copy` value is itself.
 To take the parts of an owned value without copying them, match the
 moved value: `match move self: case Pair(a, b): return Pair(b, a)`. The
 bindings of a match own what they bind when the match owns its subject
-(`move x`, a call's result) and borrow it otherwise. A `for` loop's
+(`move x`, a call's result) and borrow it otherwise. A tuple written
+as the subject is the match's own and is never stored: its elements are
+read in place, so `match (a, b):` on two borrowed parameters needs no
+copy, and its bindings borrow (they own only when every element is
+moved or fresh). A `for` loop's
 variable over non-`Copy` elements borrows each element (it stays in the
 list); over `move xs` the loop takes the list and the variable owns each
 element in turn, so storing it moves it: `for x in move xs:

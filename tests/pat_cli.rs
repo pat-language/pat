@@ -673,6 +673,106 @@ fn module_qualified_names_are_not_captured_by_locals() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A tuple written as a match subject reads its elements in place:
+/// borrowed parameters and owned locals need no copy and stay usable,
+/// a moved element is taken, and every value is freed once, in every
+/// mode.
+#[test]
+fn a_tuple_subject_reads_borrowed_values() {
+    let dir = std::env::temp_dir().join(format!("pat_cli_tuple_subject_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("t.pat"), TUPLE_SUBJECT).unwrap();
+    let want = "false true\nfree 5\n6\n1 2\npair 7 8\nc still 7\nmoved 9 3\nend\nfree 9\nfree 8\nfree 7\nfree 2\nfree 1\n";
+    for args in [&["run", "t.pat"][..], &["run", "--interp", "t.pat"][..]] {
+        let (ok, out, err) = pat(&dir, args);
+        assert!(ok, "{:?}: {}", args, err);
+        assert_eq!(out, want, "{:?}", args);
+    }
+    for (bin, extra) in [("tbin", None), ("trel", Some("--release"))] {
+        let mut args = vec!["t.pat", "-o", bin];
+        args.extend(extra);
+        let st = Command::new(env!("CARGO_BIN_EXE_patc")).args(&args).current_dir(&dir).output().unwrap();
+        assert!(st.status.success(), "{}", String::from_utf8_lossy(&st.stderr));
+        let run = Command::new(dir.join(bin)).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&run.stdout), want, "{}", bin);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+const TUPLE_SUBJECT: &str = r#""""T."""
+
+class Buf:
+    """A word.
+
+    p: memory.
+    """
+    p: ptr[int]
+
+    def drop(own self):
+        """Free."""
+        print("free", self.get())
+        unsafe:
+            self.p.free()
+
+    def get(self) -> int:
+        """Word.
+
+        returns: it.
+        """
+        unsafe:
+            return self.p[0]
+
+def make(v: int) -> Buf:
+    """Make.
+
+    v: v.
+    returns: it.
+    """
+    unsafe:
+        var q: ptr[int] = alloc(1)
+        q[0] = v
+        return Buf(q)
+
+def same(a: Buf, b: Buf) -> bool:
+    """Same.
+
+    a: a.
+    b: b.
+    returns: it.
+    """
+    match (a, b):
+        case (x, y):
+            return x.get() == y.get()
+
+def total(a: Buf) -> int:
+    """Mixed.
+
+    a: a.
+    returns: it.
+    """
+    return match (a, make(5)):
+        case (x, y): x.get() + y.get()
+
+def main():
+    """M."""
+    var a = make(1)
+    var b = make(2)
+    print(same(a, b), same(a, a))
+    print(total(a))
+    print(a.get(), b.get())
+    var c = make(7)
+    match (c, make(8)):
+        case (x, y):
+            print("pair", x.get(), y.get())
+    print("c still", c.get())
+    var d = make(9)
+    match (move d, 3):
+        case (x, n):
+            print("moved", x.get(), n)
+    print("end")
+"#;
+
 /// An import from std names a std module and, in `from std.X import n`,
 /// a name pat defines: anything else is an error at the import line in
 /// every mode, before the program runs.
