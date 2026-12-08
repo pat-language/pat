@@ -369,7 +369,11 @@ match_expr    = "match" expr ":" NEWLINE INDENT
                 { "case" pattern ["if" expr] ":" expr NEWLINE } DEDENT ;
                 (* the last part of its statement; see Pattern matching *)
 cond_expr     = or_expr [ "if" or_expr "else" expr ] ;
-lambda_expr   = "lambda" [params] ":" expr ;
+lambda_expr   = ["move"] "lambda" [lambda_params] ":" expr ;
+lambda_params = lambda_param { "," lambda_param } [","] ;
+lambda_param  = ["var"] IDENT ;
+                (* `var g` is a mutable borrow from the caller, as a
+                   `def`'s `g: var T` is; see ownership.md §7 *)
 try_expr      = "try" or_expr "except" [ IDENT "then" ] expr ;
                 (* `then` is a keyword only here, after the caught
                    error type; elsewhere it is a name. `try:` followed

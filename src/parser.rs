@@ -1415,9 +1415,16 @@ impl Parser {
         let span = self.peek_span();
         self.expect_kw(Keyword::Lambda)?;
         let mut params = Vec::new();
+        let mut var_params = Vec::new();
         if !self.at(&TokenKind::Colon) {
             loop {
-                params.push(self.expect_ident()?);
+                // `lambda var g: ...`: g is a mutable borrow from the caller
+                let is_var = self.eat_kw(Keyword::Var);
+                let name = self.expect_ident()?;
+                if is_var {
+                    var_params.push(name.clone());
+                }
+                params.push(name);
                 if !self.eat(&TokenKind::Comma) {
                     break;
                 }
@@ -1428,7 +1435,7 @@ impl Parser {
         }
         self.expect(&TokenKind::Colon, "':'")?;
         let body = self.parse_expr()?;
-        Ok(Expr { kind: ExprKind::Lambda { params, body: Box::new(body), move_ }, span })
+        Ok(Expr { kind: ExprKind::Lambda { params, var_params, body: Box::new(body), move_ }, span })
     }
 
     fn parse_or(&mut self) -> PResult<Expr> {

@@ -394,6 +394,7 @@ pub(crate) struct GlobalDecl {
 #[derive(Debug, Clone)]
 pub(crate) struct DeferredLambda {
     pub(crate) params: Vec<String>,
+    pub(crate) var_params: Vec<String>,
     pub(crate) body: HirExpr,
     pub(crate) param_types: Vec<Type>,
     pub(crate) ret: Type,
@@ -4406,10 +4407,10 @@ impl Checker {
     /// but a module-level one whose body names a binding still to come
     /// (`to_come`), deferred to the end of the module.
     fn check_binding_value(&mut self, mutable: bool, value: &HirExpr) -> CResult<Type> {
-        if let HirExprKind::Lambda { params, body, .. } = &value.kind {
+        if let HirExprKind::Lambda { params, var_params, body, .. } = &value.kind {
             let to_come = self.scopes.len() == 1 && !self.to_come.is_empty() && crate::hir::expr_names_any(body, &self.to_come);
             if mutable || to_come || lambda_needs_param_types(params, body) {
-                let t = self.check_lambda_deferred(params, body, value.span)?;
+                let t = self.check_lambda_deferred(params, var_params, body, value.span)?;
                 self.expr_types.record(value, &t);
                 return Ok(t);
             }
@@ -4518,8 +4519,8 @@ impl Checker {
                         // a returned lambda takes its parameter types from
                         // the declared return type (`-> fn(int) -> int`)
                         let v = match (&e.kind, self.current_ret.clone().map(|r| self.resolve(&r))) {
-                            (HirExprKind::Lambda { params, body, .. }, Some(rt @ Type::Function(..))) => {
-                                let t = self.check_lambda(params, body, Some(&rt), e.span)?;
+                            (HirExprKind::Lambda { params, var_params, body, .. }, Some(rt @ Type::Function(..))) => {
+                                let t = self.check_lambda(params, var_params, body, Some(&rt), e.span)?;
                                 self.expr_types.record(e, &t);
                                 t
                             }

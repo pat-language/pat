@@ -288,7 +288,7 @@ impl Checker {
                 let ot = self.check_expr(orelse)?;
                 self.join(&[(&**body, bt), (&**orelse, ot)], expr.span, false)
             }
-            HirExprKind::Lambda { params, body, .. } => self.check_lambda(params, body, None, expr.span),
+            HirExprKind::Lambda { params, var_params, body, .. } => self.check_lambda(params, var_params, body, None, expr.span),
             // `f[8](x)`: a function with value parameters, given them
             HirExprKind::Call { func, args, keywords }
                 if matches!(&func.kind, HirExprKind::Index { value, .. }
@@ -1178,13 +1178,27 @@ impl Checker {
     pub(crate) fn check_lambda(
         &mut self,
         params: &[String],
+        var_params: &[String],
         body: &HirExpr,
         expected: Option<&Type>,
         span: Span,
     ) -> CResult<Type> {
+        // a lambda with a `var` parameter given to a builtin: the builtin
+        // calls it with copies of the elements, so its writes would be lost
+        if self.args_to_builtin {
+            if let Some(p) = var_params.first() {
+                return Err(self.err(
+                    format!(
+                        "this lambda takes `var {}`, and this builtin calls it with copies (its writes would be lost): write the loop, applying the body to each place (`xs[i]`)",
+                        p
+                    ),
+                    span,
+                ));
+            }
+        }
         // its body is its own: not a builtin's argument
         let saved = std::mem::replace(&mut self.args_to_builtin, false);
-        let r = self.check_lambda_body(params, body, expected, span);
+        let r = self.check_lambda_body(params, var_params, body, expected, span);
         self.args_to_builtin = saved;
         r
     }
@@ -1192,6 +1206,7 @@ impl Checker {
     fn check_lambda_body(
         &mut self,
         params: &[String],
+        var_params: &[String],
         body: &HirExpr,
         expected: Option<&Type>,
         span: Span,
@@ -1219,7 +1234,7 @@ impl Checker {
         // the enclosing function — collect its inferred throws set
         self.lambda_throws_stack.push(Vec::new());
         let body_type = self.check_expr(body)?;
-        borrow::check_lambda_body(self, body, params)?;
+        borrow::check_lambda_body(self, body, params, var_params)?;
         self.pop_scope();
         let throws = self.lambda_throws_stack.pop().unwrap_or_default();
         // a nested lambda's throws roll up to the enclosing lambda
@@ -1239,6 +1254,7 @@ impl Checker {
     pub(crate) fn check_lambda_deferred(
         &mut self,
         params: &[String],
+        var_params: &[String],
         body: &HirExpr,
         span: Span,
     ) -> CResult<Type> {
@@ -1249,6 +1265,7 @@ impl Checker {
         let ret = self.fresh_var();
         self.deferred_lambdas.push(DeferredLambda {
             params: params.to_vec(),
+            var_params: var_params.to_vec(),
             body: body.clone(),
             param_types: param_types.clone(),
             ret: ret.clone(),
@@ -1268,7 +1285,7 @@ impl Checker {
         // enclosing function — collect its inferred throws set
         self.lambda_throws_stack.push(Vec::new());
         let body_type = self.check_expr(&d.body)?;
-        borrow::check_lambda_body(self, &d.body, &d.params)?;
+        borrow::check_lambda_body(self, &d.body, &d.params, &d.var_params)?;
         self.pop_scope();
         let throws = self.lambda_throws_stack.pop().unwrap_or_default();
         // a nested lambda's throws roll up to the enclosing lambda
@@ -1395,8 +1412,8 @@ impl Checker {
                     // a lambda arg: infer its param types from the
                     // expected param type before checking its body
                     let t = match &a.kind {
-                        HirExprKind::Lambda { params, body, .. } => {
-                            let t = self.check_lambda(params, body, Some(&pt), a.span)?;
+                        HirExprKind::Lambda { params, var_params, body, .. } => {
+                            let t = self.check_lambda(params, var_params, body, Some(&pt), a.span)?;
                             self.expr_types.record(a, &t);
                             t
                         }
@@ -1438,9 +1455,9 @@ impl Checker {
                 let names = self.callee_param_names(func).filter(|ns| ns.len() == params.len());
                 for (k, v) in keywords {
                     let t = match (&v.kind, &names) {
-                        (HirExprKind::Lambda { params: lps, body, .. }, Some(ns)) if ns.contains(k) => {
+                        (HirExprKind::Lambda { params: lps, var_params: lvs, body, .. }, Some(ns)) if ns.contains(k) => {
                             let pt = unwrap_qualifier(&params[ns.iter().position(|n| n == k).unwrap()]);
-                            let t = self.check_lambda(lps, body, Some(&pt), v.span)?;
+                            let t = self.check_lambda(lps, lvs, body, Some(&pt), v.span)?;
                             self.expr_types.record(v, &t);
                             t
                         }

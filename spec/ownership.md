@@ -410,6 +410,13 @@ with var f = open("data.txt", "r"):   # f: File; an IoError raises here
   is an error whose fix is `TABLE.clone()` (§2).
 - `move lambda x: ...` captures by move (ownership transfers into the
   closure).
+- `lambda var g: ...` takes `g` as a mutable borrow from the caller, as
+  `def f(g: var T)` does: the body calls `var self` methods on it
+  (`lambda var g: g.get(x)`). A lambda mixes plain and `var` parameters
+  (`lambda var g, n: g.put(n)`). It fits where a `def` with the same
+  `var` parameters fits (`fn(Graph[V]) -> V` takes both), and a builtin
+  that calls its function argument with copies refuses it, as it
+  refuses that `def` (§4). Captures follow the two rules above.
 - Closures created in a `for` loop capture **per iteration** (each iteration
   captures a fresh value) — Python's late-binding gotcha does not exist.
 - v1: closures capture shared borrows or owned values; no mutable captures.

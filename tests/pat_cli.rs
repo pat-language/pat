@@ -1390,6 +1390,118 @@ def main():
     print(xs.map(neg), xs.map(g))
 "#;
 
+/// A lambda with a `var` parameter takes a mutable borrow from its caller,
+/// as a `def`'s `var` parameter does: it fits where `fn(Graph[V]) -> V`
+/// is expected and calls `var self` methods (patweb's derived cells), in
+/// every mode.
+#[test]
+fn lambda_var_parameters_in_every_mode() {
+    let dir = std::env::temp_dir().join(format!("pat_cli_lambda_var_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("l.pat"), LAMBDA_VARS).unwrap();
+    let want = "7 70 3\n12 120 6\n13 4\n[1, 2, 9]\n";
+    for args in [&["run", "l.pat"][..], &["run", "--interp", "l.pat"][..]] {
+        let (ok, out, err) = pat(&dir, args);
+        assert!(ok, "{:?}: {}", args, err);
+        assert_eq!(out, want, "{:?}", args);
+    }
+    for release in [false, true] {
+        let mut args = vec!["l.pat", "-o", "lbin"];
+        if release {
+            args.push("--release");
+        }
+        let st = Command::new(env!("CARGO_BIN_EXE_patc")).args(&args).current_dir(&dir).output().unwrap();
+        assert!(st.status.success(), "{}", String::from_utf8_lossy(&st.stderr));
+        let run = Command::new(dir.join("lbin")).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&run.stdout), want, "release {}", release);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+const LAMBDA_VARS: &str = r#""""Lambdas with var parameters."""
+
+class Graph[V: Clone]:
+    """Cells.
+
+    vals: id to value.
+    computes: id to compute.
+    reads: how many reads.
+    """
+    vals: dict[int, V]
+    computes: dict[int, fn(Graph[V]) -> V]
+    reads: int
+
+    def source(var self, v: V) -> int:
+        """A source.
+
+        v: its value.
+        returns: its id.
+        """
+        var id = len(self.vals)
+        self.vals[id] = v.clone()
+        return id
+
+    def derived(var self, compute: fn(Graph[V]) -> V) -> int:
+        """A derived cell, evaluated once.
+
+        compute: its function.
+        returns: its id.
+        """
+        var id = len(self.vals)
+        self.computes[id] = compute
+        var r = compute(self)
+        self.vals[id] = r
+        return id
+
+    def get(var self, id: int) -> V:
+        """Read, counting the reads.
+
+        id: the cell.
+        returns: its value.
+        """
+        self.reads += 1
+        return self.vals[id].clone()
+
+    def refresh(var self, id: int):
+        """Recompute.
+
+        id: the cell.
+        """
+        var compute = self.computes[id]
+        var r = compute(self)
+        self.vals[id] = r
+
+def twice(f: fn(Graph[int], int) -> int, g: var Graph[int]) -> int:
+    """Call f twice.
+
+    f: the function.
+    g: the graph.
+    returns: the second result.
+    """
+    f(g, 0)
+    return f(g, 1)
+
+def main():
+    """Run."""
+    var g: Graph[int] = Graph({}, {}, 0)
+    var a = g.source(2)
+    var b = g.source(5)
+    var s = g.derived(lambda var gr: gr.get(a) + gr.get(b))
+    var t = g.derived(lambda var gr: gr.get(s) * 10)
+    print(g.vals[s], g.vals[t], g.reads)
+    g.vals[a] = 7
+    g.refresh(s)
+    g.refresh(t)
+    print(g.vals[s], g.vals[t], g.reads)
+    var before = g.reads
+    print(twice(lambda var gr, k: gr.get(s) + k, g), g.reads - before + 2)
+    var xs = [1, 2]
+    var app: fn(list[int]) -> none = lambda var l: l.append(9)
+    app(xs)
+    print(xs)
+"#;
+
 /// A box read from a shared parameter (or its fields) is not held while
 /// later arguments run: nothing can give that place a new value, and the
 /// hold is an atomic count on an object threads share (an aligner's index, 8

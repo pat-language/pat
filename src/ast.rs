@@ -482,8 +482,10 @@ pub enum ExprKind {
     Range { lo: Box<Expr>, hi: Box<Expr> },
     Cond { test: Box<Expr>, body: Box<Expr>, orelse: Box<Expr> },
     /// `lambda x: body` captures by shared borrow; `move lambda x: body`
-    /// captures by move (spec/ownership.md §7)
-    Lambda { params: Vec<String>, body: Box<Expr>, move_: bool },
+    /// captures by move (spec/ownership.md §7); `var_params` names the
+    /// parameters written `var` (`lambda var g: ...`), mutable borrows
+    /// from the caller as a `def`'s `var` parameters are
+    Lambda { params: Vec<String>, var_params: Vec<String>, body: Box<Expr>, move_: bool },
     Call { func: Box<Expr>, args: Vec<Expr>, keywords: Vec<(String, Expr)> },
     Attr { value: Box<Expr>, name: String },
     Index { value: Box<Expr>, index: Box<Expr> },

@@ -38,7 +38,7 @@ pub enum MirExprKind {
     Compare { ops: Vec<CompOp>, operands: Vec<MirExpr> },
     Cond { test: Box<MirExpr>, body: Box<MirExpr>, orelse: Box<MirExpr> },
     TryExpr { body: Box<MirExpr>, error: Option<TypeExpr>, fallback: Box<MirExpr> },
-    Lambda { params: Vec<String>, body: Box<MirExpr>, move_: bool },
+    Lambda { params: Vec<String>, var_params: Vec<String>, body: Box<MirExpr>, move_: bool },
     Call { func: Box<MirExpr>, args: Vec<MirExpr>, keywords: Vec<(String, MirExpr)> },
     Attr { value: Box<MirExpr>, name: String },
     Index { value: Box<MirExpr>, index: Box<MirExpr> },
@@ -219,7 +219,7 @@ impl MirExpr {
             H::TryExpr { body, error, fallback } => {
                 K::TryExpr { body: Box::new(sub(body)), error: error.clone(), fallback: Box::new(sub(fallback)) }
             }
-            H::Lambda { params, body, move_ } => K::Lambda { params: params.clone(), body: Box::new(sub(body)), move_: *move_ },
+            H::Lambda { params, var_params, body, move_ } => K::Lambda { params: params.clone(), var_params: var_params.clone(), body: Box::new(sub(body)), move_: *move_ },
             H::Call { func, args, keywords } => K::Call {
                 func: Box::new(sub(func)),
                 args: args.iter().map(|x| sub(x)).collect(),

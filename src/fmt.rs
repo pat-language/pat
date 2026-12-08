@@ -1560,12 +1560,14 @@ impl Printer {
                 self.expr(test, Prec::Or),
                 self.expr(orelse, Prec::Cond)
             ),
-            ExprKind::Lambda { params, body, move_ } => {
+            ExprKind::Lambda { params, var_params, body, move_ } => {
                 let kw = if *move_ { "move lambda" } else { "lambda" };
                 if params.is_empty() {
                     format!("{}: {}", kw, self.expr(body, Prec::Lambda))
                 } else {
-                    format!("{} {}: {}", kw, params.join(", "), self.expr(body, Prec::Lambda))
+                    let shown: Vec<String> =
+                        params.iter().map(|p| if var_params.contains(p) { format!("var {}", p) } else { p.clone() }).collect();
+                    format!("{} {}: {}", kw, shown.join(", "), self.expr(body, Prec::Lambda))
                 }
             }
             ExprKind::Call { func, args, keywords } => {
@@ -1768,6 +1770,13 @@ mod tests {
         let out = format_source(src).unwrap();
         assert_eq!(out, want);
         assert_eq!(format_source(&out).unwrap(), out);
+    }
+
+    /// A lambda's `var` parameters print back as written.
+    #[test]
+    fn lambda_var_parameters_round_trip() {
+        let src = "\"\"\"L.\"\"\"\n\ndef main():\n    \"\"\"Run.\"\"\"\n    var f = lambda var g: g.get(x)\n    var h = move lambda var g, n: g.put(n)\n";
+        assert_eq!(format_source(src).unwrap(), src);
     }
 
     /// The runtime's own files are as patfmt writes them (a file's

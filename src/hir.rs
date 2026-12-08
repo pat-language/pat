@@ -216,7 +216,7 @@ pub enum HirExprKind {
     /// `try body except [T then] fallback` (the MIR lowers it to a `try`
     /// statement assigning a temporary)
     TryExpr { body: Box<HirExpr>, error: Option<TypeExpr>, fallback: Box<HirExpr> },
-    Lambda { params: Vec<String>, body: Box<HirExpr>, move_: bool },
+    Lambda { params: Vec<String>, var_params: Vec<String>, body: Box<HirExpr>, move_: bool },
     Call { func: Box<HirExpr>, args: Vec<HirExpr>, keywords: Vec<(String, HirExpr)> },
     Attr { value: Box<HirExpr>, name: String },
     Index { value: Box<HirExpr>, index: Box<HirExpr> },
@@ -1663,8 +1663,9 @@ impl Lowerer {
                 body: Box::new(self.lower_expr(body)?),
                 orelse: Box::new(self.lower_expr(orelse)?),
             },
-            ExprKind::Lambda { params, body, move_ } => HirExprKind::Lambda {
+            ExprKind::Lambda { params, var_params, body, move_ } => HirExprKind::Lambda {
                 params: params.clone(),
+                var_params: var_params.clone(),
                 body: Box::new(self.lower_expr(body)?),
                 move_: *move_,
             },

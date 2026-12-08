@@ -3006,7 +3006,7 @@ impl Lowerer<'_> {
             },
             span,
         };
-        let lambda = HirExpr { kind: HirExprKind::Lambda { params, body: Box::new(call), move_: false }, span };
+        let lambda = HirExpr { kind: HirExprKind::Lambda { params, var_params: vec![], body: Box::new(call), move_: false }, span };
         if let Some(t) = self.types.and_then(|t| t.get(expr)) {
             self.method_lambdas.insert(span, t.clone());
         }
@@ -3594,7 +3594,7 @@ impl Lowerer<'_> {
                     let call = HirExpr {
                         kind: HirExprKind::Call {
                             func: Box::new(HirExpr {
-                                kind: HirExprKind::Lambda { params: vec![], body: Box::new(expr.clone()), move_: false },
+                                kind: HirExprKind::Lambda { params: vec![], var_params: vec![], body: Box::new(expr.clone()), move_: false },
                                 span: expr.span,
                             }),
                             args: vec![],
@@ -3664,7 +3664,7 @@ impl Lowerer<'_> {
                     let call = HirExpr {
                         kind: HirExprKind::Call {
                             func: Box::new(HirExpr {
-                                kind: HirExprKind::Lambda { params: vec![], body: Box::new(expr.clone()), move_: false },
+                                kind: HirExprKind::Lambda { params: vec![], var_params: vec![], body: Box::new(expr.clone()), move_: false },
                                 span: expr.span,
                             }),
                             args: vec![],
@@ -3679,7 +3679,7 @@ impl Lowerer<'_> {
                 }
                 return self.lower_expr(out, value, hoist);
             }
-            HirExprKind::Lambda { params, body, move_ } => {
+            HirExprKind::Lambda { params, var_params, body, move_ } => {
                 // Lift the lambda into a top-level function `__lambda_N`:
                 // params = captured enclosing variables (by value — a
                 // shared-borrow snapshot taken at creation) + the lambda's
@@ -3729,10 +3729,12 @@ impl Lowerer<'_> {
                         Some((ps, _)) => type_expr_of(&ps[i]),
                         None => TypeExpr::Name("any".to_string()),
                     };
+                    // a `var` parameter is the caller's place, as a def's is
+                    let ty = if var_params.contains(p) { TypeExpr::MutRef(Box::new(t)) } else { TypeExpr::Own(Box::new(t)) };
                     fparams.push(Param {
                         kind: ParamKind::Normal {
                             name: p.clone(),
-                            ty: Some(TypeExpr::Own(Box::new(t))),
+                            ty: Some(ty),
                             default: None,
                         },
                     });

@@ -2289,3 +2289,20 @@ fn a_field_write_through_a_ptr_parameter_is_accepted() {
     let err = check_src("class P:\n    x: int\n\ndef main():\n    c = P(1)\n    c.x = 2\n").unwrap_err();
     assert!(err.contains("cannot assign to field of immutable binding `c`"), "{:?}", err);
 }
+
+/// `lambda var g: ...` takes a mutable borrow from the caller: its body
+/// calls `var self` methods on g; without `var` that is the immutable
+/// error, whose help names `lambda var`; a builtin that calls its
+/// function argument with copies refuses it.
+#[test]
+fn lambda_var_parameters() {
+    let ctr = "class C:\n    n: int\n\n    def bump(var self) -> int:\n        self.n += 1\n        return self.n\n\n";
+    let ok = format!("{}def run(f: fn(C, int) -> int, c: var C) -> int:\n    return f(c, 2)\n\ndef main():\n    var c = C(0)\n    print(run(lambda var g, k: g.bump() * k, c))\n    var h: fn(list[int]) -> none = lambda var l: l.append(1)\n    var xs = [0]\n    h(xs)\n", ctr);
+    assert!(check_src(&ok).is_ok(), "{:?}", check_src(&ok));
+    let plain = format!("{}def main():\n    var c = C(0)\n    var f: fn(C) -> int = lambda g: g.bump()\n    print(f(c))\n", ctr);
+    let err = check_src(&plain).unwrap_err();
+    assert!(err.contains("cannot call mutating method `bump` on immutable binding `g` (a lambda parameter)") && err.contains("lambda var g: ..."), "{}", err);
+    let mapped = "def main():\n    var xs = [[1], [2]]\n    print(xs.map(lambda var l: l.append(3)))\n";
+    let err = check_src(mapped).unwrap_err();
+    assert!(err.contains("this lambda takes `var l`, and this builtin calls it with copies"), "{}", err);
+}

@@ -105,7 +105,7 @@ fn immutable_fix(name: &str, b: &Binding, owned_copy: bool, here: usize) -> (Str
         ),
         Origin::Lambda => (
             " (a lambda parameter)".to_string(),
-            format!("write a `def` and copy it into a local of another name there: `{}`", copy),
+            format!("declare the parameter `lambda var {}: ...` to change the caller's value", name),
         ),
     }
 }
@@ -446,7 +446,7 @@ fn record_use(name: &str, span: Span, last_use: &mut HashMap<String, Span>) {
 /// body), including nested lambdas.
 fn for_each_lambda(expr: &HirExpr, f: &mut dyn FnMut(&[String], &HirExpr, bool)) {
     match &expr.kind {
-        HirExprKind::Lambda { params, body, move_ } => {
+        HirExprKind::Lambda { params, body, move_, .. } => {
             f(params, body, *move_);
             for_each_lambda(body, f);
         }
@@ -951,11 +951,15 @@ pub fn check_method_body(c: &Checker, body: &[HirStmt], params: &[Param], return
     super::handles::check_body(c, body, params, false)
 }
 
-/// Check a lambda body. `params` are the lambda's parameter names.
-pub fn check_lambda_body(c: &Checker, body: &HirExpr, params: &[String]) -> CResult<()> {
+/// Check a lambda body. `params` are the lambda's parameter names,
+/// `var_params` those written `var` (mutable borrows from the caller).
+pub fn check_lambda_body(c: &Checker, body: &HirExpr, params: &[String], var_params: &[String]) -> CResult<()> {
     let initial: Vec<(String, Binding)> = params
         .iter()
-        .map(|p| (p.clone(), Binding { mutable: false, borrow: BorrowKind::Owned, moved: false, origin: Origin::Lambda }))
+        .map(|p| {
+            let borrow = if var_params.contains(p) { BorrowKind::Mut } else { BorrowKind::Owned };
+            (p.clone(), Binding { mutable: false, borrow, moved: false, origin: Origin::Lambda })
+        })
         .collect();
     let mut last_use = HashMap::new();
     collect_uses_expr(body, &mut last_use);
@@ -2225,11 +2229,14 @@ impl<'a> BorrowChecker<'a> {
                 }
                 Ok(())
             }
-            HirExprKind::Lambda { params, body, move_ } => {
+            HirExprKind::Lambda { params, var_params, body, move_ } => {
                 let snapshot = self.bindings.clone();
                 self.push_scope();
                 for p in params {
-                    self.declare_new(p, Binding { mutable: false, borrow: BorrowKind::Owned, moved: false, origin: Origin::Lambda }, expr.span)?;
+                    // a `var` parameter is the caller's place, as a
+                    // `def`'s `var` parameter is
+                    let borrow = if var_params.contains(p) { BorrowKind::Mut } else { BorrowKind::Owned };
+                    self.declare_new(p, Binding { mutable: false, borrow, moved: false, origin: Origin::Lambda }, expr.span)?;
                 }
                 let mut result = self.check_expr(body);
                 // the lambda's result is its caller's: a module-level
