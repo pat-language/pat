@@ -599,7 +599,7 @@ static long g_pool_lingering = 0;
 static long g_pool_waiting = 0;
 static long g_pool_temps = 0;
 
-static void pool_add_worker(int temporary);
+static int pool_add_worker(int temporary);
 
 /* A thread about to wait (g_pool_mu held) gives its place up: with
  * tasks queued and no thread of the pool idle, a temporary worker
@@ -611,8 +611,10 @@ static void pool_wait_begin(void) {
         pthread_cond_broadcast(&g_work_cv);
         if (g_pool_lingering) pthread_cond_broadcast(&g_linger_cv);
     } else if (g_pool_temps < g_pool_waiting) {
+        /* no thread to spare (the system's limit): the waiter waits
+         * without a stand-in, as it did before stand-ins */
         g_pool_temps++;
-        pool_add_worker(1);
+        if (pool_add_worker(1) != 0) g_pool_temps--;
     }
 }
 
@@ -767,16 +769,19 @@ static void *pool_worker(void *arg) {
 
 /* one more worker (g_pool_mu held), idle until it takes a task; it gets
  * the main thread's stack size (8 MB): a join runs the task it waits
- * for on the joiner's stack */
-static void pool_add_worker(int temporary) {
+ * for on the joiner's stack. 0, or -1 when the system starts no more
+ * threads (the caller decides; nothing changed) */
+static int pool_add_worker(int temporary) {
     pthread_attr_t attr;
     pthread_attr_init(&attr);
     pthread_attr_setstacksize(&attr, 8u << 20);
     pthread_t th;
-    if (pthread_create(&th, &attr, pool_worker, temporary ? (void *)1 : NULL) != 0) pat_panic_msg("cannot start the thread pool");
-    pthread_detach(th);
+    int rc = pthread_create(&th, &attr, pool_worker, temporary ? (void *)1 : NULL);
     pthread_attr_destroy(&attr);
+    if (rc != 0) return -1;
+    pthread_detach(th);
     g_pool_idle++;
+    return 0;
 }
 
 /* start the workers (g_pool_mu held): set_threads(n)'s n, else
@@ -791,7 +796,14 @@ static void pool_start(void) {
     if (n < 1) n = 1;
     /* from here on, the counts are shared between threads */
     flag_set(1);
-    for (long i = 0; i < n; i++) pool_add_worker(0);
+    /* fewer workers than asked when the system starts no more; none
+     * is a panic, the lock released first */
+    long started = 0;
+    for (long i = 0; i < n; i++) started += pool_add_worker(0) == 0;
+    if (started == 0) {
+        pthread_mutex_unlock(&g_pool_mu);
+        pat_panic_msg("RuntimeError: cannot start the thread pool (no thread could be created)");
+    }
 }
 
 /* set_threads(n): the pool's size, before its first task (std.task) */
