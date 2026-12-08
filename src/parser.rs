@@ -633,7 +633,15 @@ impl Parser {
             if self.at(&TokenKind::RBracket) {
                 break;
             }
-            params.push(self.parse_type_param()?);
+            let p = self.parse_type_param()?;
+            // the defaulted parameters come last: a use gives the others
+            if let (None, Some(d)) = (&p.default, params.iter().find(|q: &&TypeParam| q.default.is_some())) {
+                return Err(self.err(&format!(
+                    "type parameter `{}` follows `{}`, which has a default: the parameters with a default come last",
+                    p.name, d.name
+                )));
+            }
+            params.push(p);
         }
         self.expect(&TokenKind::RBracket, "']'")?;
         Ok(params)
@@ -648,7 +656,9 @@ impl Parser {
                 bounds.push(self.parse_type()?);
             }
         }
-        Ok(TypeParam { name, bounds })
+        // `V = CellVal`: the default type
+        let default = if self.eat(&TokenKind::Eq) { Some(self.parse_type()?) } else { None };
+        Ok(TypeParam { name, bounds, default })
     }
 
     fn parse_params(&mut self) -> PResult<Vec<Param>> {

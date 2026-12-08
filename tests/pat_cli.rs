@@ -1705,6 +1705,131 @@ def main():
     print(cells.get(a), cells.get(e), texts.get(w))
 "#;
 
+/// A type parameter's default (`class Graph[V: Clone = CellVal]`, an
+/// enum's, a generic function's): a use that leaves it open takes it, an
+/// inferred argument wins, an annotation may omit it (`g: Graph`), and a
+/// default may name the parameters before it (`Pair[A, B = A]`), in
+/// every mode.
+#[test]
+fn default_type_parameters_in_every_mode() {
+    let dir = std::env::temp_dir().join(format!("pat_cli_type_defaults_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("d.pat"), TYPE_DEFAULTS).unwrap();
+    let want = "0 1 1 1\n3 xy\nNothing\n5\n[z] [4]\n0 0 Graph(vals = {}, next_id = 0) 4.0\n";
+    for args in [&["run", "d.pat"][..], &["run", "--interp", "d.pat"][..]] {
+        let (ok, out, err) = pat(&dir, args);
+        assert!(ok, "{:?}: {}", args, err);
+        assert_eq!(out, want, "{:?}", args);
+    }
+    for release in [false, true] {
+        let mut args = vec!["d.pat", "-o", "dbin"];
+        if release {
+            args.push("--release");
+        }
+        let st = Command::new(env!("CARGO_BIN_EXE_patc")).args(&args).current_dir(&dir).output().unwrap();
+        assert!(st.status.success(), "{}", String::from_utf8_lossy(&st.stderr));
+        let run = Command::new(dir.join("dbin")).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&run.stdout), want, "release {}", release);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+const TYPE_DEFAULTS: &str = r#""""Default type parameters."""
+
+enum CellVal:
+    """A value.
+
+    Int: an int.
+    Str: a string.
+    """
+    Int(int)
+    Str(str)
+
+class Graph[V: Clone = CellVal]:
+    """Cells.
+
+    vals: id to value.
+    next_id: the next id.
+    """
+    vals: dict[int, V]
+    next_id: int
+
+    def put(var self, v: V) -> int:
+        """Store.
+
+        v: the value.
+        returns: its id.
+        """
+        var id = self.next_id
+        self.next_id += 1
+        self.vals[id] = v.clone()
+        return id
+
+class Pair[A, B = A]:
+    """Two values.
+
+    a: the first.
+    b: the second.
+    """
+    a: A
+    b: B
+
+enum Maybe[T = int]:
+    """Maybe a T.
+
+    Nothing: none.
+    Just: one.
+    """
+    Nothing
+    Just(T)
+
+def empty[T = str]() -> list[T]:
+    """An empty list.
+
+    returns: it.
+    """
+    return []
+
+def count(g: Graph) -> int:
+    """How many cells.
+
+    g: the graph.
+    returns: the count.
+    """
+    return len(g.vals)
+
+def main():
+    """Run."""
+    var g = Graph({}, 0)
+    var a = g.put(Int(3))
+    var h = Graph({}, 0)
+    h.put(5)
+    var k: Graph = Graph({}, 0)
+    k.put(Str("s"))
+    print(a, count(g), count(k), len(h.vals))
+    var p = Pair(1, 2)
+    var q: Pair[str] = Pair("x", "y")
+    print(p.a + p.b, q.a + q.b)
+    var m = Nothing
+    print(m)
+    var j: Maybe = Just(4)
+    match j:
+        case Just(n):
+            print(n + 1)
+        case Nothing:
+            print("nothing")
+    var e = empty()
+    e.append("z")
+    var f = empty()
+    f.append(4)
+    print(e, f)
+    var z = Graph({}, 0)
+    var w = empty()
+    var pp = Pair(1.5, 2.5)
+    print(len(z.vals), len(w), z, pp.a + pp.b)
+"#;
+
 /// A box read from a shared parameter (or its fields) is not held while
 /// later arguments run: nothing can give that place a new value, and the
 /// hold is an atomic count on an object threads share (an aligner's index, 8

@@ -2157,6 +2157,9 @@ impl Renamer<'_> {
     fn type_params(&self, tps: &mut [TypeParam]) {
         for tp in tps {
             self.tys(&mut tp.bounds);
+            if let Some(d) = &mut tp.default {
+                self.ty(d);
+            }
         }
     }
 

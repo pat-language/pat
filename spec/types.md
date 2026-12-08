@@ -196,6 +196,23 @@ class Vec2:
 Trait bounds: `def show[T: Display](x: T)`; multiple bounds with `+`
 (`T: Display + Copy`).
 
+**Default type parameters.** `class Graph[V: Clone = CellVal]` gives V a
+default, after its bounds; classes, enums and generic functions take
+them, and a default may name the parameters before it
+(`class Pair[A, B = A]`). The parameters with a default come after
+those without (an error otherwise), and a default satisfies its
+parameter's bounds.
+
+- A type written without a defaulted argument takes the default:
+  `Graph` is `Graph[CellVal]`, `Pair[int]` is `Pair[int, int]`.
+- A use whose type argument stays open until the end of its block
+  takes the default there: `var g = Graph({}, 0)` alone is a
+  `Graph[CellVal]`. Inference wins where it fixes the argument
+  (`var h = Graph({}, 0)` then `h.put(5)` is a `Graph[int]`), and a
+  default does not fix an argument for the statements before the
+  block's end (`var m = Nothing` then `match m: case Just(n): n + 1`
+  needs the annotation `var m: Maybe = Nothing`).
+
 `Iterable[T]` accepts every value whose iteration yields `T`: `list[T]`,
 `set[T]`, `range` (`T` = `int`), a tuple of `T`s, `dict[T, V]` (its
 keys), `str` (`T` = `char`), and any iterator of `T`s (below): `File`

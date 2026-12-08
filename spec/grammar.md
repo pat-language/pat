@@ -225,8 +225,10 @@ fn_type       = "fn" "(" [ type { "," type } ] ")" [ "throws" type { "," type } 
                    `throws E` for f. In a parameter list, `, name:` after a
                    throws type starts the next parameter *)
 type_params   = type_param { "," type_param } ;
-type_param    = IDENT [":" type { "+" type }] ;   (* trait bounds; one scalar
-                                                     type: a value parameter *)
+type_param    = IDENT [":" type { "+" type }] ["=" type] ;
+                (* trait bounds; one scalar type: a value parameter. `= T`
+                   is the default type (spec/types.md, Generics); the
+                   parameters with a default come after those without *)
 type_arg      = type | ["-"] INT ;               (* an integer: a value
                                                      parameter's value *)
 

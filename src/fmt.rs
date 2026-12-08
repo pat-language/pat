@@ -445,10 +445,14 @@ fn fmt_type_params(tps: &[TypeParam]) -> String {
     let parts: Vec<String> = tps
         .iter()
         .map(|p| {
-            if p.bounds.is_empty() {
+            let head = if p.bounds.is_empty() {
                 p.name.clone()
             } else {
                 format!("{}: {}", p.name, p.bounds.iter().map(fmt_type).collect::<Vec<_>>().join(" + "))
+            };
+            match &p.default {
+                Some(d) => format!("{} = {}", head, fmt_type(d)),
+                None => head,
             }
         })
         .collect();
@@ -1783,6 +1787,13 @@ mod tests {
     #[test]
     fn static_methods_round_trip() {
         let src = "\"\"\"S.\"\"\"\n\nclass C:\n    \"\"\"C.\n\n    n: n.\n    \"\"\"\n    n: int\n\n    @staticmethod\n    def make(n: int) -> C:\n        \"\"\"Make.\n\n        n: n.\n        returns: it.\n        \"\"\"\n        return C(n)\n\n    @trait(Default)\n    @staticmethod\n    def default() -> C:\n        \"\"\"Zero.\n\n        returns: it.\n        \"\"\"\n        return C.make(0)\n\ndef zero[V: Default]() -> V:\n    \"\"\"Zero.\n\n    returns: it.\n    \"\"\"\n    return V.default()\n";
+        assert_eq!(format_source(src).unwrap(), src);
+    }
+
+    /// Type parameter defaults print back as written.
+    #[test]
+    fn type_parameter_defaults_round_trip() {
+        let src = "\"\"\"D.\"\"\"\n\nclass Graph[V: Clone + Eq = CellVal]:\n    \"\"\"G.\n\n    v: v.\n    \"\"\"\n    v: V\n\nclass Pair[A, B = A]:\n    \"\"\"P.\n\n    a: a.\n    b: b.\n    \"\"\"\n    a: A\n    b: B\n\ndef empty[T = str]() -> list[T]:\n    \"\"\"E.\n\n    returns: it.\n    \"\"\"\n    return []\n";
         assert_eq!(format_source(src).unwrap(), src);
     }
 

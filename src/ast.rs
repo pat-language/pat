@@ -73,6 +73,8 @@ pub struct ImportName {
 pub struct TypeParam {
     pub name: String,
     pub bounds: Vec<TypeExpr>,
+    /// `[V = CellVal]`: the type a use that does not give V takes
+    pub default: Option<TypeExpr>,
 }
 
 /// A decorator: `@copy` (bare) or `@trait(Add)` (with a type argument).

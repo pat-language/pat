@@ -2330,3 +2330,22 @@ fn static_methods_and_default() {
         assert!(err.contains(want), "{}\n{}", src, err);
     }
 }
+
+/// `[V = CellVal]`: a use that leaves V open takes the default, an
+/// inferred V wins, an annotation may omit it; the defaulted parameters
+/// come last and a default satisfies its bounds.
+#[test]
+fn default_type_parameters() {
+    let g = "enum CellVal:\n    I(int)\n\nclass Graph[V: Clone = CellVal]:\n    vals: dict[int, V]\n\ndef empty[T = str]() -> list[T]:\n    return []\n\n";
+    let ok = format!("{}def size(g: Graph) -> int:\n    return len(g.vals)\n\ndef main():\n    var g = Graph({{}})\n    var c: CellVal = g.vals[0]\n    var h = Graph({{}})\n    h.vals[0] = 5\n    var k: Graph = Graph({{}})\n    var e = empty()\n    var s: str = e[0]\n    print(size(g), size(k), c, h, s)\n", g);
+    assert!(check_src(&ok).is_ok(), "{:?}", check_src(&ok));
+    // the default is CellVal: an int value is the mismatch
+    let bad = format!("{}def main():\n    var g: Graph = Graph({{}})\n    g.vals[0] = 5\n", g);
+    assert!(check_src(&bad).unwrap_err().contains("CellVal"), "{:?}", check_src(&bad));
+    let order = "class P[A = int, B]:\n    a: A\n    b: B\n";
+    let err = parser::parse(lexer::lex(order).unwrap()).unwrap_err().message;
+    assert!(err.contains("type parameter `B` follows `A`, which has a default: the parameters with a default come last"), "{}", err);
+    let bound = "class D:\n    n: int\n\nclass G[V: Hash = D]:\n    v: V\n";
+    let err = check_src(bound).unwrap_err();
+    assert!(err.contains("the default `D` of `V` does not satisfy its bound `Hash`"), "{}", err);
+}

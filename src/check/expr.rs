@@ -483,6 +483,9 @@ impl Checker {
                             .iter()
                             .map(|n| (n.clone(), self.fresh_var()))
                             .collect();
+                        if let Some(ds) = self.fn_type_defaults.get(&name).cloned() {
+                            self.note_type_defaults(&ds, &sig.type_params, &mapping);
+                        }
                         let params = sig
                             .params
                             .iter()
@@ -2012,6 +2015,8 @@ impl Checker {
                     let v = self.fresh_var();
                     mapping.insert(p.name.clone(), v);
                 }
+                let ds: Vec<(String, TypeExpr)> = def.type_params.iter().filter_map(|p| p.default.clone().map(|d| (p.name.clone(), d))).collect();
+                self.note_type_defaults(&ds, &tp_names, &mapping);
                 for ((f, t), e) in def.fields.iter().zip(arg_types.iter()).zip(slot_exprs.iter()) {
                     let ft = self.substitute(&self.resolve_type(&f.ty, &tp_names), &mapping);
                     // an int argument widens to a float field
@@ -2042,6 +2047,8 @@ impl Checker {
                         let tp_names: Vec<String> = e.type_params.iter().map(|p| p.name.clone()).collect();
                         let type_args: Vec<Type> = tp_names.iter().map(|_| self.fresh_var()).collect();
                         let mapping: HashMap<String, Type> = tp_names.iter().cloned().zip(type_args.iter().cloned()).collect();
+                        let ds: Vec<(String, TypeExpr)> = e.type_params.iter().filter_map(|p| p.default.clone().map(|d| (p.name.clone(), d))).collect();
+                        self.note_type_defaults(&ds, &tp_names, &mapping);
                         for ((payload_t, t), a) in v.payload.iter().zip(arg_types.iter()).zip(args.iter()) {
                             let pt = self.substitute(&self.resolve_type(payload_t, &tp_names), &mapping);
                             self.coerce(&pt, a, t, span)?;

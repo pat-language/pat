@@ -274,6 +274,12 @@ pub struct Checker {
     /// bounds on type arguments a call left open, checked at the end of
     /// the enclosing block (or an outer one, while still open)
     pub(crate) late_bounds: Vec<(Type, String, Span)>,
+    /// the type arguments of a defaulted type parameter a use left to
+    /// inference (`Graph({}, {})` of `class Graph[V = CellVal]`), with
+    /// the default each takes if the block does not fix it
+    pub(crate) pending_defaults: Vec<(Type, Type)>,
+    /// each generic function's type parameters' defaults, by name
+    pub(crate) fn_type_defaults: HashMap<String, Vec<(String, TypeExpr)>>,
     /// the type arguments of the user method with type parameters the
     /// last attribute resolved to (its call records them: the MIR's
     /// instance of a generic method)
@@ -687,6 +693,8 @@ impl Checker {
             current_type_params: Vec::new(),
             pending_bounds: Vec::new(),
             late_bounds: Vec::new(),
+            pending_defaults: Vec::new(),
+            fn_type_defaults: HashMap::new(),
             last_method_type_args: None,
             current_throws: Vec::new(),
             catch_stack: Vec::new(),
@@ -1160,7 +1168,7 @@ impl Checker {
         ] {
             self.trait_defs.insert(trait_name.to_string(), HirTrait {
                 name: trait_name.to_string(),
-                type_params: vec![TypeParam { name: "Rhs".into(), bounds: vec![] }],
+                type_params: vec![TypeParam { name: "Rhs".into(), bounds: vec![], default: None }],
                 doc: None,
                 items: vec![TraitItem::OperatorSig {
                     op,
@@ -1249,14 +1257,14 @@ impl Checker {
         let natives = crate::stdlib::NATIVE_TYPES.iter().copied();
         for name in ["File", "range", "Iterable", "Iterator", "Conn", "Listener", "Device", "GpuBuffer", "Kernel", "CoopMat"].into_iter().chain(natives) {
             let type_params = match name {
-                "Iterable" | "Iterator" | "GpuBuffer" => vec![TypeParam { name: "T".to_string(), bounds: vec![] }],
+                "Iterable" | "Iterator" | "GpuBuffer" => vec![TypeParam { name: "T".to_string(), bounds: vec![], default: None }],
                 // CoopMat[M, N, T, R]: M, N sizes and R the role (A=0, B=1,
                 // C=2) are value parameters; T is the element type
                 "CoopMat" => vec![
-                    TypeParam { name: "M".to_string(), bounds: vec![TypeExpr::Name("int".into())] },
-                    TypeParam { name: "N".to_string(), bounds: vec![TypeExpr::Name("int".into())] },
-                    TypeParam { name: "T".to_string(), bounds: vec![] },
-                    TypeParam { name: "R".to_string(), bounds: vec![TypeExpr::Name("int".into())] },
+                    TypeParam { name: "M".to_string(), bounds: vec![TypeExpr::Name("int".into())], default: None },
+                    TypeParam { name: "N".to_string(), bounds: vec![TypeExpr::Name("int".into())], default: None },
+                    TypeParam { name: "T".to_string(), bounds: vec![], default: None },
+                    TypeParam { name: "R".to_string(), bounds: vec![TypeExpr::Name("int".into())], default: None },
                 ],
                 _ => vec![],
             };
@@ -2195,9 +2203,9 @@ impl Checker {
                         w if crate::num::Num::from_name(w).is_some() => Type::Num(crate::num::Num::from_name(w).unwrap()),
                         _ => {
                             if self.classes.contains_key(n) {
-                                Type::Class(n.clone(), vec![])
+                                Type::Class(n.clone(), self.with_type_defaults(n, vec![]))
                             } else if self.enums.contains_key(n) {
-                                Type::Enum(n.clone(), vec![])
+                                Type::Enum(n.clone(), self.with_type_defaults(n, vec![]))
                             } else {
                                 Type::Error(n.clone())
                             }
@@ -2273,9 +2281,9 @@ impl Checker {
                     "Atomic" => Type::Class(name.clone(), vec![]),
                     _ => {
                         if self.classes.contains_key(name) {
-                            Type::Class(name.clone(), resolved)
+                            Type::Class(name.clone(), self.with_type_defaults(name, resolved))
                         } else if self.enums.contains_key(name) {
-                            Type::Enum(name.clone(), resolved)
+                            Type::Enum(name.clone(), self.with_type_defaults(name, resolved))
                         } else {
                             Type::Error(name.clone())
                         }
@@ -2926,6 +2934,7 @@ impl Checker {
         // deferred lambda bodies from top-level `var f = lambda ...`
         // bindings (checked one-by-one above, not via check_stmts)
         self.drain_deferred_lambdas(0)?;
+        self.settle(0, 0)?;
         self.check_literal_fits()?;
         // pass 3: borrow-check the top-level statements (as one
         // sequence, in the global scope)
@@ -3091,6 +3100,7 @@ impl Checker {
         // deferred lambda bodies from top-level `var f = lambda ...`
         // bindings (checked one-by-one above, not via check_stmts)
         trial.drain_deferred_lambdas(0)?;
+        trial.settle(0, 0)?;
         trial.check_literal_fits()?;
         // the REPL's top level redefines globals; assigning to an earlier
         // immutable binding is an error, as in a program (the borrow pass
@@ -3258,6 +3268,10 @@ impl Checker {
                     }
                 }
                 let sig = self.func_sig(f, stmt.span)?;
+                let defaults: Vec<(String, TypeExpr)> = f.type_params.iter().filter_map(|p| p.default.clone().map(|d| (p.name.clone(), d))).collect();
+                if !defaults.is_empty() {
+                    self.fn_type_defaults.insert(f.name.clone(), defaults);
+                }
                 // a static method (lifted to `C.make`, src/hir.rs) under
                 // `@trait(T)`: C implements T
                 if let (true, Some(t), Some((owner, m))) =
@@ -4092,7 +4106,34 @@ impl Checker {
 
     // ----- checking -----
 
+    /// A type parameter's default satisfies its bounds (`[V: Clone =
+    /// CellVal]`: CellVal is Clone).
+    fn check_type_param_defaults(&mut self, tps: &[TypeParam], span: Span) -> CResult<()> {
+        let names: Vec<String> = tps.iter().map(|p| p.name.clone()).collect();
+        for p in tps {
+            let Some(d) = &p.default else { continue };
+            let t = self.resolve_type(d, &names);
+            self.validate_type(&t, span)?;
+            for b in &p.bounds {
+                let bname = type_expr_name(b);
+                if matches!(t, Type::TypeParam(_)) {
+                    continue;
+                }
+                if !self.type_satisfies_bound(&t, &bname) {
+                    return Err(self.err(
+                        format!("the default `{}` of `{}` does not satisfy its bound `{}`", self.fmt(&t), p.name, bname),
+                        span,
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn check_top_stmt(&mut self, stmt: &HirStmt) -> CResult<()> {
+        if let HirStmtKind::FuncDef(HirFunc { type_params, .. }) | HirStmtKind::ClassDef(HirClass { type_params, .. }) | HirStmtKind::EnumDef(HirEnum { type_params, .. }) = &stmt.kind {
+            self.check_type_param_defaults(type_params, stmt.span)?;
+        }
         match &stmt.kind {
             HirStmtKind::FuncDef(f) => {
                 let sig = self.functions.get(&f.name).cloned().unwrap();
@@ -4478,11 +4519,24 @@ impl Checker {
         // resolve the lambda's param types (e.g. `xs.map(dbl)`)
         let mark = self.deferred_lambdas.len();
         let bounds_mark = self.late_bounds.len();
+        let defaults_mark = self.pending_defaults.len();
         for s in stmts {
             self.check_stmt(s)?;
         }
         self.drain_deferred_lambdas(mark)?;
-        for (t, bound, span) in self.late_bounds.split_off(bounds_mark) {
+        self.settle(defaults_mark, bounds_mark)
+    }
+
+    /// At a block's end: a defaulted type argument the block left open
+    /// takes its default; the bounds on the type arguments now fixed are
+    /// checked (one still open waits for an outer block).
+    pub(crate) fn settle(&mut self, defaults_mark: usize, bounds_mark: usize) -> CResult<()> {
+        for (v, d) in self.pending_defaults.split_off(defaults_mark.min(self.pending_defaults.len())) {
+            if matches!(self.resolve(&v), Type::Var(_)) {
+                self.unify(&v, &d, Span::default())?;
+            }
+        }
+        for (t, bound, span) in self.late_bounds.split_off(bounds_mark.min(self.late_bounds.len())) {
             let t = self.resolve(&t);
             if matches!(t, Type::Var(_)) {
                 self.late_bounds.push((t, bound, span));
@@ -4491,6 +4545,41 @@ impl Checker {
             }
         }
         Ok(())
+    }
+
+    /// The type arguments of `name` (a class or an enum) with the
+    /// defaults of those not given: `Graph` is `Graph[CellVal]` for
+    /// `class Graph[V = CellVal]`. A default may name the parameters
+    /// before it.
+    pub(crate) fn with_type_defaults(&self, name: &str, mut given: Vec<Type>) -> Vec<Type> {
+        let tps = match (self.classes.get(name), self.enums.get(name)) {
+            (Some(c), _) => &c.type_params,
+            (None, Some(e)) => &e.type_params,
+            _ => return given,
+        };
+        if given.len() >= tps.len() || tps[given.len()].default.is_none() {
+            return given;
+        }
+        let names: Vec<String> = tps.iter().map(|p| p.name.clone()).collect();
+        for i in given.len()..tps.len() {
+            let Some(d) = &tps[i].default else { break };
+            let mapping: HashMap<String, Type> = names.iter().cloned().zip(given.iter().cloned()).collect();
+            let t = self.substitute(&self.resolve_type(d, &names), &mapping);
+            given.push(t);
+        }
+        given
+    }
+
+    /// Note the defaults of the type parameters a use instantiated with
+    /// these variables (`mapping`): each takes its default if the block
+    /// leaves it open.
+    pub(crate) fn note_type_defaults(&mut self, tps: &[(String, TypeExpr)], names: &[String], mapping: &HashMap<String, Type>) {
+        for (n, d) in tps {
+            if let Some(v) = mapping.get(n) {
+                let t = self.substitute(&self.resolve_type(d, names), mapping);
+                self.pending_defaults.push((v.clone(), t));
+            }
+        }
     }
 
     /// Check the deferred lambda bodies recorded since `mark`.
