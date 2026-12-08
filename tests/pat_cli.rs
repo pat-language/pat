@@ -883,6 +883,7 @@ fn unknown_std_imports_are_errors() {
         ("name.pat", "from std.process import turlututu", "name.pat:3:1: error: `std.process` has no name `turlututu`"),
         ("module.pat", "import std.nosuchmod", "module.pat:3:1: error: no std module `std.nosuchmod`"),
         ("frommod.pat", "from std.sys import argv", "frommod.pat:3:1: error: no std module `std.sys`"),
+        ("wrongmod.pat", "from std.process import argv", "wrongmod.pat:3:1: error: `std.process` has no name `argv`\n  help: it is in std.args"),
     ];
     for (f, import, want) in cases {
         std::fs::write(dir.join(f), format!("\"\"\"I.\"\"\"\n\n{}\n\nprint(\"ran\")\n", import)).unwrap();
@@ -895,7 +896,7 @@ fn unknown_std_imports_are_errors() {
     }
     std::fs::write(
         dir.join("ok.pat"),
-        "\"\"\"I.\"\"\"\n\nfrom std.args import argv\nfrom std.sync import Mutex, Arc\nfrom std.json import json_dumps as js, JsonInt\nimport std.math\n\nprint(len(argv()), js(JsonInt(1)))\n",
+        "\"\"\"I.\"\"\"\n\nfrom std.args import argv\nfrom std.task import Channel, par_map\nfrom std.math import sqrt, pi\nfrom std.sync import Mutex, Arc\nfrom std.json import json_dumps as js, JsonInt\nimport std.math\n\nprint(len(argv()), js(JsonInt(1)))\n",
     )
     .unwrap();
     let (ok, out, err) = pat(&dir, &["run", "ok.pat"]);

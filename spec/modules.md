@@ -38,9 +38,16 @@ from modules.shapes.circle import Circle, area as circle_area
   module, and each name `from std.X import`
   brings in must be one pat defines; otherwise the import line is a
   compile error (`` no std module `std.sys` ``, `` `std.process` has no
-  name `turlututu` ``). The name is checked against all of pat's
-  builtins, not against module X alone: importing a real name from the
-  wrong std module compiles.
+  name `turlututu` ``). A name that belongs to another std module is
+  the same error, with the module that has it (`from std.process import
+  argv`: "it is in std.args"). Each name is in the module whose
+  section of spec/stdlib.md documents it, and a few in a second one as
+  well: `std.task` also gives `Channel`, `set_threads`, `yield_now`
+  and `spawn_blocking`; `std.future` `yield_now`; `std.io` `print` and
+  `eprint`; `std.dataframe` `read_parquet` and `write_parquet`;
+  `std.plot` `newick`; `std.gz` and `std.gzip` the same names. The
+  builtins of no module (`len`, `Option`, the error types) import from
+  any std module.
 - A module loads once. Modules initialize in dependency order: an
   imported module's top-level statements run before the importer's, each
   exactly once; the entry's run last, then its `main`. The std modules

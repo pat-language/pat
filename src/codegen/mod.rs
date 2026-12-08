@@ -823,6 +823,96 @@ fn module_decl(src: &str) -> (Vec<&str>, Vec<&str>) {
     (names, calls)
 }
 
+/// The names each std module gives `from std.X import`, for the names
+/// that belong to a module: those runtime/std/*.pat writes in pat (by the
+/// files a module is made of) and the builtins implemented in Rust or C
+/// that spec/stdlib.md places in a module, with the re-exports the spec
+/// and the examples use (`std.task` gives `Channel`, `std.dataframe`
+/// gives `read_parquet`). A builtin of no module (`len`, `Option`, an
+/// error type) is in none of them.
+fn std_module_table() -> &'static std::collections::HashMap<String, std::collections::HashSet<String>> {
+    static TABLE: std::sync::OnceLock<std::collections::HashMap<String, std::collections::HashSet<String>>> = std::sync::OnceLock::new();
+    TABLE.get_or_init(|| {
+        let header = |stem: &str| -> Vec<String> {
+            RUNTIME_LIBRARY
+                .iter()
+                .find(|(p, _)| *p == format!("runtime/std/{}.pat", stem))
+                .map(|(_, src)| module_decl(src).0.into_iter().map(|n| n.to_string()).collect())
+                .unwrap_or_default()
+        };
+        // a module's pat files (its own stem, unless listed)
+        const FILES: &[(&str, &[&str])] = &[
+            ("csv", &["csv", "csvreader"]),
+            ("gzip", &["gz"]),
+            ("io", &[]),
+            ("task", &[]),
+            ("future", &[]),
+        ];
+        // builtins outside the pat files, and re-exports
+        const MORE: &[(&str, &[&str])] = &[
+            ("args", &["argv"]),
+            (
+                "math",
+                &[
+                    "acos", "asin", "atan", "atan2", "cbrt", "ceil", "cos", "cosh", "e", "erf", "erfc", "erfcinv", "erfinv", "exp", "expm1",
+                    "fabs", "floor", "fma", "hypot", "inf", "isfinite", "isinf", "isnan", "log", "log10", "log1p", "log2", "nan", "ndtr",
+                    "ndtri", "pi", "sin", "sinh", "sqrt", "tan", "tanh", "tau", "trunc",
+                ],
+            ),
+            ("io", &["print", "eprint", "exit"]),
+            ("time", &["perf_counter", "time_ns", "local_utc_offset", "sleep"]),
+            ("future", &["block_on", "gather", "sleep", "spawn_local", "spawn_blocking", "yield_now"]),
+            ("task", &["Task", "par_map", "spawn_blocking", "set_threads", "yield_now", "Channel"]),
+            ("python", &["py_eval", "py_eval_array", "py_run", "py_set_array"]),
+            ("array", &["save_npy"]),
+            ("gpu", &["coop_load", "coop_load_t", "coop_mat", "coop_mul_add", "coop_store", "CoopMat", "kernel"]),
+            ("ptr", &["alloc", "ptr_at"]),
+            ("fs", &["File"]),
+            ("gzip", &["GzFile"]),
+            ("gz", &["GzFile"]),
+            ("re", &["Regex"]),
+            ("dataframe", &["read_parquet", "write_parquet"]),
+            ("plot", &["newick"]),
+        ];
+        let mut t: std::collections::HashMap<String, std::collections::HashSet<String>> = std::collections::HashMap::new();
+        for (p, _) in RUNTIME_LIBRARY.iter().filter(|(p, _)| p.starts_with("runtime/std/")) {
+            let stem = p.trim_start_matches("runtime/std/").trim_end_matches(".pat");
+            if matches!(stem, "builtins" | "fmt" | "floatfmt" | "csvreader") {
+                continue;
+            }
+            t.entry(stem.to_string()).or_default().extend(header(stem));
+        }
+        for (m, files) in FILES {
+            let e = t.entry(m.to_string()).or_default();
+            for f in *files {
+                e.extend(header(f));
+            }
+        }
+        for (m, names) in MORE {
+            t.entry(m.to_string()).or_default().extend(names.iter().map(|n| n.to_string()));
+        }
+        t
+    })
+}
+
+/// Whether `from std.<module> import <name>` names something: Some(true)
+/// when the module gives it, Some(false) with the modules that do when
+/// the name belongs to others, None for a name of no module (a builtin
+/// every module leaves to the checker).
+pub fn std_module_gives(module: &str, name: &str) -> (Option<bool>, Vec<String>) {
+    let t = std_module_table();
+    if t.get(module).is_some_and(|n| n.contains(name)) {
+        return (Some(true), vec![]);
+    }
+    let mut owners: Vec<String> = t.iter().filter(|(_, n)| n.contains(name)).map(|(m, _)| format!("std.{}", m)).collect();
+    owners.sort();
+    if owners.is_empty() {
+        (None, owners)
+    } else {
+        (Some(false), owners)
+    }
+}
+
 /// The names the pure-pat std modules declare (their `# names:`).
 pub fn std_module_names() -> Vec<String> {
     RUNTIME_LIBRARY.iter().filter(|(p, _)| p.starts_with("runtime/std/")).flat_map(|(_, src)| module_decl(src).0.into_iter().map(|n| n.to_string())).collect()
