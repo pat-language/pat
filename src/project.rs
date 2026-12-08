@@ -159,6 +159,7 @@ impl Native {
     /// Build the crate and the C library (each one's check makes a fresh
     /// build quick): the static libraries and the shared ones.
     pub fn build(&self) -> Result<(Vec<PathBuf>, Vec<PathBuf>), String> {
+        let _lock = self.build_lock()?;
         let (a, so) = self.paths();
         self.announce(a.iter().chain(&so).any(|p| !p.exists()));
         let (mut archives, mut shared) = (Vec::new(), Vec::new());
@@ -173,6 +174,24 @@ impl Native {
             shared.extend(so);
         }
         Ok((archives, shared))
+    }
+
+    /// An exclusive lock on the build directory, held until the returned
+    /// file is dropped: concurrent processes (parallel `pat test` runs
+    /// sharing a fetched package's cache) build one at a time, and each
+    /// checks the outputs another one's cargo may be relinking.
+    fn build_lock(&self) -> Result<std::fs::File, String> {
+        let dir = self.out_dir();
+        std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {}", dir.display(), e))?;
+        let path = dir.join(".native-build.lock");
+        let f = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(&path)
+            .map_err(|e| format!("cannot open {}: {}", path.display(), e))?;
+        f.lock().map_err(|e| format!("cannot lock {}: {}", path.display(), e))?;
+        Ok(f)
     }
 
     /// A fetched package's first native build (its libraries missing)
@@ -334,6 +353,7 @@ impl Native {
     /// Build the crate and the C library for a cross target (`pat build
     /// --target`): their static libraries.
     pub fn build_for(&self, t: &crate::codegen::CrossTarget) -> Result<Vec<PathBuf>, String> {
+        let _lock = self.build_lock()?;
         self.announce(!self.c_dir(Some(t)).exists() && self.dir.as_ref().map_or(true, |d| !self.cargo_dir(d).join(t.rust_triple()).exists()));
         let mut out = Vec::new();
         if let Some(dir) = &self.dir {
