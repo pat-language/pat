@@ -586,7 +586,13 @@ pub enum TypeExpr {
 /// The `type` statements stay (the checker skips them). None when the
 /// module has no alias (it is used as it is).
 pub fn expand_aliases(m: &Module) -> Option<Module> {
-    let mut aliases: std::collections::HashMap<String, TypeExpr> = std::collections::HashMap::new();
+    expand_aliases_with(m, &std::collections::HashMap::new())
+}
+
+/// `expand_aliases` with the aliases this module imports too (`extra`:
+/// the name or `m.Name` it writes them under, and their types).
+pub fn expand_aliases_with(m: &Module, extra: &std::collections::HashMap<String, TypeExpr>) -> Option<Module> {
+    let mut aliases = extra.clone();
     for s in &m.stmts {
         if let StmtKind::TypeAlias { name, ty } = &s.kind {
             aliases.insert(name.clone(), ty.clone());
@@ -599,6 +605,45 @@ pub fn expand_aliases(m: &Module) -> Option<Module> {
     let x = AliasExpander { aliases };
     x.stmts(&mut out.stmts);
     Some(out)
+}
+
+/// A module's type aliases, each expanded through the module's other
+/// aliases: what another module importing one gets (before its names
+/// are resolved to the names they link under).
+pub fn module_aliases(m: &Module) -> std::collections::HashMap<String, TypeExpr> {
+    let mut aliases = std::collections::HashMap::new();
+    for s in &m.stmts {
+        if let StmtKind::TypeAlias { name, ty } = &s.kind {
+            aliases.insert(name.clone(), ty.clone());
+        }
+    }
+    let x = AliasExpander { aliases: aliases.clone() };
+    for t in aliases.values_mut() {
+        x.ty(t);
+    }
+    aliases
+}
+
+/// Every type name written in `t` (a generic's name and its arguments'),
+/// rewritten by `f`.
+pub fn map_type_names(t: &mut TypeExpr, f: &mut dyn FnMut(&mut String)) {
+    match t {
+        TypeExpr::Name(n) => f(n),
+        TypeExpr::Generic { name, args } => {
+            f(name);
+            args.iter_mut().for_each(|a| map_type_names(a, f));
+        }
+        TypeExpr::Ref(i) | TypeExpr::MutRef(i) | TypeExpr::Own(i) => map_type_names(i, f),
+        TypeExpr::Tuple(ts) => ts.iter_mut().for_each(|a| map_type_names(a, f)),
+        TypeExpr::Function { params, throws, ret } => {
+            params.iter_mut().chain(throws.iter_mut()).for_each(|a| map_type_names(a, f));
+            if let Some(r) = ret {
+                map_type_names(r, f);
+            }
+        }
+        TypeExpr::Const(_) => {}
+        TypeExpr::Constrained { base, .. } => map_type_names(base, f),
+    }
 }
 
 struct AliasExpander {

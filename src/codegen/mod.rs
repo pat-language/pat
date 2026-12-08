@@ -1448,6 +1448,7 @@ fn runtime_library_files_for(files: &[usize], own: &std::collections::HashSet<St
             linked: &linked,
             globals: &globals,
             variants: &variants,
+            aliases: &HashMap::new(),
         };
         out.stmts.extend(crate::hir::lower_with_imports(module, &ctx).map_err(|e| err("lower", e.message))?.stmts);
     }

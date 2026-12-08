@@ -673,6 +673,104 @@ fn module_qualified_names_are_not_captured_by_locals() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A type alias is importable: `from m import A` and `m.A` name the
+/// alias's type in another module, its names resolved in the alias's
+/// module (the entry's own `Box` does not capture reactive's), in every
+/// mode.
+#[test]
+fn type_aliases_are_imported() {
+    let dir = std::env::temp_dir().join(format!("pat_cli_alias_import_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("reactive.pat"), ALIAS_REACTIVE).unwrap();
+    std::fs::write(dir.join("main.pat"), ALIAS_MAIN).unwrap();
+    let want = "2 2 2 own\n";
+    for args in [&["run", "main.pat"][..], &["run", "--interp", "main.pat"][..]] {
+        let (ok, out, err) = pat(&dir, args);
+        assert!(ok, "{:?}: {}", args, err);
+        assert_eq!(out, want, "{:?}", args);
+    }
+    for (bin, extra) in [("abin", None), ("arel", Some("--release"))] {
+        let mut args = vec!["main.pat", "-o", bin];
+        args.extend(extra);
+        let st = Command::new(env!("CARGO_BIN_EXE_patc")).args(&args).current_dir(&dir).output().unwrap();
+        assert!(st.status.success(), "{}", String::from_utf8_lossy(&st.stderr));
+        let run = Command::new(dir.join(bin)).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&run.stdout), want, "{}", bin);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+const ALIAS_REACTIVE: &str = r#""""R."""
+
+@clone
+class Box[V]:
+    """B.
+
+    items: items.
+    """
+    items: list[V]
+
+    def size(self) -> int:
+        """Size.
+
+        returns: it.
+        """
+        return len(self.items)
+
+@clone
+class Num:
+    """N.
+
+    v: v.
+    """
+    v: int
+
+type Nums = Box[Num]
+type Many = list[Nums]
+"#;
+
+const ALIAS_MAIN: &str = r#""""M."""
+from reactive import Nums, Num, Box as B
+import reactive as r
+
+class Box:
+    """The entry's own Box.
+
+    w: w.
+    """
+    w: str
+
+class Holder:
+    """H.
+
+    n: n.
+    """
+    n: Nums
+
+def count(b: Nums) -> int:
+    """C.
+
+    b: b.
+    returns: it.
+    """
+    return b.size()
+
+def make() -> r.Nums:
+    """Mk.
+
+    returns: it.
+    """
+    return B([Num(1), Num(2)])
+
+def main():
+    """Run."""
+    var n: Nums = make()
+    var all: r.Many = [n.clone(), make()]
+    var h = Holder(make())
+    print(count(n), len(all), h.n.size(), Box("own").w)
+"#;
+
 /// A tuple written as a match subject reads its elements in place:
 /// borrowed parameters and owned locals need no copy and stay usable,
 /// a moved element is taken, and every value is freed once, in every

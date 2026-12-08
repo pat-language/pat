@@ -459,6 +459,53 @@ pub fn link(program: &Program) -> Result<HirModule, LoadError> {
                 }
             }
         }
+        // each importable module's type aliases, their names resolved
+        // as the defining module resolves them and pinned to the names
+        // they link under
+        let mut aliases: HashMap<String, HashMap<String, crate::ast::TypeExpr>> = HashMap::new();
+        for m in program.modules.iter().filter(|m| !m.key.is_empty()) {
+            let mut own = crate::ast::module_aliases(&m.ast);
+            if own.is_empty() {
+                continue;
+            }
+            // the names this module imports: bound name -> (module key, name)
+            let mut from: HashMap<String, (String, String)> = HashMap::new();
+            let mut mods: HashMap<String, String> = HashMap::new();
+            for s in &m.ast.stmts {
+                match &s.kind {
+                    StmtKind::ImportFrom { path, names } if path.first().map(|p| p.as_str()) != Some("std") => {
+                        let written = path.join(".");
+                        let key = m.imports.get(&written).cloned().unwrap_or(written);
+                        for n in names {
+                            from.insert(n.alias.clone().unwrap_or_else(|| n.name.clone()), (key.clone(), n.name.clone()));
+                        }
+                    }
+                    StmtKind::Import { path, alias } if path.first().map(|p| p.as_str()) != Some("std") => {
+                        let written = path.join(".");
+                        let key = m.imports.get(&written).cloned().unwrap_or(written);
+                        mods.insert(alias.clone().unwrap_or_else(|| path.last().cloned().unwrap_or_default()), key);
+                    }
+                    _ => {}
+                }
+            }
+            for t in own.values_mut() {
+                crate::ast::map_type_names(t, &mut |n| {
+                    let target = if exports[&m.key].contains(n.as_str()) {
+                        Some(linked_name(&m.key, n))
+                    } else if let Some((k, x)) = from.get(n.as_str()) {
+                        Some(linked_name(k, x))
+                    } else if let Some((a, x)) = n.split_once('.') {
+                        mods.get(a).map(|k| linked_name(k, x))
+                    } else {
+                        None
+                    };
+                    if let Some(t) = target {
+                        *n = format!("{}{}", crate::hir::TYPE_PIN, t);
+                    }
+                });
+            }
+            aliases.insert(m.key.clone(), own);
+        }
         let mut stmts = Vec::new();
         let mut doc = None;
         let entry_index = program.modules.len().saturating_sub(1);
@@ -472,6 +519,7 @@ pub fn link(program: &Program) -> Result<HirModule, LoadError> {
                 linked: &linked,
                 globals: &globals,
                 variants: &variants,
+                aliases: &aliases,
             };
             let (hir, shadowed) = crate::hir::lower_with_imports_shadowed(&m.ast, &ctx).map_err(|e| LoadError {
                 path: m.path.clone(),

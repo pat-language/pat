@@ -626,6 +626,7 @@ pub fn lower_standalone_expr(e: &crate::ast::Expr) -> Result<HirExpr, HirError> 
         top: false,
         shadow: std::collections::HashSet::new(),
         module_key: String::new(),
+        alias_names: std::collections::HashMap::new(),
     };
     l.lower_expr(e)
 }
@@ -646,6 +647,7 @@ pub fn lower(module: &Module) -> Result<HirModule, HirError> {
             linked: &linked,
             globals: &none,
             variants: &none,
+            aliases: &std::collections::HashMap::new(),
         },
     )
 }
@@ -672,6 +674,10 @@ pub struct ImportContext<'a> {
     pub globals: &'a std::collections::HashSet<String>,
     /// the linked names of the program's enum variants
     pub variants: &'a std::collections::HashSet<String>,
+    /// each module's type aliases, by module key then name: their types
+    /// with every name the defining module resolves pinned to the name
+    /// it links under (TYPE_PIN)
+    pub aliases: &'a std::collections::HashMap<String, std::collections::HashMap<String, TypeExpr>>,
 }
 
 /// Lower with user imports resolved: `import a.b [as m]` binds a module
@@ -692,7 +698,32 @@ pub fn lower_with_imports_shadowed(
     module: &Module,
     ctx: &ImportContext,
 ) -> Result<(HirModule, std::collections::HashSet<String>), HirError> {
-    let expanded = crate::ast::expand_aliases(module);
+    // the aliases this module imports: `from m import A [as B]` binds
+    // B, `import m [as n]` binds `n.A`
+    let mut imported_aliases = std::collections::HashMap::new();
+    for s in &module.stmts {
+        match &s.kind {
+            StmtKind::Import { path, alias } if path.first().map(|p| p.as_str()) != Some("std") => {
+                let written = path.join(".");
+                let key = ctx.imports.get(&written).cloned().unwrap_or(written);
+                let bound = alias.clone().unwrap_or_else(|| path.last().cloned().unwrap_or_default());
+                for (a, t) in ctx.aliases.get(&key).into_iter().flatten() {
+                    imported_aliases.insert(format!("{}.{}", bound, a), t.clone());
+                }
+            }
+            StmtKind::ImportFrom { path, names } if path.first().map(|p| p.as_str()) != Some("std") => {
+                let written = path.join(".");
+                let key = ctx.imports.get(&written).cloned().unwrap_or(written);
+                for n in names {
+                    if let Some(t) = ctx.aliases.get(&key).and_then(|m| m.get(&n.name)) {
+                        imported_aliases.insert(n.alias.clone().unwrap_or_else(|| n.name.clone()), t.clone());
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    let expanded = crate::ast::expand_aliases_with(module, &imported_aliases);
     let module = expanded.as_ref().unwrap_or(module);
     let mut l = Lowerer {
         counter: 0,
@@ -708,6 +739,7 @@ pub fn lower_with_imports_shadowed(
         top: true,
         shadow: shadowing_names(module),
         module_key: ctx.module_key.clone(),
+        alias_names: ctx.aliases.iter().map(|(k, m)| (k.clone(), m.keys().cloned().collect())).collect(),
     };
     let mut stmts = Vec::new();
     for stmt in &module.stmts {
@@ -720,7 +752,7 @@ pub fn lower_with_imports_shadowed(
         }
     }
     let mut shadowed = std::collections::HashSet::new();
-    if !l.names.is_empty() || !l.dotted.is_empty() || !l.module_aliases.is_empty() {
+    if !l.names.is_empty() || !l.dotted.is_empty() || !l.module_aliases.is_empty() || !imported_aliases.is_empty() {
         let mut r = Renamer {
             names: &l.names,
             dotted: &l.dotted,
@@ -742,6 +774,10 @@ pub fn lower_with_imports_shadowed(
 /// after `import std.x as m`) in a module that defines `f` itself: the
 /// Renamer drops it and leaves the name to the std definition.
 const STD_PIN: &str = "\u{1}std:";
+
+/// The mark of a type name an imported type alias brings: already the
+/// name it links under, which the Renamer only unmarks.
+pub const TYPE_PIN: &str = "\u{1}type:";
 
 /// The mark of a user module's name reached through its alias (`m.f`):
 /// the Renamer drops it, and reports the name when a local binding of
@@ -794,6 +830,9 @@ struct Lowerer {
     /// (`min`, `sum`, ...) it defines or imports is its own, not lowered
     /// to std.builtins
     shadow: std::collections::HashSet<String>,
+    /// the type aliases of the loaded modules, by module key (importable
+    /// names that are no definitions)
+    alias_names: std::collections::HashMap<String, std::collections::HashSet<String>>,
     /// the dotted key of the module being lowered (its module-level hidden
     /// temporaries are named after it, so modules' temporaries differ)
     module_key: String,
@@ -1288,6 +1327,10 @@ impl Lowerer {
                     let public = self.public_exports.get(&key).cloned().unwrap_or_default();
                     let privates = self.private_names.get(&key).cloned().unwrap_or_default();
                     for n in names {
+                        // a type alias: expanded where it is written
+                        if self.alias_names.get(&key).is_some_and(|a| a.contains(&n.name)) {
+                            continue;
+                        }
                         if !exported.contains(&n.name) {
                             return Err(self.err(format!("`{}` has no name `{}`", key, n.name)));
                         }
@@ -2064,6 +2107,10 @@ impl Renamer<'_> {
 
     /// A type's name (types are not shadowed by values).
     fn type_name(&self, n: &mut String) {
+        if let Some(plain) = n.strip_prefix(TYPE_PIN) {
+            *n = plain.to_string();
+            return;
+        }
         let t = if n.contains('.') { self.dotted.get(n.as_str()) } else { self.names.get(n.as_str()) };
         if let Some(t) = t {
             *n = t.clone();

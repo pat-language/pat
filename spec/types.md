@@ -95,6 +95,12 @@ In an annotation (`var x: T = ...`, a field), a bare `T` is owned.
   module is `T` (`type Limit = int[ge=1, le=100]`; an alias may name
   another). A `type` statement is a module-level statement; `type(x)`
   remains the builtin.
+- Another module imports an alias as it imports a class:
+  `from reactive import CellGraph`, or `reactive.CellGraph` after
+  `import reactive`. It names the same type there, with the names in it
+  meaning what they mean in the alias's module (`Graph` in
+  `type CellGraph = Graph[CellVal]` is reactive's `Graph`, whatever the
+  importer defines or imports under that name).
 - A type may carry **constraints** on its values, in brackets after it
   with pydantic's names: `gt`, `ge`, `lt`, `le`, `multiple_of` (numbers),
   `min_length`, `max_length` (a string's characters, a list's or a set's
