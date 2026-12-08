@@ -688,7 +688,9 @@ pub struct ImportContext<'a> {
 /// name the module does not define, or of a name this module defines
 /// itself, is an error.
 pub fn lower_with_imports(module: &Module, ctx: &ImportContext) -> Result<HirModule, HirError> {
-    lower_with_imports_shadowed(module, ctx).map(|(m, _)| m)
+    let mut m = lower_with_imports_shadowed(module, ctx)?.0;
+    lift_static_methods(&mut m);
+    Ok(m)
 }
 
 /// `lower_with_imports`, and the linked names that an `m.x` of this
@@ -2687,6 +2689,155 @@ pub fn repl_underscore_stmts(expr: &HirExpr, span: Span) -> Vec<HirStmt> {
 /// that name is known, in every match: a match statement's cases and a
 /// match expression's arms (a block expression holding a match
 /// statement), wherever the expression sits.
+/// Call `f` on every expression of the statements (each node, its
+/// children first), in the statements of blocks, functions and methods.
+pub fn stmts_exprs_mut(ss: &mut [HirStmt], f: &mut dyn FnMut(&mut HirExpr)) {
+    fn expr(e: &mut HirExpr, f: &mut dyn FnMut(&mut HirExpr)) {
+        if let HirExprKind::Block { stmts: body, .. } = &mut e.kind {
+            stmts_exprs_mut(body, f);
+        }
+        walk_children_mut(e, &mut |c| expr(c, f));
+        f(e);
+    }
+    for s in ss {
+        match &mut s.kind {
+            HirStmtKind::Binding { value, .. } | HirStmtKind::Raise { value } => expr(value, f),
+            HirStmtKind::Assign { target, value } | HirStmtKind::AugAssign { target, value, .. } => {
+                expr(target, f);
+                expr(value, f);
+            }
+            HirStmtKind::Assert { test, msg } => {
+                expr(test, f);
+                if let Some(m) = msg {
+                    expr(m, f);
+                }
+            }
+            HirStmtKind::Return { value: v } | HirStmtKind::Panic { msg: v } => {
+                if let Some(v) = v {
+                    expr(v, f);
+                }
+            }
+            HirStmtKind::Expr { expr: e } => expr(e, f),
+            HirStmtKind::Match { expr: e, cases, .. } => {
+                expr(e, f);
+                for c in cases {
+                    if let Some(g) = &mut c.guard {
+                        expr(g, f);
+                    }
+                    stmts_exprs_mut(&mut c.body, f);
+                }
+            }
+            HirStmtKind::FuncDef(func) => stmts_exprs_mut(&mut func.body, f),
+            HirStmtKind::ClassDef(c) => stmts_exprs_mut(&mut c.methods, f),
+            HirStmtKind::EnumDef(e) => stmts_exprs_mut(&mut e.methods, f),
+            HirStmtKind::OperatorDef { body, .. } | HirStmtKind::Unsafe { body } => stmts_exprs_mut(body, f),
+            HirStmtKind::While { cond, body } => {
+                expr(cond, f);
+                stmts_exprs_mut(body, f);
+            }
+            HirStmtKind::For { iter, body, .. } => {
+                expr(iter, f);
+                stmts_exprs_mut(body, f);
+            }
+            HirStmtKind::Block { stmts: body, .. } => stmts_exprs_mut(body, f),
+            HirStmtKind::If { cond, body, elifs, orelse } => {
+                expr(cond, f);
+                stmts_exprs_mut(body, f);
+                for (c, b) in elifs {
+                    expr(c, f);
+                    stmts_exprs_mut(b, f);
+                }
+                if let Some(b) = orelse {
+                    stmts_exprs_mut(b, f);
+                }
+            }
+            HirStmtKind::Try { body, handlers, orelse, finally } => {
+                stmts_exprs_mut(body, f);
+                for h in handlers {
+                    stmts_exprs_mut(&mut h.body, f);
+                }
+                for b in [orelse, finally].into_iter().flatten() {
+                    stmts_exprs_mut(b, f);
+                }
+            }
+            HirStmtKind::Del { .. }
+            | HirStmtKind::Break
+            | HirStmtKind::Continue
+            | HirStmtKind::Pass
+            | HirStmtKind::Import { .. }
+            | HirStmtKind::ImportFrom { .. }
+            | HirStmtKind::TraitDef(_)
+            | HirStmtKind::Extern { .. } => {}
+        }
+    }
+}
+
+/// Is a method a static one: `@staticmethod`, without `self`?
+pub fn is_static_method(f: &HirFunc) -> bool {
+    f.decorators.iter().any(|d| d.name == "staticmethod")
+        && !matches!(
+            f.params.first().map(|p| &p.kind),
+            Some(crate::ast::ParamKind::SelfRef | crate::ast::ParamKind::SelfMut | crate::ast::ParamKind::SelfOwn)
+        )
+        && !matches!(f.params.first().map(|p| &p.kind), Some(crate::ast::ParamKind::Normal { name, .. }) if name == "self")
+}
+
+/// The static methods of classes and enums (spec/types.md, *Static
+/// methods*) become module-level functions named `C.make`, after their
+/// type: generic over the type's parameters, then their own. A call on
+/// the type (`C.make(1)`, `C.make` as a value) names that function.
+/// Runs on a whole program (a module, or the linked modules), after
+/// names are linked: `C` is the name its type links under.
+pub fn lift_static_methods(module: &mut HirModule) {
+    let mut statics: std::collections::HashMap<String, std::collections::HashSet<String>> = std::collections::HashMap::new();
+    let mut out = Vec::with_capacity(module.stmts.len());
+    for mut s in std::mem::take(&mut module.stmts) {
+        let (name, tps, methods) = match &mut s.kind {
+            HirStmtKind::ClassDef(c) => (c.name.clone(), c.type_params.clone(), &mut c.methods),
+            HirStmtKind::EnumDef(e) => (e.name.clone(), e.type_params.clone(), &mut e.methods),
+            _ => {
+                out.push(s);
+                continue;
+            }
+        };
+        let mut lifted = Vec::new();
+        methods.retain(|m| match &m.kind {
+            HirStmtKind::FuncDef(f) if is_static_method(f) => {
+                let mut f = f.clone();
+                statics.entry(name.clone()).or_default().insert(f.name.clone());
+                f.name = format!("{}.{}", name, f.name);
+                let mut all = tps.clone();
+                all.extend(f.type_params);
+                f.type_params = all;
+                lifted.push(HirStmt { kind: HirStmtKind::FuncDef(f), span: m.span });
+                false
+            }
+            _ => true,
+        });
+        out.push(s);
+        out.extend(lifted);
+    }
+    module.stmts = out;
+    if statics.is_empty() {
+        return;
+    }
+    rewrite_static_calls(module, &|c, m| statics.get(c).is_some_and(|ms| ms.contains(m)));
+}
+
+/// `C.make` → the name `C.make` wherever `is_static(C, make)`: a REPL
+/// snippet's use of an earlier snippet's static method.
+pub fn rewrite_static_calls(module: &mut HirModule, is_static: &dyn Fn(&str, &str) -> bool) {
+    stmts_exprs_mut(&mut module.stmts, &mut |e| {
+        if let HirExprKind::Attr { value, name } = &e.kind {
+            if let HirExprKind::Name(c) = &value.kind {
+                if is_static(c, name) {
+                    e.kind = HirExprKind::Name(format!("{}.{}", c, name));
+                }
+            }
+        }
+    });
+}
+
 pub fn resolve_patterns(module: &mut HirModule, known: &std::collections::HashSet<String>) {
     fn pattern(p: &mut HirPattern, known: &std::collections::HashSet<String>) {
         match p {

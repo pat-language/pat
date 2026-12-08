@@ -340,6 +340,13 @@ impl<'a> Typer<'a> {
     /// A typed expression: the checker's type where the program wrote
     /// it, else from the node's structure and the bindings in scope.
     pub fn expr(&mut self, e: &HirExpr) -> MirExpr {
+        // `V.default()` of a builtin type argument (src/mir.rs): its value
+        if let HirExprKind::Call { func, args, .. } = &e.kind {
+            if args.is_empty() && matches!(&func.kind, HirExprKind::Name(n) if n == "__default_of") {
+                let t = self.types.and_then(|t| t.get(e)).cloned().map(|t| self.sub(t)).unwrap_or(Type::Any);
+                return default_value(&t, e.span);
+            }
+        }
         let mut out = MirExpr::from_hir_shallow(e, &mut |c| self.expr(c));
         out.ty = self.types.and_then(|t| t.get(e)).cloned().or_else(|| self.infer(&out)).map(|t| self.sub(t));
         // a callee naming a constructor (`list()` of a comprehension's
@@ -444,6 +451,35 @@ impl<'a> Typer<'a> {
             }
             _ => return None,
         })
+    }
+}
+
+/// The `Default` value of a type, typed: a builtin's zero or empty
+/// value, a tuple's of its elements, a class's or an enum's
+/// `C.default()` (its instance for a generic C, src/mir.rs). A type
+/// not known here (a generic body the instances replace) takes
+/// `__zero()`.
+pub fn default_value(t: &Type, span: crate::lexer::Span) -> MirExpr {
+    let lit = |kind: MirExprKind| MirExpr { kind, ty: Some(t.clone()), span };
+    let call = |name: String| {
+        let func = MirExpr { kind: MirExprKind::Name(name), ty: Some(Type::Function(vec![], Box::new(t.clone()))), span };
+        MirExpr { kind: MirExprKind::Call { func: Box::new(func), args: vec![], keywords: vec![] }, ty: Some(t.clone()), span }
+    };
+    match t {
+        Type::Int => lit(MirExprKind::Int(0)),
+        Type::Float => lit(MirExprKind::Float(0.0)),
+        Type::Num(k) => lit(MirExprKind::NumLit(*k, 0)),
+        Type::Bool => lit(MirExprKind::Bool(false)),
+        Type::Str => lit(MirExprKind::Str(String::new())),
+        Type::Char => lit(MirExprKind::Char('\0')),
+        Type::List(_) => lit(MirExprKind::List(vec![])),
+        Type::Set(_) => lit(MirExprKind::Set(vec![])),
+        Type::Dict(..) => lit(MirExprKind::Dict(vec![])),
+        Type::Option(_) => lit(MirExprKind::Name("None".to_string())),
+        Type::Tuple(ts) => lit(MirExprKind::Tuple(ts.iter().map(|x| default_value(x, span)).collect())),
+        Type::Class(n, args) | Type::Enum(n, args) if args.is_empty() => call(format!("{}.default", n)),
+        Type::Class(n, args) | Type::Enum(n, args) => call(crate::mir::instance_name(&format!("{}.default", n), args)),
+        _ => call("__zero".to_string()),
     }
 }
 

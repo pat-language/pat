@@ -599,6 +599,15 @@ impl Checker {
                 result
             }
             HirExprKind::Attr { value, name } => {
+                // `V.default()`: a static function of a type parameter's
+                // bound, the type argument's in each instance
+                if let HirExprKind::Name(tp) = &value.kind {
+                    if self.current_type_params.contains(tp) && self.lookup(tp).is_none() {
+                        let t = self.resolve_bound_static(tp, name, expr.span)?;
+                        self.expr_types.note_bound_static(expr, tp);
+                        return Ok(t);
+                    }
+                }
                 // the argument count of the call this attribute is the
                 // callee of (a builtin method's overload by arity)
                 let arity = self.call_arity.take();
@@ -998,6 +1007,42 @@ impl Checker {
 
     /// Resolve `x.name` where `x: T` and a trait bound of `T` declares the
     /// method. Returns the callable type (receiver excluded).
+    /// The type of `V.name`, a static function of one of the type
+    /// parameter V's bounds: `Default`'s `default() -> V`, or a trait's
+    /// function without `self` (with `Self` := V).
+    fn resolve_bound_static(&mut self, tp: &str, name: &str, span: Span) -> CResult<Type> {
+        let bounds = self.current_bounds.get(tp).cloned().unwrap_or_default();
+        if name == "default" && bounds.iter().any(|(n, _)| n == "Default") {
+            return Ok(Type::Function(vec![], Box::new(Type::TypeParam(tp.to_string()))));
+        }
+        for (trait_name, trait_args) in &bounds {
+            let Some(tdef) = self.trait_defs.get(trait_name).cloned() else { continue };
+            let item = tdef.items.iter().find_map(|i| match i {
+                TraitItem::FuncSig { name: n, params, ret, .. } if n == name => Some((params.clone(), ret.clone())),
+                _ => None,
+            });
+            let Some((params, ret)) = item else { continue };
+            if matches!(params.first().map(|p| &p.kind), Some(ParamKind::SelfRef | ParamKind::SelfMut | ParamKind::SelfOwn)) {
+                return Err(self.err(format!("`{}.{}` takes `self`: call it on a value of type `{}`", trait_name, name, tp), span));
+            }
+            let tp_names: Vec<String> = tdef.type_params.iter().map(|p| p.name.clone()).collect();
+            self.validate_trait_item_params(&params, &tp_names, span)?;
+            let param_types = self.trait_item_params(&tdef, trait_args, tp, &params);
+            let ret_t = self.trait_item_ret(&tdef, trait_args, tp, &ret);
+            self.validate_type(&ret_t, span)?;
+            return Ok(Type::Function(param_types.iter().map(unwrap_qualifier).collect(), Box::new(unwrap_qualifier(&ret_t))));
+        }
+        let names: Vec<String> = bounds.iter().map(|(n, _)| n.clone()).collect();
+        let shown = if names.is_empty() { "none".to_string() } else { names.join(", ") };
+        Err(self.err(
+            format!(
+                "type parameter `{0}` has no static function `{1}` (bounds: {2})\n  help: a bound gives it: `{0}: Default` for `{0}.default()`",
+                tp, name, shown
+            ),
+            span,
+        ))
+    }
+
     fn resolve_bound_method(&mut self, tp: &str, name: &str, span: Span) -> CResult<Option<Type>> {
         let bounds = match self.current_bounds.get(tp) {
             Some(b) => b.clone(),
@@ -1159,6 +1204,12 @@ impl Checker {
         let pending: Vec<(Type, String)> = self.pending_bounds.split_off(mark);
         for (t, bound) in pending {
             let t = self.resolve(&t);
+            // a type argument the call left open (`var d: D = zero()` of
+            // `def zero[V: Default]() -> V`): checked at the block's end
+            if matches!(t, Type::Var(_)) {
+                self.late_bounds.push((t, bound, span));
+                continue;
+            }
             if !self.type_satisfies_bound(&t, &bound) {
                 return Err(self.err(
                     format!("type {} does not satisfy the bound `{}`", self.fmt(&t), bound),
@@ -2130,6 +2181,15 @@ impl Checker {
             if c == "Workgroup" && ATOMIC.contains(&name) {
                 return Err(self.err(
                     format!("a Workgroup has no `{}`: a kernel's atomics are an AtomicBuffer parameter's (storage); atomics in workgroup memory are not in pat's kernels", name),
+                    span,
+                ));
+            }
+        }
+        // a static method called on an instance: it is the type's
+        if let Type::Class(c, _) | Type::Enum(c, _) = &vt {
+            if self.functions.contains_key(&format!("{}.{}", c, name)) {
+                return Err(self.err(
+                    format!("`{1}` is a static method of `{0}`: call it on the type, `{0}.{1}(...)`", c, name),
                     span,
                 ));
             }

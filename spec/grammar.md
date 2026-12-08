@@ -233,7 +233,8 @@ type_arg      = type | ["-"] INT ;               (* an integer: a value
 decorator     = "@" IDENT ["(" type ")"] NEWLINE ;
                 (* `@constructor(C)` on a module-level `def` marks a factory
                    for class `C` — see ownership.md#privacy-and-construction *)
-                (* `@copy`, `@clone` on classes; `@trait(Name)` on methods *)
+                (* `@copy`, `@clone` on classes; `@trait(Name)` on methods;
+                   `@staticmethod` on a method without `self` *)
 
 class_def     = { decorator } "class" IDENT ["[" type_params "]"] ":" class_suite ;
 class_suite   = NEWLINE INDENT [docstring] { field | method } DEDENT ;
@@ -244,7 +245,9 @@ enum_suite    = NEWLINE INDENT [docstring] { variant | method } DEDENT ;
 variant       = IDENT ["(" [type { "," type }] ")"] NEWLINE ;
 
 trait_def     = "trait" IDENT ["[" type_params "]"] ":" suite ;
-                (* suite contains signatures only, no bodies *)
+                (* suite contains signatures only, no bodies; a signature
+                   without `self` is a static function (`def default()
+                   -> Self`) *)
 trait_item    = func_sig | operator_sig ;
 func_sig      = "def" IDENT "(" [params] ")" ["->" ret_type] [throws_clause] NEWLINE ;
 operator_sig  = "operator" op "(" [params] ")" ["->" ret_type] [throws_clause] NEWLINE ;
@@ -252,9 +255,9 @@ operator_sig  = "operator" op "(" [params] ")" ["->" ret_type] [throws_clause] N
 method        = { decorator } (func_def | operator_def) ;
                 (* a `def` without `@trait` is an inherent method; an
                    `operator` must carry `@trait(Name)`; a method's first
-                   parameter is `self` (there are no static methods: a
-                   function that needs no instance is a module-level
-                   `def`) *)
+                   parameter is `self`, except under `@staticmethod`: a
+                   static method, called on the type (spec/types.md,
+                   Static methods) *)
 operator_def  = "operator" op "(" [params] ")" ["->" ret_type] [throws_clause] ":" suite ;
 op            = "+" | "-" | "*" | "/" | "//" | "%" | "**" | "^" | "&" | "|" | "<<"
               | ">>" | "<" | ">" | "<=" | ">=" | "==" | "!=" | "[]" | "~" | "()" ;

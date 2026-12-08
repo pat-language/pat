@@ -476,7 +476,7 @@ fn study_fixes_in_every_mode() {
 /// The fixes the guide asked for, in every mode: `main() -> int throws E`
 /// exits with its int, a try-expression as a call's argument is its
 /// value, a list's method returning none used as a value (none, the
-/// list changed); a method without `self` (`@staticmethod`) and a str
+/// list changed); a static method called on an instance and a str
 /// method missing an argument (`s.split()`) are compile errors.
 #[test]
 fn guide_fixes_in_every_mode() {
@@ -498,7 +498,7 @@ fn guide_fixes_in_every_mode() {
         assert_eq!(run.status.code(), Some(5), "{:?}", rel);
     }
     let rejected = [
-        ("s.pat", "class A:\n    \"\"\"A.\n\n    n: n.\n    \"\"\"\n    n: int\n\n    @staticmethod\n    def make() -> int:\n        \"\"\"Make.\n\n        returns: 3.\n        \"\"\"\n        return 3\n\ndef main():\n    \"\"\"Run.\"\"\"\n    print(A.make())\n", "method `A.make` has no `self` parameter"),
+        ("s.pat", "class A:\n    \"\"\"A.\n\n    n: n.\n    \"\"\"\n    n: int\n\n    @staticmethod\n    def make() -> int:\n        \"\"\"Make.\n\n        returns: 3.\n        \"\"\"\n        return 3\n\ndef main():\n    \"\"\"Run.\"\"\"\n    print(A(1).make())\n", "`make` is a static method of `A`: call it on the type, `A.make(...)`"),
         ("w.pat", "def main():\n    \"\"\"Run.\"\"\"\n    print(\"  a  b \".split())\n", "missing argument: `split` expects 1, got 0"),
     ];
     for (file, src, msg) in rejected {
@@ -1500,6 +1500,209 @@ def main():
     var app: fn(list[int]) -> none = lambda var l: l.append(9)
     app(xs)
     print(xs)
+"#;
+
+/// `@staticmethod` makes a function of the type, called `C.make(...)`
+/// (a value, `C.make`; inside C's methods too), of a generic class or
+/// an enum as well; `Default`'s `default()` is the builtins' zero or empty
+/// value and a class's `@trait(Default)` impl, called `V.default()`
+/// through the bound (patweb's placeholder cell), in every mode.
+#[test]
+fn static_methods_and_default_in_every_mode() {
+    let dir = std::env::temp_dir().join(format!("pat_cli_static_default_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("s.pat"), STATICS).unwrap();
+    let want = "3 5 7 1 [5] point\nsq 1\n0 0.0 false [] true [] {} {} None (0, , [])\n0 0 [x] 0 [3]\n10 11 <>\n";
+    for args in [&["run", "s.pat"][..], &["run", "--interp", "s.pat"][..]] {
+        let (ok, out, err) = pat(&dir, args);
+        assert!(ok, "{:?}: {}", args, err);
+        assert_eq!(out, want, "{:?}", args);
+    }
+    for release in [false, true] {
+        let mut args = vec!["s.pat", "-o", "sbin"];
+        if release {
+            args.push("--release");
+        }
+        let st = Command::new(env!("CARGO_BIN_EXE_patc")).args(&args).current_dir(&dir).output().unwrap();
+        assert!(st.status.success(), "{}", String::from_utf8_lossy(&st.stderr));
+        let run = Command::new(dir.join("sbin")).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&run.stdout), want, "release {}", release);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+const STATICS: &str = r#""""Static methods and Default."""
+
+trait Named:
+    """Has a label."""
+    def label() -> str
+
+@clone
+class P:
+    """A point.
+
+    x: abscissa.
+    y: ordinate.
+    """
+    x: int
+    y: int
+
+    @staticmethod
+    def diag(n: int) -> P:
+        """On the diagonal.
+
+        n: the coordinate.
+        returns: (n, n).
+        """
+        return P(n, n)
+
+    def moved(self, d: int) -> P:
+        """Moved along the diagonal.
+
+        d: the step.
+        returns: the point.
+        """
+        return P.diag(d + self.x)
+
+    @trait(Default)
+    @staticmethod
+    def default() -> P:
+        """The origin.
+
+        returns: (0, 0).
+        """
+        return P.diag(0)
+
+    @trait(Named)
+    @staticmethod
+    def label() -> str:
+        """The label.
+
+        returns: it.
+        """
+        return "point"
+
+class Bag[T]:
+    """A bag.
+
+    items: its items.
+    """
+    items: list[T]
+
+    @staticmethod
+    def of(x: own T) -> Bag[T]:
+        """A bag of one.
+
+        x: the item.
+        returns: the bag.
+        """
+        return Bag([x])
+
+    @trait(Default)
+    @staticmethod
+    def default() -> Bag[T]:
+        """An empty bag.
+
+        returns: it.
+        """
+        return Bag([])
+
+enum Shape:
+    """A shape.
+
+    Dot: a dot.
+    Sq: a square.
+    """
+    Dot
+    Sq(int)
+
+    @staticmethod
+    def unit() -> Shape:
+        """The unit square.
+
+        returns: it.
+        """
+        return Sq(1)
+
+class Graph[V: Default + Clone + Eq + Display]:
+    """patweb's cells: a placeholder before the first evaluation.
+
+    vals: id to value.
+    computes: id to compute.
+    """
+    vals: dict[int, V]
+    computes: dict[int, fn(Graph[V]) -> V]
+
+    def derived(var self, compute: fn(Graph[V]) -> V) -> int:
+        """A derived cell.
+
+        compute: its function.
+        returns: its id.
+        """
+        var id = len(self.vals)
+        self.vals[id] = V.default()
+        self.computes[id] = compute
+        var r = compute(self)
+        self.vals[id] = r
+        return id
+
+    def get(self, id: int) -> V:
+        """Read.
+
+        id: the cell.
+        returns: its value.
+        """
+        return self.vals[id].clone()
+
+def zero[V: Default](tag: str) -> V:
+    """V's default.
+
+    tag: unused.
+    returns: the default.
+    """
+    return V.default()
+
+def label_of[T: Named](x: T) -> str:
+    """T's label.
+
+    x: a value of T.
+    returns: the label.
+    """
+    return T.label()
+
+def main():
+    """Run."""
+    var f = P.diag
+    print(P.diag(3).x, P.diag(1).moved(4).y, f(7).y, len(Bag.of("s").items), Bag.of(5).items, label_of(P(1, 2)))
+    match Shape.unit():
+        case Sq(n):
+            print("sq", n)
+        case Dot:
+            print("dot")
+    var i: int = zero("i")
+    var fl: float = zero("f")
+    var b: bool = zero("b")
+    var s: str = zero("s")
+    var c: char = zero("c")
+    var l: list[int] = zero("l")
+    var d: dict[str, int] = zero("d")
+    var st: set[str] = zero("st")
+    var o: Option[int] = zero("o")
+    var t: tuple[int, str, list[float]] = zero("t")
+    print(i, fl, b, f"[{s}]", c == '\0', l, d, st, o, t)
+    var p: P = zero("p")
+    var g: Bag[str] = zero("g")
+    var pt: tuple[P, int] = zero("pt")
+    l.append(3)
+    g.items.append("x")
+    print(p.x, p.y, g.items, pt[0].y, l)
+    var cells: Graph[int] = Graph({}, {})
+    var a = cells.derived(lambda var gr: len(gr.vals) * 10)
+    var e = cells.derived(lambda var gr: gr.get(a) + 1)
+    var texts: Graph[str] = Graph({}, {})
+    var w = texts.derived(lambda var gr: f"<{gr.vals[0]}>")
+    print(cells.get(a), cells.get(e), texts.get(w))
 "#;
 
 /// A box read from a shared parameter (or its fields) is not held while

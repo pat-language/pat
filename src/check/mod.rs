@@ -271,6 +271,9 @@ pub struct Checker {
     /// bounds to check after the enclosing call's arguments are unified
     /// (method calls: receiver resolution happens before the call)
     pub(crate) pending_bounds: Vec<(Type, String)>,
+    /// bounds on type arguments a call left open, checked at the end of
+    /// the enclosing block (or an outer one, while still open)
+    pub(crate) late_bounds: Vec<(Type, String, Span)>,
     /// the type arguments of the user method with type parameters the
     /// last attribute resolved to (its call records them: the MIR's
     /// instance of a generic method)
@@ -453,9 +456,23 @@ pub struct ExprTypes {
     /// (spec/ownership.md §2, §4): the MIR hands each over as `move`
     /// does (the borrow checker sees the checker immutably: a cell)
     moved: std::cell::RefCell<HashMap<(Span, u8, usize), String>>,
+    /// the static functions called through a type parameter's bound
+    /// (`V.default()` with `V: Default`): the callee `V.default` → `V`;
+    /// the MIR calls the type argument's in each instance
+    bound_statics: HashMap<(Span, u8, usize), String>,
 }
 
 impl ExprTypes {
+    /// `V` of a callee `V.default` that names a static function of a
+    /// type parameter's bound.
+    pub fn bound_static(&self, e: &HirExpr) -> Option<&str> {
+        self.bound_statics.get(&Self::key(e)).map(|s| s.as_str())
+    }
+
+    pub(crate) fn note_bound_static(&mut self, e: &HirExpr, tp: &str) {
+        self.bound_statics.insert(Self::key(e), tp.to_string());
+    }
+
     /// The `Compare` method a comparison calls (`__gt__`), if it calls one.
     pub fn compare_method(&self, span: Span) -> Option<&str> {
         self.compares.get(&span).map(|s| s.as_str())
@@ -669,6 +686,7 @@ impl Checker {
             current_bounds: HashMap::new(),
             current_type_params: Vec::new(),
             pending_bounds: Vec::new(),
+            late_bounds: Vec::new(),
             last_method_type_args: None,
             current_throws: Vec::new(),
             catch_stack: Vec::new(),
@@ -1847,6 +1865,16 @@ impl Checker {
         if trait_name == "Clone" && self.type_satisfies_bound(t, "Copy") {
             return true;
         }
+        // Default: the builtins' empty or zero value, a tuple's of its
+        // elements; a class or enum by its impl
+        if trait_name == "Default" {
+            match self.resolve(t) {
+                Type::Int | Type::Float | Type::Num(_) | Type::Bool | Type::Str | Type::Char => return true,
+                Type::List(_) | Type::Dict(..) | Type::Set(_) | Type::Option(_) => return true,
+                Type::Tuple(ts) => return ts.iter().all(|t| self.type_satisfies_bound(t, "Default")),
+                _ => {}
+            }
+        }
         match self.resolve(t) {
             Type::Any | Type::Var(_) => true, // unknown: defer
             Type::Int if trait_name == "BitNot" => true,
@@ -2111,7 +2139,7 @@ impl Checker {
     /// Check the trait bounds of a generic call against the instantiated
     /// type arguments (mapping: type param name → fresh var).
     pub(crate) fn check_bounds(
-        &self,
+        &mut self,
         bounds: &HashMap<String, Bounds>,
         mapping: &HashMap<String, Type>,
         span: Span,
@@ -2120,6 +2148,12 @@ impl Checker {
             if let Some(t) = mapping.get(tp) {
                 let t = self.resolve(t);
                 for (bname, _) in bs {
+                    // a type argument only the call's result gives
+                    // (`var d: D = zero()`): checked at the block's end
+                    if matches!(t, Type::Var(_)) {
+                        self.late_bounds.push((t.clone(), format!("{}: {}", tp, bname), span));
+                        continue;
+                    }
                     if !self.type_satisfies_bound(&t, bname) {
                         return Err(self.err(
                             format!(
@@ -2994,6 +3028,12 @@ impl Checker {
 
     /// The variant names of the enums checked so far, and the prelude's (a
     /// REPL snippet's patterns name them: hir::resolve_patterns).
+    /// Is `c.m` a static method the session knows (a REPL's earlier
+    /// snippet defined it)?
+    pub fn is_static_method(&self, c: &str, m: &str) -> bool {
+        (self.classes.contains_key(c) || self.enums.contains_key(c)) && self.functions.contains_key(&format!("{}.{}", c, m))
+    }
+
     pub fn known_variants(&self) -> HashSet<String> {
         let mut out: HashSet<String> = ["None", "Some", "Ok", "Err"].iter().map(|s| s.to_string()).collect();
         for e in self.enums.values() {
@@ -3218,6 +3258,13 @@ impl Checker {
                     }
                 }
                 let sig = self.func_sig(f, stmt.span)?;
+                // a static method (lifted to `C.make`, src/hir.rs) under
+                // `@trait(T)`: C implements T
+                if let (true, Some(t), Some((owner, m))) =
+                    (crate::hir::is_static_method(f), Self::method_trait(&f.decorators), f.name.rsplit_once('.'))
+                {
+                    self.static_trait_impl(&t, owner, m, f, &sig, stmt.span)?;
+                }
                 self.functions.insert(f.name.clone(), sig.clone());
                 self.param_names.insert(f.name.clone(), normal_param_names(&f.params));
                 self.param_defaults.insert(f.name.clone(), normal_param_defaults(&f.params));
@@ -3294,6 +3341,41 @@ impl Checker {
         Ok(())
     }
 
+    /// A static method `owner.m` under `@trait(t)`: `Default`'s is
+    /// `@staticmethod def default() -> C`; a program's trait declares a
+    /// function `m` without `self` with as many parameters.
+    fn static_trait_impl(&mut self, t: &str, owner: &str, m: &str, f: &HirFunc, sig: &FuncSig, span: Span) -> CResult<()> {
+        if t == "Default" {
+            let own = self.classes.get(owner).map(|c| c.type_params.len()).or_else(|| self.enums.get(owner).map(|e| e.type_params.len()));
+            let ok = m == "default"
+                && sig.params.is_empty()
+                && match self.resolve(&sig.ret) {
+                    Type::Class(n, args) | Type::Enum(n, args) => n == owner && Some(args.len()) == own,
+                    _ => false,
+                };
+            if !ok {
+                return Err(self.err(format!("a Default impl is `@trait(Default) @staticmethod def default() -> {}` (found `{}`)", owner, m), span));
+            }
+        } else if let Some(td) = self.trait_defs.get(t) {
+            let declared = td.items.iter().find_map(|it| match it {
+                crate::ast::TraitItem::FuncSig { name, params, .. } if name == m => Some(params.len()),
+                _ => None,
+            });
+            match declared {
+                Some(n) if n == f.params.len() => {}
+                Some(n) => {
+                    return Err(self.err(
+                        format!("`{}.{}` implements `{}.{}` with {} parameter(s), the trait declares {}: an implementation takes the trait's parameters", owner, m, t, m, f.params.len(), n),
+                        span,
+                    ))
+                }
+                None => return Err(self.err(format!("trait `{}` declares no function `{}`", t, m), span)),
+            }
+        }
+        self.trait_impls.entry((t.to_string(), owner.to_string())).or_default();
+        Ok(())
+    }
+
     /// The trait a method implements, from its `@trait(Name)` decorator.
     fn method_trait(decorators: &[Decorator]) -> Option<String> {
         decorators
@@ -3318,6 +3400,12 @@ impl Checker {
                     self.param_names.insert(format!("{}.{}", type_name, f.name), normal_param_names(&f.params));
                     self.param_defaults.insert(format!("{}.{}", type_name, f.name), normal_param_defaults(&f.params));
                     match Self::method_trait(&f.decorators) {
+                        Some(t) if t == "Default" => {
+                            return Err(self.err(
+                                format!("a Default impl is `@trait(Default) @staticmethod def default() -> {}`: a static method, without `self`", type_name),
+                                method.span,
+                            ));
+                        }
                         Some(t) => {
                             // Display (spec/types.md): `def fmt(self) -> str`
                             if t == "Display" {
@@ -4196,15 +4284,24 @@ impl Checker {
                         None => false,
                     };
                     if !has_self {
-                        let deco = if f.decorators.iter().any(|d| d.name == "staticmethod" || d.name == "classmethod") {
-                            "; `@staticmethod` and `@classmethod` are not part of pat"
+                        let deco = if f.decorators.iter().any(|d| d.name == "classmethod") {
+                            "; `@classmethod` is not part of pat"
                         } else {
                             ""
                         };
                         return Err(self.err(
                             format!(
-                                "method `{}.{}` has no `self` parameter: a method's first parameter is `self`{}\n  help: a function that needs no instance is a module-level `def {}(...)`, or a `@constructor({})` factory when it builds one",
-                                type_name, f.name, deco, f.name, type_name
+                                "method `{0}.{1}` has no `self` parameter: a method's first parameter is `self`{2}\n  help: a function of the type that needs no instance is `@staticmethod def {1}(...)`, called `{0}.{1}(...)`",
+                                type_name, f.name, deco
+                            ),
+                            method.span,
+                        ));
+                    }
+                    if f.decorators.iter().any(|d| d.name == "staticmethod") {
+                        return Err(self.err(
+                            format!(
+                                "`@staticmethod` `{0}.{1}` takes `self`: a static method has no instance\n  help: drop `self` and call it `{0}.{1}(...)`, or drop `@staticmethod` for a method",
+                                type_name, f.name
                             ),
                             method.span,
                         ));
@@ -4380,10 +4477,20 @@ impl Checker {
         // are checked at the end of the block: later statements may
         // resolve the lambda's param types (e.g. `xs.map(dbl)`)
         let mark = self.deferred_lambdas.len();
+        let bounds_mark = self.late_bounds.len();
         for s in stmts {
             self.check_stmt(s)?;
         }
-        self.drain_deferred_lambdas(mark)
+        self.drain_deferred_lambdas(mark)?;
+        for (t, bound, span) in self.late_bounds.split_off(bounds_mark) {
+            let t = self.resolve(&t);
+            if matches!(t, Type::Var(_)) {
+                self.late_bounds.push((t, bound, span));
+            } else if !self.type_satisfies_bound(&t, bound.rsplit(": ").next().unwrap_or(&bound)) {
+                return Err(self.err(format!("type {} does not satisfy the bound `{}`", self.fmt(&t), bound), span));
+            }
+        }
+        Ok(())
     }
 
     /// Check the deferred lambda bodies recorded since `mark`.

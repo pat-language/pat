@@ -1779,6 +1779,13 @@ mod tests {
         assert_eq!(format_source(src).unwrap(), src);
     }
 
+    /// A static method and a `Default` impl print back as written.
+    #[test]
+    fn static_methods_round_trip() {
+        let src = "\"\"\"S.\"\"\"\n\nclass C:\n    \"\"\"C.\n\n    n: n.\n    \"\"\"\n    n: int\n\n    @staticmethod\n    def make(n: int) -> C:\n        \"\"\"Make.\n\n        n: n.\n        returns: it.\n        \"\"\"\n        return C(n)\n\n    @trait(Default)\n    @staticmethod\n    def default() -> C:\n        \"\"\"Zero.\n\n        returns: it.\n        \"\"\"\n        return C.make(0)\n\ndef zero[V: Default]() -> V:\n    \"\"\"Zero.\n\n    returns: it.\n    \"\"\"\n    return V.default()\n";
+        assert_eq!(format_source(src).unwrap(), src);
+    }
+
     /// The runtime's own files are as patfmt writes them (a file's
     /// header comments above its docstring, the loader reads them there).
     #[test]

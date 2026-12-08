@@ -235,6 +235,8 @@ impl JitSession {
         let mut hir = crate::hir::lower(&ast).map_err(|e| e.message)?;
         // a pattern may name a variant of an earlier snippet's enum
         crate::hir::resolve_patterns(&mut hir, &self.checker.known_variants());
+        // `C.make` of an earlier snippet's static method
+        crate::hir::rewrite_static_calls(&mut hir, &|c, m| self.checker.is_static_method(c, m));
         self.checker.check_snippet(&hir).map_err(|e| format!("{}:{}: {}", e.span.line, e.span.col, e.message))?;
         let types = self.checker.take_types();
         let written = hir.stmts.clone();

@@ -598,9 +598,10 @@ def main():
 - A class declares typed fields; the constructor takes them by position
   or by name (`Item("pen", 150)`, `Item(name = "pad", unit = 400)`);
   fields with defaults may be omitted. There is no `__init__`, no
-  inheritance, no `@staticmethod` or `@classmethod`: a custom
-  constructor is a module-level function `def make_item(...) -> Item`
-  (marked `@constructor(Item)` when it sets `private` fields).
+  inheritance, no `@classmethod`: a custom constructor is a
+  `@staticmethod` without `self`, called `Item.make(...)`, or a
+  module-level function `def make_item(...) -> Item` (marked
+  `@constructor(Item)` when it sets `private` fields).
 - `self.field` reads; assigning a field needs `var self` (or a `var`
   binding outside the class).
 - A trait is implemented **inside the class body**: each method marked

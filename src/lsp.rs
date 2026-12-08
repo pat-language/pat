@@ -317,6 +317,14 @@ fn member_named(hir: &HirModule, name: &str) -> Option<(String, Span)> {
     None
 }
 
+/// The static method `q.name` (`C.make`, lifted to a module-level
+/// function of that name): (hover text, definition span).
+fn static_named(m: &modules::LoadedModule, hir: &HirModule, name: &str, qualifier: Option<&str>) -> Option<(String, Span)> {
+    let q = qualifier?;
+    let owner = linked_name(m, hir, q, None);
+    item_named(hir, &format!("{}.{}", owner, name))
+}
+
 fn loc_of(program: &Program, sp: Span) -> Option<Loc> {
     // a runtime library file: its spans carry a library file id, and its
     // source is the library's (on disk when found, else materialized)
@@ -343,6 +351,10 @@ pub fn hover(a: &Analysis, file: &Path, pos: Pos) -> Option<String> {
     // after a dot: a method or field; else (`geo.dot` on a module alias)
     // a program-level item
     if after_dot {
+        // `C.make`: the static method, a module-level `C.make` (src/hir.rs)
+        if let Some((text, _)) = static_named(&m, hir, &name, qualifier_at(&m.src, pos).as_deref()) {
+            return Some(text);
+        }
         if let Some((text, _)) = member_named(hir, &name) {
             return Some(text);
         }
@@ -367,7 +379,8 @@ pub fn definition(a: &Analysis, file: &Path, pos: Pos) -> Option<Loc> {
     let hir = a.hir.as_ref()?;
     let item = linked_name(&m, hir, &name, qualifier_at(&m.src, pos).as_deref());
     if after_dot {
-        return member_named(hir, &name)
+        return static_named(&m, hir, &name, qualifier_at(&m.src, pos).as_deref())
+            .or_else(|| member_named(hir, &name))
             .or_else(|| item_named(hir, &item))
             .and_then(|(_, sp)| loc_of(program, sp));
     }
@@ -1100,6 +1113,29 @@ pub fn apply_change(text: &str, start: Pos, end: Pos, new_text: &str) -> String 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The language server on the newer forms: no diagnostics; hover and
+    /// definition on `P.origin` reach the static method.
+    #[test]
+    fn new_forms_hover_and_definition() {
+        let dir = std::env::temp_dir().join(format!("pat_lsp_forms_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let entry = dir.join("forms.pat");
+        let src = FORMS;
+        std::fs::write(&entry, src).unwrap();
+        let a = analyze(&entry, &|_| None);
+        assert!(a.diagnostics.is_empty(), "{:?}", a.diagnostics);
+        let line = src.lines().position(|l| l.contains("var o = P.origin()")).unwrap();
+        let ch = src.lines().nth(line).unwrap().find("origin()").unwrap();
+        let h = hover(&a, &entry, Pos { line, character: ch }).unwrap();
+        assert!(h.contains("def P.origin() -> P") && h.contains("The origin."), "{}", h);
+        let d = definition(&a, &entry, Pos { line, character: ch }).unwrap();
+        // (a decorated method starts at its decorator)
+        assert_eq!(d.line, src.lines().position(|l| l.contains("@staticmethod")).unwrap() + 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    const FORMS: &str = "\"\"\"Forms.\"\"\"\n\nclass P:\n    \"\"\"A point.\n\n    x: abscissa.\n    \"\"\"\n    x: int\n\n    @staticmethod\n    def origin() -> P:\n        \"\"\"The origin.\n\n        returns: it.\n        \"\"\"\n        return P(0)\n\n    def bump(var self):\n        \"\"\"Move right.\"\"\"\n        self.x += 1\n\ndef main():\n    \"\"\"Run.\"\"\"\n    var o = P.origin()\n    var f: fn(P) -> none = lambda var p: p.bump()\n    f(o)\n    print(o.x)\n";
 
     #[test]
     fn import_errors_point_at_the_name() {

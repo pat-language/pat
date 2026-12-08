@@ -560,6 +560,7 @@ pub fn link(program: &Program) -> Result<HirModule, LoadError> {
     let mut out = HirModule { doc, stmts };
     let known = crate::hir::variant_names(&out);
     crate::hir::resolve_patterns(&mut out, &known);
+    crate::hir::lift_static_methods(&mut out);
     Ok(out)
 }
 

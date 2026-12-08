@@ -2637,6 +2637,18 @@ impl Lowerer<'_> {
         Some(inst)
     }
 
+    /// The instances of the generic classes' `default` a builtin's
+    /// default holds (a tuple's elements: `(C[int], int)`), asked for.
+    fn default_instances(&mut self, t: &crate::check::Type) {
+        match t {
+            crate::check::Type::Tuple(ts) => ts.iter().for_each(|t| self.default_instances(t)),
+            crate::check::Type::Class(n, args) | crate::check::Type::Enum(n, args) if !args.is_empty() => {
+                self.type_fn_instance_of(&format!("{}.default", n), args.clone());
+            }
+            _ => {}
+        }
+    }
+
     /// The instance of a generic function at these (concrete) type
     /// arguments, asked for once.
     fn type_fn_instance_of(&mut self, fname: &str, args: Vec<crate::check::Type>) -> Option<String> {
@@ -3499,6 +3511,39 @@ impl Lowerer<'_> {
                         func: Box::new(HirExpr { kind: HirExprKind::Name("__simd".to_string()), span: func.span }),
                         args: vec![args[0].clone(), HirExpr { kind: HirExprKind::Int(n), span: expr.span }],
                         keywords: vec![],
+                    },
+                    span: expr.span,
+                };
+                return self.lower_expr(out, &call, hoist);
+            }
+        }
+        // `V.default()`, a static function of a type parameter's bound:
+        // in an instance, the type argument's (`C.default`, its instance
+        // for a generic C); a builtin's default is its value, built at
+        // its type by the typed MIR (`__default_of`, src/mir_typer.rs)
+        if let HirExprKind::Call { func, args, keywords } = &expr.kind {
+            if let (HirExprKind::Attr { name, .. }, Some(tp)) = (&func.kind, self.types.and_then(|t| t.bound_static(func))) {
+                let t = self.type_env.get(tp).cloned().filter(is_concrete);
+                let callee = match &t {
+                    Some(crate::check::Type::Class(n, targs) | crate::check::Type::Enum(n, targs)) => {
+                        let fname = format!("{}.{}", n, name);
+                        if targs.is_empty() {
+                            fname
+                        } else {
+                            self.type_fn_instance_of(&fname, targs.clone()).unwrap_or(fname)
+                        }
+                    }
+                    Some(t) => {
+                        self.default_instances(t);
+                        "__default_of".to_string()
+                    }
+                    None => "__default_of".to_string(),
+                };
+                let call = HirExpr {
+                    kind: HirExprKind::Call {
+                        func: Box::new(HirExpr { kind: HirExprKind::Name(callee), span: func.span }),
+                        args: args.clone(),
+                        keywords: keywords.clone(),
                     },
                     span: expr.span,
                 };

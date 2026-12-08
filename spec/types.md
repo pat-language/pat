@@ -72,6 +72,22 @@ In an annotation (`var x: T = ...`, a field), a bare `T` is owned.
   field holds.
 - `enum` — nominal sum type; variants may carry payloads. Like classes,
   enums declare methods and trait operators in their body.
+- **Static methods.** `@staticmethod` on a method without `self` makes
+  a function of the type: it is called on the type, `C.make(1)` (inside
+  C's methods too), and `C.make` is its function value. A generic
+  type's static method is generic over the type's parameters, inferred
+  at the call as a generic function's are (`Bag.of(5)` is a
+  `Bag[int]`). Calling it on an instance (`c.make(1)`) is an error
+  whose fix is `C.make(...)`.
+
+  ```pat
+  class P:
+      x: int
+
+      @staticmethod
+      def origin() -> P:
+          return P(0)
+  ```
 - Class decorators: `@copy` (all fields `Copy` → the class is `Copy`),
   `@clone` (generates a `Clone` impl), `@send` (its pointer fields
   cross threads: spec/ownership.md §10).
@@ -393,6 +409,14 @@ def mul[R: int, K: int, C: int](a: Matrix[R, K], b: Matrix[K, C]) -> Matrix[R, C
   the `Add` declaration, and `x.area()` resolves through `T: Area`. At a
   call site the inferred type argument must satisfy the bound (a missing
   impl is a compile error naming the type and the bound).
+- A trait's signature without `self` is a static function: a type
+  implements it with a static method (`@trait(T) @staticmethod def
+  make() -> C`), and generic code calls it on the type parameter,
+  `V.make()` with `V: T` (`V.default()` with `V: Default`). Each
+  instance calls its type argument's.
+- A bound on a type parameter only the result gives (`def zero[V:
+  Default]() -> V`, `var d: D = zero()`) is checked where the
+  enclosing block has fixed it.
 - *Open:* trait objects (`ref Display`) — v1 is generics only.
 
 ## Inference
@@ -762,6 +786,7 @@ Notes:
 | Trait | Role |
 |---|---|
 | `Copy` | implicit copy on assignment / argument passing (marker) |
+| `Default` | `@staticmethod def default() -> Self` — the type's default value, `V.default()` through a bound `V: Default`; the builtins have it (`int` 0, `float` 0.0, `bool` false, `str` "", `char` `'\0'`, an empty list, dict or set, `Option` None, a tuple of `Default` elements); a class or enum by `@trait(Default) @staticmethod def default() -> C` (`@clone` and `@copy` do not derive it) |
 | `Clone` | `.clone()` — deep copy; implied by `Copy`; `@clone` derives it for a class; an enum has it when every payload type has it (a recursive enum included), as `Option` and `Result` do |
 | `Drop` | `drop(own self)` — deterministic destruction |
 | `Error` | `def message(self) -> str` — required for `raise`; supertrait `Send` |

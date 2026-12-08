@@ -2306,3 +2306,27 @@ fn lambda_var_parameters() {
     let err = check_src(mapped).unwrap_err();
     assert!(err.contains("this lambda takes `var l`, and this builtin calls it with copies"), "{}", err);
 }
+
+/// `@staticmethod` makes a method of the type, called `C.make(...)`
+/// (and `C.make` inside C's methods); `Default` is a trait of static
+/// `default() -> Self`, the builtins' zero or empty value, called
+/// `V.default()` through a bound. Each misuse is an error naming its fix.
+#[test]
+fn static_methods_and_default() {
+    let c = "class C:\n    n: int\n\n    @staticmethod\n    def make(n: int) -> C:\n        return C(n)\n\n    def next(self) -> C:\n        return C.make(self.n + 1)\n\n";
+    let ok = format!("{}def zero[V: Default]() -> V:\n    return V.default()\n\ndef main():\n    var a = C.make(1)\n    var f = C.make\n    print(a.next().n, f(2).n)\n    var z: tuple[int, str, list[int], Option[float]] = zero()\n    print(z)\n", c);
+    assert!(check_src(&ok).is_ok(), "{:?}", check_src(&ok));
+    let cases = [
+        (format!("{}def main():\n    print(C(1).make(2).n)\n", c), "`make` is a static method of `C`: call it on the type, `C.make(...)`"),
+        ("class D:\n    n: int\n\n    def make(n: int) -> int:\n        return n\n".to_string(), "help: a function of the type that needs no instance is `@staticmethod def make(...)`, called `D.make(...)`"),
+        ("class D:\n    n: int\n\n    @staticmethod\n    def make(self) -> int:\n        return 1\n".to_string(), "`@staticmethod` `D.make` takes `self`"),
+        ("def zero[V]() -> V:\n    return V.default()\n".to_string(), "type parameter `V` has no static function `default` (bounds: none)"),
+        ("class D:\n    n: int\n\n    @trait(Default)\n    def default(self) -> D:\n        return D(0)\n".to_string(), "a Default impl is `@trait(Default) @staticmethod def default() -> D`"),
+        ("class D:\n    n: int\n\n    @trait(Default)\n    @staticmethod\n    def default() -> int:\n        return 0\n".to_string(), "a Default impl is `@trait(Default) @staticmethod def default() -> D` (found `default`)"),
+        ("@clone\nclass D:\n    n: int\n\ndef zero[V: Default]() -> V:\n    return V.default()\n\ndef main():\n    var d: D = zero()\n".to_string(), "Default"),
+    ];
+    for (src, want) in cases {
+        let err = check_src(&src).expect_err(&src);
+        assert!(err.contains(want), "{}\n{}", src, err);
+    }
+}

@@ -1181,6 +1181,8 @@ impl Interp {
         let checker = self.checker.get_or_insert_with(crate::check::Checker::new);
         // a pattern may name a variant of an earlier snippet's enum
         crate::hir::resolve_patterns(&mut hir, &checker.known_variants());
+        // `C.make` of an earlier snippet's static method
+        crate::hir::rewrite_static_calls(&mut hir, &|c, m| checker.is_static_method(c, m));
         if let Err(e) = checker.check_snippet(&hir) {
             return Err(Signal::Raise(exception(
                 "TypeError",
