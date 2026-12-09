@@ -40,6 +40,88 @@ def main():
 
 In the trait's signature, `self` designates the implementing type (`Self`). A method without `@trait` in a class body is an ordinary (inherent) method; only trait methods carry the decorator.
 
+## Static methods: `@staticmethod`, and the `Default` trait
+
+A method without `self`, decorated `@staticmethod`, is a **static method**: a function of the type, called on the type — `P.diag(3)` — including inside the type's own methods; `P.diag` alone is its function value. A generic type's static method is generic over the type's parameters: `Bag.of(5)` is a `Bag[int]`, or explicitly `Box.make[int](5)`. Calling it on an instance is an error that names the right form: "`make` is a static method of `C`: call it on the type, `C.make(...)`".
+
+A trait's signature without `self` is a **static function** of the trait. `Default` is the builtin one: `default() -> Self`, a type's zero or empty value. The builtins have it — `int` 0, `float` 0.0, `bool` false, `str` "", `char`, an empty list, dict or set, `Option` None, a tuple of `Default` elements. A class or enum implements it with `@trait(Default) @staticmethod def default() -> C` (`@clone` and `@copy` do not derive it). In generic code, `V.default()` works with the bound `V: Default` and resolves at compile time, like any other bound.
+
+```pat
+"""Static methods and the Default trait."""
+
+@clone
+class P:
+    """A point.
+
+    x: abscissa.
+    y: ordinate.
+    """
+    x: int
+    y: int
+
+    @staticmethod
+    def diag(n: int) -> P:
+        """On the diagonal.
+
+        n: the coordinate.
+        returns: (n, n).
+        """
+        return P(n, n)
+
+    @trait(Default)
+    @staticmethod
+    def default() -> P:
+        """The origin.
+
+        returns: (0, 0).
+        """
+        return P(0, 0)
+
+class Box[T]:
+    """A box.
+
+    item: the content.
+    """
+    item: T
+
+    @staticmethod
+    def make(x: own T) -> Box[T]:
+        """A box of one.
+
+        x: the item.
+        returns: the box.
+        """
+        return Box(x)
+
+def zero[V: Default]() -> V:
+    """V's default value.
+
+    returns: V.default().
+    """
+    return V.default()
+
+def main():
+    """Run."""
+    var p = P.diag(3)  # called on the type
+    print(p.x, p.y)  # 3 3
+    var b = Box.make[int](5)  # explicit type argument on a static method
+    print(b.item)  # 5
+    var i: int = zero()  # the builtins have Default
+    var s: str = zero()
+    var o: Option[int] = zero()
+    print(i, f"[{s}]", o)  # 0 [] None
+    var q: P = zero()  # the class's own impl
+    print(q.x, q.y)  # 0 0
+```
+
+```sh
+$ pat run --interp traits.pat
+3 3
+5
+0 [] None
+0 0
+```
+
 ## Operators are traits
 
 Each operator desugars into a trait method lookup; a missing implementation is a compile error naming the operator and the two types. The main ones:
@@ -261,4 +343,4 @@ def main():
     print(a in [Vec2(9.0, 9.0), b])  # true
 ```
 
-The most useful built-in traits: `Copy` and `Clone` (ownership chapter), `Drop` (`drop(own self)`), `Display`, `Len` (behind `len(x)`), `Error` (`def message(self) -> str`, required for `raise` — errors chapter), the iterator (`def next(var self) -> Option[T]`, structural, without `@trait`), and `Send`/`Sync` for concurrency. Trait objects (`ref Display`) are not in v1: polymorphism remains static, via generics and bounds.
+The most useful built-in traits: `Copy` and `Clone` (ownership chapter), `Drop` (`drop(own self)`), `Display`, `Default` (a static `default() -> Self`, the type's zero or empty value — above), `Len` (behind `len(x)`), `Error` (`def message(self) -> str`, required for `raise` — errors chapter), the iterator (`def next(var self) -> Option[T]`, structural, without `@trait`), and `Send`/`Sync` for concurrency. Trait objects (`ref Display`) are not in v1: polymorphism remains static, via generics and bounds.

@@ -104,6 +104,47 @@ ownership.pat:14:11: error: cannot use `l`: it is mutably borrowed
 
 On the other hand `extend(l, [len(l)])` is accepted: `len(l)` reads `l` whole and returns an `int` (a `Copy` value), it is not a borrow that lasts. It is `extend(l, l)` that would be the usual error — the second argument borrows `l` while the first mutably borrows it ("cannot mutably borrow `l`: it is already borrowed by a call").
 
+A **lambda** can take a `var` parameter too: `lambda var l: l.append(3)` takes `l` as a mutable borrow from the caller, exactly like a `def`'s `l: var list[int]` — the lambda's body may call `var self` methods on it. Plain and `var` parameters mix (`lambda var l, n: l.append(n)`), and such a lambda fits wherever a `def` with the same `var` parameter fits — a `fn(list[int])` parameter accepts it:
+
+```pat
+"""Lambdas with var parameters: a mutable borrow from the caller."""
+
+def apply1(f: fn(list[int]), l: var list[int]):
+    """Apply a one-argument function to l.
+
+    f: the function.
+    l: the list, mutably borrowed.
+    """
+    f(l)
+
+def apply2(f: fn(list[int], int), l: var list[int], n: int):
+    """Apply a two-argument function to l and n.
+
+    f: the function.
+    l: the list, mutably borrowed.
+    n: the value.
+    """
+    f(l, n)
+
+def main():
+    """Run."""
+    var g = [1, 2]
+    apply1(lambda var l: l.append(3), g)
+    print(g)  # [1, 2, 3]
+    apply2(lambda var l, n: l.append(n), g, 9)
+    print(g)  # [1, 2, 3, 9]
+    var h: fn(list[int]) = lambda var l: l.append(0)
+    apply1(h, g)
+    print(g)  # [1, 2, 3, 9, 0]
+```
+
+```sh
+$ pat run --interp ownership.pat
+[1, 2, 3]
+[1, 2, 3, 9]
+[1, 2, 3, 9, 0]
+```
+
 ## `move`: transferring ownership
 
 The `move` keyword transfers ownership: after `moved = move cart`, `moved` is the owner and `cart` is "moved" — any later use is a compile error. The `own` keyword, placed in front of a parameter's type, declares that the function **consumes** the argument:

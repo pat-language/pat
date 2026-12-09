@@ -128,6 +128,34 @@ negative zero positive
 circle 2.0 with 5
 ```
 
+A tuple written as the subject — `match (a, b):` — is the match's own and is never stored: its elements are read **in place**, nothing is cloned, so matching on two borrowed parameters needs no copy (the bindings borrow, as usual):
+
+```pat
+"""A tuple as a match subject reads its elements in place."""
+
+def describe(a: int, b: str) -> str:
+    """Describe the pair (a, b), read in place.
+
+    a: the number.
+    b: the word.
+    returns: the description.
+    """
+    return match (a, b):
+        case (0, s): "zero " + s
+        case (n, s): str(n) + " " + s
+
+def main():
+    """Run."""
+    print(describe(0, "zero"))  # zero zero
+    print(describe(2, "two"))  # 2 two
+```
+
+```sh
+$ pat run --interp match_tuple.pat
+zero zero
+2 two
+```
+
 ## Patterns
 
 A pattern can be:

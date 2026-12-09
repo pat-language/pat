@@ -128,6 +128,34 @@ negative zero positive
 circle 2.0 with 5
 ```
 
+Un tuple écrit comme sujet — `match (a, b):` — appartient au `match` et n'est jamais stocké : ses éléments sont lus **en place**, rien n'est cloné, donc faire un `match` sur deux paramètres empruntés ne demande aucune copie (les liaisons empruntent, comme d'habitude) :
+
+```pat
+"""A tuple as a match subject reads its elements in place."""
+
+def describe(a: int, b: str) -> str:
+    """Describe the pair (a, b), read in place.
+
+    a: the number.
+    b: the word.
+    returns: the description.
+    """
+    return match (a, b):
+        case (0, s): "zero " + s
+        case (n, s): str(n) + " " + s
+
+def main():
+    """Run."""
+    print(describe(0, "zero"))  # zero zero
+    print(describe(2, "two"))  # 2 two
+```
+
+```sh
+$ pat run --interp match_tuple.pat
+zero zero
+2 two
+```
+
 ## Les motifs
 
 Un motif peut être :

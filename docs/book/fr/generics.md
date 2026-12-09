@@ -42,14 +42,56 @@ def apply_twice[T](x: own T, f: fn(T) -> T) -> T:
 def main():
     """Run."""
     var p = Pair(1, "one")
-    print(p.first, p.second)                  # 1 one
-    print(identity(42))                       # 42
-    print(identity("hello"))                  # hello
-    print(apply_twice(5, lambda n: n * 3))    # 45
+    print(p.first, p.second)  # 1 one
+    print(identity(42))  # 42
+    print(identity("hello"))  # hello
+    print(apply_twice(5, lambda n: n * 3))  # 45
     print(apply_twice("ab", lambda t: t + "!"))  # ab!!
 ```
 
-Les arguments de type se **déduisent** à l'appel : `identity(42)` instancie `T = int`, `identity("hello")` instancie `T = str`, et le constructeur `Pair(1, "one")` déduit `A = int, B = str`. On peut aussi les écrire explicitement : `identity[int](42)`. Remarquez que `apply_twice` accepte une fonction comme paramètre, avec le type fonction `fn(T) -> T` — ici des lambdas.
+Les arguments de type se **déduisent** à l'appel : `identity(42)` instancie `T = int`, `identity("hello")` instancie `T = str`, et le constructeur `Pair(1, "one")` déduit `A = int, B = str`. On peut aussi les écrire explicitement : `identity[int](42)` — et les mêmes crochets fonctionnent sur un constructeur, `Pair[int, str](1, "one")` construit un `Pair[int, str]` (les arguments de l'appel sont vérifiés contre les types donnés), et sur une méthode générique (`Box.make[int](5)`) ; un argument manquant qui a une valeur par défaut la prend (ci-dessous). Écrit seul, non appelé, `Pair[int, str]` est une valeur de type, comme `Pair` lui-même. Un tuple comme argument de type s'écrit dans une annotation, pas dans les crochets : à l'intérieur, `Wrap[(int, str)]` se lit comme les deux arguments `int, str`. Deux formes n'existent pas encore : les crochets explicites sur une variante d'enum (`Option[int].Some(1)` est une erreur), et un type tuple dans des crochets explicites. Remarquez que `apply_twice` accepte une fonction comme paramètre, avec le type fonction `fn(T) -> T` — ici des lambdas, et une lambda peut déclarer des paramètres `var` (`lambda var l: l.append(3)` emprunte `l` en mutable auprès de l'appelant, comme un paramètre `var` d'un `def` — chapitre sur la propriété).
+
+```pat
+"""Explicit type arguments: constructor, function, annotation."""
+
+class Pair[A, B]:
+    """A pair of values of different types.
+
+    first: the left value.
+    second: the right value.
+    """
+    first: A
+    second: B
+
+class Wrap[T]:
+    """A wrapper.
+
+    item: the content.
+    """
+    item: T
+
+def empty[T]() -> list[T]:
+    """An empty list of T.
+
+    returns: [].
+    """
+    return []
+
+def main():
+    """Run."""
+    var p = Pair[int, str](1, "one")
+    print(p.first, p.second)  # 1 one
+    print(empty[str]())  # []
+    var w: Wrap[(int, str)] = Wrap((1, "one"))
+    print(w.item)  # (1, one)
+```
+
+```sh
+$ pat run --interp generics.pat
+1 one
+[]
+(1, one)
+```
 
 Un paramètre de type peut apparaître dans le type d'un paramètre (`x: own T`), dans le type de retour (`-> T`), ou dans les deux — c'est ce qui permet à `identity` de rendre exactement ce qu'elle a reçu, quel que soit le type.
 
@@ -80,10 +122,65 @@ def main():
     """Run."""
     var p = Pair(1, "one")
     var q = p.swap()
-    print(q.first, q.second)   # one 1
+    print(q.first, q.second)  # one 1
 ```
 
 La borne `A: Clone` exige que le type instancié possède `.clone()` — c'est elle qui autorise les `.clone()` dans le corps de `swap`. Un enum peut être générique de la même façon : `enum Tree[T]: Leaf | Node(T)`.
+
+Un paramètre de type peut aussi avoir une **valeur par défaut**, écrite après ses bornes : `class Box[V: Clone + Eq = CellVal]`. Les paramètres qui ont une valeur par défaut viennent après ceux qui n'en ont pas, et une valeur par défaut peut nommer les paramètres qui la précèdent (`class Pair[A, B = A]`). Dans une annotation, `Box` seul signifie `Box[CellVal]`, et `Pair[int]` signifie `Pair[int, int]`. Une construction qui ne fixe rien sur `V` prend la valeur par défaut : `var b = Box([])` est un `Box[CellVal]` — là où l'inférence fixe `V`, c'est l'inférence qui gagne : `Box([1, 2])` est un `Box[int]`.
+
+```pat
+"""Default type parameters: Box[V: Clone + Eq = CellVal]."""
+
+@clone
+class CellVal:
+    """A cell value.
+
+    n: the number.
+    """
+    n: int
+
+    @trait(Eq)
+    operator ==(self, other: CellVal) -> bool:
+        """Equal when the numbers are.
+
+        other: the other value.
+        returns: n == other.n.
+        """
+        return self.n == other.n
+
+@clone
+class Box[V: Clone + Eq = CellVal]:
+    """A box; V defaults to CellVal.
+
+    items: the content.
+    """
+    items: list[V]
+
+class Pair[A, B = A]:
+    """A pair whose second type defaults to the first.
+
+    first: the left value.
+    second: the right value.
+    """
+    first: A
+    second: B
+
+def main():
+    """Run."""
+    var b = Box([])  # Box[CellVal] : rien ne fixe V, la valeur par défaut s'applique
+    var c = Box([1, 2])  # Box[int] : c'est l'inférence qui gagne
+    var d: Box[str] = Box([])  # annotation
+    print(type(b), type(c), type(d))  # Box[CellVal] Box[int] Box[str]
+    var p: Pair[int] = Pair(1, 2)
+    print(type(p))  # Pair[int, int]
+```
+
+```sh
+$ pat run --interp generics.pat
+Box[CellVal] Box[int] Box[str]
+Pair[int, int]
+```
 
 ## Les bornes (bounds) : `T: Display`, `T: Add`
 
@@ -122,7 +219,7 @@ def show_area[T: Area](x: T) -> float:
 
 def main():
     """Run."""
-    print(show_area(Square(3.0)))   # 9.0 puis 9.0
+    print(show_area(Square(3.0)))  # 9.0 puis 9.0
 ```
 
 Le décorateur `@trait(Area)` déclare l'implémentation du trait pour `Square` — en Pat il n'y a pas de bloc `impl` à part : un trait ne s'implémente que là où le type est défini. Au moment de l'appel, le type déduit doit satisfaire la borne, sinon c'est une erreur de compilation qui nomme le type et la borne :
@@ -144,7 +241,7 @@ def show_area[T: Area](x: T) -> float:
 
 def main():
     """Run."""
-    print(show_area(3))   # ERREUR : int n'a pas d'implémentation de Area
+    print(show_area(3))  # ERREUR : int n'a pas d'implémentation de Area
 ```
 
 ```sh
@@ -152,7 +249,7 @@ $ pat run --interp generics.pat
 generics.pat:17:11: error: type int does not satisfy the bound `T: Area`
 ```
 
-À l'intérieur du corps, la borne fait office de contrat : dans `def add[T: Add](a: T, b: T) -> T`, l'expression `a + b` se résout à travers la déclaration du trait `Add`. Si l'appel mélange deux types, l'erreur est la classique incompatibilité de types :
+À l'intérieur du corps, la borne fait office de contrat : dans `def add[T: Add](a: T, b: T) -> T`, l'expression `a + b` se résout à travers la déclaration du trait `Add`. Parmi les traits intégrés, `Default` — une unique fonction statique, `default() -> Self` — donne la valeur zéro ou vide d'un type : avec la borne `V: Default`, `V.default()` se résout à la compilation, comme toute autre borne (chapitre sur les traits). Si l'appel mélange deux types, l'erreur est la classique incompatibilité de types :
 
 ```pat
 """Type mismatch in a generic call."""
@@ -168,8 +265,8 @@ def add[T: Add](a: T, b: T) -> T:
 
 def main():
     """Run."""
-    print(add(1, 2))      # 3
-    print(add(1, "a"))    # ERREUR
+    print(add(1, 2))  # 3
+    print(add(1, "a"))  # ERREUR
 ```
 
 ```sh
@@ -198,9 +295,9 @@ def total[T: Add](xs: Iterable[T], start: own T) -> T:
 
 def main():
     """Run."""
-    print(total([1, 2, 3], 0))      # 6
-    print(total((10, 20), 5))       # 35
-    print(total({"a", "b"}, ""))    # "ab" ou "ba" (un set n'est pas ordonné)
+    print(total([1, 2, 3], 0))  # 6
+    print(total((10, 20), 5))  # 35
+    print(total({"a", "b"}, ""))  # "ab" ou "ba" (un set n'est pas ordonné)
 ```
 
 NB : `start` est déclaré `own T` (possédé) parce qu'avec une liste vide, c'est lui que la fonction retourne — et une valeur empruntée ne peut pas être retournée comme valeur possédée (voir le chapitre sur la propriété).
@@ -233,8 +330,8 @@ def main():
     """Run."""
     var c = Countdown(3)
     for x in c:
-        print(x)      # 3, 2, 1
-    print(list(c))    # [] — le compte à rebours est terminé
+        print(x)  # 3, 2, 1
+    print(list(c))  # [] — le compte à rebours est terminé
 ```
 
 Un itérateur est aussi un `Iterable[T]` : `list(it)`, `set(it)`, les compréhensions et `x in it` le consomment jusqu'au bout.
@@ -252,7 +349,7 @@ def count[K: int](seq: str) -> int:
     seq: the text.
     returns: how many times that letter appears.
     """
-    assert K > 0 and K <= 26       # vérifié à la compilation
+    assert K > 0 and K <= 26  # vérifié à la compilation
     var target = char(96 + K)
     var n = 0
     for c in seq:
@@ -262,8 +359,8 @@ def count[K: int](seq: str) -> int:
 
 def main():
     """Run."""
-    print(count[1]("banana"))    # 3 (les « a »)
-    print(count[14]("banana"))   # 2 (les « n »)
+    print(count[1]("banana"))  # 3 (les « a »)
+    print(count[14]("banana"))  # 2 (les « n »)
     # print(count("banana"))    # ERREUR : K doit être donné explicitement
 ```
 
@@ -281,4 +378,4 @@ $ pat run --interp generics.pat
 generics.pat:9:5: error: assert failed at compile time (with K = 40)
 ```
 
-Côté classes, les paramètres valeur font partie du type : `Matrix[2, 3]` et `Matrix[3, 2]` sont deux types différents (comme le type élément d'une liste, ils viennent d'une annotation ou du type attendu — il n'existe pas de forme constructeur explicite `Matrix[2, 3](...)`), et une instance s'affiche `Matrix[2, 3](...)`.
+Côté classes, les paramètres valeur font partie du type : `Matrix[2, 3]` et `Matrix[3, 2]` sont deux types différents (comme le type élément d'une liste, ils sont fixés par une annotation ou le type attendu — les crochets d'un constructeur prennent des arguments de type, pas des valeurs, donc `Matrix[2, 3](...)` est une erreur qui renvoie à l'annotation), et une instance s'affiche `Matrix[2, 3](...)`.

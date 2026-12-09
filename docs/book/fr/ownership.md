@@ -104,6 +104,47 @@ ownership.pat:14:11: error: cannot use `l`: it is mutably borrowed
 
 En revanche `extend(l, [len(l)])` est accepté : `len(l)` lit `l` en entier et renvoie un `int` (une valeur `Copy`), ce n'est pas un emprunt qui dure. C'est `extend(l, l)` qui serait l'erreur usuelle — le second argument emprunte `l` pendant que le premier l'emprunte en mutable (« cannot mutably borrow `l`: it is already borrowed by a call »).
 
+Une **lambda** peut aussi prendre un paramètre `var` : `lambda var l: l.append(3)` prend `l` comme un emprunt mutable auprès de l'appelant, exactement comme le `l: var list[int]` d'un `def` — le corps de la lambda peut appeler des méthodes `var self` sur `l`. Les paramètres simples et `var` se mélangent (`lambda var l, n: l.append(n)`), et une telle lambda convient partout où convient un `def` avec le même paramètre `var` — un paramètre de type `fn(list[int])` l'accepte :
+
+```pat
+"""Lambdas with var parameters: a mutable borrow from the caller."""
+
+def apply1(f: fn(list[int]), l: var list[int]):
+    """Apply a one-argument function to l.
+
+    f: the function.
+    l: the list, mutably borrowed.
+    """
+    f(l)
+
+def apply2(f: fn(list[int], int), l: var list[int], n: int):
+    """Apply a two-argument function to l and n.
+
+    f: the function.
+    l: the list, mutably borrowed.
+    n: the value.
+    """
+    f(l, n)
+
+def main():
+    """Run."""
+    var g = [1, 2]
+    apply1(lambda var l: l.append(3), g)
+    print(g)  # [1, 2, 3]
+    apply2(lambda var l, n: l.append(n), g, 9)
+    print(g)  # [1, 2, 3, 9]
+    var h: fn(list[int]) = lambda var l: l.append(0)
+    apply1(h, g)
+    print(g)  # [1, 2, 3, 9, 0]
+```
+
+```sh
+$ pat run --interp ownership.pat
+[1, 2, 3]
+[1, 2, 3, 9]
+[1, 2, 3, 9, 0]
+```
+
 ## `move` : transférer la propriété
 
 Le mot clé `move` transfère la propriété : après `moved = move cart`, c'est `moved` le propriétaire et `cart` est « déplacée » (moved) — toute utilisation ultérieure est une erreur de compilation. Le mot clé `own`, placé devant le type d'un paramètre, déclare que la fonction **consomme** l'argument :

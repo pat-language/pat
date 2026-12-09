@@ -102,6 +102,46 @@ The output clearly shows that modules initialize **in dependency order**: `price
 
 Each file has its module docstring (mandatory, as seen in the introduction), and a file is a single module, whatever path imports it.
 
+A **type alias** is imported like any other name a module defines: `from m import Limit` binds `Limit`, and `import m` reaches `m.Limit`. The alias names the same type in the importing module, with the names inside it meaning what they mean in the alias's own module. Here `m.pat` defines `type Limit = int[ge=1, le=100]`, and the entry imports it both ways:
+
+```pat
+"""Module m: a type alias."""
+
+type Limit = int[ge=1, le=100]
+
+var top: Limit = 100
+```
+
+```pat
+"""Import a type alias like any other name."""
+
+import m
+from m import Limit
+
+def clamp(x: Limit) -> Limit:
+    """Clamp x into [1, 100].
+
+    x: the value.
+    returns: x, bounded.
+    """
+    if x < 1:
+        return 1
+    if x > 100:
+        return 100
+    return x
+
+def main():
+    """Run."""
+    var a: Limit = 42
+    var b: m.Limit = clamp(500)
+    print(a, b, m.top)  # 42 100 100
+```
+
+```sh
+$ pat run --interp main.pat
+42 100 100
+```
+
 ## Namespaces: two modules, the same names
 
 Two modules can define the same names — here two `Vec2` and two `origin` — each reachable through its own module:

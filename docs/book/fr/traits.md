@@ -35,10 +35,92 @@ class Square:
 def main():
     """Run."""
     var s = Square(3.0)
-    print(s.area())   # 9.0
+    print(s.area())  # 9.0
 ```
 
 Dans la signature du trait, `self` désigne le type qui implémente (`Self`). Une méthode sans `@trait` dans le corps d'une classe est une méthode ordinaire (inherente) ; seules les méthodes d'un trait portent le décorateur.
+
+## Méthodes statiques : `@staticmethod`, et le trait `Default`
+
+Une méthode sans `self`, décorée `@staticmethod`, est une **méthode statique** : une fonction du type, appelée sur le type — `P.diag(3)` — y compris à l'intérieur des méthodes du type lui-même ; `P.diag` seul est sa valeur fonction. La méthode statique d'un type générique est générique sur les paramètres du type : `Bag.of(5)` est un `Bag[int]`, ou explicitement `Box.make[int](5)`. L'appeler sur une instance est une erreur qui nomme la bonne forme : « `make` est une méthode statique de `C` : appelez-la sur le type, `C.make(...)` ».
+
+Une signature de trait sans `self` est une **fonction statique** du trait. `Default` est celle qui est intégrée : `default() -> Self`, la valeur zéro ou vide d'un type. Les types intégrés l'ont — `int` 0, `float` 0.0, `bool` false, `str` "", `char`, une liste, un dict ou un ensemble vide, `Option` None, un tuple d'éléments `Default`. Une classe ou un enum l'implémente avec `@trait(Default) @staticmethod def default() -> C` (`@clone` et `@copy` ne la dérivent pas). Dans le code générique, `V.default()` fonctionne avec la borne `V: Default` et se résout à la compilation, comme toute autre borne.
+
+```pat
+"""Static methods and the Default trait."""
+
+@clone
+class P:
+    """A point.
+
+    x: abscissa.
+    y: ordinate.
+    """
+    x: int
+    y: int
+
+    @staticmethod
+    def diag(n: int) -> P:
+        """On the diagonal.
+
+        n: the coordinate.
+        returns: (n, n).
+        """
+        return P(n, n)
+
+    @trait(Default)
+    @staticmethod
+    def default() -> P:
+        """The origin.
+
+        returns: (0, 0).
+        """
+        return P(0, 0)
+
+class Box[T]:
+    """A box.
+
+    item: the content.
+    """
+    item: T
+
+    @staticmethod
+    def make(x: own T) -> Box[T]:
+        """A box of one.
+
+        x: the item.
+        returns: the box.
+        """
+        return Box(x)
+
+def zero[V: Default]() -> V:
+    """V's default value.
+
+    returns: V.default().
+    """
+    return V.default()
+
+def main():
+    """Run."""
+    var p = P.diag(3)  # appelée sur le type
+    print(p.x, p.y)  # 3 3
+    var b = Box.make[int](5)  # argument de type explicite sur une méthode statique
+    print(b.item)  # 5
+    var i: int = zero()  # les types intégrés ont Default
+    var s: str = zero()
+    var o: Option[int] = zero()
+    print(i, f"[{s}]", o)  # 0 [] None
+    var q: P = zero()  # l'implémentation propre à la classe
+    print(q.x, q.y)  # 0 0
+```
+
+```sh
+$ pat run --interp traits.pat
+3 3
+5
+0 [] None
+0 0
+```
 
 ## Les opérateurs sont des traits
 
@@ -95,8 +177,8 @@ def main():
     var b = Vec2(3.0, 4.0)
     var c = a + b
     var d = a * 2.5
-    print(c.x, c.y)   # 4.0 6.0
-    print(d.x, d.y)   # 2.5 5.0
+    print(c.x, c.y)  # 4.0 6.0
+    print(d.x, d.y)  # 2.5 5.0
 ```
 
 Sans implémentation, l'opérateur n'existe pas :
@@ -115,7 +197,7 @@ def main():
     """Run."""
     var a = P(1)
     var b = P(2)
-    print(a + b)   # ERREUR
+    print(a + b)  # ERREUR
 ```
 
 ```sh
@@ -217,8 +299,8 @@ def add_all[T: Add + Clone](xs: list[T]) -> T:
 
 def main():
     """Run."""
-    print(add_all([Vec2(1.0, 2.0), Vec2(3.0, 4.0)]).x)   # 4.0
-    print(add_all([Tag("a"), Tag("b")]))                 # ERREUR
+    print(add_all([Vec2(1.0, 2.0), Vec2(3.0, 4.0)]).x)  # 4.0
+    print(add_all([Tag("a"), Tag("b")]))  # ERREUR
 ```
 
 ```sh
@@ -257,8 +339,8 @@ def main():
     """Run."""
     var a = Vec2(1.0, 2.0)
     var b = Vec2(1.0, 2.0)
-    print(a == b, a != b)                       # true false
-    print(a in [Vec2(9.0, 9.0), b])             # true
+    print(a == b, a != b)  # true false
+    print(a in [Vec2(9.0, 9.0), b])  # true
 ```
 
-Les traits intégrés les plus utiles : `Copy` et `Clone` (chapitre sur la propriété), `Drop` (`drop(own self)`), `Display`, `Len` (derrière `len(x)`), `Error` (`def message(self) -> str`, requis pour `raise` — chapitre sur les erreurs), l'itérateur (`def next(var self) -> Option[T]`, structurel, sans `@trait`), et `Send`/`Sync` pour la concurrence. Les objets de trait (`ref Display`) ne sont pas en v1 : le polymorphisme reste statique, via les génériques et les bornes.
+Les traits intégrés les plus utiles : `Copy` et `Clone` (chapitre sur la propriété), `Drop` (`drop(own self)`), `Display`, `Default` (un `default() -> Self` statique, la valeur zéro ou vide du type — ci-dessus), `Len` (derrière `len(x)`), `Error` (`def message(self) -> str`, requis pour `raise` — chapitre sur les erreurs), l'itérateur (`def next(var self) -> Option[T]`, structurel, sans `@trait`), et `Send`/`Sync` pour la concurrence. Les objets de trait (`ref Display`) ne sont pas en v1 : le polymorphisme reste statique, via les génériques et les bornes.

@@ -131,6 +131,46 @@ $ pat run globals.pat
 
 Chaque fichier a sa docstring de module (obligatoire, comme vu dans l'introduction), et un fichier est un seul module, quel que soit le chemin qui l'importe.
 
+Un **alias de type** s'importe comme n'importe quel autre nom défini par un module : `from m import Limit` lie `Limit`, et `import m` atteint `m.Limit`. L'alias désigne le même type dans le module importateur, les noms à l'intérieur signifiant ce qu'ils signifient dans le module de l'alias. Ici `m.pat` définit `type Limit = int[ge=1, le=100]`, et l'entrée l'importe des deux façons :
+
+```pat
+"""Module m: a type alias."""
+
+type Limit = int[ge=1, le=100]
+
+var top: Limit = 100
+```
+
+```pat
+"""Import a type alias like any other name."""
+
+import m
+from m import Limit
+
+def clamp(x: Limit) -> Limit:
+    """Clamp x into [1, 100].
+
+    x: the value.
+    returns: x, bounded.
+    """
+    if x < 1:
+        return 1
+    if x > 100:
+        return 100
+    return x
+
+def main():
+    """Run."""
+    var a: Limit = 42
+    var b: m.Limit = clamp(500)
+    print(a, b, m.top)  # 42 100 100
+```
+
+```sh
+$ pat run --interp main.pat
+42 100 100
+```
+
 ## Les espaces de noms : deux modules, les mêmes noms
 
 Deux modules peuvent définir les mêmes noms — ici deux `Vec2` et deux `origin` — chacun joignable à travers son propre module :
