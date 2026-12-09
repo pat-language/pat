@@ -1946,6 +1946,54 @@ def main():
     print(t.items, m.items)
 "#;
 
+/// `int()`, `float()`, `bool()` and `str()` are Python's empty values,
+/// as `list()`, `set()` and `dict()` are, in every mode.
+#[test]
+fn zero_argument_conversions_in_every_mode() {
+    let dir = std::env::temp_dir().join(format!("pat_cli_zero_arg_conv_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("z.pat"), ZERO_ARG_CONV).unwrap();
+    let want = "0 0.0 false [] 0\n3 0.5 true x\n[1] {a} {k: 2} true true true true\n";
+    for args in [&["run", "z.pat"][..], &["run", "--interp", "z.pat"][..]] {
+        let (ok, out, err) = pat(&dir, args);
+        assert!(ok, "{:?}: {}", args, err);
+        assert_eq!(out, want, "{:?}", args);
+    }
+    for release in [false, true] {
+        let mut args = vec!["z.pat", "-o", "zbin"];
+        if release {
+            args.push("--release");
+        }
+        let st = Command::new(env!("CARGO_BIN_EXE_patc")).args(&args).current_dir(&dir).output().unwrap();
+        assert!(st.status.success(), "{}", String::from_utf8_lossy(&st.stderr));
+        let run = Command::new(dir.join("zbin")).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&run.stdout), want, "release {}", release);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+const ZERO_ARG_CONV: &str = r#""""Zero-argument conversions."""
+
+def main():
+    """Run."""
+    var i = int()
+    var f = float()
+    var b = bool()
+    var s = str()
+    print(i, f, b, f"[{s}]", len(s))
+    i += 3
+    s += "x"
+    print(i, f + 0.5, not b, s)
+    var xs: list[int] = list()
+    var ys: set[str] = set()
+    var d: dict[str, int] = dict()
+    xs.append(1)
+    ys.add("a")
+    d["k"] = 2
+    print(xs, ys, d, int() == 0, str() == "", float() == 0.0, bool() == false)
+"#;
+
 /// A box read from a shared parameter (or its fields) is not held while
 /// later arguments run: nothing can give that place a new value, and the
 /// hold is an atomic count on an object threads share (an aligner's index, 8

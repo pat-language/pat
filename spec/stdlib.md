@@ -93,6 +93,12 @@ allowed but redundant (it aliases the prelude name).
   255). A `float32` argument is given as `float(x)`, which is exact.
   Checked against Rust's `as` with `round_half_away` (std.math) on
   8,000 floats in every mode (tests/rust_float_ops.rs).
+  With no argument, `int()`, `float()`, `bool()` and `str()` are
+  Python's empty values, the same as `T.default()`: `0`, `0.0`, `false`
+  and `""`; so are `list()`, `set()` and `dict()`. The fixed-width
+  conversions and `char(x)` take exactly one argument (the zero of
+  `uint8` is `uint8(0)`), and `int`, `float`, `bool` and `str` at most
+  one.
 - Wrapping arithmetic on `int` and the integer types — `a.wrapping_add(b)`,
   `a.wrapping_sub(b)`, `a.wrapping_mul(b)`, `a.wrapping_neg()`: the low
   bits of the exact result (the operators panic on overflow).

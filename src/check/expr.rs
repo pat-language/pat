@@ -1943,13 +1943,24 @@ impl Checker {
                 }
                 _ => Err(self.err("ndarray() takes a list or a range, or a shape and a fill value", span)),
             },
+            // `int(x)` .. `str(x)` take one argument; with none they are
+            // Python's empty value (src/hir.rs gives it them)
+            ConstructorKind::Int | ConstructorKind::Float | ConstructorKind::Str | ConstructorKind::Bool if arg_types.len() > 1 => {
+                let empty = match kind {
+                    ConstructorKind::Int => "0",
+                    ConstructorKind::Float => "0.0",
+                    ConstructorKind::Bool => "false",
+                    _ => "\"\"",
+                };
+                Err(self.err(format!("{}(...) takes one argument, the value to convert, or none (`{}()` is {})", name, name, empty), span))
+            }
             ConstructorKind::Int => Ok(Type::Int),
             ConstructorKind::Float => Ok(Type::Float),
             // `uint8(x)`, `float32(x)`: from any number (checked: a value
             // out of range panics); a literal argument is the type's own
             ConstructorKind::Num(k) => {
                 let [t] = arg_types.as_slice() else {
-                    return Err(self.err(format!("{}() takes 1 argument", k.name()), span));
+                    return Err(self.err(format!("{}() takes 1 argument, the number to convert (its zero is `{}(0)`)", k.name(), k.name()), span));
                 };
                 let target = Type::Num(k);
                 // a literal argument takes the target type (`uint8(255)`
@@ -1986,7 +1997,7 @@ impl Checker {
                             )),
                         }
                     }
-                    None => Err(self.err("char() takes 1 argument", span)),
+                    None => Err(self.err("char() takes 1 argument, a 1-character str or a code point (`char(65)` is 'A')", span)),
                 }
             }
             ConstructorKind::Bool => Ok(Type::Bool),

@@ -2373,3 +2373,24 @@ fn default_type_parameters() {
     let err = check_src(bound).unwrap_err();
     assert!(err.contains("the default `D` of `V` does not satisfy its bound `Hash`"), "{}", err);
 }
+
+/// `int()`, `float()`, `bool()`, `str()` are their types' empty values;
+/// the fixed-width conversions and `char` take their argument, and none
+/// takes two.
+#[test]
+fn zero_argument_conversions() {
+    let ok = "def main():\n    var i: int = int()\n    var f: float = float()\n    var b: bool = bool()\n    var s: str = str()\n    print(i, f, b, s)\n";
+    assert!(check_src(ok).is_ok(), "{:?}", check_src(ok));
+    let cases = [
+        ("print(uint64())", "uint64() takes 1 argument, the number to convert (its zero is `uint64(0)`)"),
+        ("print(char())", "char() takes 1 argument"),
+        ("print(int(1, 2))", "int(...) takes one argument, the value to convert, or none (`int()` is 0)"),
+        ("print(str(1, 2))", "str(...) takes one argument, the value to convert, or none (`str()` is \"\")"),
+        ("var s: str = int()", "type mismatch"),
+    ];
+    for (body, want) in cases {
+        let src = format!("def main():\n    {}\n", body);
+        let err = check_src(&src).expect_err(&src);
+        assert!(err.contains(want), "{}\n{}", src, err);
+    }
+}

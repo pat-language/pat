@@ -1671,6 +1671,27 @@ impl Lowerer {
                 body: Box::new(self.lower_expr(body)?),
                 move_: *move_,
             },
+            // `int()`, `float()`, `bool()`, `str()`: Python's empty value,
+            // the conversion of it (`int(0)`), so every mode has its type
+            ExprKind::Call { func, args, keywords }
+                if args.is_empty()
+                    && keywords.is_empty()
+                    && matches!(&func.kind, ExprKind::Name(n) if matches!(n.as_str(), "int" | "float" | "bool" | "str") && !self.shadow.contains(n)) =>
+            {
+                let ExprKind::Name(n) = &func.kind else { unreachable!() };
+                let empty = match n.as_str() {
+                    "int" => HirExprKind::Int(0),
+                    "float" => HirExprKind::Float(0.0),
+                    "bool" => HirExprKind::Bool(false),
+                    _ => HirExprKind::Str(String::new()),
+                };
+                let end = Span { start: expr.span.end, end: expr.span.end, ..expr.span };
+                HirExprKind::Call {
+                    func: Box::new(HirExpr { kind: HirExprKind::Name(n.clone()), span: func.span }),
+                    args: vec![HirExpr { kind: empty, span: end }],
+                    keywords: vec![],
+                }
+            }
             ExprKind::Call { func, args, keywords }
                 if matches!(&func.kind, ExprKind::Name(n) if BUILTINS.contains(&n.as_str()) && !self.shadow.contains(n)) =>
             {
