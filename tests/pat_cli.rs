@@ -1391,8 +1391,8 @@ def main():
 "#;
 
 /// A lambda with a `var` parameter takes a mutable borrow from its caller,
-/// as a `def`'s `var` parameter does: it fits where `fn(Graph[V]) -> V`
-/// is expected and calls `var self` methods (patweb's derived cells), in
+/// as a `def`'s `var` parameter does: it fits `fn(var Graph[V]) -> V`
+/// (its type has the mode) and calls `var self` methods (patweb's derived cells), in
 /// every mode.
 #[test]
 fn lambda_var_parameters_in_every_mode() {
@@ -1429,7 +1429,7 @@ class Graph[V: Clone]:
     reads: how many reads.
     """
     vals: dict[int, V]
-    computes: dict[int, fn(Graph[V]) -> V]
+    computes: dict[int, fn(var Graph[V]) -> V]
     reads: int
 
     def source(var self, v: V) -> int:
@@ -1442,7 +1442,7 @@ class Graph[V: Clone]:
         self.vals[id] = v.clone()
         return id
 
-    def derived(var self, compute: fn(Graph[V]) -> V) -> int:
+    def derived(var self, compute: fn(var Graph[V]) -> V) -> int:
         """A derived cell, evaluated once.
 
         compute: its function.
@@ -1472,7 +1472,7 @@ class Graph[V: Clone]:
         var r = compute(self)
         self.vals[id] = r
 
-def twice(f: fn(Graph[int], int) -> int, g: var Graph[int]) -> int:
+def twice(f: fn(var Graph[int], int) -> int, g: var Graph[int]) -> int:
     """Call f twice.
 
     f: the function.
@@ -1497,7 +1497,7 @@ def main():
     var before = g.reads
     print(twice(lambda var gr, k: gr.get(s) + k, g), g.reads - before + 2)
     var xs = [1, 2]
-    var app: fn(list[int]) -> none = lambda var l: l.append(9)
+    var app: fn(var list[int]) -> none = lambda var l: l.append(9)
     app(xs)
     print(xs)
 "#;
@@ -1632,9 +1632,9 @@ class Graph[V: Default + Clone + Eq + Display]:
     computes: id to compute.
     """
     vals: dict[int, V]
-    computes: dict[int, fn(Graph[V]) -> V]
+    computes: dict[int, fn(var Graph[V]) -> V]
 
-    def derived(var self, compute: fn(Graph[V]) -> V) -> int:
+    def derived(var self, compute: fn(var Graph[V]) -> V) -> int:
         """A derived cell.
 
         compute: its function.
@@ -1992,6 +1992,130 @@ def main():
     ys.add("a")
     d["k"] = 2
     print(xs, ys, d, int() == 0, str() == "", float() == 0.0, bool() == false)
+"#;
+
+/// A function type carries its parameters' modes (`fn(var Ctr) -> int`):
+/// calls through a function value write the caller's place, by value
+/// types included, in every mode. ISSUES 52.3 and 52.4: a `var` def given
+/// as `fn(Ctr) -> int` changed an immutable binding, and a `var` lambda
+/// bound to a local was given to a builtin; both are compile errors now.
+#[test]
+fn function_type_modes_in_every_mode() {
+    let dir = std::env::temp_dir().join(format!("pat_cli_fn_type_modes_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("m.pat"), FN_TYPE_MODES).unwrap();
+    let want = "1 1\n2 4 400 4\n2 11 3\n5 6\n";
+    for args in [&["run", "m.pat"][..], &["run", "--interp", "m.pat"][..]] {
+        let (ok, out, err) = pat(&dir, args);
+        assert!(ok, "{:?}: {}", args, err);
+        assert_eq!(out, want, "{:?}", args);
+    }
+    for release in [false, true] {
+        let mut args = vec!["m.pat", "-o", "mbin"];
+        if release {
+            args.push("--release");
+        }
+        let st = Command::new(env!("CARGO_BIN_EXE_patc")).args(&args).current_dir(&dir).output().unwrap();
+        assert!(st.status.success(), "{}", String::from_utf8_lossy(&st.stderr));
+        let run = Command::new(dir.join("mbin")).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&run.stdout), want, "release {}", release);
+    }
+    // the ISSUES repros
+    let plain = FN_TYPE_MODES.replace("def main():\n", "def old():\n    \"\"\"52.3.\"\"\"\n    c = Ctr(0)\n    f: fn(Ctr) -> int = bump\n    print(f(c), c.n)\n\ndef main():\n");
+    let local = FN_TYPE_MODES.replace("def main():\n", "def old():\n    \"\"\"52.4.\"\"\"\n    var ys = [[1]]\n    g = lambda var xs: xs.append(9)\n    ys.map(g)\n    print(ys)\n\ndef main():\n");
+    std::fs::write(dir.join("plain.pat"), plain).unwrap();
+    std::fs::write(dir.join("local.pat"), local).unwrap();
+    for (file, msg) in [
+        ("plain.pat", "type mismatch: expected fn(Ctr) -> int, found fn(var Ctr) -> int: a parameter's mode (`var`, `own`) is part of a function's type, and this function's type is `fn(var Ctr) -> int`"),
+        ("local.pat", "`g` takes a `var` parameter, and this builtin calls it with copies (its writes would be lost)"),
+    ] {
+        for args in [&["run", file][..], &["run", "--interp", file][..]] {
+            let (ok, _, err) = pat(&dir, args);
+            assert!(!ok && err.contains(msg), "{:?}: {}", args, err);
+        }
+        let st = Command::new(env!("CARGO_BIN_EXE_patc")).args([file, "-o", "errbin"]).current_dir(&dir).output().unwrap();
+        assert!(!st.status.success() && String::from_utf8_lossy(&st.stderr).contains(msg), "{}", String::from_utf8_lossy(&st.stderr));
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+const FN_TYPE_MODES: &str = r#""""Function types with modes."""
+
+@copy
+class P:
+    """A point.
+
+    x: x.
+    """
+    x: int
+
+class Ctr:
+    """A counter.
+
+    n: the count.
+    """
+    n: int
+
+def bump(c: var Ctr) -> int:
+    """Bump.
+
+    c: the counter.
+    returns: its count.
+    """
+    c.n += 1
+    return c.n
+
+def inc(n: var int):
+    """Inc.
+
+    n: it.
+    """
+    n += 1
+
+def movep(p: var P):
+    """Move.
+
+    p: it.
+    """
+    p.x += 10
+
+def take(xs: own list[int]) -> int:
+    """Take.
+
+    xs: the list.
+    returns: its length.
+    """
+    return len(xs)
+
+def apply(f: fn(var Ctr) -> int, c: var Ctr) -> int:
+    """Apply f twice.
+
+    f: the function.
+    c: the counter.
+    returns: the second result.
+    """
+    f(c)
+    return f(c)
+
+def main():
+    """Run."""
+    var c = Ctr(0)
+    var f: fn(var Ctr) -> int = bump
+    print(f(c), c.n)
+    var g = bump
+    print(g(c), apply(bump, c), apply(lambda var k: k.n * 100, c), c.n)
+    var k = 1
+    var h: fn(var int) -> none = inc
+    h(k)
+    var p = P(1)
+    var m = movep
+    m(p)
+    var t: fn(own list[int]) -> int = take
+    var ys = [1, 2, 3]
+    print(k, p.x, t(ys))
+    var fs: list[fn(var Ctr) -> int] = [bump, g]
+    print(fs[0](c), fs[1](c))
 "#;
 
 /// A type argument nothing fixes is a compile error at its use in every

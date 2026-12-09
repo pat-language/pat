@@ -161,7 +161,7 @@ def push(p: var Point):
     """
     p.y += 1.0
 
-def push_twice(p: var Point, f: fn(Point)):
+def push_twice(p: var Point, f: fn(var Point)):
     """A mover applied twice, to the caller's point.
 
     p: the point.
@@ -170,7 +170,7 @@ def push_twice(p: var Point, f: fn(Point)):
     f(p)
     f(p)
 
-def apply[T](x: var T, f: fn(T)):
+def apply[T](x: var T, f: fn(var T)):
     """A function applied to a value (generic).
 
     x: the value.

@@ -219,8 +219,10 @@ param_type    = type                    (* shared borrow; a copy if Copy *)
               | "own" type ;            (* move *)
 ret_type      = type                    (* owned *)
               | "ref" type ;            (* borrow from the parameters / self *)
-fn_type       = "fn" "(" [ type { "," type } ] ")" [ "throws" type { "," type } ] [ "->" type ] ;
-                (* a function value's type; its throws clause comes before
+fn_type       = "fn" "(" [ param_type { "," param_type } ] ")" [ "throws" type { "," type } ] [ "->" type ] ;
+                (* a function value's type, each parameter with its mode
+                   as a def writes it (`fn(var Ctr) -> int`; ownership.md
+                   §7); its throws clause comes before
                    the arrow, so `def f() -> fn(int) -> int throws E` keeps
                    `throws E` for f. In a parameter list, `, name:` after a
                    throws type starts the next parameter *)

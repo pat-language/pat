@@ -9236,7 +9236,7 @@ class H:
     """
 
     p: P
-    f: fn(P)
+    f: fn(var P)
 
 def bump(p: var P):
     """Move down.
@@ -9245,7 +9245,7 @@ def bump(p: var P):
     """
     p.y += 1
 
-def twice(p: var P, f: fn(P)):
+def twice(p: var P, f: fn(var P)):
     """Apply twice, through the caller's var parameter.
 
     p: the point.
@@ -9254,7 +9254,7 @@ def twice(p: var P, f: fn(P)):
     f(p)
     f(p)
 
-def apply[T](x: var T, f: fn(T)):
+def apply[T](x: var T, f: fn(var T)):
     """Generic apply.
 
     x: the value.

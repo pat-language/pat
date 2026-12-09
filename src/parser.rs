@@ -753,7 +753,9 @@ impl Parser {
             self.expect(&TokenKind::LParen, "'('")?;
             let mut params = Vec::new();
             while !self.at(&TokenKind::RParen) {
-                params.push(self.parse_type()?);
+                // a parameter's mode is part of the type, written as a
+                // def writes it: `fn(var Ctr) -> int`
+                params.push(self.parse_param_type()?);
                 if !self.eat(&TokenKind::Comma) {
                     break;
                 }

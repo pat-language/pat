@@ -579,17 +579,19 @@ impl ExprTypes {
     /// too (after checking: a `[]` typed by a later annotation is a
     /// `list[int]` here).
     fn resolve_all(&mut self, c: &Checker) {
+        // (the modes of function types' parameters are the checker's:
+        // plain_fn_params)
         for vs in self.values.values_mut() {
             for v in vs.iter_mut() {
-                *v = c.resolve_deep(v);
+                *v = plain_fn_params(&c.resolve_deep(v));
             }
         }
         for t in self.defs.values_mut() {
-            *t = c.resolve_deep(t);
+            *t = plain_fn_params(&c.resolve_deep(t));
         }
         for v in self.map.values_mut() {
             if let Some(t) = v {
-                let r = c.resolve_deep(t);
+                let r = plain_fn_params(&c.resolve_deep(t));
                 *v = if matches!(r, Type::Var(_)) { None } else { Some(r) };
             }
         }
@@ -1314,7 +1316,7 @@ impl Checker {
         for name in ["par_map", "spawn_blocking", "block_on"] {
             let sig = self.functions.get(name).unwrap().clone();
             let ft = self.instantiate(
-                &Type::Function(sig.params.clone(), Box::new(sig.ret.clone())),
+                &fn_value_type(&sig.params, &sig.param_quals, &sig.ret),
                 &sig.type_params,
             );
             self.define(name, ft);
@@ -1613,8 +1615,26 @@ impl Checker {
                 Ok(Type::Result(x1.clone(), y1.clone()))
             }
             (Type::Function(p1, r1), Type::Function(p2, r2)) if p1.len() == p2.len() => {
+                // a parameter's mode is part of the type (`fn(var Ctr) ->
+                // int`); a type variable stands for a plain type
+                let mut modes_differ = false;
                 for (x, y) in p1.iter().zip(p2.iter()) {
-                    self.unify(x, y, span)?;
+                    let (x, y) = (self.resolve_raw(x), self.resolve_raw(y));
+                    modes_differ |= param_mode(&x) != param_mode(&y);
+                    self.unify(&unwrap_qualifier(&x), &unwrap_qualifier(&y), span)?;
+                }
+                if modes_differ {
+                    // (the types unified first: the message shows them)
+                    let _ = self.unify(r1, r2, span);
+                    return Err(self.err(
+                        format!(
+                            "type mismatch: expected {}, found {}: a parameter's mode (`var`, `own`) is part of a function's type, and this function's type is `{}`",
+                            self.fmt(&a),
+                            self.fmt(&b),
+                            self.fmt(&b)
+                        ),
+                        span,
+                    ));
                 }
                 self.unify(r1, r2, span)?;
                 Ok(Type::Function(p1.clone(), r1.clone()))
@@ -3058,6 +3078,19 @@ impl Checker {
             types.names.entry(format!("{}.{}", cls, m)).or_insert_with(|| Type::Function(sig.params.clone(), Box::new(sig.ret.clone())));
         }
     }
+    // the modes of function types' parameters are the checker's
+    for t in types.names.values_mut().chain(types.generic_sigs.values_mut()) {
+        *t = plain_fn_params(t);
+    }
+    for (_, ts) in types.variants.values_mut() {
+        ts.iter_mut().for_each(|t| *t = plain_fn_params(t));
+    }
+    for (_, fs) in types.class_defs.values_mut() {
+        fs.iter_mut().for_each(|f| f.1 = plain_fn_params(&f.1));
+    }
+    for (_, vs) in types.enum_defs.values_mut() {
+        vs.iter_mut().for_each(|(_, ts)| ts.iter_mut().for_each(|t| *t = plain_fn_params(t)));
+    }
     }
 
     /// The variant names of the enums checked so far, and the prelude's (a
@@ -3350,7 +3383,7 @@ impl Checker {
                 // variables; `define` generalizes them, so the function is
                 // polymorphic when used as a value (`f = identity`)
                 let ft = self.instantiate(
-                    &Type::Function(sig.params.clone(), Box::new(sig.ret.clone())),
+                    &fn_value_type(&sig.params, &sig.param_quals, &sig.ret),
                     &sig.type_params,
                 );
                 self.define(&f.name, ft);
@@ -4249,7 +4282,7 @@ impl Checker {
                     // collect-time scheme still has the unbound return var)
                     let sig = self.functions.get(&f.name).cloned().unwrap();
                     let ft = self.instantiate(
-                        &Type::Function(sig.params.clone(), Box::new(sig.ret.clone())),
+                        &fn_value_type(&sig.params, &sig.param_quals, &sig.ret),
                         &sig.type_params,
                     );
                     self.define(&f.name, ft);
@@ -4902,7 +4935,7 @@ impl Checker {
                 // generalization) and check its body in a child scope;
                 // captures are visible via the scope chain
                 let sig = self.func_sig(f, stmt.span)?;
-                let ft = Type::Function(sig.params.clone(), Box::new(sig.ret.clone()));
+                let ft = fn_value_type(&sig.params, &sig.param_quals, &sig.ret);
                 self.expr_types.defs.insert(stmt.span, ft.clone());
                 self.define_mono(&f.name, ft);
                 self.push_scope();
@@ -5458,6 +5491,58 @@ pub(crate) fn is_export_array(t: &Type) -> bool {
 pub(crate) fn unwrap_qualifier(t: &Type) -> Type {
     match t {
         Type::Ref(inner) | Type::MutRef(inner) | Type::Own(inner) => (**inner).clone(),
+        other => other.clone(),
+    }
+}
+
+/// A function's value type: each parameter with its mode, as the `def`
+/// writes it (`fn(var Ctr) -> int`, spec/ownership.md §4).
+pub(crate) fn fn_value_type(params: &[Type], quals: &[ParamQual], ret: &Type) -> Type {
+    let ps = params
+        .iter()
+        .enumerate()
+        .map(|(i, p)| match quals.get(i) {
+            Some(ParamQual::MutRef) => Type::MutRef(Box::new(unwrap_qualifier(p))),
+            Some(ParamQual::Own) => Type::Own(Box::new(unwrap_qualifier(p))),
+            _ => p.clone(),
+        })
+        .collect();
+    Type::Function(ps, Box::new(ret.clone()))
+}
+
+/// The mode of a function type's parameter (`var T`: MutRef).
+pub(crate) fn param_mode(t: &Type) -> ParamQual {
+    match t {
+        Type::MutRef(_) => ParamQual::MutRef,
+        Type::Own(_) => ParamQual::Own,
+        _ => ParamQual::Shared,
+    }
+}
+
+/// `t` with the modes of its function types' parameters left out: the
+/// types the MIR and the backends read (a call through a function value
+/// is compiled the same whatever the modes; the checker enforced them).
+pub(crate) fn plain_fn_params(t: &Type) -> Type {
+    let b = |x: &Type| Box::new(plain_fn_params(x));
+    match t {
+        Type::Function(ps, r) => Type::Function(ps.iter().map(|p| plain_fn_params(&unwrap_qualifier(p))).collect(), b(r)),
+        Type::List(x) => Type::List(b(x)),
+        Type::Set(x) => Type::Set(b(x)),
+        Type::Option(x) => Type::Option(b(x)),
+        Type::Task(x) => Type::Task(b(x)),
+        Type::Future(x) => Type::Future(b(x)),
+        Type::Ptr(x) => Type::Ptr(b(x)),
+        Type::Ref(x) => Type::Ref(b(x)),
+        Type::MutRef(x) => Type::MutRef(b(x)),
+        Type::Own(x) => Type::Own(b(x)),
+        Type::Simd(x, n) => Type::Simd(b(x), b(n)),
+        Type::Array(x, n) => Type::Array(b(x), b(n)),
+        Type::Dict(k, v) => Type::Dict(b(k), b(v)),
+        Type::Result(x, e) => Type::Result(b(x), b(e)),
+        Type::Variadic(x, r) => Type::Variadic(b(x), b(r)),
+        Type::Tuple(ts) => Type::Tuple(ts.iter().map(plain_fn_params).collect()),
+        Type::Class(n, args) => Type::Class(n.clone(), args.iter().map(plain_fn_params).collect()),
+        Type::Enum(n, args) => Type::Enum(n.clone(), args.iter().map(plain_fn_params).collect()),
         other => other.clone(),
     }
 }

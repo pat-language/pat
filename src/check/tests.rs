@@ -1413,7 +1413,7 @@ fn a_var_parameter_function_is_not_given_to_a_builtin() {
     // called directly, through a function value, or given to the
     // program's own function: allowed (spec/ownership.md §4)
     let src = format!(
-        "{}def twice(f: fn(int) -> none, x: int):\n    f(x)\n\ndef main():\n    var n = 1\n    bump(n)\n    var f = bump\n    f(n)\n    twice(bump, n)\n    print([1].map(lambda x: x + 1))\n",
+        "{}def twice(f: fn(var int) -> none, x: var int):\n    f(x)\n\ndef main():\n    var n = 1\n    bump(n)\n    var f = bump\n    f(n)\n    twice(bump, n)\n    print([1].map(lambda x: x + 1))\n",
         bump
     );
     assert!(check_src(&src).is_ok(), "{:?}", check_src(&src));
@@ -2321,7 +2321,7 @@ fn a_field_write_through_a_ptr_parameter_is_accepted() {
 #[test]
 fn lambda_var_parameters() {
     let ctr = "class C:\n    n: int\n\n    def bump(var self) -> int:\n        self.n += 1\n        return self.n\n\n";
-    let ok = format!("{}def run(f: fn(C, int) -> int, c: var C) -> int:\n    return f(c, 2)\n\ndef main():\n    var c = C(0)\n    print(run(lambda var g, k: g.bump() * k, c))\n    var h: fn(list[int]) -> none = lambda var l: l.append(1)\n    var xs = [0]\n    h(xs)\n", ctr);
+    let ok = format!("{}def run(f: fn(var C, int) -> int, c: var C) -> int:\n    return f(c, 2)\n\ndef main():\n    var c = C(0)\n    print(run(lambda var g, k: g.bump() * k, c))\n    var h: fn(var list[int]) -> none = lambda var l: l.append(1)\n    var xs = [0]\n    h(xs)\n", ctr);
     assert!(check_src(&ok).is_ok(), "{:?}", check_src(&ok));
     let plain = format!("{}def main():\n    var c = C(0)\n    var f: fn(C) -> int = lambda g: g.bump()\n    print(f(c))\n", ctr);
     let err = check_src(&plain).unwrap_err();
@@ -2372,6 +2372,35 @@ fn default_type_parameters() {
     let bound = "class D:\n    n: int\n\nclass G[V: Hash = D]:\n    v: V\n";
     let err = check_src(bound).unwrap_err();
     assert!(err.contains("the default `D` of `V` does not satisfy its bound `Hash`"), "{}", err);
+}
+
+/// A function type carries its parameters' modes: a function fits only
+/// the type with its own modes, a call through the value takes its
+/// arguments as a direct call does, and a `var` function bound to a
+/// local is refused by a builtin as the `def` or the inline lambda is.
+#[test]
+fn function_types_carry_modes() {
+    let pre = "class Ctr:\n    n: int\n\ndef bump(c: var Ctr) -> int:\n    c.n += 1\n    return c.n\n\ndef take(xs: own list[int]) -> int:\n    return len(xs)\n\ndef run(f: fn(Ctr) -> int, c: Ctr) -> int:\n    return f(c)\n\n";
+    let ok = format!("{}def apply(f: fn(var Ctr) -> int, c: var Ctr) -> int:\n    return f(c)\n\ndef main():\n    var c = Ctr(0)\n    var f: fn(var Ctr) -> int = bump\n    var g = bump\n    var t: fn(own list[int]) -> int = take\n    print(f(c), g(c), apply(bump, c), apply(lambda var k: k.n, c), run(lambda k: k.n, c), t([1]))\n", pre);
+    assert!(check_src(&ok).is_ok(), "{:?}", check_src(&ok));
+    let cases = [
+        ("c = Ctr(0)\n    var f: fn(var Ctr) -> int = bump\n    print(f(c))", "cannot mutably borrow immutable binding `c`"),
+        ("c = Ctr(0)\n    f: fn(Ctr) -> int = bump\n    print(f(c))", "type mismatch: expected fn(Ctr) -> int, found fn(var Ctr) -> int: a parameter's mode (`var`, `own`) is part of a function's type, and this function's type is `fn(var Ctr) -> int`"),
+        ("var ys = [1]\n    var t: fn(own list[int]) -> int = take\n    print(t(ys))\n    print(ys)", "use of moved value `ys`"),
+        ("var t: fn(list[int]) -> int = take", "this function's type is `fn(own list[int]) -> int`"),
+        ("var f: fn(Ctr) -> int = lambda var g: g.n", "this function's type is `fn(var Ctr) -> int`"),
+        ("print(run(bump, Ctr(0)))", "this function's type is `fn(var Ctr) -> int`"),
+        ("var ys = [[1]]\n    g = lambda var xs: xs.append(9)\n    ys.map(g)", "`g` takes a `var` parameter, and this builtin calls it with copies (its writes would be lost)"),
+        ("var c = Ctr(0)\n    var fs = [bump]\n    print(fs.map(lambda f: 0), [c].map(bump))", "`bump` takes a `var` parameter, and this builtin calls it with copies"),
+    ];
+    for (body, want) in cases {
+        let src = format!("{}def main():\n    {}\n", pre, body);
+        let err = check_src(&src).expect_err(&src);
+        assert!(err.contains(want), "{}\n{}", src, err);
+    }
+    // `ref` is a return's mode, not a parameter's
+    let err = parser::parse(lexer::lex("def f(g: fn(ref int) -> int):\n    pass\n").unwrap()).unwrap_err().message;
+    assert!(err.contains("a parameter is a shared borrow by default: write `T`, not `ref T`"), "{}", err);
 }
 
 /// `int()`, `float()`, `bool()`, `str()` are their types' empty values;

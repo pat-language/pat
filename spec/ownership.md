@@ -280,13 +280,20 @@ Compile errors (each with a span and a suggested fix):
   value assigned is stored: an owned binding moves into the place, a
   part of another value is given as `.clone()`. A parameter without
   `var` is immutable: a local copy is `var n2 = n` (§2).
-- A function with a `var` parameter is not given to a builtin that calls
-  its function argument (a container's or an Option's `map`, `filter`,
-  `fold`, `par_map`, ...): the builtin calls it with copies of the
-  elements, so its writes would be lost. It is a compile error naming
-  the fix: the loop, calling the function on each place (`bump(xs[i])`).
-  The program's own functions may take it (they pass what they are
-  given).
+- **A function type carries its parameters' modes**, written as a `def`
+  writes them: `fn(var Ctr) -> int`, `fn(own Buf) -> none`. A function
+  or a lambda fits a function type when each parameter has the type's
+  mode: `def bump(c: var Ctr) -> int` fits `fn(var Ctr) -> int` and not
+  `fn(Ctr) -> int` (the error shows the type to write). A call through
+  a function value takes each argument as a direct call to such a `def`
+  does: a `var` binding for a `var` parameter, a move for an `own` one.
+- A function with a `var` parameter (a `def`, a lambda, or a name bound
+  to either) is not given to a builtin that calls its function argument
+  (a container's or an Option's `map`, `filter`, `fold`, `par_map`,
+  ...): the builtin calls it with copies of the elements, so its writes
+  would be lost. It is a compile error naming the fix: the loop, calling
+  the function on each place (`bump(xs[i])`). The program's own
+  functions may take it, through a parameter of type `fn(var T) -> R`.
 
 - A return type without `ref` is owned. Returning a local moves it out.
   Returning a borrowed parameter from an owned-returning function requires
@@ -413,10 +420,11 @@ with var f = open("data.txt", "r"):   # f: File; an IoError raises here
 - `lambda var g: ...` takes `g` as a mutable borrow from the caller, as
   `def f(g: var T)` does: the body calls `var self` methods on it
   (`lambda var g: g.get(x)`). A lambda mixes plain and `var` parameters
-  (`lambda var g, n: g.put(n)`). It fits where a `def` with the same
-  `var` parameters fits (`fn(Graph[V]) -> V` takes both), and a builtin
-  that calls its function argument with copies refuses it, as it
-  refuses that `def` (§4). Captures follow the two rules above.
+  (`lambda var g, n: g.put(n)`). Its type has the `var` modes, as a
+  `def`'s has (§4): `lambda var g: g.get(x)` fits `fn(var Graph[V]) ->
+  V`, and a builtin that calls its function argument with copies
+  refuses it, as it refuses that `def`. Captures follow the two rules
+  above.
 - Closures created in a `for` loop capture **per iteration** (each iteration
   captures a fresh value) — Python's late-binding gotcha does not exist.
 - v1: closures capture shared borrows or owned values; no mutable captures.

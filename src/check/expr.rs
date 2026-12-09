@@ -86,17 +86,20 @@ impl Checker {
                         expr.span,
                     ));
                 }
-                if self.args_to_builtin && !local {
-                    if let Some(sig) = self.functions.get(name) {
-                        if sig.param_quals.iter().any(|q| *q == ParamQual::MutRef) {
-                            return Err(self.err(
-                                format!(
-                                    "`{}` takes a `var` parameter, and this builtin calls it with copies (its writes would be lost): write the loop, calling `{}(xs[i])` on each place",
-                                    name, name
-                                ),
-                                expr.span,
-                            ));
-                        }
+                // (a `def`, or a local bound to a lambda: through its type)
+                if self.args_to_builtin {
+                    let ps = match self.lookup_type(name).map(|t| self.resolve(&t)) {
+                        Some(Type::Function(ps, _)) => ps,
+                        _ => vec![],
+                    };
+                    if ps.iter().any(|p| matches!(self.resolve_raw(p), Type::MutRef(_))) {
+                        return Err(self.err(
+                            format!(
+                                "`{}` takes a `var` parameter, and this builtin calls it with copies (its writes would be lost): write the loop, calling `{}(xs[i])` on each place",
+                                name, name
+                            ),
+                            expr.span,
+                        ));
                     }
                 }
                 match self.lookup(name) {
@@ -598,7 +601,11 @@ impl Checker {
                 if matches!(func.kind, HirExprKind::Attr { .. }) {
                     self.call_arity = Some(args.len());
                 }
-                let ft = self.check_expr(func)?;
+                // the callee is called here, not given to a builtin
+                let saved_builtin = std::mem::replace(&mut self.args_to_builtin, false);
+                let ft = self.check_expr(func);
+                self.args_to_builtin = saved_builtin;
+                let ft = ft?;
                 // a generic method's type arguments, for its instance
                 let method_args = if matches!(func.kind, HirExprKind::Attr { .. }) { self.last_method_type_args.take() } else { None };
                 // a method of a builtin type calls a function argument with
@@ -1400,7 +1407,7 @@ impl Checker {
             outer.extend(throws.iter().cloned());
         }
         self.last_lambda_throws = Some(throws);
-        Ok(Type::Function(param_types, Box::new(body_type)))
+        Ok(lambda_type(params, var_params, param_types, body_type))
     }
 
     /// Check a `var`-bound lambda WITHOUT checking its body: the body
@@ -1429,7 +1436,7 @@ impl Checker {
             ret: ret.clone(),
             span,
         });
-        Ok(Type::Function(param_types, Box::new(ret)))
+        Ok(lambda_type(params, var_params, param_types, ret))
     }
 
     /// Check a deferred lambda body (at the end of the enclosing block,
@@ -2522,4 +2529,15 @@ fn expr_type_expr(e: &HirExpr) -> Option<TypeExpr> {
         }
         _ => return None,
     })
+}
+
+/// A lambda's type: its `var` parameters with their mode, as a `def`'s
+/// (`lambda var g: ...` is a `fn(var G) -> R`).
+fn lambda_type(params: &[String], var_params: &[String], param_types: Vec<Type>, ret: Type) -> Type {
+    let ps = params
+        .iter()
+        .zip(param_types)
+        .map(|(p, t)| if var_params.contains(p) { Type::MutRef(Box::new(t)) } else { t })
+        .collect();
+    Type::Function(ps, Box::new(ret))
 }

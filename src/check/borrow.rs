@@ -138,6 +138,14 @@ fn err(message: String, span: Span) -> TypeError {
     TypeError { message, span }
 }
 
+/// How a function value takes its arguments, from its type's modes
+/// (`fn(var Ctr) -> int`); None when every parameter is plain.
+fn fn_value_quals(c: &Checker, func: &HirExpr) -> Option<Vec<ParamQual>> {
+    let Type::Function(ps, _) = c.resolve(c.expr_types.get(func)?) else { return None };
+    let quals: Vec<ParamQual> = ps.iter().map(|p| param_mode(&c.resolve_raw(p))).collect();
+    quals.iter().any(|q| *q != ParamQual::Shared).then_some(quals)
+}
+
 /// The root binding name of a place expression (`self.items[0]` →
 /// `self`), or None for temporaries.
 fn root_name(expr: &HirExpr) -> Option<&str> {
@@ -2497,10 +2505,14 @@ impl<'a> BorrowChecker<'a> {
                 .and_then(|t| self.resolve_method_sig(&t, name)),
             _ => None,
         };
+        // a function value (a local, a field, an element): its type's
+        // modes, as a direct call to its `def` is checked
         let quals = match &func.kind {
-            HirExprKind::Name(f) => self.c.functions.get(f).map(|s| s.param_quals.clone()),
+            HirExprKind::Name(f) if !self.bindings.contains_key(f) => self.c.functions.get(f).map(|s| s.param_quals.clone()),
+            HirExprKind::Name(_) => None,
             _ => method_sig.as_ref().map(|s| s.param_quals.clone()),
-        };
+        }
+        .or_else(|| fn_value_quals(self.c, func));
         for i in arg_order(args, quals.as_deref()) {
             match quals.as_ref().and_then(|q| q.get(i)) {
                 Some(q) => self.check_arg(&args[i], *q)?,
@@ -3048,10 +3060,13 @@ impl EffectWalker<'_, '_> {
                         self.args_by(args, sig.as_ref().map(|s| s.param_quals.as_slice()));
                     }
                     HirExprKind::Name(f) => {
-                        let quals = self.bc.c.functions.get(f).map(|s| s.param_quals.clone());
+                        let quals = self.bc.c.functions.get(f).map(|s| s.param_quals.clone()).or_else(|| fn_value_quals(self.bc.c, func));
                         self.args_by(args, quals.as_deref());
                     }
-                    _ => {}
+                    _ => {
+                        let quals = fn_value_quals(self.bc.c, func);
+                        self.args_by(args, quals.as_deref());
+                    }
                 }
                 self.expr(func);
                 self.exprs(args);

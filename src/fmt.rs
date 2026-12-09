@@ -1783,6 +1783,13 @@ mod tests {
         assert_eq!(format_source(src).unwrap(), src);
     }
 
+    /// A function type's parameter modes print back as written.
+    #[test]
+    fn function_type_modes_round_trip() {
+        let src = "\"\"\"L.\"\"\"\n\ndef apply(f: fn(var Ctr, int) -> int, g: fn(own list[int]) -> none) -> fn(var str) -> none:\n    \"\"\"Apply.\n\n    f: f.\n    g: g.\n    returns: h.\n    \"\"\"\n    var h: fn(var str) -> none = lambda var s: s.append(\"x\")\n    return h\n";
+        assert_eq!(format_source(src).unwrap(), src);
+    }
+
     /// A static method and a `Default` impl print back as written.
     #[test]
     fn static_methods_round_trip() {

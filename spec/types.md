@@ -887,8 +887,9 @@ carries the error's report, and nothing catches it.
   function's `throws` set (the lambda's throws set is inferred from its body
   and checked at each call site). A raising lambda cannot escape its defining
   function — use a named function (first-class in pat). A function type
-  is `fn(A, B) -> R`, with its errors before the arrow: `fn(str) throws
-  ValueError -> int`. Calling a function-typed parameter raises what its
+  is `fn(A, B) -> R`, each parameter with its mode as a `def` writes it
+  (`fn(var A) -> R`, spec/ownership.md §4), with its errors before the
+  arrow: `fn(str) throws ValueError -> int`. Calling a function-typed parameter raises what its
   type declares (the caller handles or declares it); a named function
   (or a function-typed parameter) passed to one may raise only what that
   type declares; a lambda's raises stay its definer's, as above.
