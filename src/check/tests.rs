@@ -2394,3 +2394,22 @@ fn zero_argument_conversions() {
         assert!(err.contains(want), "{}\n{}", src, err);
     }
 }
+
+/// A type argument nothing fixes is an error at its use, naming the
+/// parameter and both fixes; the arguments, an annotation, a later use,
+/// brackets or a default fix it.
+#[test]
+fn unfixed_type_arguments() {
+    let g = "class G[V]:\n    d: dict[str, V]\n\nclass H[V = str]:\n    d: dict[str, V]\n\ndef empty[T]() -> list[T]:\n    return []\n\n";
+    let ok = format!("{}def main():\n    var a: G[int] = G({{}})\n    var b = G[str]({{}})\n    var c = G({{}})\n    c.d[\"x\"] = 1.5\n    var h = H({{}})\n    var e = empty()\n    e.append(3)\n    var f: list[str] = empty()\n    print(a, b, c, h, e, f, empty[int]())\n", g);
+    assert!(check_src(&ok).is_ok(), "{:?}", check_src(&ok));
+    let cases = [
+        ("var g = G({})\n    print(len(g.d))", "nothing fixes the type parameter `V` of `G` here: give the type it stands for, in an annotation (`var x: G[int] = G(...)`) or at the construction (`G[int](...)`)"),
+        ("print(len(empty()))", "nothing fixes the type parameter `T` of `empty` here: give the type it stands for, in an annotation (`var x: list[int] = empty(...)`) or at the call (`empty[int](...)`)"),
+    ];
+    for (body, want) in cases {
+        let src = format!("{}def main():\n    {}\n", g, body);
+        let err = check_src(&src).expect_err(&src);
+        assert!(err.contains(want), "{}\n{}", src, err);
+    }
+}

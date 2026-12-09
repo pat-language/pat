@@ -278,6 +278,10 @@ pub struct Checker {
     /// inference (`Graph({}, {})` of `class Graph[V = CellVal]`), with
     /// the default each takes if the block does not fix it
     pub(crate) pending_defaults: Vec<(Type, Type)>,
+    /// the type arguments without a default a use left to inference
+    /// (`G({})` of `class G[V]`): one still open at the module's end is
+    /// an error
+    pub(crate) open_type_args: Vec<OpenTypeArg>,
     /// `f[int](x)`: the type arguments the call gives, taken by its
     /// instantiation
     pub(crate) explicit_type_args: Option<Vec<Type>>,
@@ -410,6 +414,21 @@ pub(crate) struct DeferredLambda {
     pub(crate) body: HirExpr,
     pub(crate) param_types: Vec<Type>,
     pub(crate) ret: Type,
+    pub(crate) span: Span,
+}
+
+/// A type argument a construction or a generic call left to inference,
+/// without a default: something in the module must fix it.
+#[derive(Debug, Clone)]
+pub(crate) struct OpenTypeArg {
+    /// the type parameter's name
+    pub(crate) param: String,
+    /// the class or the function
+    pub(crate) callee: String,
+    /// every type parameter of the callee with its variable here
+    pub(crate) args: Vec<(String, Type)>,
+    /// a generic function's result at these variables (None: a class)
+    pub(crate) ret: Option<Type>,
     pub(crate) span: Span,
 }
 
@@ -697,6 +716,7 @@ impl Checker {
             pending_bounds: Vec::new(),
             late_bounds: Vec::new(),
             pending_defaults: Vec::new(),
+            open_type_args: Vec::new(),
             explicit_type_args: None,
             fn_type_defaults: HashMap::new(),
             last_method_type_args: None,
@@ -2939,6 +2959,7 @@ impl Checker {
         // bindings (checked one-by-one above, not via check_stmts)
         self.drain_deferred_lambdas(0)?;
         self.settle(0, 0)?;
+        self.report_open_type_args()?;
         self.check_literal_fits()?;
         // pass 3: borrow-check the top-level statements (as one
         // sequence, in the global scope)
@@ -3105,6 +3126,7 @@ impl Checker {
         // bindings (checked one-by-one above, not via check_stmts)
         trial.drain_deferred_lambdas(0)?;
         trial.settle(0, 0)?;
+        trial.report_open_type_args()?;
         trial.check_literal_fits()?;
         // the REPL's top level redefines globals; assigning to an earlier
         // immutable binding is an error, as in a program (the borrow pass
@@ -4549,6 +4571,73 @@ impl Checker {
             }
         }
         Ok(())
+    }
+
+    /// Note the type arguments of a use (`mapping`) that only inference
+    /// can fix: those without a default and not given (`G({})` of
+    /// `class G[V]`). The module's end reports one still open.
+    pub(crate) fn note_open_type_args(&mut self, callee: &str, tps: &[(String, bool)], mapping: &HashMap<String, Type>, ret: Option<Type>, span: Span) {
+        // the library's own calls are its business
+        if callee.starts_with("__") || self.is_internal_file(span.file) {
+            return;
+        }
+        let args: Vec<(String, Type)> = tps.iter().filter_map(|(n, _)| mapping.get(n).map(|v| (n.clone(), v.clone()))).collect();
+        for (n, has_default) in tps {
+            if *has_default {
+                continue;
+            }
+            if let Some(v) = mapping.get(n) {
+                if matches!(self.resolve(v), Type::Var(_)) {
+                    self.open_type_args.push(OpenTypeArg { param: n.clone(), callee: callee.to_string(), args: args.clone(), ret: ret.clone(), span });
+                }
+            }
+        }
+    }
+
+    /// At the module's end: a type argument nothing fixed is an error
+    /// at its use, which names the parameter and the two ways to give it.
+    pub(crate) fn report_open_type_args(&mut self) -> CResult<()> {
+        let open = std::mem::take(&mut self.open_type_args);
+        for o in open {
+            let Some((_, v)) = o.args.iter().find(|(n, _)| *n == o.param) else { continue };
+            if !matches!(self.resolve(v), Type::Var(_)) {
+                continue;
+            }
+            // the fixes, with `int` standing for each argument still open
+            let shown: Vec<String> = o.args.iter().map(|(_, t)| self.fmt(&self.fill_open(t))).collect();
+            let (annotated, call) = match &o.ret {
+                Some(r) => (self.fmt(&self.fill_open(r)), format!("{}[{}](...)", o.callee, shown.join(", "))),
+                None => (format!("{}[{}]", o.callee, shown.join(", ")), format!("{}[{}](...)", o.callee, shown.join(", "))),
+            };
+            let what = if o.ret.is_some() { "the call" } else { "the construction" };
+            return Err(self.err(
+                format!(
+                    "nothing fixes the type parameter `{}` of `{}` here: give the type it stands for, in an annotation (`var x: {} = {}(...)`) or at {} (`{}`)",
+                    o.param, o.callee, annotated, o.callee, what, call
+                ),
+                o.span,
+            ));
+        }
+        Ok(())
+    }
+
+    /// `t` resolved, `int` in place of each variable still open (an
+    /// example in a message).
+    fn fill_open(&self, t: &Type) -> Type {
+        let f = |x: &Type| Box::new(self.fill_open(x));
+        match self.resolve_deep(t) {
+            Type::Var(_) => Type::Int,
+            Type::List(x) => Type::List(f(&x)),
+            Type::Set(x) => Type::Set(f(&x)),
+            Type::Option(x) => Type::Option(f(&x)),
+            Type::Dict(a, b) => Type::Dict(f(&a), f(&b)),
+            Type::Result(a, b) => Type::Result(f(&a), f(&b)),
+            Type::Tuple(ts) => Type::Tuple(ts.iter().map(|x| self.fill_open(x)).collect()),
+            Type::Class(n, args) => Type::Class(n, args.iter().map(|x| self.fill_open(x)).collect()),
+            Type::Enum(n, args) => Type::Enum(n, args.iter().map(|x| self.fill_open(x)).collect()),
+            Type::Function(ps, r) => Type::Function(ps.iter().map(|x| self.fill_open(x)).collect(), f(&r)),
+            other => other,
+        }
     }
 
     /// The type arguments of `name` (a class or an enum) with the

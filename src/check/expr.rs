@@ -531,6 +531,14 @@ impl Checker {
                         let result = self.check_call(&ft, func, args, keywords, expr.span);
                         self.args_to_builtin = saved_builtin;
                         self.in_spawn = saved_spawn;
+                        // a type argument without a default the call left
+                        // to inference: the module must fix it
+                        if result.is_ok() && !sig.type_params.is_empty() && self.param_names.contains_key(&name) {
+                            let ds = self.fn_type_defaults.get(&name).cloned().unwrap_or_default();
+                            let open: Vec<(String, bool)> = sig.type_params.iter().map(|n| (n.clone(), ds.iter().any(|(d, _)| d == n))).collect();
+                            let ret = self.substitute(&sig.ret, &mapping);
+                            self.note_open_type_args(&name, &open, &mapping, Some(ret), expr.span);
+                        }
                         // work that runs on the pool may only use Send values
                         if name == "spawn_blocking" {
                             if let Some(a) = args.first() {
@@ -2132,6 +2140,12 @@ impl Checker {
                         None => self.unify(&ft, t, span)?,
                     };
                 }
+                // a type argument without a default that nothing here
+                // fixed: the module must (`var g: G[int] = G({})`); a
+                // value parameter is not a type
+                let (tps, _) = self.split_value_params(&def.type_params);
+                let open: Vec<(String, bool)> = tps.iter().map(|p| (p.name.clone(), p.default.is_some())).collect();
+                self.note_open_type_args(name, &open, &mapping, None, span);
                 let type_args: Vec<Type> = def
                     .type_params
                     .iter()
@@ -2171,7 +2185,7 @@ impl Checker {
     /// Is this span in compiler-generated or runtime-library code (file ids
     /// near usize::MAX)? That code is trusted: it may touch private fields
     /// (the generated Display/clone bodies read every field).
-    fn is_internal_file(&self, file: usize) -> bool {
+    pub(crate) fn is_internal_file(&self, file: usize) -> bool {
         file >= usize::MAX / 2
     }
 

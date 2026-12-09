@@ -1994,6 +1994,90 @@ def main():
     print(xs, ys, d, int() == 0, str() == "", float() == 0.0, bool() == false)
 "#;
 
+/// A type argument nothing fixes is a compile error at its use in every
+/// mode (the interpreter printed 0, the compiled modes stopped on a
+/// missing runtime function); an annotation, brackets, a later use or a
+/// default fixes it.
+#[test]
+fn unfixed_type_arguments_in_every_mode() {
+    let dir = std::env::temp_dir().join(format!("pat_cli_unfixed_type_args_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("u.pat"), UNFIXED_OK).unwrap();
+    let bad = UNFIXED_OK.replace("    var b = G[str]({})\n", "    var b = G({})\n");
+    std::fs::write(dir.join("bad.pat"), bad).unwrap();
+    let want = "0 0 {x: 1.5} 0 [3] [] 0 {k: 2}\n";
+    for args in [&["run", "u.pat"][..], &["run", "--interp", "u.pat"][..]] {
+        let (ok, out, err) = pat(&dir, args);
+        assert!(ok, "{:?}: {}", args, err);
+        assert_eq!(out, want, "{:?}", args);
+    }
+    for release in [false, true] {
+        let mut args = vec!["u.pat", "-o", "ubin"];
+        if release {
+            args.push("--release");
+        }
+        let st = Command::new(env!("CARGO_BIN_EXE_patc")).args(&args).current_dir(&dir).output().unwrap();
+        assert!(st.status.success(), "{}", String::from_utf8_lossy(&st.stderr));
+        let run = Command::new(dir.join("ubin")).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&run.stdout), want, "release {}", release);
+    }
+    let msg = "nothing fixes the type parameter `V` of `G` here: give the type it stands for, in an annotation (`var x: G[int] = G(...)`) or at the construction (`G[int](...)`)";
+    for args in [&["run", "bad.pat"][..], &["run", "--interp", "bad.pat"][..]] {
+        let (ok, _, err) = pat(&dir, args);
+        assert!(!ok && err.contains(msg), "{:?}: {}", args, err);
+    }
+    let st = Command::new(env!("CARGO_BIN_EXE_patc")).args(["bad.pat", "-o", "badbin"]).current_dir(&dir).output().unwrap();
+    assert!(!st.status.success() && String::from_utf8_lossy(&st.stderr).contains(msg), "{}", String::from_utf8_lossy(&st.stderr));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+const UNFIXED_OK: &str = r#""""Type arguments fixed in different ways."""
+
+class G[V]:
+    """A graph.
+
+    d: cells.
+    """
+    d: dict[str, V]
+
+class H[V = str]:
+    """A defaulted one.
+
+    d: cells.
+    """
+    d: dict[str, V]
+
+def empty[T]() -> list[T]:
+    """An empty list.
+
+    returns: it.
+    """
+    return []
+
+def size(g: G[float]) -> int:
+    """Size.
+
+    g: the graph.
+    returns: its size.
+    """
+    return len(g.d)
+
+def main():
+    """Run."""
+    var a: G[int] = G({})
+    var b = G[str]({})
+    var c = G({})
+    c.d["x"] = 1.5
+    var h = H({})
+    var e = empty()
+    e.append(3)
+    var f: list[str] = empty()
+    var gs = [G({})]
+    gs[0].d["k"] = 2
+    print(len(a.d), len(b.d), c.d, len(h.d), e, f, size(G({})), gs[0].d)
+"#;
+
 /// A box read from a shared parameter (or its fields) is not held while
 /// later arguments run: nothing can give that place a new value, and the
 /// hold is an atomic count on an object threads share (an aligner's index, 8

@@ -462,6 +462,13 @@ def mul[R: int, K: int, C: int](a: Matrix[R, K], b: Matrix[K, C]) -> Matrix[R, C
   `list(range(3))` is a `list[int]`; `Pair(1, "one")` is
   `Pair[int, str](1, "one")`. An empty collection is pinned by an
   annotation (`var xs: list[int] = []`) or by a later use.
+- **Every type argument is fixed.** A construction or a generic call
+  whose type argument nothing fixes (not the arguments, an annotation,
+  a later use, nor brackets) takes the parameter's default; a parameter
+  without one is a compile error at the call, which names the parameter
+  and gives both fixes: `var g = G({})` of `class G[V]` with nothing
+  else naming V asks for `var g: G[int] = G({})` or `G[int]({})`, and
+  `print(len(empty()))` for `empty[int]()`.
 - **Explicit type arguments.** `Graph[CellVal]({}, 0, [])` constructs a
   `Graph[CellVal]`: a generic class's constructor takes its type arguments
   in brackets, and the call's arguments are checked against them.
