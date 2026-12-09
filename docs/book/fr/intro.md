@@ -101,7 +101,7 @@ c = 2
 d = 3.0
 ```
 
-Ici a est un type caractère (avec guillemet simple), b, un type chaîne de caractères (écriture canonique avec guillemet double, guillemet simple toléré pour les chaînes de longueur plus grande que 1), c est un entier et d un flottant (float 64 par défaut). Convertir un flottant en entier avec `int(x)` panique si la valeur sort de la plage de `int` ou vaut NaN (« panic: RuntimeError: integer overflow »).
+Ici a est un type caractère (avec guillemet simple), b, un type chaîne de caractères (écriture canonique avec guillemet double, guillemet simple toléré pour les chaînes de longueur plus grande que 1), c est un entier et d un flottant (float 64 par défaut). Convertir un flottant en entier avec `int(x)` panique si la valeur sort de la plage de `int` ou vaut NaN (« panic: RuntimeError: integer overflow »). Sans argument, `int()`, `float()`, `bool()` et `str()` sont les valeurs vides de Python — `0`, `0.0`, `false` et `""` (de même `list()`, `set()` et `dict()`) ; ce sont les mêmes valeurs que `T.default()` (chapitre sur les traits).
 
 Comme Rust, par défaut, les variables ne sont pas mutables. Dans l'exemple ci-dessus, les quatre variables sont constantes, il n'est pas possible de changer leur valeur.
 

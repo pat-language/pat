@@ -101,7 +101,7 @@ c = 2
 d = 3.0
 ```
 
-Here `a` is a character type (with single quotes), `b` a string type (canonical writing with double quotes; single quotes are tolerated for strings longer than one character), `c` an integer and `d` a float (float 64 by default). Converting a float to an integer with `int(x)` panics if the value is out of the `int` range or is NaN ("panic: RuntimeError: integer overflow").
+Here `a` is a character type (with single quotes), `b` a string type (canonical writing with double quotes; single quotes are tolerated for strings longer than one character), `c` an integer and `d` a float (float 64 by default). Converting a float to an integer with `int(x)` panics if the value is out of the `int` range or is NaN ("panic: RuntimeError: integer overflow"). With no argument, `int()`, `float()`, `bool()` and `str()` are Python's empty values — `0`, `0.0`, `false` and `""` (likewise `list()`, `set()` and `dict()`); they are the same values as `T.default()` (traits chapter).
 
 Like Rust, by default variables are not mutable. In the example above, the four variables are constants; their value cannot be changed.
 

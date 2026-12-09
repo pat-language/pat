@@ -49,7 +49,7 @@ def main():
     print(apply_twice("ab", lambda t: t + "!"))  # ab!!
 ```
 
-Les arguments de type se **déduisent** à l'appel : `identity(42)` instancie `T = int`, `identity("hello")` instancie `T = str`, et le constructeur `Pair(1, "one")` déduit `A = int, B = str`. On peut aussi les écrire explicitement : `identity[int](42)` — et les mêmes crochets fonctionnent sur un constructeur, `Pair[int, str](1, "one")` construit un `Pair[int, str]` (les arguments de l'appel sont vérifiés contre les types donnés), et sur une méthode générique (`Box.make[int](5)`) ; un argument manquant qui a une valeur par défaut la prend (ci-dessous). Écrit seul, non appelé, `Pair[int, str]` est une valeur de type, comme `Pair` lui-même. Un tuple comme argument de type s'écrit dans une annotation, pas dans les crochets : à l'intérieur, `Wrap[(int, str)]` se lit comme les deux arguments `int, str`. Deux formes n'existent pas encore : les crochets explicites sur une variante d'enum (`Option[int].Some(1)` est une erreur), et un type tuple dans des crochets explicites. Remarquez que `apply_twice` accepte une fonction comme paramètre, avec le type fonction `fn(T) -> T` — ici des lambdas, et une lambda peut déclarer des paramètres `var` (`lambda var l: l.append(3)` emprunte `l` en mutable auprès de l'appelant, comme un paramètre `var` d'un `def` — chapitre sur la propriété).
+Les arguments de type se **déduisent** à l'appel : `identity(42)` instancie `T = int`, `identity("hello")` instancie `T = str`, et le constructeur `Pair(1, "one")` déduit `A = int, B = str`. On peut aussi les écrire explicitement : `identity[int](42)` — et les mêmes crochets fonctionnent sur un constructeur, `Pair[int, str](1, "one")` construit un `Pair[int, str]` (les arguments de l'appel sont vérifiés contre les types donnés), et sur une méthode générique (`Box.make[int](5)`) ; un argument manquant qui a une valeur par défaut la prend (ci-dessous). Écrit seul, non appelé, `Pair[int, str]` est une valeur de type, comme `Pair` lui-même. Un tuple comme argument de type s'écrit dans une annotation, pas dans les crochets : à l'intérieur, `Wrap[(int, str)]` se lit comme les deux arguments `int, str`. Deux formes n'existent pas encore : les crochets explicites sur une variante d'enum (`Option[int].Some(1)` est une erreur), et un type tuple dans des crochets explicites. Remarquez que `apply_twice` accepte une fonction comme paramètre, avec le type fonction `fn(T) -> T` — ici des lambdas, et une lambda peut déclarer des paramètres `var` (`lambda var l: l.append(3)` emprunte `l` en mutable auprès de l'appelant, comme un paramètre `var` d'un `def` — son type fonction porte alors le mode, `fn(var list[int])`, pas `fn(list[int])` : chapitre sur la propriété).
 
 ```pat
 """Explicit type arguments: constructor, function, annotation."""
@@ -127,7 +127,28 @@ def main():
 
 La borne `A: Clone` exige que le type instancié possède `.clone()` — c'est elle qui autorise les `.clone()` dans le corps de `swap`. Un enum peut être générique de la même façon : `enum Tree[T]: Leaf | Node(T)`.
 
-Un paramètre de type peut aussi avoir une **valeur par défaut**, écrite après ses bornes : `class Box[V: Clone + Eq = CellVal]`. Les paramètres qui ont une valeur par défaut viennent après ceux qui n'en ont pas, et une valeur par défaut peut nommer les paramètres qui la précèdent (`class Pair[A, B = A]`). Dans une annotation, `Box` seul signifie `Box[CellVal]`, et `Pair[int]` signifie `Pair[int, int]`. Une construction qui ne fixe rien sur `V` prend la valeur par défaut : `var b = Box([])` est un `Box[CellVal]` — là où l'inférence fixe `V`, c'est l'inférence qui gagne : `Box([1, 2])` est un `Box[int]`.
+Un paramètre de type peut aussi avoir une **valeur par défaut**, écrite après ses bornes : `class Box[V: Clone + Eq = CellVal]`. Les paramètres qui ont une valeur par défaut viennent après ceux qui n'en ont pas, et une valeur par défaut peut nommer les paramètres qui la précèdent (`class Pair[A, B = A]`). Dans une annotation, `Box` seul signifie `Box[CellVal]`, et `Pair[int]` signifie `Pair[int, int]`. Une construction qui ne fixe rien sur `V` prend la valeur par défaut : `var b = Box([])` est un `Box[CellVal]` — là où l'inférence fixe `V`, c'est l'inférence qui gagne : `Box([1, 2])` est un `Box[int]`. Tout argument de type est fixé à son utilisation — par les arguments, une annotation, une utilisation ultérieure, ou des crochets ; quand rien ne fixe un paramètre, il prend sa valeur par défaut, et un paramètre **sans** valeur par défaut est une erreur de compilation à l'appel, qui nomme le paramètre et donne les deux remèdes :
+
+```pat
+"""A type argument nothing fixes is an error without a default."""
+
+class G[V]:
+    """A generic holder.
+
+    d: the content.
+    """
+    d: dict[str, V]
+
+def main():
+    """Run."""
+    var g = G({})  # ERROR
+    print(g)
+```
+
+```sh
+$ pat run --interp generics.pat
+generics.pat:12:13: error: nothing fixes the type parameter `V` of `G` here: give the type it stands for, in an annotation (`var x: G[int] = G(...)`) or at the construction (`G[int](...)`)
+```
 
 ```pat
 """Default type parameters: Box[V: Clone + Eq = CellVal]."""

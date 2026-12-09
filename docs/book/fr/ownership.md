@@ -104,20 +104,22 @@ ownership.pat:14:11: error: cannot use `l`: it is mutably borrowed
 
 En revanche `extend(l, [len(l)])` est accepté : `len(l)` lit `l` en entier et renvoie un `int` (une valeur `Copy`), ce n'est pas un emprunt qui dure. C'est `extend(l, l)` qui serait l'erreur usuelle — le second argument emprunte `l` pendant que le premier l'emprunte en mutable (« cannot mutably borrow `l`: it is already borrowed by a call »).
 
-Une **lambda** peut aussi prendre un paramètre `var` : `lambda var l: l.append(3)` prend `l` comme un emprunt mutable auprès de l'appelant, exactement comme le `l: var list[int]` d'un `def` — le corps de la lambda peut appeler des méthodes `var self` sur `l`. Les paramètres simples et `var` se mélangent (`lambda var l, n: l.append(n)`), et une telle lambda convient partout où convient un `def` avec le même paramètre `var` — un paramètre de type `fn(list[int])` l'accepte :
+Une **lambda** peut aussi prendre un paramètre `var` : `lambda var l: l.append(3)` prend `l` comme un emprunt mutable auprès de l'appelant, exactement comme le `l: var list[int]` d'un `def` — le corps de la lambda peut appeler des méthodes `var self` sur `l`. Les paramètres simples et `var` se mélangent (`lambda var l, n: l.append(n)`).
+
+**Les types fonction portent les modes de leurs paramètres**, écrits comme un `def` les écrit : `fn(var list[int]) -> int`. Un `def` ou une lambda convient à un type fonction seulement si le mode de chaque paramètre correspond — `def bump(c: var Ctr) -> int` convient à `fn(var Ctr) -> int`, pas à `fn(Ctr) -> int` (l'erreur montre le type à écrire) — donc une lambda avec un paramètre `var` convient à `fn(var T)`, pas à `fn(T)` :
 
 ```pat
 """Lambdas with var parameters: a mutable borrow from the caller."""
 
-def apply1(f: fn(list[int]), l: var list[int]):
+def apply1(f: fn(var list[int]), l: var list[int]):
     """Apply a one-argument function to l.
 
-    f: the function.
+    f: the function; its type carries the mode: fn(var list[int]).
     l: the list, mutably borrowed.
     """
     f(l)
 
-def apply2(f: fn(list[int], int), l: var list[int], n: int):
+def apply2(f: fn(var list[int], int), l: var list[int], n: int):
     """Apply a two-argument function to l and n.
 
     f: the function.
@@ -133,7 +135,7 @@ def main():
     print(g)  # [1, 2, 3]
     apply2(lambda var l, n: l.append(n), g, 9)
     print(g)  # [1, 2, 3, 9]
-    var h: fn(list[int]) = lambda var l: l.append(0)
+    var h: fn(var list[int]) = lambda var l: l.append(0)
     apply1(h, g)
     print(g)  # [1, 2, 3, 9, 0]
 ```
@@ -143,6 +145,23 @@ $ pat run --interp ownership.pat
 [1, 2, 3]
 [1, 2, 3, 9]
 [1, 2, 3, 9, 0]
+```
+
+Un builtin qui prend une fonction (`map`, `filter`, une clé de tri, `fold`) l'appelle avec des **copies** des éléments, donc ses écritures seraient perdues : il refuse une fonction avec un paramètre `var`, même à travers une variable — écrivez la boucle à la place :
+
+```pat
+"""A builtin calls its function with copies: a var function is refused."""
+
+def main():
+    """Run."""
+    var xs = [1, 2, 3]
+    var f = lambda var x: x * 2
+    print(xs.map(f))  # ERROR: even through a variable
+```
+
+```sh
+$ pat run --interp ownership.pat
+ownership.pat:7:18: error: `f` takes a `var` parameter, and this builtin calls it with copies (its writes would be lost): write the loop, calling `f(xs[i])` on each place
 ```
 
 ## `move` : transférer la propriété

@@ -49,7 +49,7 @@ def main():
     print(apply_twice("ab", lambda t: t + "!"))  # ab!!
 ```
 
-Type arguments are **inferred** at the call: `identity(42)` instantiates `T = int`, `identity("hello")` instantiates `T = str`, and the constructor `Pair(1, "one")` infers `A = int, B = str`. They can also be written explicitly: `identity[int](42)` — and the same brackets work on a constructor, `Pair[int, str](1, "one")` builds a `Pair[int, str]` (the call's arguments are checked against the given types), and on a generic method (`Box.make[int](5)`); a missing argument that has a default takes it (below). Written alone, not called, `Pair[int, str]` is a type value, like `Pair` itself. A tuple as a type argument goes in an annotation, not in the brackets: inside them, `Wrap[(int, str)]` reads as the two arguments `int, str`. Two forms do not exist yet: explicit brackets on an enum variant (`Option[int].Some(1)` is an error), and a tuple type inside explicit brackets. Note that `apply_twice` accepts a function as a parameter, with the function type `fn(T) -> T` — here lambdas, and a lambda may declare `var` parameters (`lambda var l: l.append(3)` borrows `l` mutably from the caller, like a `def`'s `var` parameter — ownership chapter).
+Type arguments are **inferred** at the call: `identity(42)` instantiates `T = int`, `identity("hello")` instantiates `T = str`, and the constructor `Pair(1, "one")` infers `A = int, B = str`. They can also be written explicitly: `identity[int](42)` — and the same brackets work on a constructor, `Pair[int, str](1, "one")` builds a `Pair[int, str]` (the call's arguments are checked against the given types), and on a generic method (`Box.make[int](5)`); a missing argument that has a default takes it (below). Written alone, not called, `Pair[int, str]` is a type value, like `Pair` itself. A tuple as a type argument goes in an annotation, not in the brackets: inside them, `Wrap[(int, str)]` reads as the two arguments `int, str`. Two forms do not exist yet: explicit brackets on an enum variant (`Option[int].Some(1)` is an error), and a tuple type inside explicit brackets. Note that `apply_twice` accepts a function as a parameter, with the function type `fn(T) -> T` — here lambdas; a lambda may declare `var` parameters (`lambda var l: l.append(3)` borrows `l` mutably from the caller, like a `def`'s `var` parameter — its function type then carries the mode, `fn(var list[int])`, not `fn(list[int])`: ownership chapter).
 
 ```pat
 """Explicit type arguments: constructor, function, annotation."""
@@ -127,7 +127,28 @@ def main():
 
 The bound `A: Clone` requires the instantiated type to have `.clone()` — it is what authorizes the `.clone()` calls in `swap`'s body. An enum can be generic in the same way: `enum Tree[T]: Leaf | Node(T)`.
 
-A type parameter may also take a **default**, written after its bounds: `class Box[V: Clone + Eq = CellVal]`. The parameters with a default come after those without one, and a default may name the parameters before it (`class Pair[A, B = A]`). In an annotation, `Box` alone means `Box[CellVal]`, and `Pair[int]` means `Pair[int, int]`. A construction that fixes nothing about `V` takes the default: `var b = Box([])` is a `Box[CellVal]` — where inference fixes `V`, inference wins: `Box([1, 2])` is a `Box[int]`.
+A type parameter may also take a **default**, written after its bounds: `class Box[V: Clone + Eq = CellVal]`. The parameters with a default come after those without one, and a default may name the parameters before it (`class Pair[A, B = A]`). In an annotation, `Box` alone means `Box[CellVal]`, and `Pair[int]` means `Pair[int, int]`. A construction that fixes nothing about `V` takes the default: `var b = Box([])` is a `Box[CellVal]` — where inference fixes `V`, inference wins: `Box([1, 2])` is a `Box[int]`. Every type argument is fixed at its use — by the arguments, an annotation, a later use, or brackets; when nothing fixes a parameter, it takes its default, and a parameter **without** a default is a compile error at the call, naming the parameter and giving both fixes:
+
+```pat
+"""A type argument nothing fixes is an error without a default."""
+
+class G[V]:
+    """A generic holder.
+
+    d: the content.
+    """
+    d: dict[str, V]
+
+def main():
+    """Run."""
+    var g = G({})  # ERROR
+    print(g)
+```
+
+```sh
+$ pat run --interp generics.pat
+generics.pat:12:13: error: nothing fixes the type parameter `V` of `G` here: give the type it stands for, in an annotation (`var x: G[int] = G(...)`) or at the construction (`G[int](...)`)
+```
 
 ```pat
 """Default type parameters: Box[V: Clone + Eq = CellVal]."""
