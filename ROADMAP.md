@@ -603,6 +603,37 @@ v0.1.0 and v0.3.0:
   all inputs; read_df on one thread is about 2 times slower than
   pandas' C engine.
 
+- **v0.7.6** (2026-12-09, tag `v0.7.6`): generic code, static
+  methods, function types with modes, fixes.
+  - *Default type parameters*: `class Graph[V: Clone + Eq = CellVal]`;
+    `Graph` alone in an annotation is `Graph[CellVal]`, and a
+    construction that fixes nothing about V takes the default.
+  - *Explicit type arguments*: `Graph[CellVal](...)` constructs, and a
+    generic function or method takes them too (`empty[str]()`,
+    `Box.make[int](5)`). A type argument that nothing fixes and that has
+    no default is a compile error asking for an annotation or brackets.
+  - *Static methods and `Default`*: `@staticmethod` methods are called
+    on the type (`C.make(1)`); `Default` is a builtin trait with
+    `default() -> Self`, implemented by the builtins, and `V.default()`
+    works in generic code with `V: Default`.
+  - *Lambdas with `var` parameters*: `lambda var g: g.get(x)` takes a
+    mutable borrow, as a def's `g: var T` does.
+  - *Function types carry parameter modes*: `fn(var Ctr) -> int`; a
+    function fits a function type when each parameter's mode matches,
+    and a call through a function value is checked as a direct call.
+  - *Type aliases are importable*, as `from m import A` or `m.A`.
+  - `int()`, `float()`, `bool()` and `str()` with no argument are 0,
+    0.0, false and "", as in Python.
+  - *Fixed*: a tuple as a match subject reads borrowed values in place;
+    `from std.X import n` with a name of another std module is an error
+    that names it; a pool thread the system refuses leaves no lock
+    held; concurrent builds of a git dependency's native library no
+    longer race (a lock on the build directory); a hung-up pty's
+    program gets SIGHUP again until it ends, so `pat test` on ptys no
+    longer hangs under load (39 of 128 concurrent runs hung before, 0 of
+    128 after); spawns hold a lock until their descriptors are
+    close-on-exec.
+
 - **v0.7.5** (2026-12-06, tag `v0.7.5`): browser modules, local
   replacement, fixes.
   - *Browser-callable wasm*: `patc --release --target wasm --web` (or
