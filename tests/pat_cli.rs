@@ -9433,3 +9433,45 @@ def main() throws IoError:
         assert_eq!(out, want, "{}", mode);
     }
 }
+
+/// Run a program in the interpreter, the JIT and both compiled backends;
+/// each must print `want`.
+fn prints_in_every_mode(name: &str, src: &str, want: &str) {
+    let dir = std::env::temp_dir().join(format!("pat_cli_{}_{}", name, std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("p.pat"), src).unwrap();
+    for args in [&["run", "--interp", "p.pat"][..], &["run", "p.pat"][..]] {
+        let (ok, out, err) = pat(&dir, args);
+        assert!(ok, "{:?}: {}", args, err);
+        assert_eq!(out, want, "{:?}", args);
+    }
+    for (bin, flags) in [("dev", &[][..]), ("rel", &["--release"][..])] {
+        let st = Command::new(env!("CARGO_BIN_EXE_patc")).args(["p.pat", "-o", bin]).args(flags).current_dir(&dir).output().unwrap();
+        assert!(st.status.success(), "{}: {}", bin, String::from_utf8_lossy(&st.stderr));
+        let run = Command::new(dir.join(bin)).current_dir(&dir).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&run.stdout), want, "{}", bin);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A minus sign before zero reads as the int 0 (fixed bug, found by
+/// tools/fuzz_std.sh: `yaml_loads("-0")` panicked with an integer
+/// overflow).
+#[test]
+fn yaml_minus_zero_in_every_mode() {
+    let src = r#""""YAML's -0."""
+
+from std.json import json_dumps
+from std.yaml import yaml_loads
+
+def main() throws ValueError:
+    """Read signed zeros with both schemas.
+
+    throws ValueError: a text is not YAML.
+    """
+    for t in ["-0", "+0", "-00", "[-0, +0]", "- -0", "-0x0"]:
+        print(t, json_dumps(yaml_loads(t)), json_dumps(yaml_loads(t, true)))
+"#;
+    prints_in_every_mode("yaml_minus_zero", src, "-0 0 0\n+0 0 0\n-00 0 0\n[-0, +0] [0, 0] [0, 0]\n- -0 [0] [0]\n-0x0 \"-0x0\" 0\n");
+}

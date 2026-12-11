@@ -1399,6 +1399,8 @@ def yaml_int_text(s: str, i: int, j: int, base: int, neg: bool) -> Json:
     if not big:
         if not neg and v <= 9223372036854775807:
             return JsonInt(int(v))
+        if neg and v == 0:
+            return JsonInt(0)
         if neg and v <= 9223372036854775808:
             return JsonInt(-int(v - 1) - 1)
         f = float(v)
