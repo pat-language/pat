@@ -9547,3 +9547,59 @@ def main():
 "#;
     prints_in_every_mode("par_map_comprehension", src, "[9, 16, 25, 36]\n[0!, 2!]\n");
 }
+
+/// A try body that copies an enclosing name into a local (`var c = b`)
+/// and reads it nowhere else captures it (fixed bug, found by
+/// tools/fuzz_diff.sh: the compiled modes and the JIT failed with
+/// "undefined variable `b` (in __try1)").
+#[test]
+fn try_bodies_copying_enclosing_names_in_every_mode() {
+    let src = r#""""Plain copies of enclosing names in try bodies."""
+
+class P:
+    """A point.
+
+    a: a value.
+    """
+    a: int
+
+def gen(n: int) -> Iterator[int]:
+    """Yield a copy.
+
+    n: the value.
+    returns: the values.
+    """
+    var m = n
+    try:
+        var k = m
+        yield k
+    except ValueError as e:
+        yield 0
+
+def main():
+    """Copy names in try bodies."""
+    var b = true
+    var s = "hé"
+    var xs = [1, 2]
+    var p = P(7)
+    var f = 2.5
+    for i in range(2):
+        try:
+            var c = b
+            var t = s
+            var ys = xs
+            var q = p
+            var g = f
+            try:
+                var j = i
+                print(c, t, ys, q.a, g, j)
+            finally:
+                var u = s
+                print(u)
+        except ValueError as e:
+            print("x")
+    for v in gen(4):
+        print(v)
+"#;
+    prints_in_every_mode("try_copy", src, "true hé [1, 2] 7 2.5 0\nhé\ntrue hé [1, 2] 7 2.5 1\nhé\n4\n");
+}

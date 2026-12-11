@@ -879,7 +879,10 @@ pub fn capture_analysis<E: ExprView>(
                     self.walk_expr(value);
                     self.declare(name);
                 }
-                MirStmtKind::BorrowRef { to, .. } => {
+                // `z = y`: `y` is read (an enclosing binding is
+                // captured)
+                MirStmtKind::BorrowRef { from, to, .. } => {
+                    self.note_read(from);
                     self.declare(to);
                 }
                 // `z = move y`, `del y`: `y` is read (an enclosing
