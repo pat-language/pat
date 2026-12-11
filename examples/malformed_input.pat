@@ -3,6 +3,7 @@ error its API promises, the same in every mode."""
 
 from std.bgzf import bgzf_open, tabix_open
 from std.crypto import decode_utf8_lossy
+from std.csv import csv_reader, csv_split
 from std.json import json_dumps, json_loads
 from std.yaml import yaml_loads
 
@@ -163,6 +164,19 @@ def aliases():
     except ValueError as e:
         print(e)
 
+def unclosed_quote() throws IoError:
+    """csv_reader reads a quote never closed in one pass.
+
+    throws IoError: a file cannot be written or read.
+    """
+    var parts: list[str] = ["x,\""]
+    for _ in range(20000):
+        parts.append("abcdefghi\n")
+    write_file("malformed.csv", "".join(parts))?
+    for rec in csv_reader("malformed.csv", ',')?:
+        print(len(rec), rec[0], rec[1].byte_len())
+    remove("malformed.csv")?
+
 def main() throws IoError:
     """Run each case.
 
@@ -172,6 +186,7 @@ def main() throws IoError:
     parsers()
     patterns()
     aliases()
+    unclosed_quote()
 
 def le(v: int, n: int) -> str:
     """A little-endian integer's bytes, each below 128, as text.

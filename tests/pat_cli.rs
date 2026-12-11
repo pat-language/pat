@@ -9395,3 +9395,41 @@ def main() throws ValueError:
         assert_eq!(out, want, "{}", mode);
     }
 }
+
+/// csv_reader carries a record's quote state from line to line: a
+/// 400 KB file whose quote never closes reads as one record in well
+/// under a second, in every mode; quoted line breaks, doubled quotes,
+/// blank lines and CRLF read as before.
+#[test]
+fn csv_reader_unclosed_quote_is_linear_in_every_mode() {
+    let mut big = b"x,\"".to_vec();
+    for _ in 0..40000 {
+        big.extend_from_slice(b"abcdefghi\n");
+    }
+    let files = [("big.csv", big), ("ok.csv", b"a,\"b\nc\"\"\nd\",e\n\n\"f\"\"g\",h\r\n\"i\nj".to_vec())];
+    let prog = r#""""csv_reader on an unclosed quote."""
+
+from std.csv import csv_reader, csv_split
+from std.time import time_ns
+
+def main() throws IoError:
+    """Each file.
+
+    throws IoError: a file is missing.
+    """
+    var t0 = time_ns()
+    var n = 0
+    for rec in csv_reader("big.csv", ',')?:
+        n += 1
+        print(len(rec), rec[0], rec[1].byte_len())
+    print(n, (time_ns() - t0) < 1000000000)
+    var r = csv_reader("ok.csv", ',')?
+    for rec in r:
+        print(rec, r.line)
+"#;
+    let want = "2 x 400000\n1 true\n[a, b\nc\"\nd, e] 1\n[f\"g, h] 5\n[i\nj\n] 6\n";
+    for (mode, ok, out, err) in malformed_in_four_modes("csv_quote", &files, prog) {
+        assert!(ok, "{}: {}", mode, err);
+        assert_eq!(out, want, "{}", mode);
+    }
+}

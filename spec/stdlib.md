@@ -795,6 +795,9 @@ error.
     `None` at the end: `for rec in r` streams the records
   - `line: int` — the line (from 1) where the last record returned
     began (a record with a quoted line break spans several)
+  - each line is scanned once, the quote state carried to the next: a
+    record's time is linear in its length (a quote never closed runs to
+    the end of the file, read in one pass)
 
 ## std.yaml — YAML text (YAML 1.2; PyYAML's safe_load on request)
 
