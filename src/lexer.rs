@@ -598,7 +598,17 @@ impl<'a> Lexer<'a> {
                             self.advance();
                         }
                     }
-                    Err(_) => {
+                    Err(ScanError::TooDeep(_)) => {
+                        return Err(LexError {
+                            message: format!(
+                                "nesting deeper than {} levels: f-string fields and the strings in them nest at most {} deep",
+                                crate::parser::MAX_NESTING,
+                                crate::parser::MAX_NESTING
+                            ),
+                            span: Span::new(fs, fs + 1, fl, fc),
+                        });
+                    }
+                    Err(ScanError::Unterminated(_)) => {
                         return Err(LexError {
                             message: "unterminated `{` in an f-string: expected `}`".to_string(),
                             span: Span::new(fs, fs + 1, fl, fc),
@@ -752,6 +762,25 @@ impl<'a> Lexer<'a> {
     }
 }
 
+/// Why an f-string field or a string literal could not be scanned, and
+/// the byte offset where it was found.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum ScanError {
+    /// It ends unterminated there.
+    Unterminated(usize),
+    /// Fields and strings nest deeper than `parser::MAX_NESTING` there.
+    TooDeep(usize),
+}
+
+impl ScanError {
+    fn after(self, i: usize) -> ScanError {
+        match self {
+            ScanError::Unterminated(e) => ScanError::Unterminated(i + e),
+            ScanError::TooDeep(e) => ScanError::TooDeep(i + e),
+        }
+    }
+}
+
 /// An f-string replacement field as `scan_fstring_field` finds it.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct FStringField {
@@ -769,9 +798,16 @@ pub struct FStringField {
 /// first `:` outside them and is literal text up to the closing `}`
 /// (its own `{...}` nest). `outer` is the enclosing literal's quote and
 /// whether it is triple-quoted: a single-quoted f-string's field spans
-/// lines only inside brackets. `Err` gives the byte offset where the
-/// field turned out unterminated.
-pub fn scan_fstring_field(s: &str, outer: Option<(char, bool)>) -> Result<FStringField, usize> {
+/// lines only inside brackets. Fields and the strings in them nest at
+/// most `parser::MAX_NESTING` deep.
+pub fn scan_fstring_field(s: &str, outer: Option<(char, bool)>) -> Result<FStringField, ScanError> {
+    scan_field(s, outer, 0)
+}
+
+fn scan_field(s: &str, outer: Option<(char, bool)>, nest: usize) -> Result<FStringField, ScanError> {
+    if nest >= crate::parser::MAX_NESTING {
+        return Err(ScanError::TooDeep(0));
+    }
     let single_line = matches!(outer, Some((_, false)));
     let b = s.as_bytes();
     let mut i = 1;
@@ -782,10 +818,10 @@ pub fn scan_fstring_field(s: &str, outer: Option<(char, bool)>) -> Result<FStrin
         if colon.is_some() {
             // the format spec: literal text, nested fields, the closing `}`
             match c {
-                b'{' => i += scan_fstring_field(&s[i..], outer).map_err(|e| i + e)?.len,
+                b'{' => i += scan_field(&s[i..], outer, nest + 1).map_err(|e| e.after(i))?.len,
                 b'}' => return Ok(FStringField { len: i + 1, colon }),
-                b'\n' if single_line => return Err(i),
-                _ if single_line && Some(c as char) == outer.map(|o| o.0) => return Err(i),
+                b'\n' if single_line => return Err(ScanError::Unterminated(i)),
+                _ if single_line && Some(c as char) == outer.map(|o| o.0) => return Err(ScanError::Unterminated(i)),
                 _ => i += 1,
             }
             continue;
@@ -808,8 +844,8 @@ pub fn scan_fstring_field(s: &str, outer: Option<(char, bool)>) -> Result<FStrin
                 colon = Some(i);
                 i += 1;
             }
-            b'\n' if depth == 0 && single_line => return Err(i),
-            b'\'' | b'"' => i += skip_string_literal(&s[i..], false, false).map_err(|e| i + e)?,
+            b'\n' if depth == 0 && single_line => return Err(ScanError::Unterminated(i)),
+            b'\'' | b'"' => i += skip_string(&s[i..], false, false, nest + 1).map_err(|e| e.after(i))?,
             c if c.is_ascii_alphabetic() || c == b'_' => {
                 let start = i;
                 while i < b.len() && (b[i].is_ascii_alphanumeric() || b[i] == b'_') {
@@ -819,20 +855,23 @@ pub fn scan_fstring_field(s: &str, outer: Option<(char, bool)>) -> Result<FStrin
                 if i < b.len() && (b[i] == b'\'' || b[i] == b'"') && word.chars().all(|c| matches!(c, 'r' | 'R' | 'f' | 'F')) {
                     let raw = word.contains(['r', 'R']);
                     let fstring = word.contains(['f', 'F']);
-                    i += skip_string_literal(&s[i..], raw, fstring).map_err(|e| i + e)?;
+                    i += skip_string(&s[i..], raw, fstring, nest + 1).map_err(|e| e.after(i))?;
                 }
             }
             _ => i += 1,
         }
     }
-    Err(b.len())
+    Err(ScanError::Unterminated(b.len()))
 }
 
 /// The byte length of the string literal starting at `s`'s quote (its
 /// prefix already read): a nested f-string's fields are scanned, so
-/// their strings may reuse its quote. `Err` gives where it ended
-/// unterminated.
-pub fn skip_string_literal(s: &str, raw: bool, fstring: bool) -> Result<usize, usize> {
+/// their strings may reuse its quote.
+pub fn skip_string_literal(s: &str, raw: bool, fstring: bool) -> Result<usize, ScanError> {
+    skip_string(s, raw, fstring, 0)
+}
+
+fn skip_string(s: &str, raw: bool, fstring: bool, nest: usize) -> Result<usize, ScanError> {
     let b = s.as_bytes();
     let q = b[0];
     let triple = b.len() >= 3 && b[1] == q && b[2] == q;
@@ -852,19 +891,19 @@ pub fn skip_string_literal(s: &str, raw: bool, fstring: bool) -> Result<usize, u
             }
         }
         if c == b'\n' && !triple {
-            return Err(i);
+            return Err(ScanError::Unterminated(i));
         }
         if fstring && c == b'{' {
             if b.get(i + 1) == Some(&b'{') {
                 i += 2;
                 continue;
             }
-            i += scan_fstring_field(&s[i..], Some((q as char, triple))).map_err(|e| i + e)?.len;
+            i += scan_field(&s[i..], Some((q as char, triple)), nest + 1).map_err(|e| e.after(i))?.len;
             continue;
         }
         i += 1;
     }
-    Err(b.len())
+    Err(ScanError::Unterminated(b.len()))
 }
 
 #[cfg(test)]

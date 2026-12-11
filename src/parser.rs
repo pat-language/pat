@@ -14,6 +14,16 @@ pub struct ParseError {
 
 type PResult<T> = Result<T, ParseError>;
 
+/// The deepest nesting the parser accepts (spec/grammar.md, "Nesting
+/// limit"): each bracket, block, type argument, pattern, unary operator
+/// and each further operator of a chain (`a + b + c`, `x.f().g`) is one
+/// level. Deeper input is a parse error, not a stack overflow, here or
+/// in the stages after the parser.
+pub const MAX_NESTING: usize = 64;
+
+/// The start of the error message for input nested too deep.
+const TOO_DEEP: &str = "nesting deeper than";
+
 /// The constraints a type may carry (pydantic's names).
 pub const CONSTRAINTS: &[&str] = &["gt", "ge", "lt", "le", "multiple_of", "min_length", "max_length", "pattern", "literal", "title", "description", "examples", "deprecated", "primary_key", "index", "unique", "foreign_key"];
 
@@ -46,14 +56,14 @@ pub fn parse(tokens: Vec<Token>) -> Result<Module, ParseError> {
 /// Parse a type written as text (`fn(str) -> list[str]`).
 pub fn parse_type_text(text: &str) -> Result<TypeExpr, ParseError> {
     let tokens = crate::lexer::lex(text).map_err(|e| ParseError { message: e.message, span: e.span })?;
-    let mut p = Parser { tokens, pos: 0, literals: std::collections::HashMap::new(), docs: std::collections::HashMap::new(), line_closed: false };
+    let mut p = Parser { tokens, pos: 0, literals: std::collections::HashMap::new(), docs: std::collections::HashMap::new(), line_closed: false, depth: 0 };
     p.parse_type()
 }
 
 /// Parse, attaching the source comments and literal spellings to the
 /// module (for `patfmt`).
 pub fn parse_with_comments(tokens: Vec<Token>, comments: Vec<crate::lexer::Comment>) -> Result<Module, ParseError> {
-    let mut p = Parser { tokens, pos: 0, literals: std::collections::HashMap::new(), docs: std::collections::HashMap::new(), line_closed: false };
+    let mut p = Parser { tokens, pos: 0, literals: std::collections::HashMap::new(), docs: std::collections::HashMap::new(), line_closed: false, depth: 0 };
     let doc = p.parse_docstring()?;
     let mut stmts = Vec::new();
     while !p.at_eof() {
@@ -67,6 +77,11 @@ pub fn parse_with_comments(tokens: Vec<Token>, comments: Vec<crate::lexer::Comme
 /// f-string's interpolation): its spans are placed there, so each
 /// interpolation's expressions have spans of their own.
 pub fn parse_expr_str_at(src: &str, base: crate::lexer::Span, offset: usize) -> Result<Expr, ParseError> {
+    parse_expr_str_at_depth(src, base, offset, 0)
+}
+
+/// `parse_expr_str_at`, the expression nested `depth` levels deep.
+fn parse_expr_str_at_depth(src: &str, base: crate::lexer::Span, offset: usize, depth: usize) -> Result<Expr, ParseError> {
     let mut tokens = crate::lexer::lex(src).map_err(|e| ParseError { message: e.message, span: e.span })?;
     for t in tokens.iter_mut() {
         t.span.start += base.start + offset;
@@ -75,13 +90,13 @@ pub fn parse_expr_str_at(src: &str, base: crate::lexer::Span, offset: usize) -> 
         t.span.line = base.line;
         t.span.file = base.file;
     }
-    let mut p = Parser { tokens, pos: 0, literals: std::collections::HashMap::new(), docs: std::collections::HashMap::new(), line_closed: false };
+    let mut p = Parser { tokens, pos: 0, literals: std::collections::HashMap::new(), docs: std::collections::HashMap::new(), line_closed: false, depth };
     p.parse_expr()
 }
 
 pub fn parse_expr_str(src: &str) -> Result<Expr, ParseError> {
     let tokens = crate::lexer::lex(src).map_err(|e| ParseError { message: e.message, span: e.span })?;
-    let mut p = Parser { tokens, pos: 0, literals: std::collections::HashMap::new(), docs: std::collections::HashMap::new(), line_closed: false };
+    let mut p = Parser { tokens, pos: 0, literals: std::collections::HashMap::new(), docs: std::collections::HashMap::new(), line_closed: false, depth: 0 };
     p.parse_expr()
 }
 
@@ -112,6 +127,8 @@ struct Parser {
     /// a match expression's block just ended its statement's line (its
     /// DEDENT stands for the statement's newline)
     line_closed: bool,
+    /// the current nesting depth (MAX_NESTING)
+    depth: usize,
 }
 
 impl Parser {
@@ -232,6 +249,33 @@ impl Parser {
             return Ok(());
         }
         Err(self.err(format!("expected end of line, found {}", self.peek().name())))
+    }
+
+    /// The error for input nested deeper than MAX_NESTING.
+    fn too_deep(&self) -> ParseError {
+        self.err(format!(
+            "{} {} levels: brackets, blocks, type arguments, patterns and chained operators nest at most {} deep (split the expression)",
+            TOO_DEEP, MAX_NESTING, MAX_NESTING
+        ))
+    }
+
+    /// One level deeper, for the rest of the current function (the
+    /// caller restores `depth`).
+    fn deeper(&mut self) -> PResult<()> {
+        self.depth += 1;
+        if self.depth > MAX_NESTING {
+            return Err(self.too_deep());
+        }
+        Ok(())
+    }
+
+    /// Run `f` one level deeper.
+    fn nested<T>(&mut self, f: impl FnOnce(&mut Self) -> PResult<T>) -> PResult<T> {
+        let saved = self.depth;
+        self.deeper()?;
+        let r = f(self);
+        self.depth = saved;
+        r
     }
 
     fn err(&self, message: impl Into<String>) -> ParseError {
@@ -733,6 +777,10 @@ impl Parser {
     }
 
     fn parse_type(&mut self) -> PResult<TypeExpr> {
+        self.nested(|p| p.parse_type_at())
+    }
+
+    fn parse_type_at(&mut self) -> PResult<TypeExpr> {
         if self.eat(&TokenKind::LParen) {
             let mut elems = vec![self.parse_type()?];
             while self.eat(&TokenKind::Comma) {
@@ -850,6 +898,10 @@ impl Parser {
     }
 
     fn parse_suite(&mut self) -> PResult<Vec<Stmt>> {
+        self.nested(|p| p.parse_suite_at())
+    }
+
+    fn parse_suite_at(&mut self) -> PResult<Vec<Stmt>> {
         // a one-line block: one simple statement after the colon
         // (`if x: return 1`); `patfmt` writes it as an indented block
         if !self.at(&TokenKind::Newline) {
@@ -1204,6 +1256,10 @@ impl Parser {
     }
 
     fn parse_pattern(&mut self) -> PResult<Pattern> {
+        self.nested(|p| p.parse_pattern_at())
+    }
+
+    fn parse_pattern_at(&mut self) -> PResult<Pattern> {
         match self.peek().clone() {
             TokenKind::IntLit(_) | TokenKind::FloatLit(_) | TokenKind::StrLit { .. } | TokenKind::CharLit(_) => {
                 let e = self.parse_primary()?;
@@ -1378,6 +1434,10 @@ impl Parser {
     // ----- expressions -----
 
     fn parse_expr(&mut self) -> PResult<Expr> {
+        self.nested(|p| p.parse_expr_at())
+    }
+
+    fn parse_expr_at(&mut self) -> PResult<Expr> {
         if self.at_kw(Keyword::Lambda) {
             return self.parse_lambda(false);
         }
@@ -1482,7 +1542,7 @@ impl Parser {
         if self.at_kw(Keyword::Not) {
             let span = self.peek_span();
             self.bump();
-            let e = self.parse_not()?;
+            let e = self.nested(|p| p.parse_not())?;
             return Ok(Expr { kind: ExprKind::Not(Box::new(e)), span });
         }
         self.parse_comparison()
@@ -1534,39 +1594,65 @@ impl Parser {
     }
 
     fn parse_bitor(&mut self) -> PResult<Expr> {
+        let saved = self.depth;
+        let mut first = true;
         let mut left = self.parse_bitxor()?;
         while self.at(&TokenKind::BitOr) {
             self.bump();
+            // the first operator of a chain is this node's level;
+            // each further one nests the chain one level deeper
+            if !std::mem::take(&mut first) {
+                self.deeper()?;
+            }
             let right = self.parse_bitxor()?;
             let span = left.span;
             left = Expr { kind: ExprKind::BinOp { op: BinOp::BitOr, left: Box::new(left), right: Box::new(right) }, span };
         }
+        self.depth = saved;
         Ok(left)
     }
 
     fn parse_bitxor(&mut self) -> PResult<Expr> {
+        let saved = self.depth;
+        let mut first = true;
         let mut left = self.parse_bitand()?;
         while self.at(&TokenKind::BitXor) {
             self.bump();
+            // the first operator of a chain is this node's level;
+            // each further one nests the chain one level deeper
+            if !std::mem::take(&mut first) {
+                self.deeper()?;
+            }
             let right = self.parse_bitand()?;
             let span = left.span;
             left = Expr { kind: ExprKind::BinOp { op: BinOp::BitXor, left: Box::new(left), right: Box::new(right) }, span };
         }
+        self.depth = saved;
         Ok(left)
     }
 
     fn parse_bitand(&mut self) -> PResult<Expr> {
+        let saved = self.depth;
+        let mut first = true;
         let mut left = self.parse_shift()?;
         while self.at(&TokenKind::BitAnd) {
             self.bump();
+            // the first operator of a chain is this node's level;
+            // each further one nests the chain one level deeper
+            if !std::mem::take(&mut first) {
+                self.deeper()?;
+            }
             let right = self.parse_shift()?;
             let span = left.span;
             left = Expr { kind: ExprKind::BinOp { op: BinOp::BitAnd, left: Box::new(left), right: Box::new(right) }, span };
         }
+        self.depth = saved;
         Ok(left)
     }
 
     fn parse_shift(&mut self) -> PResult<Expr> {
+        let saved = self.depth;
+        let mut first = true;
         let mut left = self.parse_arith()?;
         loop {
             let op = if self.at(&TokenKind::Shl) {
@@ -1577,14 +1663,22 @@ impl Parser {
                 break;
             };
             self.bump();
+            // the first operator of a chain is this node's level;
+            // each further one nests the chain one level deeper
+            if !std::mem::take(&mut first) {
+                self.deeper()?;
+            }
             let right = self.parse_arith()?;
             let span = left.span;
             left = Expr { kind: ExprKind::BinOp { op, left: Box::new(left), right: Box::new(right) }, span };
         }
+        self.depth = saved;
         Ok(left)
     }
 
     fn parse_arith(&mut self) -> PResult<Expr> {
+        let saved = self.depth;
+        let mut first = true;
         let mut left = self.parse_term()?;
         loop {
             let op = if self.at(&TokenKind::Plus) {
@@ -1595,14 +1689,22 @@ impl Parser {
                 break;
             };
             self.bump();
+            // the first operator of a chain is this node's level;
+            // each further one nests the chain one level deeper
+            if !std::mem::take(&mut first) {
+                self.deeper()?;
+            }
             let right = self.parse_term()?;
             let span = left.span;
             left = Expr { kind: ExprKind::BinOp { op, left: Box::new(left), right: Box::new(right) }, span };
         }
+        self.depth = saved;
         Ok(left)
     }
 
     fn parse_term(&mut self) -> PResult<Expr> {
+        let saved = self.depth;
+        let mut first = true;
         let mut left = self.parse_factor()?;
         loop {
             let op = if self.at(&TokenKind::Star) {
@@ -1617,10 +1719,16 @@ impl Parser {
                 break;
             };
             self.bump();
+            // the first operator of a chain is this node's level;
+            // each further one nests the chain one level deeper
+            if !std::mem::take(&mut first) {
+                self.deeper()?;
+            }
             let right = self.parse_factor()?;
             let span = left.span;
             left = Expr { kind: ExprKind::BinOp { op, left: Box::new(left), right: Box::new(right) }, span };
         }
+        self.depth = saved;
         Ok(left)
     }
 
@@ -1628,17 +1736,17 @@ impl Parser {
         let span = self.peek_span();
         if self.at(&TokenKind::Minus) {
             self.bump();
-            let e = self.parse_factor()?;
+            let e = self.nested(|p| p.parse_factor())?;
             return Ok(Expr { kind: ExprKind::UnaryOp { op: UnOp::Neg, operand: Box::new(e) }, span });
         }
         if self.at(&TokenKind::Plus) {
             self.bump();
-            let e = self.parse_factor()?;
+            let e = self.nested(|p| p.parse_factor())?;
             return Ok(Expr { kind: ExprKind::UnaryOp { op: UnOp::Pos, operand: Box::new(e) }, span });
         }
         if self.at(&TokenKind::Tilde) {
             self.bump();
-            let e = self.parse_factor()?;
+            let e = self.nested(|p| p.parse_factor())?;
             return Ok(Expr { kind: ExprKind::UnaryOp { op: UnOp::BitNot, operand: Box::new(e) }, span });
         }
         self.parse_power()
@@ -1648,7 +1756,7 @@ impl Parser {
         let left = self.parse_await()?;
         if self.at(&TokenKind::Pow) {
             self.bump();
-            let right = self.parse_factor()?; // right-associative
+            let right = self.nested(|p| p.parse_factor())?; // right-associative
             let span = left.span;
             return Ok(Expr { kind: ExprKind::BinOp { op: BinOp::Pow, left: Box::new(left), right: Box::new(right) }, span });
         }
@@ -1659,7 +1767,7 @@ impl Parser {
         if self.at_kw(Keyword::Await) {
             let span = self.peek_span();
             self.bump();
-            let e = self.parse_await()?;
+            let e = self.nested(|p| p.parse_await())?;
             return Ok(Expr { kind: ExprKind::Await { expr: Box::new(e) }, span });
         }
         self.parse_spawn()
@@ -1676,8 +1784,15 @@ impl Parser {
     }
 
     fn parse_postfix(&mut self) -> PResult<Expr> {
+        let saved = self.depth;
+        let mut first = true;
         let mut e = self.parse_primary()?;
         loop {
+            // as in a chain of binary operators, each postfix operator
+            // after the first nests one level deeper
+            if matches!(self.peek(), TokenKind::LParen | TokenKind::LBracket | TokenKind::Dot | TokenKind::Question) && !std::mem::take(&mut first) {
+                self.deeper()?;
+            }
             if self.at(&TokenKind::LParen) {
                 self.bump();
                 let mut args = Vec::new();
@@ -1783,6 +1898,7 @@ impl Parser {
                 break;
             }
         }
+        self.depth = saved;
         Ok(e)
     }
 
@@ -1852,6 +1968,9 @@ impl Parser {
             }
             TokenKind::StrLit { value, raw, fstring } => {
                 self.bump();
+                if fstring {
+                    self.check_fstring(&value, span)?;
+                }
                 ExprKind::Str { value, fstring, raw }
             }
             TokenKind::CharLit(value) => {
@@ -1917,6 +2036,54 @@ impl Parser {
             _ => return Err(self.err("expected an expression")),
         };
         Ok(Expr { kind, span })
+    }
+
+    /// An f-string's fields at the depth they have once it is lowered (a
+    /// chain of `+` over its literal pieces and fields, hir.rs
+    /// `lower_fstring`): a field nested too deep is an error here; the
+    /// fields' other errors are reported where the f-string is lowered.
+    fn check_fstring(&mut self, raw: &str, span: Span) -> PResult<()> {
+        let mut fields = Vec::new();
+        let mut parts = 0usize;
+        let mut lit = false;
+        let mut i = 0usize;
+        while i < raw.len() {
+            let rest = &raw[i..];
+            if rest.starts_with("{{") || rest.starts_with("}}") {
+                lit = true;
+                i += 2;
+                continue;
+            }
+            if !rest.starts_with('{') {
+                lit = true;
+                i += rest.chars().next().map_or(1, |c| c.len_utf8());
+                continue;
+            }
+            parts += usize::from(std::mem::take(&mut lit)) + 1;
+            let Ok(field) = crate::lexer::scan_fstring_field(rest, None) else {
+                return Ok(());
+            };
+            let inner = match field.colon {
+                Some(k) => &rest[1..k],
+                None => &rest[1..field.len - 1],
+            };
+            fields.push((i, inner));
+            i += field.len;
+        }
+        parts += usize::from(lit);
+        let saved = self.depth;
+        for _ in 1..parts {
+            self.deeper().map_err(|e| ParseError { span, ..e })?;
+        }
+        for (at, inner) in fields {
+            if let Err(e) = parse_expr_str_at_depth(&format!("({})", inner), span, 2 + at, self.depth) {
+                if e.message.starts_with(TOO_DEEP) {
+                    return Err(e);
+                }
+            }
+        }
+        self.depth = saved;
+        Ok(())
     }
 
     fn parse_list_display(&mut self, span: Span) -> PResult<Expr> {

@@ -420,6 +420,27 @@ The comparison operators mix in one chain (`a <= b < c == d`, `x in xs
 not in ys`), and each comparison decides a bool (a `Compare` type's
 operators are not called in a chain: spec/types.md).
 
+### Nesting limit
+
+Code nests at most **64 levels** deep; deeper code is a parse error
+naming the limit (`nesting deeper than 64 levels`), in every tool. One
+level is:
+
+- an expression inside brackets, a call's argument, an index, a
+  lambda's body or a branch of `x if c else y`;
+- a block (the suite of `if`, `def`, `class`, `for`...);
+- a type argument (`list[list[int]]` is two levels);
+- a sub-pattern;
+- a unary operator (`not`, `-`, `+`, `~`, `await`) and the right side of
+  `**`;
+- each operator of a chain after the first (`a + b + c` is one level
+  deeper than `a + b`; `x.f().g` likewise, each `.name`, call, index and
+  `?`), and each piece of an f-string after the first;
+- an f-string field, and each f-string or string literal inside a field.
+
+The deepest code in pat's examples, tests and library, and in the
+projects built with it, nests 24 levels.
+
 ## Docstrings
 
 A **docstring** is a string literal as the first statement of a suite. Every
