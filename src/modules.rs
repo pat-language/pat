@@ -146,8 +146,38 @@ pub fn load_program_with_roots(entry: &Path, read: Reader, roots: &[(String, Pat
 /// Load with dependency roots, and the dependencies not fetched (name,
 /// message): an import of one is that message, at the import.
 fn load_program_with_missing(entry: &Path, read: Reader, roots: &[(String, PathBuf)], missing: Vec<(String, String)>) -> Result<Program, LoadError> {
+    load_program_with_extras(entry, read, roots, missing, &[])
+}
+
+/// Load the entry's program with more modules: each extra (its file,
+/// its dependency's name — None for the entry's own package — and its
+/// package's import root) loaded before the entry, under its key
+/// (`geo.vectors`, `util`), as an import of it would load it. `pat
+/// audit` reads every module of the project and of every dependency,
+/// those the entry does not import too.
+pub fn load_program_with_extras(
+    entry: &Path,
+    read: Reader,
+    roots: &[(String, PathBuf)],
+    missing: Vec<(String, String)>,
+    extras: &[(PathBuf, Option<String>, PathBuf)],
+) -> Result<Program, LoadError> {
     let root = entry.parent().map(|p| p.to_path_buf()).unwrap_or_else(|| PathBuf::from("."));
     let mut loader = Loader { done: HashMap::new(), keys: HashMap::new(), in_progress: Vec::new(), order: Vec::new(), read, roots: roots.to_vec(), missing };
+    let entry_canon = entry.canonicalize().ok();
+    for (path, dep, dir) in extras {
+        if path.canonicalize().ok() == entry_canon {
+            continue;
+        }
+        let rel = path.strip_prefix(dir).unwrap_or(path).with_extension("");
+        let mut parts: Vec<String> = dep.iter().cloned().collect();
+        parts.extend(rel.components().map(|c| c.as_os_str().to_string_lossy().to_string()));
+        let key = parts.join(".");
+        if loader.keys.contains_key(&key) {
+            continue;
+        }
+        loader.load(path, key, Package { prefix: dep.clone(), dir: dir.clone() }, None)?;
+    }
     loader.load(entry, String::new(), Package { prefix: None, dir: root }, None)?;
     // the entry is loaded last (post-order); spans were numbered in load
     // order, which is the final order

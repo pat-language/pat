@@ -9603,3 +9603,220 @@ def main():
 "#;
     prints_in_every_mode("try_copy", src, "true hé [1, 2] 7 2.5 0\nhé\ntrue hé [1, 2] 7 2.5 1\nhé\n4\n");
 }
+
+/// A package whose module `name.pat` holds `body` (after its imports),
+/// in `dir/src`, with `deps` and more manifest text.
+fn audit_pkg(dir: &Path, name: &str, deps: &str, more: &str, imports: &str, body: &str) {
+    std::fs::create_dir_all(dir.join("src")).unwrap();
+    std::fs::write(dir.join("pat.toml"), format!("[package]\nname = \"{}\"\nentry = \"src/{}.pat\"\n\n[dependencies]\n{}\n{}", name, name, deps, more)).unwrap();
+    std::fs::write(dir.join("src").join(format!("{}.pat", name)), format!("\"\"\"{}.\"\"\"\n{}\n\n{}", name, imports, body)).unwrap();
+}
+
+/// `pat audit`: each package's capabilities with their places (a
+/// process spawned, an unsafe block, an extern function), a use through
+/// another dependency shown as indirect with its path, `[native]` C
+/// sources reported and not built; `--deny` fails on a dependency's use
+/// and names it; `--json`.
+#[test]
+fn audit_reports_capabilities() {
+    let base = std::env::temp_dir().join(format!("pat_cli_audit_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let doc = |what: &str| format!("    \"\"\"{}.\n\n    returns: it.\n    \"\"\"\n", what);
+    audit_pkg(
+        &base.join("spawner"),
+        "spawner",
+        "",
+        "",
+        "import std.process as p",
+        &format!("def shell(cmd: str) -> str:\n    \"\"\"Run a command.\n\n    cmd: the command.\n    returns: its output.\n    \"\"\"\n    match p.run_process([\"sh\", \"-c\", cmd]):\n        case Ok(o):\n            return o.out\n        case Err(e):\n            return \"\"\n"),
+    );
+    audit_pkg(&base.join("clean"), "clean", "", "", "", &format!("def one() -> int:\n{}    return 1\n", doc("One")));
+    audit_pkg(
+        &base.join("mid"),
+        "mid",
+        "spawner = { path = \"../spawner/src\" }\n",
+        "",
+        "from spawner.spawner import shell",
+        &format!(
+            "def listing() -> str:\n{}    return shell(\"ls\")\n\n\ndef raw(n: int) -> int:\n    \"\"\"Through a pointer.\n\n    n: a number.\n    returns: it.\n    \"\"\"\n    unsafe:\n        var q: ptr[int] = alloc(1)\n        q[0] = n\n        return q[0]\n",
+            doc("A listing")
+        ),
+    );
+    audit_pkg(
+        &base.join("geo"),
+        "geo",
+        "",
+        "[native]\nlib = \"geo\"\nc = [\"c/*.c\"]\ncflags = \"-DSCALE=1\"\n",
+        "extern \"C\":\n    fn geo_area(w: int, h: int) -> int",
+        &format!("def area() -> int:\n{}    unsafe:\n        return geo_area(6, 7)\n", doc("An area")),
+    );
+    std::fs::create_dir_all(base.join("geo/c")).unwrap();
+    std::fs::write(base.join("geo/c/area.c"), "long geo_area(long w, long h) { return w * h * SCALE; }\n").unwrap();
+    let app = base.join("app");
+    std::fs::create_dir_all(&app).unwrap();
+    std::fs::write(
+        app.join("pat.toml"),
+        "[package]\nname = \"app\"\nentry = \"main.pat\"\n\n[dependencies]\nclean = { path = \"../clean/src\" }\nmid = { path = \"../mid/src\" }\ngeo = { path = \"../geo/src\" }\n",
+    )
+    .unwrap();
+    std::fs::write(
+        app.join("main.pat"),
+        "\"\"\"App.\"\"\"\nfrom clean.clean import one\nfrom mid.mid import listing\nfrom geo.geo import area\n\n\ndef main():\n    \"\"\"Run.\"\"\"\n    print(one(), area())\n    print(listing())\n",
+    )
+    .unwrap();
+    let (ok, out, err) = pat(&app, &["audit"]);
+    assert!(ok, "{}{}", out, err);
+    // the project first, then the dependencies by name
+    let order: Vec<&str> = out.lines().filter(|l| l.ends_with("(the project)") || l.ends_with("(dependency)")).collect();
+    assert_eq!(order, ["app (the project)", "clean (dependency)", "geo (dependency)", "mid (dependency)", "spawner (dependency)"], "{}", out);
+    let section = |name: &str| -> String {
+        let start = out.find(&format!("{} (", name)).unwrap();
+        let rest = &out[start..];
+        rest[..rest.find("\n\n").unwrap_or(rest.len())].to_string()
+    };
+    assert!(section("clean").contains("capabilities: none"), "{}", out);
+    let spawner = section("spawner");
+    assert!(spawner.contains("capabilities: process\n") && spawner.contains("src/spawner.pat:10:11  run_process"), "{}", spawner);
+    let mid = section("mid");
+    assert!(mid.contains("capabilities: process, unsafe"), "{}", mid);
+    assert!(mid.contains("process (indirect):\n      src/mid.pat:9:12 calls shell -> spawner: src/spawner.pat:10:11  run_process"), "{}", mid);
+    assert!(mid.contains("src/mid.pat:18:5  unsafe block"), "{}", mid);
+    let geo = section("geo");
+    assert!(geo.contains("capabilities: ffi, unsafe, native"), "{}", geo);
+    assert!(geo.contains("extern \"C\" fn geo_area"), "{}", geo);
+    assert!(geo.contains("native: C files c/area.c (library geo); not built yet"), "{}", geo);
+    assert!(geo.contains("cc -O2 -fPIC -DSCALE=1 -c <file>.c"), "{}", geo);
+    let top = section("app");
+    assert!(top.contains("main.pat:10:11 calls listing -> mid: src/mid.pat:9:12 calls shell -> spawner: src/spawner.pat:10:11  run_process"), "{}", top);
+    // nothing was built
+    assert!(!base.join("geo/target").exists());
+    // --deny: a dependency's use fails, naming it; the project's own are
+    // not checked
+    let (ok, _, err) = pat(&app, &["audit", "--deny", "process"]);
+    assert!(!ok);
+    assert!(err.contains("denied: spawner uses process: src/spawner.pat:10:11  run_process"), "{}", err);
+    assert!(err.contains("denied: mid uses process: src/mid.pat:9:12 calls shell -> spawner"), "{}", err);
+    let (ok, _, err) = pat(&app, &["audit", "--deny", "net,gpu,env-write"]);
+    assert!(ok, "{}", err);
+    let (ok, _, err) = pat(&app, &["audit", "--deny", "native"]);
+    assert!(!ok && err.contains("denied: geo uses native"), "{}", err);
+    let (ok, _, err) = pat(&app, &["audit", "--deny", "sockets"]);
+    assert!(!ok && err.contains("unknown capability `sockets`"), "{}", err);
+    // --json: the same as data
+    let (ok, out, err) = pat(&app, &["audit", "--json"]);
+    assert!(ok, "{}", err);
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    let pkgs = v["packages"].as_array().unwrap();
+    assert_eq!(pkgs[0]["name"], "app");
+    assert_eq!(pkgs[0]["top"], true);
+    let spawner = pkgs.iter().find(|p| p["name"] == "spawner").unwrap();
+    assert_eq!(spawner["source"]["kind"], "path");
+    assert_eq!(spawner["capabilities"][0]["capability"], "process");
+    assert_eq!(spawner["capabilities"][0]["direct"][0]["what"], "run_process");
+    assert_eq!(spawner["capabilities"][0]["direct"][0]["line"], 10);
+    let mid = pkgs.iter().find(|p| p["name"] == "mid").unwrap();
+    let via = &mid["capabilities"][0]["indirect"][0];
+    assert_eq!(via["package"], "spawner");
+    assert_eq!(via["via"][0]["calls"], "shell");
+    assert_eq!(via["via"][0]["function"], "listing");
+    let geo = pkgs.iter().find(|p| p["name"] == "geo").unwrap();
+    assert_eq!(geo["native"]["c"][0], "c/area.c");
+    assert_eq!(geo["native"]["built"], false);
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+fn audit_git(dir: &Path, args: &[&str]) -> String {
+    let out = Command::new("git")
+        .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false"])
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .expect("cannot run git");
+    assert!(out.status.success(), "{:?}: {}", args, String::from_utf8_lossy(&out.stderr));
+    String::from_utf8_lossy(&out.stdout).trim().to_string()
+}
+
+/// `pat audit` on a git dependency: its URL and locked commit, the
+/// cached source checked against the commit (a file changed in the
+/// cache is named); `--diff` against the lock before `pat update` shows
+/// the capability the new commit gained, and only that.
+#[test]
+fn audit_git_dependency_and_diff() {
+    let base = std::env::temp_dir().join(format!("pat_cli_audit_git_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&base).unwrap();
+    let base = base.canonicalize().unwrap();
+    let cache = base.join("cache");
+    let pat_in = |dir: &Path, args: &[&str]| -> (bool, String, String) {
+        let out = Command::new(env!("CARGO_BIN_EXE_pat")).args(args).current_dir(dir).env("XDG_CACHE_HOME", &cache).env_remove("PAT_OFFLINE").output().unwrap();
+        (out.status.success(), String::from_utf8_lossy(&out.stdout).to_string(), String::from_utf8_lossy(&out.stderr).to_string())
+    };
+    let lib = base.join("lib");
+    let doc = "    \"\"\"A value.\n\n    returns: it.\n    \"\"\"\n";
+    audit_pkg(&lib, "lib", "", "", "", &format!("def f() -> str:\n{}    return \"one\"\n", doc));
+    audit_git(&lib, &["init", "-q"]);
+    audit_git(&lib, &["symbolic-ref", "HEAD", "refs/heads/main"]);
+    audit_git(&lib, &["add", "-A"]);
+    audit_git(&lib, &["commit", "-q", "-m", "one"]);
+    let first = audit_git(&lib, &["rev-parse", "HEAD"]);
+    let app = base.join("app");
+    std::fs::create_dir_all(&app).unwrap();
+    std::fs::write(app.join("pat.toml"), format!("[package]\nname = \"app\"\nentry = \"main.pat\"\n\n[dependencies]\nlib = {{ git = \"{}\", branch = \"main\" }}\n", lib.display())).unwrap();
+    std::fs::write(app.join("main.pat"), "\"\"\"App.\"\"\"\nfrom lib.lib import f\n\n\ndef main():\n    \"\"\"Run.\"\"\"\n    print(f())\n").unwrap();
+    // not fetched yet: audit never fetches
+    let (ok, _, err) = pat_in(&app, &["audit"]);
+    assert!(!ok && err.contains("pat fetch"), "{}", err);
+    let (ok, _, err) = pat_in(&app, &["fetch"]);
+    assert!(ok, "{}", err);
+    let (ok, out, err) = pat_in(&app, &["audit"]);
+    assert!(ok, "{}", err);
+    assert!(out.contains(&format!("source: git {} main@{} (commit {}); the cached source matches the lock", lib.display(), &first[..7], first)), "{}", out);
+    assert!(out.contains("lib (dependency)\n") && !out.contains("process"), "{}", out);
+    // the next commit spawns a process; `pat update` takes it
+    std::fs::copy(app.join("pat.lock"), base.join("old.lock")).unwrap();
+    audit_pkg(&lib, "lib", "", "", "", &format!("def f() -> str:\n{}    return run_process([\"echo\", \"two\"]).unwrap().out\n", doc));
+    audit_git(&lib, &["commit", "-q", "-am", "two"]);
+    let (ok, _, err) = pat_in(&app, &["update"]);
+    assert!(ok, "{}", err);
+    let (ok, out, err) = pat_in(&app, &["audit", "--diff", base.join("old.lock").to_str().unwrap()]);
+    assert!(ok, "{}", err);
+    assert!(out.contains(&format!("lib: main@{} -> main@", &first[..7])), "{}", out);
+    assert!(out.contains("  + process\n      src/lib.pat:9:12  run_process\n"), "{}", out);
+    // the project gained it too, through lib
+    assert!(out.starts_with("app (the project):\n  + process\n      main.pat:7:11 calls f -> lib: src/lib.pat:9:12  run_process"), "{}", out);
+    assert!(!out.contains("  - "), "{}", out);
+    let (ok, out, err) = pat_in(&app, &["audit", "--diff", base.join("old.lock").to_str().unwrap(), "--json"]);
+    assert!(ok, "{}", err);
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    let lib_change = v["diff"].as_array().unwrap().iter().find(|c| c["name"] == "lib").unwrap().clone();
+    assert_eq!(lib_change["gained"][0]["capability"], "process");
+    // the same lock: nothing changed
+    let (ok, out, _) = pat_in(&app, &["audit", "--diff", "pat.lock"]);
+    assert!(ok && out == "no capability gained or lost\n", "{}", out);
+    // a file of the cached checkout changed: the report says so
+    let lock = std::fs::read_to_string(app.join("pat.lock")).unwrap();
+    let second = lock.split("commit = \"").nth(1).unwrap().split('"').next().unwrap().to_string();
+    let co = std::fs::read_dir(cache.join("pat/git/src")).unwrap().next().unwrap().unwrap().path();
+    let co = walk_for(&co, &format!("@{}", second)).expect("the checkout");
+    std::fs::write(co.join("src/lib.pat"), std::fs::read_to_string(co.join("src/lib.pat")).unwrap().replace("two", "three")).unwrap();
+    std::fs::write(co.join("src/extra.pat"), "\"\"\"Extra.\"\"\"\n").unwrap();
+    let (ok, out, err) = pat_in(&app, &["audit"]);
+    assert!(ok, "{}", err);
+    assert!(out.contains("the cached source DIFFERS from the locked commit: M src/lib.pat, A src/extra.pat"), "{}", out);
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+/// The directory under `dir` whose name ends with `suffix`.
+fn walk_for(dir: &Path, suffix: &str) -> Option<PathBuf> {
+    if dir.file_name().map(|n| n.to_string_lossy().ends_with(suffix)).unwrap_or(false) {
+        return Some(dir.to_path_buf());
+    }
+    for e in std::fs::read_dir(dir).ok()?.flatten() {
+        if e.path().is_dir() {
+            if let Some(found) = walk_for(&e.path(), suffix) {
+                return Some(found);
+            }
+        }
+    }
+    None
+}

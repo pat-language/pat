@@ -696,7 +696,11 @@ tools = { git = "git@gitlab.example.com:team/tools.git", rev = "4f1c2ab" }
 and record the exact commits in `pat.lock`: commit it with the project.
 `pat fetch` resolves and fetches without building; `pat update <name>`
 raises a dependency's tag to its newest release of the same major
-version.
+version. `pat audit` shows, per package, the capabilities its code
+uses (process, net, fs-read, fs-write, env-read, env-write, pty, gpu,
+ffi, unsafe, native) with their `file:line`, offline; `pat audit --diff
+old.lock` shows what an update gained, `--deny process,net` fails CI
+when a dependency uses one.
 
 ## Checker messages and their fixes
 

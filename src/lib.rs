@@ -6,6 +6,7 @@
 pub const BUILD_COMMIT: &str = env!("PAT_BUILD_COMMIT");
 
 pub mod ast;
+pub mod audit;
 pub mod check;
 pub mod codegen;
 pub mod deps;

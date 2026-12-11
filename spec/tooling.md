@@ -317,6 +317,9 @@ pat fetch               resolve, lock and fetch the git dependencies (no build)
 pat update [name]       the git dependencies' branches at their tips again; with
                         a name, its tag raised to the newest release of its
                         major version (pat.toml edited), then the lock remade
+pat audit [--json] [--deny caps] [--diff OLD_LOCK]  what the project and each
+                        dependency can do: the capabilities their code uses,
+                        what runs at their build ("Auditing dependencies")
 pat <command> --offline any fetch the command needs is an error (PAT_OFFLINE=1)
 pat [repl]              the REPL: each snippet compiled in memory and run
                         against the session (globals, functions, classes
@@ -397,6 +400,219 @@ a thread with a 64 MiB stack; a panic in it becomes one diagnostic on
 the file and the server goes on. A document above 2 MiB is not
 analyzed: one diagnostic says so (`pat check` checks it).
 `PAT_LSP_LOG=1` writes a line to stderr for each analysis.
+
+## Auditing dependencies
+
+`pat audit` reports, for the project and for every package it depends
+on, what that code is able to do: before trusting a dependency, or a
+new version of one. It runs offline: it reads `pat.toml`, `pat.lock`
+and the cache as they are, fetches nothing, builds nothing and runs no
+code of any package (no native build either). A git dependency missing
+from the cache is an error saying to run `pat fetch`, which fetches
+without building.
+
+```
+pat audit                       the report, one section per package: the project first,
+                                then the dependencies by name
+pat audit --json                the same as data (below)
+pat audit --deny process,net    exit 1 when a dependency uses one of these
+pat audit --diff OLD_LOCK       only the capabilities each package gained or lost
+                                since OLD_LOCK (`git show HEAD~1:pat.lock > /tmp/old.lock`)
+```
+
+### What is analysed
+
+The program `pat audit` reads is the project's entry together with every
+module of the project (the `.pat` files under the entry's directory) and
+every module of every dependency (the files under its import root),
+those the entry does not import included: a directory with a `pat.toml`
+of its own, `target/` and hidden directories are left out. It is
+loaded, linked and checked as `pat check` does, the runtime library
+appended, so every call is the one the linker and the checker resolve:
+an alias (`import std.process as p`, `from std.fs import open as o`), a
+module-qualified call, and a method call whose receiver's type the
+checker knows (`conn.read(n)` on a `Conn`, `self.child.kill()` on a
+`Process`, through `Arc`, `Rc`, `Mutex` and `RwLock`). A std function
+needs no import to be called, so imports are not what is counted:
+calls are. A module that does not load or check is left out and named
+(`not analysed: src/x.pat (...)`); when the program does not check
+otherwise, it is analysed without the receivers' types, methods not
+followed, and a warning says so.
+
+Each function, method and module top level is a node of a call graph.
+A use is reported where it is written, with its `file:line:col`
+relative to the package's root:
+
+- a call of a std function or method the table below gives a
+  capability;
+- an `unsafe` block (`unsafe`), an `extern "C"` declaration (`ffi`, one
+  use per function declared), a `@kernel` function (`gpu`);
+- a direct call of an internal of the runtime library (a `__` name such
+  as `__fs_write_file`): the capabilities of the C functions the
+  internal reaches, followed through the library, at the call
+  (`__fs_write_file (std internal, reaching fopen (C))`).
+
+A call into another package's function is an **indirect** use of each
+capability that function reaches, its own or through further calls:
+the report gives the path, each call's site and callee, to the use
+(`main.pat:10:11 calls listing -> mid: src/mid.pat:9:12 calls shell ->
+spawner: src/spawner.pat:10:11  run_process`). A function named without
+being called (passed as a value) counts as called where it is named.
+Not followed: an operator method called by its operator (`a + b`), and
+a method called on a receiver whose type is a type parameter.
+
+`[native]` is the capability `native` of the package that declares it.
+
+### The capabilities of std
+
+| capability | meaning |
+|---|---|
+| `process` | starts, waits for, signals another program |
+| `net` | sockets: TCP, Unix domain, HTTP |
+| `fs-read` | reads files, directories or their metadata |
+| `fs-write` | creates, writes, renames or deletes files and directories, changes permissions |
+| `env-read` | reads an environment variable |
+| `env-write` | sets or removes an environment variable |
+| `pty` | runs a program on a pseudo-terminal |
+| `gpu` | uses the GPU |
+| `ffi` | calls C code the package declares, or loads and runs foreign code (Python) |
+| `unsafe` | an `unsafe` block: raw pointers, C calls |
+| `native` | a `[native]` section: code compiled and linked at build time |
+
+Every std module, decided:
+
+| module | uses | the rest |
+|---|---|---|
+| std.process | `start_process`, `run_process`, `interrupt_process` and every method of `Process`: process. `env_var`: env-read. `set_env`, `unset_env`: env-write | `ProcessOutput`: none |
+| std.pty | `start_pty`: pty and process; every method of `Pty`: pty | |
+| std.net | `connect`, `listen`, `connect_unix`, `listen_unix`, every method of `Conn` and `Listener`: net | |
+| std.http | `http_get`: net | |
+| std.fs | `open` with a mode that only reads (`"r"`, `"rb"`), `read_file`, `read_bytes`, `read_head`, `exists`, `list_dir`, `is_dir`, `is_file`, `is_link`, `stat`, `lstat`, `file_size`, `mtime`, `realpath`, `getcwd`, `file_mode`: fs-read. `open` with a mode holding `w`, `a`, `x` or `+`, or a mode that is not a literal; `write_file`, `write_bytes`, `remove`, `mkdir`, `makedirs`, `rename`, `chmod`: fs-write | `File`'s methods: none (`open` had it; a `Process`'s pipes are `File`s too) |
+| std.csv | `read_csv`, `csv_reader`: fs-read. `write_csv`: fs-write | `csv_split`, `csv_join`: none |
+| std.gzip (std.gz) | `gz_open`: by its mode, as `open` | `GzFile`'s methods: none |
+| std.bgzf | `bgzf_open`, `tabix_open`: fs-read | the readers' methods: none |
+| std.array | `load_npy`, `map_npy`: fs-read. `save_npy`: fs-write | none |
+| std.table | `line_reader`, `byte_reader`, `index_lines`: fs-read | `scan_floats`, `scan_values` (memory) and the readers' methods: none |
+| std.dataframe | `read_df`, `read_table`, `read_parquet`: fs-read. `write_df`, `write_parquet`: fs-write | none |
+| std.parquet | `read_parquet`: fs-read. `write_parquet`: fs-write | |
+| std.plot | `Figure.savefig`: fs-write | `Figure.svg` (text) and the rest: none |
+| std.gpu | `gpu`, `gpu_buffer`, `kernel`, `dispatch`, `gpu_sorter`, every method of `Device`, `GpuBuffer`, `GpuBatch`, `AtomicBuffer`, `Kernel`, `GpuSorter`; a `@kernel` function: gpu | `f32_bits`, `f32_from_bits`, `f64_sort_key`, `f64_from_sort_key`: none; the kernel intrinsics (`workgroup_barrier`, `subgroup_*`, `coop_*`) run only in a `@kernel` function, which is the use |
+| std.python | `py_run`, `py_eval`, `py_eval_array`, `py_set_array`: ffi (libpython loaded at run time, Python code run) | |
+| std.ptr | none of its own: `alloc`, `ptr_at` and every access through a pointer are in an `unsafe` block, the use | |
+| std.io | none: `print`, `eprint`, `read_line` and `exit` are the process's own streams and status | |
+| std.args | none: the process's arguments | |
+| std.time, std.datetime | none: clocks (`time_ns`, `datetime_now`, `date_today`, `local_utc_offset`) and `sleep` | |
+| std.crypto, std.random | none: `random_bytes` and `os_seed` read the system's random source, nothing outside changes | |
+| std.task, std.future, std.sync | none: the process's threads, tasks, channels and locks (`set_threads` too) | |
+| std.json, std.yaml, std.re, std.hash, std.math, std.stats, std.str, std.char, std.collections, std.option, std.result | none: computation | |
+
+A direct call of a runtime-library internal is followed down to the C
+functions the library declares: the process, pty, socket, GPU and
+environment functions of the C runtime, `fopen` and `gzopen` (counted
+as fs-write: their mode is not followed), `remove`, `rename`, the
+directory and permission changes (fs-write), and the opens, stats and
+listings (fs-read).
+
+### Each package's section
+
+- **source**: the project's directory; a path dependency's directory,
+  and whether it replaces a git dependency of the same name required
+  somewhere in the graph (a local replacement); a git dependency's URL,
+  its version (tag, commit, or branch at commit) and locked commit, and
+  whether the cached tree matches the commit: git compares the
+  checkout with the commit in the cache's clone, offline, and names
+  each file changed (`M`), missing (`D`) or added (`A`).
+- **modules**: how many were analysed; each one left out, with why.
+- **native**: the `[native]` section: the Rust crate (built with `cargo
+  build --release`, which runs the crate's build scripts and its
+  dependencies'), the C files and the compile command (`cc -O2 -fPIC
+  -I<include> <cflags> -c <file>.c`), the frameworks and libraries
+  linked, and whether it has been built already (a fetched package's
+  build for its locked commit, in the cache's `git/build/`).
+- **[build]**: the `cflags` and `link` of the package's manifest; only
+  the project's apply, a dependency's are shown as not applied.
+- **capabilities**: their names, then each capability's direct uses and
+  its indirect ones, at most eight each (`--json` has all).
+
+### `--deny`
+
+`--deny` takes a comma-separated list of the capabilities above. The
+report is printed as without it; then each use of a denied capability by
+a dependency, direct or indirect (`native`: its `[native]` section), is
+a line on stderr, `denied: <package> uses <capability>: <where>  <what>`,
+and the status is 1. The project's own uses are not checked: the
+project is what the user wrote. An unknown capability is an error.
+
+### `--diff OLD_LOCK`
+
+The report is made twice: with the project's `pat.lock`, and with the
+git dependencies `OLD_LOCK` names (path dependencies are the same
+directories in both). Only the packages whose capabilities differ are
+shown: the version before and after, each capability gained (`+`, with
+its uses) and lost (`-`); a package that appeared or went away is shown
+as `(absent)` on that side. Nothing changed prints `no capability gained
+or lost`. The packages `OLD_LOCK` names must be in the cache: after
+`pat update` the previous versions still are. Read it before accepting
+an update; `--deny` applies to the new report.
+
+### `--json`
+
+```json
+{
+  "version": 1,
+  "warnings": ["..."],
+  "packages": [
+    {
+      "name": "app",
+      "top": true,
+      "root": "/abs/path/to/app",
+      "source": {"kind": "project", "path": "/abs/path/to/app"},
+      "modules": 3,
+      "not_analysed": [{"file": "src/x.pat", "error": "..."}],
+      "native": null,
+      "build": {"cflags": [], "link": ["sqlite3"], "applies": true},
+      "capabilities": [
+        {
+          "capability": "process",
+          "direct": [{"file": "main.pat", "line": 7, "col": 13, "what": "run_process"}],
+          "indirect": [
+            {
+              "file": "src/spawner.pat", "line": 10, "col": 11, "what": "run_process",
+              "package": "spawner",
+              "via": [{"package": "app", "function": "main", "file": "main.pat", "line": 9,
+                       "col": 11, "calls": "shell"}]
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}
+```
+
+- `source.kind` is `project`, `path` (`path`, `replaces`: the git
+  dependencies it replaces, `inside`: the fetched package it is a path
+  dependency of, when it is one) or `git` (`url`, `version`, `commit`,
+  `checkout`, `cache`: `matches`, `differs` or `unverified`,
+  `cache_detail`: the files, or why it was not verified).
+- `native` is null or `{"crate", "lib", "c", "include", "cflags",
+  "frameworks", "libs", "commands", "built"}` (paths relative to the
+  package's root; `crate` null without a crate).
+- A use's `file` is relative to the root of the package it is in; an
+  indirect use's `package` is that package, and `via` lists the calls
+  from this package's code to it, in order (each in `package`, inside
+  `function`, at `file:line:col`, calling `calls`).
+- `capabilities` lists only those used, in the order of the table above;
+  `native` appears there with empty `direct` and `indirect` lists when the
+  package has a `[native]` section.
+
+With `--diff`:
+
+```json
+{"version": 1, "diff": [{"name": "lib", "old": "v0.1.0", "new": "v0.2.0",
+  "gained": [{"capability": "process", "uses": ["src/lib.pat:9:12  run_process"]}],
+  "lost": []}]}
+```
 
 ## The notebook kernel
 

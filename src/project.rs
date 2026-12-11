@@ -914,13 +914,23 @@ pub fn dependency_roots(project: &Project) -> Result<Vec<(String, PathBuf)>, Pro
 /// message) instead of an error: the language server reports each on
 /// its import.
 pub fn dependency_roots_lenient(project: &Project) -> Result<(Vec<(String, PathBuf)>, Vec<(String, String)>), ProjectError> {
+    dependency_roots_locked(project, None)
+}
+
+/// The import roots and the missing git dependencies, with the git
+/// dependencies taken from `lock` instead of the project's pat.lock
+/// (`pat audit --diff` reads an older lock).
+pub fn dependency_roots_locked(
+    project: &Project,
+    with_lock: Option<crate::deps::Lock>,
+) -> Result<(Vec<(String, PathBuf)>, Vec<(String, String)>), ProjectError> {
     check_pat_version(project)?;
     let mut roots: Vec<(String, PathBuf)> = Vec::new();
     let mut missing: Vec<(String, String)> = Vec::new();
     // a path dependency, with the fetched repository it must stay in
     let mut pending: Vec<(String, PathBuf, Option<PathBuf>)> = project.deps.iter().map(|(n, d)| (n.clone(), d.clone(), None)).collect();
     let mut git_pending: Vec<GitDep> = project.git_deps.clone();
-    let mut lock: Option<Option<crate::deps::Lock>> = None;
+    let mut lock: Option<Option<crate::deps::Lock>> = with_lock.map(Some);
     // the names the project's own graph binds by path (all bound before
     // the first git dependency is looked at)
     let mut local: std::collections::HashSet<String> = std::collections::HashSet::new();

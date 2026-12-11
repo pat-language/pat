@@ -832,7 +832,7 @@ fn module_decl(src: &str) -> (Vec<&str>, Vec<&str>) {
 /// and the examples use (`std.task` gives `Channel`, `std.dataframe`
 /// gives `read_parquet`). A builtin of no module (`len`, `Option`, an
 /// error type) is in none of them.
-fn std_module_table() -> &'static std::collections::HashMap<String, std::collections::HashSet<String>> {
+pub(crate) fn std_module_table() -> &'static std::collections::HashMap<String, std::collections::HashSet<String>> {
     static TABLE: std::sync::OnceLock<std::collections::HashMap<String, std::collections::HashSet<String>>> = std::sync::OnceLock::new();
     TABLE.get_or_init(|| {
         let header = |stem: &str| -> Vec<String> {

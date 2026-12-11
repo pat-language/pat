@@ -22,6 +22,8 @@
 //!                               files, or the given ones)
 //!   pat fetch                   resolve, lock and fetch the git dependencies
 //!   pat update [name]           the branches' tips again, or raise <name>'s tag
+//!   pat audit [--json] [--deny caps] [--diff OLD_LOCK]  what the project
+//!                               and its dependencies can do (offline)
 //!   --offline (or PAT_OFFLINE=1)  any fetch the command needs is an error
 //!   pat                         interactive REPL (each snippet compiled
 //!                               in memory and run against the session)
@@ -34,7 +36,7 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-const USAGE: &str = "usage: pat run [--interp] <file.pat> [args] | pat run [--interp] [args] | pat new <name> | pat build [--release] [--web] | pat check | pat fmt | pat test [--interp] [files] | pat fetch | pat update [name] | pat [repl] | pat kernel (--offline: no fetching)";
+const USAGE: &str = "usage: pat run [--interp] <file.pat> [args] | pat run [--interp] [args] | pat new <name> | pat build [--release] [--web] | pat check | pat fmt | pat test [--interp] [files] | pat fetch | pat update [name] | pat audit [--json] [--deny caps] [--diff OLD_LOCK] | pat [repl] | pat kernel (--offline: no fetching)";
 
 extern "C" {
     /// The runtime's entry for a program compiled in memory (runtime.c,
@@ -145,6 +147,7 @@ fn main() -> ExitCode {
         Some("new") => cmd_new(args.get(1)),
         Some("build") => cmd_build(&args[1..]),
         Some("check") => cmd_check(),
+        Some("audit") => cmd_audit(&args[1..]),
         Some("fmt") => cmd_fmt(),
         Some("fetch") => cmd_fetch(),
         Some("update") => cmd_update(args.get(1)),
@@ -372,6 +375,95 @@ fn cmd_build(args: &[String]) -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+/// `pat audit`: the capabilities the project and each dependency use,
+/// what runs at their build (spec/tooling.md, "Auditing dependencies").
+/// Offline: nothing is fetched, built or run. `--deny caps` fails (exit
+/// 1) when a dependency uses one; `--diff OLD_LOCK` shows only what each
+/// package gained or lost since that lock.
+fn cmd_audit(args: &[String]) -> ExitCode {
+    let mut json = false;
+    let mut deny: Vec<patc::audit::Cap> = Vec::new();
+    let mut old: Option<String> = None;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--json" => json = true,
+            "--deny" => {
+                i += 1;
+                let Some(list) = args.get(i) else {
+                    eprintln!("error: --deny requires a list of capabilities ({})", patc::audit::Cap::ALL.iter().map(|c| c.name()).collect::<Vec<_>>().join(","));
+                    return ExitCode::FAILURE;
+                };
+                for name in list.split(',').map(|s| s.trim()).filter(|s| !s.is_empty()) {
+                    match patc::audit::Cap::parse(name) {
+                        Some(c) => deny.push(c),
+                        None => {
+                            eprintln!("error: unknown capability `{}` (one of {})", name, patc::audit::Cap::ALL.iter().map(|c| c.name()).collect::<Vec<_>>().join(", "));
+                            return ExitCode::FAILURE;
+                        }
+                    }
+                }
+            }
+            "--diff" => {
+                i += 1;
+                let Some(f) = args.get(i) else {
+                    eprintln!("error: --diff requires the old pat.lock's path");
+                    return ExitCode::FAILURE;
+                };
+                old = Some(f.clone());
+            }
+            other => {
+                eprintln!("error: unknown audit option '{}'", other);
+                return ExitCode::FAILURE;
+            }
+        }
+        i += 1;
+    }
+    patc::deps::set_offline();
+    let Some(p) = current_project() else { return ExitCode::FAILURE };
+    let report = match patc::audit::audit(&p, None) {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("error: {}", e);
+            return ExitCode::FAILURE;
+        }
+    };
+    if let Some(path) = old {
+        let lock = match std::fs::read_to_string(&path).map_err(|e| e.to_string()).and_then(|t| patc::deps::Lock::parse(&t)) {
+            Ok(l) => l,
+            Err(e) => {
+                eprintln!("error: {}: {}", path, e);
+                return ExitCode::FAILURE;
+            }
+        };
+        let before = match patc::audit::audit(&p, Some(lock)) {
+            Ok(r) => r,
+            Err(e) => {
+                eprintln!("error: {}: {}", path, e);
+                return ExitCode::FAILURE;
+            }
+        };
+        let changes = patc::audit::diff(&before, &report);
+        if json {
+            println!("{}", serde_json::to_string_pretty(&patc::audit::diff_json(&changes)).unwrap_or_default());
+        } else {
+            print!("{}", patc::audit::diff_text(&changes));
+        }
+    } else if json {
+        println!("{}", serde_json::to_string_pretty(&patc::audit::json(&report)).unwrap_or_default());
+    } else {
+        print!("{}", patc::audit::text(&report));
+    }
+    let denied = patc::audit::denied(&report, &deny);
+    if !denied.is_empty() {
+        for (pkg, cap, what) in &denied {
+            eprintln!("denied: {} uses {}: {}", pkg, cap.name(), what);
+        }
+        return ExitCode::FAILURE;
+    }
+    ExitCode::SUCCESS
 }
 
 fn cmd_check() -> ExitCode {
