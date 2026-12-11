@@ -8539,6 +8539,9 @@ static void *arrow_str_intern(const char *v, int64_t n) {
  * fmtw is the schema field's format string box — its first byte selects
  * the buffer layout ('l' int64, 'i' int32, 'g' double, 'f' float32,
  * 'b' bool bits, 'u'/'U'/'z'/'Z' utf8/binary with 4/8-byte offsets).
+ * The rows [lo, hi) are within the column and [base + lo, base + hi)
+ * within the list, else -4; a string's offsets run forward within the
+ * column's data (from its first offset to its last), else -3.
  * returns 0 ok, -1 nulls present, -2 unsupported layout */
 int64_t pat_arrow_col_import(int64_t aw, int64_t fmtw, int64_t ow, int64_t base, int64_t lo, int64_t hi) {
     ArrowArray *A = (ArrowArray *)aw;
@@ -8546,6 +8549,7 @@ int64_t pat_arrow_col_import(int64_t aw, int64_t fmtw, int64_t ow, int64_t base,
     const char *f = ((Obj *)fmtw)->u.s;
     char k = f[0];
     int64_t n = hi - lo, off = A->offset;
+    if (lo < 0 || hi < lo || hi > A->length || off < 0 || base < 0 || base + hi > O->len) return -4;
     if (A->null_count != 0) return -1;
     if (k == 'l' || k == 'i' || k == 'g' || k == 'f' || k == 'b') {
         if (A->n_buffers < 2) return -2;
@@ -8574,17 +8578,16 @@ int64_t pat_arrow_col_import(int64_t aw, int64_t fmtw, int64_t ow, int64_t base,
     if (k == 'u' || k == 'z' || k == 'U' || k == 'Z') {
         if (A->n_buffers < 3) return -2;
         const char *data = (const char *)A->buffers[2];
+        int64_t small = k == 'u' || k == 'z';
+        const int32_t *o32 = (const int32_t *)A->buffers[1];
+        const int64_t *o64 = (const int64_t *)A->buffers[1];
+        /* the column's data runs from its first offset to its last */
+        int64_t first = small ? o32[off] : o64[off];
+        int64_t last = small ? o32[off + A->length] : o64[off + A->length];
         for (int64_t i = 0; i < n; i++) {
-            int64_t o0, o1;
-            if (k == 'u' || k == 'z') {
-                const int32_t *offs = (const int32_t *)A->buffers[1];
-                o0 = offs[off + lo + i];
-                o1 = offs[off + lo + i + 1];
-            } else {
-                const int64_t *offs = (const int64_t *)A->buffers[1];
-                o0 = offs[off + lo + i];
-                o1 = offs[off + lo + i + 1];
-            }
+            int64_t o0 = small ? o32[off + lo + i] : o64[off + lo + i];
+            int64_t o1 = small ? o32[off + lo + i + 1] : o64[off + lo + i + 1];
+            if (o0 < first || o1 < o0 || o1 > last) return -3;
             O->items[base + lo + i].p = arrow_str_intern(data + o0, o1 - o0);
         }
         return 0;
@@ -8594,10 +8597,12 @@ int64_t pat_arrow_col_import(int64_t aw, int64_t fmtw, int64_t ow, int64_t base,
 
 /* import all columns of the batch bw, rows [lo, hi), into the lists ows
  * at [base+lo, base+hi); fmtsw/owsw are box lists of the per-column
- * format strings and output list words. returns 0 ok, -1 nulls, -2 bad */
+ * format strings and output list words (one per column, else -4).
+ * returns 0 ok, else pat_arrow_col_import's code */
 int64_t pat_arrow_batch_import(int64_t bw, int64_t fmtsw, int64_t owsw, int64_t base, int64_t lo, int64_t hi) {
     ArrowArray *B = (ArrowArray *)bw;
     ListData *F = df_ld(fmtsw), *W = df_ld(owsw);
+    if (B->n_children != F->len || B->n_children != W->len) return -4;
     for (int64_t c = 0; c < B->n_children; c++) {
         int64_t rc = pat_arrow_col_import((int64_t)B->children[c], (int64_t)F->items[c].p, W->items[c].i, base, lo, hi);
         if (rc != 0) return rc;

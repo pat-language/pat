@@ -9119,3 +9119,51 @@ def main() throws IoError:
         assert!(!ok && err.contains("IndexError: line byte offset inside a UTF-8 character"), "{}: {}", mode, err);
     }
 }
+
+/// read_parquet checks every record batch against the rows the footer
+/// declares before importing it: a footer whose num_rows says 1 where
+/// the data holds 3 (one byte changed) is an IoError naming the
+/// mismatch in the compiled modes, nothing written past the lists (the
+/// interpreter has no parquet: its IoError says so).
+#[test]
+fn parquet_footer_row_mismatch_is_an_io_error_in_every_mode() {
+    let prog = r#""""read_parquet on a file whose footer declares fewer rows than its data."""
+
+from std.dataframe import read_df, read_parquet, write_parquet
+
+def main() throws IoError, ValueError:
+    """Write three rows, make the footer say one, read it back.
+
+    throws IoError: a file cannot be written or read.
+    throws ValueError: never.
+    """
+    write_csv("s.csv", [["order", "customer"], ["1", "ada"], ["2", "grace"], ["3", "ada"]], ',')?
+    write_parquet(read_df("s.csv"), "s.parquet")
+    var b = read_bytes("s.parquet")?
+    var n = len(b)
+    var flen = int(b[n - 8]) + 256 * int(b[n - 7]) + 65536 * int(b[n - 6])
+    # FileMetaData's num_rows (field 3, an i64: 0x16), 3 zigzagged (0x06)
+    var i = n - 8 - flen
+    while not (int(b[i]) == 0x16 and int(b[i + 1]) == 0x06):
+        i += 1
+    b[i + 1] = uint8(0x02)
+    write_bytes("s.parquet", b)?
+    try:
+        var df = read_parquet("s.parquet")
+        print("read", df.height)
+    except IoError as e:
+        print(e)
+    remove("s.csv")?
+    remove("s.parquet")?
+"#;
+    let want = "IoError(\"parquet: row count mismatch in s.parquet: the data holds more than the 1 rows its metadata declares\")\n";
+    for (mode, ok, out, err) in malformed_in_four_modes("parquet", &[], prog) {
+        if mode == "interp" {
+            assert!(!ok && err.contains("IoError: write_parquet needs a compiled program"), "{}: {}", mode, err);
+        } else {
+            assert!(ok, "{}: {}", mode, err);
+            assert_eq!(out, want, "{}", mode);
+        }
+    }
+}
+

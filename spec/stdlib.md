@@ -1568,7 +1568,13 @@ The interpreter raises `IoError`; the wasm target refuses the program.
 
 - `read_parquet(path: str) -> DataFrame throws IoError, ValueError` —
   int64/int32 to int, float64/float32 to float, utf8/binary to str, bool
-  to bool; a null or another Arrow type raises `ValueError`
+  to bool; a null or another Arrow type raises `ValueError`. A file
+  that does not agree with itself raises `IoError` naming the mismatch:
+  data holding more or fewer rows than its metadata declares, a record
+  batch whose columns are not the schema's or are shorter than the
+  batch, a string whose offsets fall outside its column's data. Each
+  batch is checked before it is imported: nothing is stored past the
+  rows the metadata declares
 - `write_parquet(df: DataFrame, path: str) throws IoError` — the
   columns at the view's rows, snappy, row groups of 1M rows
 

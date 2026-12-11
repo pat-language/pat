@@ -72,7 +72,8 @@ def __pq_irange(bw: int, fmts: list[str], ows: list[int], base: int, lo: int, hi
     base: the batch's first row in the outputs.
     lo: the first row of this range.
     hi: one past the last row.
-    returns: 0 ok, -1 nulls, -2 unsupported layout.
+    returns: 0 ok, -1 nulls, -2 unsupported layout, -3 string offsets
+        outside the data, -4 rows or columns that do not match.
     """
     unsafe:
         return __c_pat_arrow_batch_import(bw, __addr(fmts), __addr(ows), base, lo, hi)
@@ -133,6 +134,16 @@ def read_parquet(path: str) -> DataFrame throws IoError, ValueError:
         var blen = 0
         unsafe:
             blen = __c_pat_arrow_batch_len(bw)
+        # every batch fits the rows the metadata declares (the lists are
+        # sized from it) before a row of it is imported
+        if blen < 0 or base + blen > rows:
+            unsafe:
+                __c_pat_arrow_batch_release(bw)
+                __c_pat_arrow_schema_release(sw)
+                __c_pat_arrow_stream_release(stream)
+            raise IoError(
+                "parquet: row count mismatch in " + path + ": the data holds more than the " + str(rows) + " rows its metadata declares",
+            )
         # big batches import chunked over the task pool
         var rc = 0
         var chunks = __chunk_ranges(blen, __nchunks(blen))
@@ -149,6 +160,17 @@ def read_parquet(path: str) -> DataFrame throws IoError, ValueError:
         if rc != 0:
             unsafe:
                 __c_pat_arrow_batch_release(bw)
+            if rc == -3 or rc == -4:
+                unsafe:
+                    __c_pat_arrow_schema_release(sw)
+                    __c_pat_arrow_stream_release(stream)
+                if rc == -3:
+                    raise IoError(
+                        "parquet: a string column's offsets fall outside its data in " + path,
+                    )
+                raise IoError(
+                    "parquet: a record batch's columns do not match the schema's rows or columns in " + path,
+                )
             if rc == -1:
                 raise ValueError("parquet: nulls are not supported yet")
             raise ValueError("parquet: unsupported column layout")
