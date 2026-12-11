@@ -35,7 +35,13 @@ offers a link to the releases.
 
 | Setting | Default | Meaning |
 |---|---|---|
-| `pat.toolPath` | empty (the PATH) | directory holding `patfmt` and `pat-lsp` |
+| `pat.toolPath` | empty (the PATH) | absolute path of the directory holding `patfmt` and `pat-lsp` |
+
+`pat.toolPath` is a user (machine) setting: a workspace's
+`.vscode/settings.json` cannot set it, so a repository cannot choose the
+programs the extension runs. A value that is not an absolute path is
+refused with a message, and the tools are not run. The extension is
+disabled in workspaces that VS Code has not marked as trusted.
 
 To turn format-on-save off for pat files, in `settings.json`:
 

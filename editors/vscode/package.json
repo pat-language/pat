@@ -2,7 +2,7 @@
     "name": "pat-language",
     "displayName": "pat language",
     "description": "Syntax highlighting, patfmt formatting and the pat language server (diagnostics, hover, go to definition) for .pat files",
-    "version": "0.7.3",
+    "version": "0.7.7",
     "publisher": "pat-lang",
     "icon": "images/icon.png",
     "galleryBanner": {
@@ -70,7 +70,8 @@
                 "pat.toolPath": {
                     "type": "string",
                     "default": "",
-                    "description": "Directory holding patfmt and pat-lsp (for example the bin/ of an extracted pat release). Empty: found on the PATH."
+                    "scope": "machine",
+                    "description": "Absolute path of the directory holding patfmt and pat-lsp (for example the bin/ of an extracted pat release). Empty: found on the PATH. A user setting only: a workspace cannot set it."
                 }
             }
         },
@@ -82,6 +83,11 @@
                     100
                 ]
             }
+        }
+    },
+    "capabilities": {
+        "untrustedWorkspaces": {
+            "supported": false
         }
     },
     "main": "./extension.js",

@@ -8,6 +8,9 @@
 //   across files.
 //
 // The tools are found on the PATH, or under the `pat.toolPath` directory.
+// `pat.toolPath` is a machine setting: only the user sets it, a
+// workspace's .vscode/settings.json cannot. A value that is not an
+// absolute path is refused and no tool is run.
 
 "use strict";
 
@@ -17,9 +20,44 @@ const { LanguageClient, TransportKind } = require("vscode-languageclient/node");
 
 let client = null;
 
+const SETTING = "pat.toolPath";
+
+/// Check the `pat.toolPath` value. Resolves to {dir} (empty: use the
+/// PATH) or {error}, a message naming the setting.
+function checkToolPath(value) {
+    if (value === undefined || value === null || value === "") {
+        return { dir: "" };
+    }
+    if (typeof value !== "string") {
+        return { error: `${SETTING} must be a string holding an absolute directory path; the pat tools are not run.` };
+    }
+    if (!path.isAbsolute(value)) {
+        return {
+            error: `${SETTING} is "${value}", which is not an absolute path; the pat tools are not run. Set it to the absolute path of the directory holding patfmt and pat-lsp, or leave it empty to use the PATH.`,
+        };
+    }
+    return { dir: value };
+}
+
+/// The command for `tool`: under the checked `pat.toolPath` directory, or
+/// the bare name (found on the PATH). Throws the setting's message when
+/// the value is refused.
+function toolCommand(toolPathValue, tool) {
+    const r = checkToolPath(toolPathValue);
+    if (r.error) {
+        throw new Error(r.error);
+    }
+    return r.dir ? path.join(r.dir, tool) : tool;
+}
+
 /// Run `tool args...` with `input` on stdin; resolves to {code, stdout, stderr}.
 function runTool(toolPath, tool, args, input) {
-    const exe = toolPath ? path.join(toolPath, tool) : tool;
+    let exe;
+    try {
+        exe = toolCommand(toolPath, tool);
+    } catch (e) {
+        return Promise.resolve({ code: -1, stdout: "", stderr: e.message });
+    }
     return new Promise((resolve) => {
         let stdout = "";
         let stderr = "";
@@ -75,7 +113,16 @@ function activate(context) {
     context.subscriptions.push(formatter);
 
     // --- the language server (pat-lsp) ---
-    const server = toolPath() ? path.join(toolPath(), "pat-lsp") : "pat-lsp";
+    const checked = checkToolPath(toolPath());
+    if (checked.error) {
+        vscode.window.showErrorMessage(checked.error, "Open settings").then((pick) => {
+            if (pick === "Open settings") {
+                vscode.commands.executeCommand("workbench.action.openSettings", SETTING);
+            }
+        });
+        return;
+    }
+    const server = toolCommand(checked.dir, "pat-lsp");
     const serverOptions = {
         run: { command: server, transport: TransportKind.stdio },
         debug: { command: server, transport: TransportKind.stdio },
@@ -104,4 +151,4 @@ function deactivate() {
     return client ? client.stop() : undefined;
 }
 
-module.exports = { activate, deactivate, formatText };
+module.exports = { activate, deactivate, formatText, checkToolPath, toolCommand };
