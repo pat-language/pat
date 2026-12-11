@@ -1,5 +1,5 @@
 # names: yaml_loads yaml_loads_all yaml_dumps
-# calls: json
+# calls: json crypto
 """std.yaml: YAML text read into a `Json` value, as configuration files are read.
 
 `yaml_loads(text)` reads a stream of one document, `yaml_loads_all(text)`
@@ -776,6 +776,26 @@ class YamlScanner:
                 self.forward(1)
         self.skip_line_end()
 
+    def tag_text(self, s: str, line: int, col: int) -> str throws ValueError:
+        """A tag's suffix with its `%XX` escapes decoded.
+
+        s: the suffix as written.
+        line: the tag's line, from 0.
+        col: its column, from 0.
+        returns: the text.
+        throws ValueError: escaped bytes that are not UTF-8.
+        """
+        match yaml_uri_decode(s):
+            case Some(t):
+                return t
+            case None:
+                self.fail(
+                    "while scanning a tag, expected %-escapes of UTF-8 bytes (write `%C3%A9` for `é`)",
+                    line,
+                    col,
+                )
+        return ""
+
     def fetch_tag(var self) throws ValueError:
         """A tag: `!<verbatim>`, `!` alone, `!suffix`, `!!suffix` or `!handle!suffix`.
 
@@ -793,7 +813,7 @@ class YamlScanner:
                 if yaml_blank(self.at(0)):
                     self.fail("while scanning a tag, expected '>'", self.line, self.col)
                 self.forward(1)
-            suffix = yaml_uri_decode(self.text.byte_slice(start, self.pos))
+            suffix = self.tag_text(self.text.byte_slice(start, self.pos), line, col)
             self.forward(1)
         elif yaml_blank(self.at(0)) or yaml_flow_indicator(self.at(0)):
             handle = "!"
@@ -806,10 +826,10 @@ class YamlScanner:
                 self.forward(1)
             if second >= 0:
                 handle = "!" + self.text.byte_slice(start, second + 1)
-                suffix = yaml_uri_decode(self.text.byte_slice(second + 1, self.pos))
+                suffix = self.tag_text(self.text.byte_slice(second + 1, self.pos), line, col)
             else:
                 handle = "!"
-                suffix = yaml_uri_decode(self.text.byte_slice(start, self.pos))
+                suffix = self.tag_text(self.text.byte_slice(start, self.pos), line, col)
             if suffix == "":
                 self.fail("while scanning a tag, expected a tag suffix", line, col)
         if (
@@ -1262,28 +1282,33 @@ class YamlScanner:
             return parts[0]
         return "".join(parts)
 
-def yaml_uri_decode(s: str) -> str:
-    """A tag's text with its `%XX` escapes decoded.
+def yaml_uri_decode(s: str) -> Option[str]:
+    """A tag's text with its `%XX` escapes decoded, as UTF-8 bytes
+    (`%C3%A9` is `é`).
 
     s: the text.
-    returns: it.
+    returns: it, None when the escaped bytes are not UTF-8.
     """
     if s.find("%") < 0:
-        return s
-    var out: list[str] = []
+        return Some(s)
+    var out: list[uint8] = []
     var i = 0
     var n = s.byte_len()
     while i < n:
-        if s.byte(i) == uint8(37) and i + 2 < n:
+        var b = s.byte(i)
+        if b == uint8(37) and i + 2 < n:
             var h = yaml_hex(int(s.byte(i + 1)))
             var l = yaml_hex(int(s.byte(i + 2)))
             if h >= 0 and l >= 0:
-                out.append(str(char(h * 16 + l)))
+                out.append(uint8(h * 16 + l))
                 i += 3
                 continue
-        out.append(s.byte_slice(i, i + 1))
+        out.append(b)
         i += 1
-    return "".join(out)
+    try:
+        return Some(decode_utf8(out))
+    except ValueError:
+        return None
 
 def yaml_scanner(text: str) -> YamlScanner:
     """A scanner at a text's start, its STREAM-START queued.

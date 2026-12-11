@@ -1,8 +1,10 @@
 """The std readers on malformed input: each gives text, a value or the
 error its API promises, the same in every mode."""
 
-from std.bgzf import bgzf_open
+from std.bgzf import bgzf_open, tabix_open
 from std.crypto import decode_utf8_lossy
+from std.json import json_dumps, json_loads
+from std.yaml import yaml_loads
 
 def gz_bytes() -> list[uint8]:
     """A BGZF file (one stored block, then the end-of-file block) whose
@@ -139,3 +141,53 @@ def main() throws IoError:
     throws IoError: a file cannot be written or read.
     """
     invalid_utf8()
+    parsers()
+
+def le(v: int, n: int) -> str:
+    """A little-endian integer's bytes, each below 128, as text.
+
+    v: the value.
+    n: its width.
+    returns: the bytes.
+    """
+    var out: list[str] = []
+    var x = v
+    for _ in range(n):
+        out.append(str(char(x % 256)))
+        x = x // 256
+    return "".join(out)
+
+def parsers() throws IoError:
+    """json, yaml and tabix raise the error their API promises.
+
+    throws IoError: a file cannot be written.
+    """
+    for text in ["aaé", "[true, falsé]"]:
+        try:
+            print(json_dumps(json_loads(text)))
+        except ValueError as e:
+            print(e)
+    for text in ["!!%73tr 5", "!!s%C3%A9q [1]", "a: !x%C3 y"]:
+        try:
+            print(json_dumps(yaml_loads(text), ensure_ascii = false))
+        except ValueError as e:
+            print(e)
+    var g = gz_open("malformed.vcf.gz", "bgzf")?
+    g.write("#CHROM\tPOS\tID\tREF\tALT\nchr1\t10\t.\tACGT\tA\nchr1\t20\t.\tA\tC\t50\n")?
+    g.close()
+    # tabix -p vcf: one sequence, one bin holding one chunk, one linear offset
+    var ix = "TBI" + le(1, 1) + le(1, 4) + le(2, 4) + le(1, 4) + le(2, 4) + le(0, 4) + le(35, 4)
+    ix = ix + le(0, 4) + le(5, 4) + "chr1" + le(0, 1) + le(1, 4) + le(0, 4) + le(1, 4)
+    ix = ix + le(0, 8) + le(0x7F7F7F7F7F7F, 8) + le(1, 4) + le(0, 8)
+    for cut in [0, 6]:
+        var w = gz_open("malformed.vcf.gz.tbi", "bgzf")?
+        w.write(ix.byte_slice(0, ix.byte_len() - cut))?
+        w.close()
+        match tabix_open("malformed.vcf.gz"):
+            case Ok(t):
+                var lines = t.fetch("chr1", 0, 100)?
+                print(lines)
+            case Err(e):
+                print(e)
+    remove("malformed.vcf.gz")?
+    remove("malformed.vcf.gz.tbi")?

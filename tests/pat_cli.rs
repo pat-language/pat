@@ -9167,3 +9167,105 @@ def main() throws IoError, ValueError:
     }
 }
 
+/// A tabix index (`tabix -p vcf`) of one sequence, `chr1`, whose one
+/// bin (0) holds one chunk: from the data's start to `chunk_end` (a
+/// virtual offset).
+fn tabix_index(chunk_end: u64) -> Vec<u8> {
+    let mut b = b"TBI\x01".to_vec();
+    for v in [1u32, 2, 1, 2, 0, b'#' as u32, 0, 5] {
+        b.extend(v.to_le_bytes());
+    }
+    b.extend(b"chr1\0");
+    // n_bin, bin 0, n_chunk, the chunk; n_intv, one linear offset
+    b.extend(1u32.to_le_bytes());
+    b.extend(0u32.to_le_bytes());
+    b.extend(1u32.to_le_bytes());
+    b.extend(0u64.to_le_bytes());
+    b.extend(chunk_end.to_le_bytes());
+    b.extend(1u32.to_le_bytes());
+    b.extend(0u64.to_le_bytes());
+    b
+}
+
+/// The std parsers raise the error their API promises on malformed
+/// input, in every mode: json_loads a ValueError on a word cut inside a
+/// character; yaml_loads a ValueError on a tag whose %-escapes are not
+/// UTF-8 (and `%C3%A9` decodes to é); Tabix reads a VCF line of 5 to 7
+/// columns by its REF, and an index that ends early or holds an 8-byte
+/// value of 2^63 or more is an IoError.
+#[test]
+fn malformed_json_yaml_and_tabix_raise_in_every_mode() {
+    let vcf = b"#CHROM\tPOS\tID\tREF\tALT\nchr1\t10\t.\tACGT\tA\nchr1\t20\t.\tA\tC\t50\nchr1\t30\t.\tG\tT\t50\tPASS\tEND=40\n";
+    let data = bgzf(vcf);
+    let block = data.len() - 28;
+    let end = (block as u64) << 16;
+    let good = tabix_index(end);
+    let mut big = good.clone();
+    let k = big.len() - 12 - 1;
+    big[k] = 0x80;
+    let cut = good[..good.len() - 6].to_vec();
+    let files = [
+        ("t.vcf.gz", data.clone()),
+        ("t.vcf.gz.tbi", bgzf(&good)),
+        ("big.vcf.gz", data.clone()),
+        ("big.vcf.gz.tbi", bgzf(&big)),
+        ("cut.vcf.gz", data.clone()),
+        ("cut.vcf.gz.tbi", bgzf(&cut)),
+        ("names.vcf.gz", data),
+        ("names.vcf.gz.tbi", bgzf(&good[..40])),
+    ];
+    let prog = r#""""Malformed input to json, yaml and tabix."""
+
+from std.bgzf import tabix_open
+from std.json import Json, json_dumps, json_loads
+from std.yaml import yaml_loads
+
+def main() throws IoError:
+    """Each case.
+
+    throws IoError: a file is missing.
+    """
+    for text in ["aaé", "tré", "nulé", "fals", "[true, falsé]"]:
+        try:
+            print(json_dumps(json_loads(text)))
+        except ValueError as e:
+            print(e)
+    for text in ["!a%C3%A9 x", "!!%73tr 5", "!!s%C3%A9q [1]", "a: !x%C3 y", "!<%FF> z", "!e%A9 x"]:
+        try:
+            print(json_dumps(yaml_loads(text), ensure_ascii = false))
+        except ValueError as e:
+            print(e)
+    var t = tabix_open("t.vcf.gz")?
+    var lines = t.fetch("chr1", 0, 100)?
+    print(t.names, lines)
+    print(t.fetch("chr1", 35, 36)?)
+    for name in ["big.vcf.gz", "cut.vcf.gz", "names.vcf.gz"]:
+        match tabix_open(name):
+            case Ok(_):
+                print("opened")
+            case Err(e):
+                print(e)
+"#;
+    let want = r#"ValueError("Expecting value: line 1 column 1 (char 0)")
+ValueError("Expecting value: line 1 column 1 (char 0)")
+ValueError("Expecting value: line 1 column 1 (char 0)")
+ValueError("Expecting value: line 1 column 1 (char 0)")
+ValueError("Expecting value: line 1 column 8 (char 7)")
+"x"
+"5"
+ValueError("expected a node of tag tag:yaml.org,2002:séq, but found a sequence: line 1 column 1")
+ValueError("while scanning a tag, expected %-escapes of UTF-8 bytes (write `%C3%A9` for `é`): line 1 column 4")
+ValueError("while scanning a tag, expected %-escapes of UTF-8 bytes (write `%C3%A9` for `é`): line 1 column 1")
+ValueError("while scanning a tag, expected %-escapes of UTF-8 bytes (write `%C3%A9` for `é`): line 1 column 1")
+[chr1] [chr1	10	.	ACGT	A, chr1	20	.	A	C	50, chr1	30	.	G	T	50	PASS	END=40]
+[chr1	30	.	G	T	50	PASS	END=40]
+IoError("big.vcf.gz.tbi: a corrupt index (a value at byte 61 is 2^63 or more)")
+IoError("cut.vcf.gz.tbi: a truncated index (a value at byte 73 past its 75 bytes)")
+IoError("names.vcf.gz.tbi: a truncated index (its names run past its 40 bytes)")
+"#;
+    for (mode, ok, out, err) in malformed_in_four_modes("parsers", &files, prog) {
+        assert!(ok, "{}: {}", mode, err);
+        assert_eq!(out, want, "{}", mode);
+    }
+}
+

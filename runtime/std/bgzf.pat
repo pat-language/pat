@@ -315,27 +315,37 @@ def __bgzf_read_gzi(path: str) -> Result[list[(int, int)], IoError]:
     """
     match read_bytes(path):
         case Ok(b):
-            if len(b) < 8:
-                return Err(IoError(f"{path}: a truncated .gzi index"))
-            var n = __bgzf_le(b, 0, 8)
-            if len(b) < 8 + 16 * n:
-                return Err(IoError(f"{path}: a truncated .gzi index"))
-            var out: list[(int, int)] = []
-            for i in range(n):
-                out.append((__bgzf_le(b, 8 + 16 * i, 8), __bgzf_le(b, 16 + 16 * i, 8)))
-            return Ok(out)
+            try:
+                var n = __bgzf_le(b, 0, 8, path)
+                if n > (len(b) - 8) // 16:
+                    return Err(IoError(f"{path}: a truncated .gzi index"))
+                var out: list[(int, int)] = []
+                for i in range(n):
+                    out.append(
+                        (__bgzf_le(b, 8 + 16 * i, 8, path), __bgzf_le(b, 16 + 16 * i, 8, path)),
+                    )
+                return Ok(out)
+            except IoError as e:
+                return Err(e)
         case Err(_):
             return Ok([])
 
-def __bgzf_le(b: list[uint8], at: int, n: int) -> int:
-    """A little-endian unsigned integer of n bytes (at most 8; the top bit
-    of an 8-byte one wraps).
+def __bgzf_le(b: list[uint8], at: int, n: int, path: str) -> int throws IoError:
+    """A little-endian unsigned integer of n bytes (at most 8) of an
+    index.
 
-    b: the bytes.
+    b: the index's bytes.
     at: where it starts.
     n: its width.
+    path: the index's path (for the error).
     returns: its value.
+    throws IoError: the index ends before it, or an 8-byte one is 2^63
+        or more (no offset or count is: the index is corrupt).
     """
+    if at < 0 or at + n > len(b):
+        raise IoError(f"{path}: a truncated index (a value at byte {at} past its {len(b)} bytes)")
+    if n == 8 and int(b[at + 7]) >= 128:
+        raise IoError(f"{path}: a corrupt index (a value at byte {at} is 2^63 or more)")
     var v = 0
     var i = n - 1
     while i >= 0:
@@ -485,11 +495,13 @@ class Tabix:
         var e = b + 1
         if preset == 2 and len(cols) > 4:
             e = b + cols[3].byte_len()
-            for kv in cols[7].split(";"):
-                if kv.starts_with("END="):
-                    var v = __bgzf_num(kv.byte_slice(4, kv.byte_len()))
-                    if v > b:
-                        e = v
+            # INFO's END=, when the line has an INFO column
+            if len(cols) > 7:
+                for kv in cols[7].split(";"):
+                    if kv.starts_with("END="):
+                        var v = __bgzf_num(kv.byte_slice(4, kv.byte_len()))
+                        if v > b:
+                            e = v
         elif preset == 0 and self.__col_end > 0 and self.__col_end != self.__col_beg:
             var v = __bgzf_num(cols[self.__col_end - 1])
             if v >= 0:
@@ -497,7 +509,8 @@ class Tabix:
         return (b, e, cols[self.__col_seq - 1])
 
 def __bgzf_num(s: str) -> int:
-    """A non-negative decimal integer; -1 when s is not one.
+    """A non-negative decimal integer; -1 when s is not one (or is past
+    the 64-bit range).
 
     s: the digits.
     returns: the value.
@@ -507,7 +520,7 @@ def __bgzf_num(s: str) -> int:
     var v = 0
     for i in range(s.byte_len()):
         var c = int(s.byte(i))
-        if c < 48 or c > 57:
+        if c < 48 or c > 57 or v > 922337203685477579:
             return -1
         v = v * 10 + c - 48
     return v
@@ -553,10 +566,13 @@ def __bgzf_tabix_open(path: str) -> Tabix throws IoError:
     throws IoError: either file cannot be read, or the index is not tabix's.
     """
     var b = __bgzf_inflate_all(path + ".tbi")
+    var ix = path + ".tbi"
     if len(b) < 36 or int(b[0]) != 84 or int(b[1]) != 66 or int(b[2]) != 73 or int(b[3]) != 1:
-        raise IoError(f"{path}.tbi: not a tabix index")
-    var n_ref = __bgzf_le(b, 4, 4)
-    var l_nm = __bgzf_le(b, 32, 4)
+        raise IoError(f"{ix}: not a tabix index")
+    var n_ref = __bgzf_le(b, 4, 4, ix)
+    var l_nm = __bgzf_le(b, 32, 4, ix)
+    if 36 + l_nm > len(b):
+        raise IoError(f"{ix}: a truncated index (its names run past its {len(b)} bytes)")
     var names: list[str] = []
     var p = 36
     var start = p
@@ -572,22 +588,22 @@ def __bgzf_tabix_open(path: str) -> Tabix throws IoError:
     var ioffs: list[list[int]] = []
     for _ in range(n_ref):
         var d: dict[int, list[(int, int)]] = {}
-        var n_bin = __bgzf_le(b, p, 4)
+        var n_bin = __bgzf_le(b, p, 4, ix)
         p += 4
         for _ in range(n_bin):
-            var bin = __bgzf_le(b, p, 4)
-            var n_chunk = __bgzf_le(b, p + 4, 4)
+            var bin = __bgzf_le(b, p, 4, ix)
+            var n_chunk = __bgzf_le(b, p + 4, 4, ix)
             p += 8
             var cs: list[(int, int)] = []
             for _ in range(n_chunk):
-                cs.append((__bgzf_le(b, p, 8), __bgzf_le(b, p + 8, 8)))
+                cs.append((__bgzf_le(b, p, 8, ix), __bgzf_le(b, p + 8, 8, ix)))
                 p += 16
             d.set(bin, cs)
-        var n_intv = __bgzf_le(b, p, 4)
+        var n_intv = __bgzf_le(b, p, 4, ix)
         p += 4
         var ioff: list[int] = []
         for _ in range(n_intv):
-            ioff.append(__bgzf_le(b, p, 8))
+            ioff.append(__bgzf_le(b, p, 8, ix))
             p += 8
         bins.append(d)
         ioffs.append(ioff)
@@ -595,11 +611,11 @@ def __bgzf_tabix_open(path: str) -> Tabix throws IoError:
     return Tabix(
         r,
         names,
-        __bgzf_le(b, 8, 4),
-        __bgzf_le(b, 12, 4),
-        __bgzf_le(b, 16, 4),
-        __bgzf_le(b, 20, 4),
-        __bgzf_le(b, 24, 4),
+        __bgzf_le(b, 8, 4, ix),
+        __bgzf_le(b, 12, 4, ix),
+        __bgzf_le(b, 16, 4, ix),
+        __bgzf_le(b, 20, 4, ix),
+        __bgzf_le(b, 24, 4, ix),
         bins,
         ioffs,
     )

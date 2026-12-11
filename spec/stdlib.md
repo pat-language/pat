@@ -750,7 +750,9 @@ name).
   with the message of Python's `RecursionError`, which comes far
   deeper in Python). The
   error is Python's message with the line, column and character
-  position: `Expecting value: line 1 column 1 (char 0)`
+  position: `Expecting value: line 1 column 1 (char 0)`. Every text that
+  is not one JSON value raises it, whatever its characters
+  (`json_loads("aaé")` included)
 - `json_dumps(v: Json, indent: int = -1, ensure_ascii: bool = true,
   sort_keys: bool = false, separators: (str, str) = ("", "")) -> str`
   — Python's text: `", "` and `": "` between items on one line
@@ -857,7 +859,9 @@ The syntax is YAML 1.2's, checked against the yaml-test-suite
   `!!omap`, `!!pairs`) require their kind of node; `!` and every other
   tag (`!custom`, `!!binary`, `!!timestamp`, a verbatim `!<...>`) keep the
   node's content, a scalar as a string. PyYAML's `safe_load` refuses an
-  unknown tag where this keeps the content.
+  unknown tag where this keeps the content. A tag's `%XX` escapes are
+  UTF-8 bytes (`!!s%C3%A9q` is `tag:yaml.org,2002:séq`); escapes that
+  are not UTF-8 are a `ValueError`, as PyYAML's.
 
 Plain scalars (neither quoted nor tagged) are typed by YAML 1.2's core
 schema, as serde_yaml types them (a Rust program's parameters):
@@ -999,7 +1003,9 @@ Each block's CRC is checked.
   - `close(var self)`
 - `tabix_open(path: str) -> Result[Tabix, IoError]` — the file and its
   tabix index, `path + ".tbi"` (`tabix -p vcf`, `-p bed`, or columns
-  given with `-s -b -e`)
+  given with `-s -b -e`). An index that ends before its counts say, or
+  holds an 8-byte offset or count of 2^63 or more, is an `IoError`
+  naming the byte; so is a `.gzi` index read by `seek_offset`
 - `Tabix`:
   - `fetch(var self, chrom: str, beg: int, end: int) -> Result[list[str],
     IoError]` — the lines of `chrom` overlapping `[beg, end)`, counted
@@ -1008,6 +1014,7 @@ Each block's CRC is checked.
     VCF record spans its REF (or its INFO `END=`); a BED or other
     0-based index's end column is excluded; a SAM-preset index is read
     by the alignment's start alone. An unknown sequence gives no lines.
+    A VCF line without an INFO column spans its REF.
   - `names: list[str]` — the sequence names, in the index's order
   - `reader: BgzfReader` — the data file
 

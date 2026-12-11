@@ -226,13 +226,14 @@ class JsonReader:
         returns: whether it was.
         """
         var n = w.byte_len()
-        if (
-            self.pos + n <= self.text.byte_len()
-            and self.text.byte_slice(self.pos, self.pos + n) == w
-        ):
-            self.pos += n
-            return true
-        return false
+        if self.pos + n > self.text.byte_len():
+            return false
+        # byte by byte: the text there may end inside a character
+        for k in range(n):
+            if self.text.byte(self.pos + k) != w.byte(k):
+                return false
+        self.pos += n
+        return true
 
     def value(var self) -> Json throws ValueError:
         """Read one value at the cursor.
