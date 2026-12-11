@@ -9301,3 +9301,57 @@ def main():
         assert_eq!(out, want, "{}", mode);
     }
 }
+
+/// A NUL in a regex text is matched as part of it (REG_STARTEND): the
+/// matches run past it, `^` holds at the text's start only. A NUL in a
+/// pattern is a ValueError. On macOS, whose regexec matches `$` before
+/// any NUL, a text with a NUL given to a pattern with `$` is a
+/// ValueError panic, as it is for any pattern where the C library has no
+/// REG_STARTEND; with glibc's the match is false. Every mode.
+#[test]
+fn regex_nul_bytes_in_every_mode() {
+    let prog = r#""""NUL bytes in regex texts and patterns."""
+
+def main():
+    """Each case."""
+    var nul = str(char(0))
+    var t = "abc" + nul + "<script>"
+    match regex("[a-z]+"):
+        case Ok(r):
+            print(r.find_all("x" + nul + "yz" + nul + "w"), len(r.split("1" + nul + "a2")[0]), r.matches(nul + "q"))
+            print(r.replace("q" + nul + "rs", "<\\0>").byte_len(), r.groups("1" + nul + "ab"), r.find(nul + nul + "k"))
+        case Err(e):
+            print(e)
+    match regex("^<s|^a"):
+        case Ok(r):
+            print(r.find_all(t))
+        case Err(e):
+            print(e)
+    match regex("a" + nul + "b"):
+        case Ok(r):
+            print("compiled", r.matches("a"))
+        case Err(e):
+            print(e)
+    match regex("^[a-z]+$"):
+        case Ok(r):
+            print(r.matches("abc"))
+            print(r.matches(t))
+        case Err(e):
+            print(e)
+"#;
+    let mut want = String::from(
+        "[x, yz, w] 2 true\n8 Some([ab]) Some(k)\n[a]\n\
+         ValueError(\"invalid regex: the pattern holds a NUL byte (byte 1), and the C library reads a pattern only up to its first NUL: remove it\")\ntrue\n",
+    );
+    if !cfg!(target_os = "macos") {
+        want.push_str("false\n");
+    }
+    for (mode, ok, out, err) in malformed_in_four_modes("regex_nul", &[], prog) {
+        assert_eq!(out, want, "{}: {}", mode, err);
+        if cfg!(target_os = "macos") {
+            assert!(!ok && err.contains("ValueError: the text holds a NUL byte and the pattern a `$`"), "{}: {}", mode, err);
+        } else {
+            assert!(ok, "{}: {}", mode, err);
+        }
+    }
+}

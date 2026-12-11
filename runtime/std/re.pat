@@ -11,8 +11,9 @@ program."""
 
 extern "C":
     fn __c_pat_re_compile(pattern: str, err: ptr[uint8], groups: ptr[int]) -> ptr[uint8]
-    fn __c_pat_re_exec(re: ptr[uint8], text: ptr[uint8], at: int, m: ptr[int], n: int) -> int
+    fn __c_pat_re_exec(re: ptr[uint8], text: ptr[uint8], at: int, len: int, m: ptr[int], n: int) -> int
     fn __c_regfree(re: ptr[uint8])
+    fn __c_pat_re_check_text(re: ptr[uint8], text: ptr[uint8], len: int)
 
 class Regex:
     """A compiled pattern.
@@ -30,8 +31,12 @@ class Regex:
         returns: whether it does.
         """
         unsafe:
+            __c_pat_re_check_text(ptr_at(self.__re), __str_text(s), __str_bytes(s))
             var m: ptr[int] = alloc(2)
-            var found = __c_pat_re_exec(ptr_at(self.__re), __str_text(s), 0, m, 1) != 0
+            var found = (
+                __c_pat_re_exec(ptr_at(self.__re), __str_text(s), 0, __str_bytes(s), m, 1)
+                != 0
+            )
             m.free()
             return found
 
@@ -42,6 +47,7 @@ class Regex:
         returns: Some(the match), or None.
         """
         unsafe:
+            __c_pat_re_check_text(ptr_at(self.__re), __str_text(s), __str_bytes(s))
             var m: ptr[int] = alloc(3)
             var t = __str_text(s)
             var out: Option[str] = None
@@ -58,6 +64,7 @@ class Regex:
         returns: Some(them), or None.
         """
         unsafe:
+            __c_pat_re_check_text(ptr_at(self.__re), __str_text(s), __str_bytes(s))
             var m: ptr[int] = alloc(1 + 2 * self.__groups)
             var t = __str_text(s)
             if not __re_next(ptr_at(self.__re), t, __str_bytes(s), m, self.__groups):
@@ -80,6 +87,7 @@ class Regex:
         """
         var out: list[str] = []
         unsafe:
+            __c_pat_re_check_text(ptr_at(self.__re), __str_text(s), __str_bytes(s))
             var m: ptr[int] = alloc(3)
             var t = __str_text(s)
             var n = __str_bytes(s)
@@ -100,6 +108,7 @@ class Regex:
             var nm = self.__groups
             if nm > 10:
                 nm = 10
+            __c_pat_re_check_text(ptr_at(self.__re), __str_text(s), __str_bytes(s))
             var m: ptr[int] = alloc(1 + 2 * nm)
             var t = __str_text(s)
             var n = __str_bytes(s)
@@ -139,6 +148,7 @@ class Regex:
         """
         var out: list[str] = []
         unsafe:
+            __c_pat_re_check_text(ptr_at(self.__re), __str_text(s), __str_bytes(s))
             var m: ptr[int] = alloc(3)
             var t = __str_text(s)
             var n = __str_bytes(s)
@@ -182,7 +192,7 @@ def __re_next(re: ptr[uint8], t: ptr[uint8], n: int, m: ptr[int], nm: int) -> bo
         var at = m[0]
         if at > n:
             return false
-        if __c_pat_re_exec(re, t, at, m.offset(1), nm) == 0:
+        if __c_pat_re_exec(re, t, at, n, m.offset(1), nm) == 0:
             return false
         var so = m[1]
         var eo = m[2]
@@ -265,9 +275,16 @@ def __regex(pattern: str) -> Result[Regex, ValueError]:
 
     pattern: the pattern.
     returns: the Regex, or a ValueError naming the C library's reason
-        (or this library's: a character class name that is not ASCII
-        letters, at most 16).
+        (or this library's: a NUL byte, a character class name that is
+        not ASCII letters, at most 16).
     """
+    for i in range(pattern.byte_len()):
+        if pattern.byte(i) == uint8(0):
+            return Err(
+                ValueError(
+                    f"invalid regex: the pattern holds a NUL byte (byte {i}), and the C library reads a pattern only up to its first NUL: remove it",
+                ),
+            )
     var bad = __re_class_names(pattern)
     if bad != "":
         return Err(

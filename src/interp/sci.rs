@@ -198,6 +198,10 @@ const NSUB_OFFSET: usize = 0;
 
 const REG_EXTENDED: c_int = 1;
 const REG_NOTBOL: c_int = 1;
+/// the C library matches pmatch[0]'s range of the text, NULs included
+/// (macOS and glibc have it, musl does not)
+#[cfg(any(target_os = "macos", all(target_os = "linux", target_env = "gnu")))]
+const REG_STARTEND: c_int = 4;
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -223,6 +227,8 @@ extern "C" {
 /// than any C library's), freed on drop.
 pub struct Regex {
     re: Box<[u64; 64]>,
+    /// the pattern holds a `$` anchor (see `check`)
+    dollar: bool,
 }
 
 impl Drop for Regex {
@@ -236,26 +242,59 @@ impl Regex {
         unsafe { *((self.re.as_ptr() as *const u8).add(NSUB_OFFSET) as *const usize) }
     }
 
+    /// A text the C library can match: a ValueError panic for one
+    /// holding a NUL where regexec cannot match past it: without
+    /// REG_STARTEND (musl), and on macOS for a pattern with `$`, which
+    /// its regexec matches before any NUL (the runtime's
+    /// pat_re_check_text).
+    fn check(&self, s: &Subject) -> InterpResult<()> {
+        let nul = s.bytes().contains(&0);
+        #[cfg(not(any(target_os = "macos", all(target_os = "linux", target_env = "gnu"))))]
+        if nul {
+            return Err(Signal::Panic(exception(
+                "ValueError",
+                "the text holds a NUL byte, which this C library's regexec cannot match past (it has no REG_STARTEND): remove the NULs first",
+            )));
+        }
+        #[cfg(target_os = "macos")]
+        if nul && self.dollar {
+            return Err(Signal::Panic(exception(
+                "ValueError",
+                "the text holds a NUL byte and the pattern a `$`, which macOS's regexec matches before any NUL: remove the NULs first",
+            )));
+        }
+        let _ = (nul, self.dollar);
+        Ok(())
+    }
+
     /// The next match at or after *pos (the groups, offsets into s);
     /// *pos moves past it, one character further after an empty match.
-    fn next(&self, s: &std::ffi::CStr, pos: &mut usize, nm: usize) -> Option<Vec<(isize, isize)>> {
-        let bytes = s.to_bytes();
+    /// The text is matched over all its bytes, a NUL included, with
+    /// REG_STARTEND where the C library has it (`check` passed it first).
+    fn next(&self, s: &Subject, pos: &mut usize, nm: usize) -> InterpResult<Option<Vec<(isize, isize)>>> {
+        let bytes = s.bytes();
         let n = bytes.len();
         if *pos > n {
-            return None;
+            return Ok(None);
         }
         let mut m = vec![RegMatch { so: -1, eo: -1 }; nm];
         let flags = if *pos > 0 { REG_NOTBOL } else { 0 };
-        let rc = unsafe {
-            regexec(self.re.as_ptr() as *const c_void, s.as_ptr().add(*pos), nm, m.as_mut_ptr(), flags)
+        #[cfg(any(target_os = "macos", all(target_os = "linux", target_env = "gnu")))]
+        let (base, rc) = {
+            m[0] = RegMatch { so: *pos as RegOff, eo: n as RegOff };
+            let rc = unsafe { regexec(self.re.as_ptr() as *const c_void, s.0.as_ptr() as *const c_char, nm, m.as_mut_ptr(), flags | REG_STARTEND) };
+            (0isize, rc)
+        };
+        #[cfg(not(any(target_os = "macos", all(target_os = "linux", target_env = "gnu"))))]
+        let (base, rc) = {
+            let rc = unsafe { regexec(self.re.as_ptr() as *const c_void, (s.0.as_ptr() as *const c_char).add(*pos), nm, m.as_mut_ptr(), flags) };
+            (*pos as isize, rc)
         };
         if rc != 0 {
-            return None;
+            return Ok(None);
         }
-        let groups: Vec<(isize, isize)> = m
-            .iter()
-            .map(|g| if g.so < 0 { (-1, -1) } else { (g.so as isize + *pos as isize, g.eo as isize + *pos as isize) })
-            .collect();
+        let groups: Vec<(isize, isize)> =
+            m.iter().map(|g| if g.so < 0 { (-1, -1) } else { (g.so as isize + base, g.eo as isize + base) }).collect();
         let (so, eo) = (groups[0].0 as usize, groups[0].1 as usize);
         *pos = if eo > so {
             eo
@@ -264,7 +303,7 @@ impl Regex {
         } else {
             n + 1
         };
-        Some(groups)
+        Ok(Some(groups))
     }
 }
 
@@ -349,10 +388,66 @@ fn bad_class_name(p: &[u8]) -> Option<String> {
     None
 }
 
+/// Whether an extended pattern holds a `$` anchor (an unescaped `$`
+/// outside brackets), as the runtime's re_has_dollar.
+fn has_dollar(p: &[u8]) -> bool {
+    let n = p.len();
+    let (mut i, mut inb) = (0, false);
+    while i < n {
+        let c = p[i];
+        if !inb {
+            if c == b'\\' {
+                i += 2;
+                continue;
+            }
+            if c == b'$' {
+                return true;
+            }
+            i += 1;
+            if c == b'[' {
+                inb = true;
+                if i < n && p[i] == b'^' {
+                    i += 1;
+                }
+                if i < n && p[i] == b']' {
+                    i += 1;
+                }
+            }
+            continue;
+        }
+        if c == b'[' && i + 1 < n && matches!(p[i + 1], b':' | b'.' | b'=') {
+            let d = p[i + 1];
+            let mut j = i + 2;
+            while j + 1 < n && !(p[j] == d && p[j + 1] == b']') {
+                j += 1;
+            }
+            if j + 1 >= n {
+                return false;
+            }
+            i = j + 2;
+            continue;
+        }
+        if c == b']' {
+            inb = false;
+        }
+        i += 1;
+    }
+    false
+}
+
 pub(crate) fn bi_regex(_i: &mut Interp, args: Vec<Value>) -> InterpResult<Value> {
     utf8_locale();
     let a = args_n(args, 1, "regex")?;
     let pat = str_of(&a[0], "pattern")?;
+    if let Some(i) = pat.bytes().position(|b| b == 0) {
+        return Ok(err(
+            "ValueError",
+            &format!(
+                "invalid regex: the pattern holds a NUL byte (byte {}), and the C library reads a pattern only up to its first NUL: remove it",
+                i
+            ),
+        ));
+    }
     if let Some(bad) = bad_class_name(pat.as_bytes()) {
         return Ok(err(
             "ValueError",
@@ -372,7 +467,8 @@ pub(crate) fn bi_regex(_i: &mut Interp, args: Vec<Value>) -> InterpResult<Value>
         let msg = unsafe { std::ffi::CStr::from_ptr(buf.as_ptr()) }.to_string_lossy().into_owned();
         return Ok(err("ValueError", &format!("invalid regex `{}`: {}", pat, msg)));
     }
-    Ok(ok(Value::Native(Rc::new(NativeVal::Regex(Regex { re: store })))))
+    let dollar = has_dollar(pat.as_bytes());
+    Ok(ok(Value::Native(Rc::new(NativeVal::Regex(Regex { re: store, dollar })))))
 }
 
 fn regex_of(recv: &Value) -> &Regex {
@@ -385,11 +481,29 @@ fn regex_of(recv: &Value) -> &Regex {
     }
 }
 
-fn subject(args: &[Value], n: usize, name: &str) -> InterpResult<std::ffi::CString> {
+/// A text as the C library reads it: its bytes, then a NUL (one inside
+/// it is matched as any other byte).
+struct Subject(Vec<u8>);
+
+impl Subject {
+    fn of(s: &str) -> Subject {
+        let mut b = Vec::with_capacity(s.len() + 1);
+        b.extend_from_slice(s.as_bytes());
+        b.push(0);
+        Subject(b)
+    }
+
+    /// the text's bytes, without the NUL after them
+    fn bytes(&self) -> &[u8] {
+        &self.0[..self.0.len() - 1]
+    }
+}
+
+fn subject(args: &[Value], n: usize, name: &str) -> InterpResult<Subject> {
     if args.len() != n {
         return Err(type_error(format!("{}() takes {} argument(s)", name, n)));
     }
-    cstring(&str_of(&args[0], "s")?)
+    Ok(Subject::of(&str_of(&args[0], "s")?))
 }
 
 fn span(b: &[u8], g: (isize, isize)) -> &[u8] {
@@ -402,15 +516,17 @@ fn span(b: &[u8], g: (isize, isize)) -> &[u8] {
 
 pub(crate) fn m_re_matches(_i: &mut Interp, recv: Value, args: Vec<Value>) -> InterpResult<Value> {
     let s = subject(&args, 1, "matches")?;
+    regex_of(&recv).check(&s)?;
     let mut pos = 0;
-    Ok(Value::Bool(regex_of(&recv).next(&s, &mut pos, 1).is_some()))
+    Ok(Value::Bool(regex_of(&recv).next(&s, &mut pos, 1)?.is_some()))
 }
 
 pub(crate) fn m_re_find(_i: &mut Interp, recv: Value, args: Vec<Value>) -> InterpResult<Value> {
     let s = subject(&args, 1, "find")?;
+    regex_of(&recv).check(&s)?;
     let mut pos = 0;
-    Ok(match regex_of(&recv).next(&s, &mut pos, 1) {
-        Some(g) => enum_val("Option", "Some", vec![str_val(span(s.to_bytes(), g[0]))]),
+    Ok(match regex_of(&recv).next(&s, &mut pos, 1)? {
+        Some(g) => enum_val("Option", "Some", vec![str_val(span(s.bytes(), g[0]))]),
         None => enum_val("Option", "None", vec![]),
     })
 }
@@ -418,10 +534,11 @@ pub(crate) fn m_re_find(_i: &mut Interp, recv: Value, args: Vec<Value>) -> Inter
 pub(crate) fn m_re_groups(_i: &mut Interp, recv: Value, args: Vec<Value>) -> InterpResult<Value> {
     let s = subject(&args, 1, "groups")?;
     let r = regex_of(&recv);
+    r.check(&s)?;
     let mut pos = 0;
-    Ok(match r.next(&s, &mut pos, r.nsub() + 1) {
+    Ok(match r.next(&s, &mut pos, r.nsub() + 1)? {
         Some(gs) => {
-            let items = gs.iter().map(|g| str_val(span(s.to_bytes(), *g))).collect();
+            let items = gs.iter().map(|g| str_val(span(s.bytes(), *g))).collect();
             enum_val("Option", "Some", vec![list_val(items)])
         }
         None => enum_val("Option", "None", vec![]),
@@ -431,10 +548,11 @@ pub(crate) fn m_re_groups(_i: &mut Interp, recv: Value, args: Vec<Value>) -> Int
 pub(crate) fn m_re_find_all(_i: &mut Interp, recv: Value, args: Vec<Value>) -> InterpResult<Value> {
     let s = subject(&args, 1, "find_all")?;
     let r = regex_of(&recv);
+    r.check(&s)?;
     let mut pos = 0;
     let mut out = Vec::new();
-    while let Some(g) = r.next(&s, &mut pos, 1) {
-        out.push(str_val(span(s.to_bytes(), g[0])));
+    while let Some(g) = r.next(&s, &mut pos, 1)? {
+        out.push(str_val(span(s.bytes(), g[0])));
     }
     Ok(list_val(out))
 }
@@ -443,15 +561,16 @@ pub(crate) fn m_re_replace(_i: &mut Interp, recv: Value, args: Vec<Value>) -> In
     if args.len() != 2 {
         return Err(type_error("replace() takes 2 arguments".to_string()));
     }
-    let s = cstring(&str_of(&args[0], "s")?)?;
+    let s = Subject::of(&str_of(&args[0], "s")?);
     let repl = str_of(&args[1], "repl")?;
     let r = regex_of(&recv);
+    r.check(&s)?;
     let nm = (r.nsub() + 1).min(10);
-    let b = s.to_bytes();
+    let b = s.bytes();
     let rb = repl.as_bytes();
     let (mut pos, mut last) = (0, 0);
     let mut out: Vec<u8> = Vec::new();
-    while let Some(gs) = r.next(&s, &mut pos, nm) {
+    while let Some(gs) = r.next(&s, &mut pos, nm)? {
         out.extend_from_slice(&b[last..gs[0].0 as usize]);
         let mut k = 0;
         while k < rb.len() {
@@ -478,10 +597,11 @@ pub(crate) fn m_re_replace(_i: &mut Interp, recv: Value, args: Vec<Value>) -> In
 pub(crate) fn m_re_split(_i: &mut Interp, recv: Value, args: Vec<Value>) -> InterpResult<Value> {
     let s = subject(&args, 1, "split")?;
     let r = regex_of(&recv);
-    let b = s.to_bytes();
+    r.check(&s)?;
+    let b = s.bytes();
     let (mut pos, mut last) = (0, 0);
     let mut out = Vec::new();
-    while let Some(g) = r.next(&s, &mut pos, 1) {
+    while let Some(g) = r.next(&s, &mut pos, 1)? {
         out.push(str_val(&b[last..g[0].0 as usize]));
         last = g[0].1 as usize;
     }

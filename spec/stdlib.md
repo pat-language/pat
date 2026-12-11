@@ -928,7 +928,15 @@ the search resumes one character further, so the methods never loop.
   comes from the C library and differs between systems. A character
   class name, `[:name:]` inside brackets, is ASCII letters, at most 16:
   another is refused with a `ValueError` naming it, the same on every
-  system, before the C library reads the pattern
+  system, before the C library reads the pattern. A pattern holding a
+  NUL byte is a `ValueError`
+- A text is matched over all its bytes, a NUL among them (the C
+  library's `REG_STARTEND`, on macOS and glibc): `[a-z]+` finds `abc`
+  and `x` in `"abc\0x"`. A text holding a NUL is a `ValueError` panic ([a
+  fault](types.md#what-try-catches)) where the C library cannot match
+  past it: without `REG_STARTEND` (musl, the wasm target's wasi-libc),
+  and on macOS for a pattern with a `$` anchor, which its `regexec`
+  matches before any NUL
 - `Regex`:
   - `matches(self, s: str) -> bool` — the pattern occurs in `s`
   - `find(self, s: str) -> Option[str]` — the first match

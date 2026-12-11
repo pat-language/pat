@@ -136,8 +136,14 @@ def invalid_utf8() throws IoError:
     remove("malformed.txt")?
 
 def patterns():
-    """regex() checks a character class name before the C library."""
-    for p in ["[[:" + "é" * 32 + ":]]", "x[^[:dígit:]]", "[]a[:alpha:]]+"]:
+    """regex() checks a character class name, and refuses a NUL, before
+    the C library reads the pattern."""
+    for p in [
+        "[[:" + "é" * 32 + ":]]",
+        "x[^[:dígit:]]",
+        "[]a[:alpha:]]+",
+        "a" + str(char(0)) + "b",
+    ]:
         match regex(p):
             case Ok(r):
                 print(r.find_all("a]é1"))

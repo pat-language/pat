@@ -2992,33 +2992,104 @@ static void re_utf8_locale(void) {
     pthread_mutex_unlock(&mu);
 }
 
+/* A compiled pattern: the C library's, first (the caller regfrees and
+ * frees the pointer), and whether the pattern holds a `$` anchor (an
+ * unescaped `$` outside brackets). */
+typedef struct {
+    regex_t re;
+    int dollar;
+} PatRegex;
+
+/* whether an extended pattern holds a `$` anchor */
+static int re_has_dollar(const char *p) {
+    size_t n = strlen(p), i = 0;
+    int inb = 0;
+    while (i < n) {
+        char c = p[i];
+        if (!inb) {
+            if (c == '\\') { i += 2; continue; }
+            if (c == '$') return 1;
+            i++;
+            if (c == '[') {
+                inb = 1;
+                if (i < n && p[i] == '^') i++;
+                if (i < n && p[i] == ']') i++;
+            }
+            continue;
+        }
+        if (c == '[' && i + 1 < n && (p[i + 1] == ':' || p[i + 1] == '.' || p[i + 1] == '=')) {
+            char d = p[i + 1];
+            size_t j = i + 2;
+            while (j + 1 < n && !(p[j] == d && p[j + 1] == ']')) j++;
+            if (j + 1 >= n) return 0;
+            i = j + 2;
+            continue;
+        }
+        if (c == ']') inb = 0;
+        i++;
+    }
+    return 0;
+}
+
 /* a compiled POSIX extended pattern (the caller regfrees and frees it),
  * *groups the match and its groups; NULL, with the C library's reason
  * in err (256 bytes), when the pattern is invalid */
 void *pat_re_compile(const char *pattern, char *err, int64_t *groups) {
     re_utf8_locale();
-    regex_t *re = (regex_t *)calloc(1, sizeof(regex_t));
+    PatRegex *re = (PatRegex *)calloc(1, sizeof(PatRegex));
     if (!re) pat_panic_msg("out of memory");
-    int rc = regcomp(re, pattern, REG_EXTENDED);
+    int rc = regcomp(&re->re, pattern, REG_EXTENDED);
     if (rc != 0) {
-        regerror(rc, re, err, 256);
+        regerror(rc, &re->re, err, 256);
         free(re);
         return NULL;
     }
-    *groups = (int64_t)re->re_nsub + 1;
+    re->dollar = re_has_dollar(pattern);
+    *groups = (int64_t)re->re.re_nsub + 1;
     return re;
 }
 
-/* match from byte `at` of text: 1, the first n groups' byte offsets in
- * m (in pairs; -1 for a group outside the match), or 0 */
-int64_t pat_re_exec(void *re, const char *text, int64_t at, int64_t *m, int64_t n) {
+/* A text the C library can match: a ValueError panic for one holding a
+ * NUL where regexec cannot match past it (std.re checks each text once,
+ * before its matches): without REG_STARTEND (musl, wasi-libc), and on
+ * macOS for a pattern with `$`, which its regexec matches before any
+ * NUL. */
+void pat_re_check_text(void *re, const char *text, int64_t len) {
+#if !defined(REG_STARTEND)
+    (void)re;
+    if (memchr(text, 0, (size_t)len))
+        pat_panic_msg("ValueError: the text holds a NUL byte, which this C library's regexec cannot match past (it has no REG_STARTEND): remove the NULs first");
+#elif defined(__APPLE__)
+    if (((PatRegex *)re)->dollar && memchr(text, 0, (size_t)len))
+        pat_panic_msg("ValueError: the text holds a NUL byte and the pattern a `$`, which macOS's regexec matches before any NUL: remove the NULs first");
+#else
+    (void)re; (void)text; (void)len;
+#endif
+}
+
+/* match from byte `at` of text's len bytes: 1, the first n groups' byte
+ * offsets in m (in pairs; -1 for a group outside the match), or 0. The
+ * text is matched over all its bytes, a NUL included, with REG_STARTEND
+ * where the C library has it (macOS, glibc; pat_re_check_text checked
+ * it first). */
+int64_t pat_re_exec(void *re, const char *text, int64_t at, int64_t len, int64_t *m, int64_t n) {
+    PatRegex *R = (PatRegex *)re;
     regmatch_t local[10];
     regmatch_t *rm = n <= 10 ? local : (regmatch_t *)malloc((size_t)n * sizeof(regmatch_t));
     if (!rm) pat_panic_msg("out of memory");
-    int found = regexec((regex_t *)re, text + at, (size_t)n, rm, at > 0 ? REG_NOTBOL : 0) == 0;
+#ifdef REG_STARTEND
+    rm[0].rm_so = (regoff_t)at;
+    rm[0].rm_eo = (regoff_t)len;
+    int found = regexec(&R->re, text, (size_t)n, rm, REG_STARTEND | (at > 0 ? REG_NOTBOL : 0)) == 0;
+    int64_t base = 0;
+#else
+    (void)len;
+    int found = regexec(&R->re, text + at, (size_t)n, rm, at > 0 ? REG_NOTBOL : 0) == 0;
+    int64_t base = at;
+#endif
     for (int64_t g = 0; found && g < n; g++) {
-        m[2 * g] = rm[g].rm_so >= 0 ? rm[g].rm_so + at : -1;
-        m[2 * g + 1] = rm[g].rm_so >= 0 ? rm[g].rm_eo + at : -1;
+        m[2 * g] = rm[g].rm_so >= 0 ? rm[g].rm_so + base : -1;
+        m[2 * g + 1] = rm[g].rm_so >= 0 ? rm[g].rm_eo + base : -1;
     }
     if (rm != local) free(rm);
     return found;
