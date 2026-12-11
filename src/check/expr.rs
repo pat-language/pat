@@ -550,7 +550,15 @@ impl Checker {
                         }
                         if name == "par_map" {
                             if let Some(xs) = args.first() {
-                                let xt = self.check_expr(xs)?;
+                                // a look at the list's type only: the
+                                // argument is checked again, and what it
+                                // records is dropped (its fresh inference
+                                // variables would erase the types the call's
+                                // check recorded: a comprehension's `list()`)
+                                let saved = std::mem::take(&mut self.expr_types);
+                                let xt = self.check_expr(xs);
+                                self.expr_types = saved;
+                                let xt = xt?;
                                 let mut seen = std::collections::HashSet::new();
                                 if !self.is_send(&xt, &mut seen) {
                                     return Err(self.err(

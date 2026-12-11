@@ -9520,3 +9520,30 @@ def main():
 "#;
     prints_in_every_mode("dict_repeat", src, "{a: 3, b: 2} 2 3\n{k: [4], z: []} 2\n");
 }
+
+/// `par_map` over a comprehension written in its call compiles (fixed
+/// bug, found by tools/fuzz_diff.sh's driver: the Send check checked the
+/// argument a second time and erased the type of the comprehension's
+/// list, so the compiled modes failed with "unknown function `list`").
+#[test]
+fn par_map_over_a_comprehension_in_every_mode() {
+    let src = r#""""par_map over a comprehension."""
+
+from std.task import par_map
+
+def sq(x: int) -> int:
+    """Square.
+
+    x: a value.
+    returns: its square.
+    """
+    return x * x
+
+def main():
+    """Map over comprehensions."""
+    var first = 3
+    print(par_map([first + k for k in range(4)], lambda s: sq(s)))
+    print(par_map([str(k) for k in range(3) if k != 1], lambda s: s + "!"))
+"#;
+    prints_in_every_mode("par_map_comprehension", src, "[9, 16, 25, 36]\n[0!, 2!]\n");
+}
