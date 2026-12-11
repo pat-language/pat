@@ -1,11 +1,12 @@
 # Fuzzing pat
 
-Tools that look for crashes and miscompilations:
+Three tools look for crashes and miscompilations:
 
 | Tool | What it fuzzes | Where |
 |---|---|---|
 | `cargo fuzz` targets | the compiler's front end, in process, under libFuzzer | `fuzz/fuzz_targets/` |
 | `tools/fuzz_std.sh` | std's parsers, in the interpreter and two compiled modes, under AddressSanitizer | `fuzz/std/` |
+| `tools/fuzz_diff.sh` | the back ends against each other, on random well-typed programs | `fuzz/gen/` |
 
 ## The front end: `cargo fuzz`
 
@@ -97,3 +98,30 @@ tools/fuzz_std.sh -p re -s 7 --case 123   # one case again
 Options: `-n` cases a parser, `-s` seed, `-p` parsers, `-j` cases run at
 once (the CPU count), `-m` modes, `-w` work directory, `-o` the found
 directory.
+
+## The back ends: `tools/fuzz_diff.sh`
+
+```
+cargo build --release
+tools/fuzz_diff.sh                   # 2,000 programs from seed 1
+tools/fuzz_diff.sh -n 200 -s 42
+tools/fuzz_diff.sh --one 1234        # program 1234 again, kept in the work directory
+```
+
+- **Generator:** `fuzz/gen/gen.pat` writes a small random pat program from
+  a seed: ints kept in overflow-free ranges, floats, strings with
+  non-ASCII characters, lists, dicts, tuples, classes with methods;
+  bounded `for` and `while` loops, `if` and `match`, functions and
+  recursion of bounded depth, exceptions raised and caught. The program
+  prints every value it makes. Module-level globals are named
+  `g_...`.
+- **Modes:** the interpreter, the JIT (`pat run`), patc, patc `--release`
+  and wasm (patc `--target wasm`, run by wasmtime). Outputs must be
+  identical.
+- **Findings:** a difference, a mode that does not build, a crash or a
+  timeout is minimised by deleting statements (with the blocks under
+  them) while it persists, and saved under `fuzz/gen/found/`: the
+  program as `.pat`, what each mode did as `.txt`.
+
+Options: `-n` programs, `-s` first seed, `-j` programs run at once, `-m`
+modes, `-w` work directory, `-o` the found directory.
