@@ -5,6 +5,7 @@ Tools that look for crashes and miscompilations:
 | Tool | What it fuzzes | Where |
 |---|---|---|
 | `cargo fuzz` targets | the compiler's front end, in process, under libFuzzer | `fuzz/fuzz_targets/` |
+| `tools/fuzz_std.sh` | std's parsers, in the interpreter and two compiled modes, under AddressSanitizer | `fuzz/std/` |
 
 ## The front end: `cargo fuzz`
 
@@ -56,3 +57,43 @@ cargo fuzz tmin -O fmt artifacts/fmt/crash-<hash>
 
 `check` and `mir` check std with each input, so they run at tens of
 inputs a second where `lex`, `parse` and `fmt` run at hundreds.
+
+## std's parsers: `tools/fuzz_std.sh`
+
+```
+cargo build --release
+tools/fuzz_std.sh                         # 2,000 cases a parser, seed 1
+tools/fuzz_std.sh -n 500 -s 7 -p json,yaml
+tools/fuzz_std.sh -p re -s 7 --case 123   # one case again
+```
+
+- **Harnesses:** `fuzz/std/harness/<parser>.pat`, one a parser: json,
+  yaml, csv (`read_csv` and `csv_reader`), gzip, bgzf, tabix, re (pattern
+  and text), datetime, codec (base64, hex, UTF-8), numbers (`parse_int`,
+  `parse_float`) and parquet. Each prints a digest of what it read, or the
+  error the API promises; it panics where a round trip or two readers
+  disagree.
+- **Seeds:** written by `fuzz/std/make_seeds.pat`, plus the repository's
+  test data (`tests/data/yaml`, `tests/data/bgzf`, `tests/data/csv`).
+- **Mutator:** `fuzz/std/fuzz_std.pat`, a pat program. A case is made from
+  the run's seed, the parser and its number alone, so `--case N` makes it
+  again. It stacks one to eight byte mutations: bit flips, interesting
+  bytes, insertions, deletions, repeats, splices of another seed,
+  truncation, tokens of the parser's syntax, extreme integer fields.
+- **Modes:** each case runs in
+  - the interpreter (`pat run --interp`);
+  - patc with the runtime under AddressSanitizer
+    (`PAT_CFLAGS="-fsanitize=address -g"`);
+  - patc `--release` with the program's own code under AddressSanitizer
+    too: `fuzz/std/asan_cc.sh` is the C compiler, which marks every
+    function of the LLVM IR `sanitize_address`.
+- **Findings:** a crash, an AddressSanitizer report, a run over 5 s,
+  memory over 1 GB (2 GB under AddressSanitizer), a panic, an exit on an
+  uncaught error, and outputs that differ between modes. The first case
+  of each is minimised (byte ranges deleted while the finding stays) and
+  saved under `fuzz/std/found/<parser>/`: the input as `.bin`, what each
+  mode did as `.txt`, with the command that makes the case again.
+
+Options: `-n` cases a parser, `-s` seed, `-p` parsers, `-j` cases run at
+once (the CPU count), `-m` modes, `-w` work directory, `-o` the found
+directory.

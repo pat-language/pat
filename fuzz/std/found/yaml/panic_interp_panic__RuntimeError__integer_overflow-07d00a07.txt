@@ -1,0 +1,20 @@
+parser: yaml
+finding: panic:interp:panic: RuntimeError: integer overflow
+reproduce: tools/fuzz_std.sh -p yaml -s 1 --case 486
+input: 2 bytes minimised from 7
+--- interp: status 1, 0.05 s, 34 MB
+stdout:
+
+stderr:
+panic: RuntimeError: integer overflow
+--- clif: status 1, 0.03 s, 20 MB
+stdout:
+
+stderr:
+panic: RuntimeError: integer overflow
+--- llvm: status 1, 0.03 s, 20 MB
+stdout:
+
+stderr:
+panic: RuntimeError: integer overflow
+cases with this finding: 2

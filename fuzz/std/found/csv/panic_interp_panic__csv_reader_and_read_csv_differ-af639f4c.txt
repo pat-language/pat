@@ -1,0 +1,29 @@
+parser: csv
+finding: panic:interp:panic: csv_reader and read_csv differ
+reproduce: tools/fuzz_std.sh -p csv -s 1 --case 10
+input: 1 bytes minimised from 28
+--- interp: status 1, 0.02 s, 11 MB
+stdout:
+csv_reader 1
+1 [
+]
+
+stderr:
+panic: csv_reader and read_csv differ
+--- clif: status 1, 0.03 s, 18 MB
+stdout:
+csv_reader 1
+1 [
+]
+
+stderr:
+panic: csv_reader and read_csv differ
+--- llvm: status 1, 0.03 s, 18 MB
+stdout:
+csv_reader 1
+1 [
+]
+
+stderr:
+panic: csv_reader and read_csv differ
+cases with this finding: 114
