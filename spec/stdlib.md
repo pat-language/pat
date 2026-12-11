@@ -925,7 +925,10 @@ matches `é`: the compile sets a UTF-8 `LC_CTYPE`); after an empty match
 the search resumes one character further, so the methods never loop.
 
 - `regex(pattern: str) -> Result[Regex, ValueError]` — the error message
-  comes from the C library and differs between systems
+  comes from the C library and differs between systems. A character
+  class name, `[:name:]` inside brackets, is ASCII letters, at most 16:
+  another is refused with a `ValueError` naming it, the same on every
+  system, before the C library reads the pattern
 - `Regex`:
   - `matches(self, s: str) -> bool` — the pattern occurs in `s`
   - `find(self, s: str) -> Option[str]` — the first match

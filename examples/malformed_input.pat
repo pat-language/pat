@@ -135,6 +135,15 @@ def invalid_utf8() throws IoError:
     remove("malformed.gz")?
     remove("malformed.txt")?
 
+def patterns():
+    """regex() checks a character class name before the C library."""
+    for p in ["[[:" + "é" * 32 + ":]]", "x[^[:dígit:]]", "[]a[:alpha:]]+"]:
+        match regex(p):
+            case Ok(r):
+                print(r.find_all("a]é1"))
+            case Err(e):
+                print(e)
+
 def main() throws IoError:
     """Run each case.
 
@@ -142,6 +151,7 @@ def main() throws IoError:
     """
     invalid_utf8()
     parsers()
+    patterns()
 
 def le(v: int, n: int) -> str:
     """A little-endian integer's bytes, each below 128, as text.

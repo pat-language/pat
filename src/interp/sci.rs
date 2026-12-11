@@ -298,10 +298,70 @@ fn utf8_locale() {
     });
 }
 
+/// The first character class name of a pattern (`[:alpha:]` inside a
+/// bracket expression) that is not ASCII letters, at most 16: the C
+/// library is not given one (Apple's overflows its stack on a long name
+/// of multibyte characters). As runtime/std/re.pat's `__re_class_names`.
+fn bad_class_name(p: &[u8]) -> Option<String> {
+    let n = p.len();
+    let (mut i, mut inb) = (0, false);
+    while i < n {
+        let c = p[i];
+        if !inb {
+            if c == b'\\' {
+                i += 2;
+                continue;
+            }
+            i += 1;
+            if c == b'[' {
+                inb = true;
+                if i < n && p[i] == b'^' {
+                    i += 1;
+                }
+                // a `]` first in the brackets is itself
+                if i < n && p[i] == b']' {
+                    i += 1;
+                }
+            }
+            continue;
+        }
+        if c == b'[' && i + 1 < n && matches!(p[i + 1], b':' | b'.' | b'=') {
+            let d = p[i + 1];
+            let mut j = i + 2;
+            while j + 1 < n && !(p[j] == d && p[j + 1] == b']') {
+                j += 1;
+            }
+            if j + 1 >= n {
+                return None;
+            }
+            let name = &p[i + 2..j];
+            if d == b':' && (name.len() > 16 || !name.iter().all(|b| b.is_ascii_alphabetic())) {
+                return Some(String::from_utf8_lossy(name).into_owned());
+            }
+            i = j + 2;
+            continue;
+        }
+        if c == b']' {
+            inb = false;
+        }
+        i += 1;
+    }
+    None
+}
+
 pub(crate) fn bi_regex(_i: &mut Interp, args: Vec<Value>) -> InterpResult<Value> {
     utf8_locale();
     let a = args_n(args, 1, "regex")?;
     let pat = str_of(&a[0], "pattern")?;
+    if let Some(bad) = bad_class_name(pat.as_bytes()) {
+        return Ok(err(
+            "ValueError",
+            &format!(
+                "invalid regex `{}`: the character class name `{}` is not ASCII letters, at most 16 ([:alpha:], [:digit:], [:space:], ...)",
+                pat, bad
+            ),
+        ));
+    }
     let c = cstring(&pat)?;
     let mut store = Box::new([0u64; 64]);
     let rc = unsafe { regcomp(store.as_mut_ptr() as *mut c_void, c.as_ptr(), REG_EXTENDED) };

@@ -9269,3 +9269,35 @@ IoError("names.vcf.gz.tbi: a truncated index (its names run past its 40 bytes)")
     }
 }
 
+/// regex() refuses a character class name that is not ASCII letters or
+/// is longer than 16 bytes with a ValueError naming it, before the C
+/// library reads the pattern (Apple's overflows its stack on 32 `é`),
+/// in every mode; `[:` outside a bracket expression, or a bracket
+/// expression holding `:`, is no class name.
+#[test]
+fn regex_class_names_are_checked_in_every_mode() {
+    let prog = r#""""Character class names."""
+
+def main():
+    """Each pattern."""
+    var e = "é" * 32
+    for p in ["[[:" + e + ":]]", "[[:" + "a" * 17 + ":]]", "x[^[:dígit:]]", "[[:alpha:]]x", "a[:é:]", "\\[[:é:]]", "[]a[:alpha:]]+", "[[.é.][:alnum:]]"]:
+        match regex(p):
+            case Ok(r):
+                print("ok", r.matches("x"), r.matches("é"))
+            case Err(err):
+                print(err)
+"#;
+    let e = "é".repeat(32);
+    let want = format!(
+        "ValueError(\"invalid regex `[[:{e}:]]`: the character class name `{e}` is not ASCII letters, at most 16 ([:alpha:], [:digit:], [:space:], ...)\")\n\
+         ValueError(\"invalid regex `[[:aaaaaaaaaaaaaaaaa:]]`: the character class name `aaaaaaaaaaaaaaaaa` is not ASCII letters, at most 16 ([:alpha:], [:digit:], [:space:], ...)\")\n\
+         ValueError(\"invalid regex `x[^[:dígit:]]`: the character class name `dígit` is not ASCII letters, at most 16 ([:alpha:], [:digit:], [:space:], ...)\")\n\
+         ok false false\nok false false\nok false false\nok true true\nok true true\n",
+        e = e
+    );
+    for (mode, ok, out, err) in malformed_in_four_modes("regex_class", &[], prog) {
+        assert!(ok, "{}: {}", mode, err);
+        assert_eq!(out, want, "{}", mode);
+    }
+}

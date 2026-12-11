@@ -209,12 +209,72 @@ def __utf8_lead_width(b: int) -> int:
         return 2
     return 1
 
+def __re_class_names(p: str) -> str:
+    """The first character class name of a pattern (`[:alpha:]` inside a
+    bracket expression) that is not ASCII letters, at most 16: the C
+    library is not given one (Apple's overflows its stack on a long name
+    of multibyte characters).
+
+    p: the pattern.
+    returns: the name, "" when every one is valid.
+    """
+    var n = p.byte_len()
+    var i = 0
+    var inb = false
+    while i < n:
+        var c = int(p.byte(i))
+        if not inb:
+            if c == 92:
+                i += 2
+                continue
+            i += 1
+            if c == 91:
+                inb = true
+                if i < n and int(p.byte(i)) == 94:
+                    i += 1
+                # a `]` first in the brackets is itself
+                if i < n and int(p.byte(i)) == 93:
+                    i += 1
+            continue
+        if c == 91 and i + 1 < n:
+            var d = int(p.byte(i + 1))
+            if d == 58 or d == 46 or d == 61:
+                # `[:name:]`, `[.x.]`, `[=x=]`: to the delimiter and `]`
+                var j = i + 2
+                while j + 1 < n and not (int(p.byte(j)) == d and int(p.byte(j + 1)) == 93):
+                    j += 1
+                if j + 1 >= n:
+                    return ""
+                if d == 58:
+                    var ok = j - i - 2 <= 16
+                    for k in range(i + 2, j):
+                        var b = int(p.byte(k))
+                        if not ((b >= 65 and b <= 90) or (b >= 97 and b <= 122)):
+                            ok = false
+                    if not ok:
+                        return p.byte_slice(i + 2, j)
+                i = j + 2
+                continue
+        if c == 93:
+            inb = false
+        i += 1
+    return ""
+
 def __regex(pattern: str) -> Result[Regex, ValueError]:
     """`regex(pattern)`: a POSIX extended regular expression, compiled.
 
     pattern: the pattern.
-    returns: the Regex, or a ValueError naming the C library's reason.
+    returns: the Regex, or a ValueError naming the C library's reason
+        (or this library's: a character class name that is not ASCII
+        letters, at most 16).
     """
+    var bad = __re_class_names(pattern)
+    if bad != "":
+        return Err(
+            ValueError(
+                f"invalid regex `{pattern}`: the character class name `{bad}` is not ASCII letters, at most 16 ([:alpha:], [:digit:], [:space:], ...)",
+            ),
+        )
     unsafe:
         var err: ptr[uint8] = alloc(256)
         var groups: ptr[int] = alloc(1)
