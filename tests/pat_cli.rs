@@ -9475,3 +9475,30 @@ def main() throws ValueError:
 "#;
     prints_in_every_mode("yaml_minus_zero", src, "-0 0 0\n+0 0 0\n-00 0 0\n[-0, +0] [0, 0] [0, 0]\n- -0 [0] [0]\n-0x0 \"-0x0\" 0\n");
 }
+
+/// A NUL byte in a line read by std.gzip is a byte of the line in every
+/// mode (fixed bug, found by tools/fuzz_std.sh: the interpreter's lines
+/// stopped at a NUL and lost the rest of the line, its newline included).
+#[test]
+fn gz_lines_keep_nul_bytes_in_every_mode() {
+    let src = r#""""NUL bytes in gzip lines."""
+
+def main() throws IoError:
+    """Write a gzip file and a plain one holding NULs, read their lines.
+
+    throws IoError: a file cannot be written or read.
+    """
+    var g = gz_open("nul.gz", "w")?
+    g.write("a\0b\nc\n\0\n")?
+    g.close()
+    write_file("nul.txt", "x\0\0y\nz")?
+    for path in ["nul.gz", "nul.txt"]:
+        for line in gz_open(path, "r")?:
+            print(path, line.byte_len(), line.replace("\0", "<0>"))
+        var h = gz_open(path, "r")?
+        print(h.skip_line(), h.line_text().byte_len())
+    remove("nul.gz")?
+    remove("nul.txt")?
+"#;
+    prints_in_every_mode("gz_nul", src, "nul.gz 3 a<0>b\nnul.gz 1 c\nnul.gz 1 <0>\n3 3\nnul.txt 4 x<0><0>y\nnul.txt 1 z\n4 4\n");
+}

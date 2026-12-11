@@ -688,14 +688,21 @@ impl Gz {
         }
     }
 
-    /// The next line (without its newline); None at the end.
+    /// The next line (without its newline); None at the end. A NUL in
+    /// the text is a byte of the line: gzgets ends what it read with a
+    /// NUL and stops after a newline, so with the buffer filled with
+    /// newlines beforehand its last NUL is the end of the bytes read.
     fn line(g: *mut c_void) -> Option<Vec<u8>> {
         let mut out = Vec::new();
-        let mut chunk = [0 as c_char; 8192];
+        let mut chunk = [0u8; 8192];
         let mut any = false;
-        while !unsafe { gzgets(g, chunk.as_mut_ptr(), chunk.len() as c_int) }.is_null() {
+        loop {
+            chunk.fill(b'\n');
+            if unsafe { gzgets(g, chunk.as_mut_ptr() as *mut c_char, chunk.len() as c_int) }.is_null() {
+                break;
+            }
             any = true;
-            let b = unsafe { std::ffi::CStr::from_ptr(chunk.as_ptr()) }.to_bytes();
+            let b = &chunk[..chunk.iter().rposition(|&c| c == 0).unwrap_or(0)];
             if b.last() == Some(&b'\n') {
                 out.extend_from_slice(&b[..b.len() - 1]);
                 return Some(out);
