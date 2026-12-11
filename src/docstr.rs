@@ -110,7 +110,8 @@ fn structured(line: &str, shape: &DocShape) -> Option<Line> {
     if let Some(rest) = line.strip_prefix("throws ") {
         if let Some((ty, meaning)) = rest.split_once(':') {
             let ty = ty.trim();
-            if is_ident(ty) {
+            // a type a module qualifies (`throws errors.ParseError:`) too
+            if ty.split('.').all(is_ident) {
                 return Some(Line::Throws(ty.to_string(), meaning.trim().to_string()));
             }
         }
@@ -256,18 +257,13 @@ pub fn complete(doc: &Doc, shape: &DocShape, kind: NameKind) -> Doc {
     for (i, (ns, meaning)) in doc.params.iter().enumerate() {
         if !placed[i] {
             let stale: Vec<String> = ns.iter().filter(|n| !shape.names.contains(n)).cloned().collect();
-            let mut m = meaning.clone();
-            let marker = kind.stale_marker();
-            if !m.ends_with(marker) {
-                m = format!("{} {}", m, marker).trim().to_string();
-            }
-            out.params.push((if stale.is_empty() { ns.clone() } else { stale }, m));
+            out.params.push((if stale.is_empty() { ns.clone() } else { stale }, marked(meaning, kind.stale_marker())));
         }
     }
     if shape.returns {
         out.returns = Some(doc.returns.clone().unwrap_or_else(|| TODO.to_string()));
     } else if let Some(r) = &doc.returns {
-        out.returns = Some(format!("{} [no result]", r));
+        out.returns = Some(marked(r, "[no result]"));
     }
     for t in &shape.throws {
         let m = doc.throws.iter().find(|(ty, _)| ty == t).map(|(_, m)| m.clone());
@@ -275,10 +271,20 @@ pub fn complete(doc: &Doc, shape: &DocShape, kind: NameKind) -> Doc {
     }
     for (ty, m) in &doc.throws {
         if !shape.throws.contains(ty) {
-            out.throws.push((ty.clone(), format!("{} [not declared]", m)));
+            out.throws.push((ty.clone(), marked(m, "[not declared]")));
         }
     }
     out
+}
+
+/// A line's meaning with a marker after it, once: a line formatted again
+/// keeps the one it has.
+fn marked(meaning: &str, marker: &str) -> String {
+    if meaning.ends_with(marker) {
+        meaning.to_string()
+    } else {
+        format!("{} {}", meaning, marker).trim().to_string()
+    }
 }
 
 /// What the documented names are (for the stale marker's wording).
@@ -395,6 +401,27 @@ mod tests {
         let doc = parse_doc("Fib.\n\nNote: slow for n > 30.\n\nn: the index.\nreturns: fib(n).", &shape);
         assert_eq!(doc.prose, vec!["Note: slow for n > 30."]);
         assert_eq!(doc.params.len(), 1);
+    }
+
+    /// A completed docstring completed again is unchanged: each marker
+    /// is added once, and a `throws` line naming a qualified type is a
+    /// `throws` line (found by the fuzzer, fuzz/ target `fmt`).
+    #[test]
+    fn completing_twice_changes_nothing() {
+        let none = DocShape::default();
+        let doc = parse_doc("P.\n\nthrows V:\n", &none);
+        let once = render_lines(&complete(&doc, &none, NameKind::Param));
+        assert_eq!(once, vec!["P.", "", "throws V: [not declared]"]);
+        let again = render_lines(&complete(&parse_doc(&once.join("\n"), &none), &none, NameKind::Param));
+        assert_eq!(again, once);
+        let doc = parse_doc("F.\n\nreturns: x.\n", &none);
+        let once = render_lines(&complete(&doc, &none, NameKind::Param));
+        assert_eq!(once, vec!["F.", "", "returns: x. [no result]"]);
+        assert_eq!(render_lines(&complete(&parse_doc(&once.join("\n"), &none), &none, NameKind::Param)), once);
+        let qualified = DocShape { names: vec![], returns: false, throws: vec!["errors.ParseError".into()] };
+        let doc = parse_doc("F.\n\nthrows errors.ParseError: a bad line.\n", &qualified);
+        assert_eq!(doc.throws, vec![("errors.ParseError".to_string(), "a bad line.".to_string())]);
+        assert_eq!(render_lines(&complete(&doc, &qualified, NameKind::Param)), vec!["F.", "", "throws errors.ParseError: a bad line."]);
     }
 
     #[test]
