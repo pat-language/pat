@@ -9502,3 +9502,21 @@ def main() throws IoError:
 "#;
     prints_in_every_mode("gz_nul", src, "nul.gz 3 a<0>b\nnul.gz 1 c\nnul.gz 1 <0>\n3 3\nnul.txt 4 x<0><0>y\nnul.txt 1 z\n4 4\n");
 }
+
+/// A dict literal that repeats a key keeps its first place and the last
+/// value, as Python's (fixed bug, found by tools/fuzz_diff.sh: the
+/// interpreter kept both entries).
+#[test]
+fn dict_literal_repeated_keys_in_every_mode() {
+    let src = r#""""Repeated keys in dict literals."""
+
+def main():
+    """Build dicts whose literals repeat keys."""
+    var d = {"a": 1, "b": 2, "a": 3}
+    print(d, len(d), d["a"])
+    var k = "k"
+    var e = {k: [1], "k": [2, 3], "z": [], k: [4]}
+    print(e, len(e))
+"#;
+    prints_in_every_mode("dict_repeat", src, "{a: 3, b: 2} 2 3\n{k: [4], z: []} 2\n");
+}

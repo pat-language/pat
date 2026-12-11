@@ -707,7 +707,18 @@ impl Interp {
                     // homogeneous dicts: key and value types are fixed
                     check_elem("dict", out.first().map(|(k, _)| k), &kv)?;
                     check_elem("dict", out.first().map(|(_, v)| v), &vv)?;
-                    out.push((kv, vv));
+                    // a repeated key keeps its first place and takes the
+                    // last value (Python's `{"a": 1, "a": 2}` is
+                    // `{"a": 2}`); the repeat's key and the replaced
+                    // value are dropped
+                    match out.iter().position(|(k, _)| value_eq(k, &kv)) {
+                        Some(i) => {
+                            let old = std::mem::replace(&mut out[i].1, vv);
+                            self.run_drop(kv);
+                            self.run_drop(old);
+                        }
+                        None => out.push((kv, vv)),
+                    }
                 }
                 Ok(Value::Dict(Rc::new(RefCell::new(out))))
             }
