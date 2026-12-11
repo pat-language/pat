@@ -16,14 +16,42 @@ struct Lsp {
 
 impl Lsp {
     fn start() -> Lsp {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_pat-lsp"))
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::inherit())
-            .spawn()
-            .expect("cannot start pat-lsp");
+        Lsp::spawn(Command::new(env!("CARGO_BIN_EXE_pat-lsp")).stderr(Stdio::inherit()))
+    }
+
+    /// The server with PAT_LSP_LOG=1, its stderr (a line per analysis)
+    /// written to `log`.
+    fn start_logged(log: &Path) -> Lsp {
+        let file = std::fs::File::create(log).unwrap();
+        Lsp::spawn(Command::new(env!("CARGO_BIN_EXE_pat-lsp")).env("PAT_LSP_LOG", "1").stderr(file))
+    }
+
+    fn spawn(cmd: &mut Command) -> Lsp {
+        let mut child = cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().expect("cannot start pat-lsp");
         let stdout = child.stdout.take().unwrap();
         Lsp { child, reader: BufReader::new(stdout), next_id: 1 }
+    }
+
+    /// Initialized.
+    fn ready(mut self) -> Lsp {
+        let id = self.request("initialize", json!({"processId": null, "rootUri": null, "capabilities": {}}));
+        let mut notes = Vec::new();
+        let _ = self.response(id, &mut notes);
+        self.notify("initialized", json!({}));
+        self
+    }
+
+    fn open(&mut self, uri: &str, text: &str) {
+        self.notify("textDocument/didOpen", json!({"textDocument": {"uri": uri, "languageId": "pat", "version": 1, "text": text}}));
+    }
+
+    fn stop(mut self) {
+        let mut notes = Vec::new();
+        let id = self.request("shutdown", json!(null));
+        let _ = self.response(id, &mut notes);
+        self.notify("exit", json!(null));
+        drop(self.child.stdin.take());
+        let _ = self.child.wait();
     }
 
     fn send(&mut self, msg: Value) {
@@ -229,4 +257,87 @@ fn kernel_write_without_var_at_its_place() {
     lsp.notify("exit", json!(null));
     drop(lsp.child.stdin.take());
     let _ = lsp.child.wait();
+}
+
+/// A scratch directory of its own for a test.
+fn scratch(name: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("pat_lsp_{}_{}", name, std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+/// A file 1,000 levels deep is one diagnostic (the parser's nesting
+/// limit), and the server answers the hover that follows.
+#[test]
+fn a_deep_file_is_a_diagnostic_and_the_server_goes_on() {
+    let dir = scratch("deep");
+    let entry = dir.join("deep.pat");
+    let text = format!("\"\"\"Deep.\"\"\"\n\nx = {}1{}\nprint(x)\n", "(".repeat(1000), ")".repeat(1000));
+    std::fs::write(&entry, &text).unwrap();
+    let uri = file_uri(&entry);
+    let mut lsp = Lsp::start().ready();
+    lsp.open(&uri, &text);
+    let diags = lsp.diagnostics_for(&uri);
+    assert_eq!(diags.len(), 1, "{:?}", diags);
+    let msg = diags[0]["message"].as_str().unwrap();
+    assert!(msg.contains("nesting deeper than 64 levels"), "{}", msg);
+    let id = lsp.request("textDocument/hover", json!({"textDocument": {"uri": uri}, "position": {"line": 3, "character": 0}}));
+    let mut notes = Vec::new();
+    let r = lsp.response(id, &mut notes);
+    assert!(r.get("result").is_some() && r.get("error").is_none(), "{}", r);
+    lsp.stop();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Ten quick edits are analysed once, after they stop (the PAT_LSP_LOG
+/// lines count the analyses: the opening's and the edits').
+#[test]
+fn quick_edits_are_analysed_once() {
+    let dir = scratch("debounce");
+    let entry = dir.join("edits.pat");
+    let text = "\"\"\"Edits.\"\"\"\n\nprint(1)\n";
+    std::fs::write(&entry, text).unwrap();
+    let uri = file_uri(&entry);
+    let log = dir.join("stderr.txt");
+    let mut lsp = Lsp::start_logged(&log).ready();
+    lsp.open(&uri, text);
+    assert!(lsp.diagnostics_for(&uri).is_empty());
+    for v in 2..12 {
+        let edited = format!("\"\"\"Edits.\"\"\"\n\nprint({})\n", v);
+        lsp.notify("textDocument/didChange", json!({"textDocument": {"uri": uri, "version": v}, "contentChanges": [{"text": edited}]}));
+    }
+    // the last edit is an error: its diagnostic is the edits' analysis
+    lsp.notify(
+        "textDocument/didChange",
+        json!({"textDocument": {"uri": uri, "version": 12}, "contentChanges": [{"text": "\"\"\"Edits.\"\"\"\n\nprint(nosuch)\n"}]}),
+    );
+    let diags = lsp.diagnostics_for(&uri);
+    assert_eq!(diags.len(), 1, "{:?}", diags);
+    lsp.stop();
+    let lines = std::fs::read_to_string(&log).unwrap();
+    let analyses = lines.lines().filter(|l| l.starts_with("pat-lsp: analysis ")).count();
+    assert_eq!(analyses, 2, "{}", lines);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A file above 2 MiB is not analysed: one diagnostic names the limit.
+#[test]
+fn a_file_above_the_size_limit_is_not_analysed() {
+    let dir = scratch("size");
+    let entry = dir.join("big.pat");
+    let mut text = String::from("\"\"\"Big.\"\"\"\n\n");
+    while text.len() < 3 << 20 {
+        text.push_str("x = 1  # a line of padding to make the file large enough\n");
+    }
+    std::fs::write(&entry, &text).unwrap();
+    let uri = file_uri(&entry);
+    let mut lsp = Lsp::start().ready();
+    lsp.open(&uri, &text);
+    let diags = lsp.diagnostics_for(&uri);
+    assert_eq!(diags.len(), 1, "{:?}", diags);
+    let msg = diags[0]["message"].as_str().unwrap();
+    assert!(msg.contains("up to 2 MiB (2097152 bytes)"), "{}", msg);
+    lsp.stop();
+    let _ = std::fs::remove_dir_all(&dir);
 }

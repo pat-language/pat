@@ -375,7 +375,7 @@ interpreter.
 [--target wasm|x86_64-linux|aarch64-linux]` compiles one entry (spec/ownership.md §9 for the
 library and Python outputs); `patfmt` formats files (spec/style.md); `pat-lsp` is the
 language server (used by the VS Code extension in `editors/vscode/`):
-diagnostics on every edit (edits arrive incrementally), hover,
+diagnostics as the code is edited (edits arrive incrementally), hover,
 go-to-definition, completion (after a dot, the members of the
 receiver's type; otherwise the names in scope, keywords and the
 prelude) and rename: a local in its function, a program item in every
@@ -390,7 +390,13 @@ ancestor of the `pat-lsp` executable — a build in the repo — or the
 support files, "Installation and support files"; else the sources are
 materialized under `~/.cache/pat-lsp/`), and a std file
 opened in the editor resolves its own names. Rename refuses a
-standard-library name.
+standard-library name. An edited document is analyzed once its edits
+stop for 150 ms, and hover, go-to-definition, completion and rename
+reuse the analysis of the documents as they are. Each analysis runs on
+a thread with a 64 MiB stack; a panic in it becomes one diagnostic on
+the file and the server goes on. A document above 2 MiB is not
+analyzed: one diagnostic says so (`pat check` checks it).
+`PAT_LSP_LOG=1` writes a line to stderr for each analysis.
 
 ## The notebook kernel
 

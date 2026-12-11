@@ -6,6 +6,15 @@
 //! Each open document is analyzed as the entry of a program (its
 //! imports resolve from its directory or an ancestor); the editor's
 //! buffers override the files on disk.
+//!
+//! - Each analysis runs on a thread of its own with a stack of
+//!   ANALYSIS_STACK; a panic in it is one diagnostic on the file, and
+//!   the server goes on.
+//! - Edits are analysed once they stop for DEBOUNCE; the requests reuse
+//!   the analysis of the documents as they are, when there is one.
+//! - A document above MAX_FILE bytes is not analysed: one diagnostic
+//!   says so.
+//! - `PAT_LSP_LOG=1` writes a line to stderr for each analysis.
 
 use lsp_server::{Connection, Message, Notification, Request, RequestId, Response};
 use lsp_types::notification::Notification as _;
@@ -13,6 +22,16 @@ use lsp_types::request::Request as _;
 use lsp_types::*;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+/// The stack of an analysis's thread: the parser's nesting limit keeps
+/// every stage well inside it.
+const ANALYSIS_STACK: usize = 64 << 20;
+/// The quiet time after an edit before the document is analysed.
+const DEBOUNCE: Duration = Duration::from_millis(150);
+/// The largest document analysed, in bytes (2 MiB).
+const MAX_FILE: usize = 2 << 20;
 
 fn main() {
     let (connection, io_threads) = Connection::stdio();
@@ -36,8 +55,32 @@ fn main() {
         }
     };
     let _ = init;
-    let mut server = Server { docs: HashMap::new(), published: HashMap::new(), last_good: HashMap::new() };
-    for msg in &connection.receiver {
+    let mut server = Server {
+        docs: HashMap::new(),
+        published: HashMap::new(),
+        last_good: HashMap::new(),
+        generation: 0,
+        cache: HashMap::new(),
+        pending: HashMap::new(),
+        analyses: 0,
+        log: std::env::var_os("PAT_LSP_LOG").is_some_and(|v| v == "1"),
+    };
+    loop {
+        // the next message, or the end of the quiet time of an edit
+        let next = match server.pending.values().min() {
+            Some(due) => connection.receiver.recv_timeout(due.saturating_duration_since(Instant::now())).map_err(|e| e.is_timeout()),
+            None => connection.receiver.recv().map_err(|_| false),
+        };
+        let msg = match next {
+            Ok(m) => m,
+            Err(true) => {
+                for out in server.analyse_due() {
+                    let _ = connection.sender.send(Message::Notification(out));
+                }
+                continue;
+            }
+            Err(false) => break,
+        };
         match msg {
             Message::Request(req) => {
                 if connection.handle_shutdown(&req).unwrap_or(true) {
@@ -68,7 +111,34 @@ struct Server {
     published: HashMap<PathBuf, HashSet<PathBuf>>,
     /// per document: its last analysis that resolved (completion uses it
     /// while the buffer does not parse)
-    last_good: HashMap<PathBuf, patc::lsp::Analysis>,
+    last_good: HashMap<PathBuf, Rc<patc::lsp::Analysis>>,
+    /// counts the changes to the open documents: an analysis made at the
+    /// current generation is current
+    generation: u64,
+    /// per entry: its latest analysis and the generation it was made at
+    cache: HashMap<PathBuf, (u64, Rc<patc::lsp::Analysis>)>,
+    /// edited documents not analysed yet: when their quiet time ends
+    pending: HashMap<PathBuf, Instant>,
+    /// the analyses made (the PAT_LSP_LOG lines number them)
+    analyses: u64,
+    log: bool,
+}
+
+/// One error diagnostic at the start of `path`.
+fn one_diagnostic(path: &Path, message: String) -> patc::lsp::Analysis {
+    let d = patc::lsp::Diag { path: path.to_path_buf(), line: 1, col: 1, len: 1, level: patc::lsp::Level::Error, message };
+    patc::lsp::Analysis { diagnostics: vec![d], program: None, hir: None, types: vec![] }
+}
+
+/// The text of a panic's payload.
+fn panic_text(p: &(dyn std::any::Any + Send)) -> String {
+    if let Some(s) = p.downcast_ref::<&str>() {
+        s.to_string()
+    } else if let Some(s) = p.downcast_ref::<String>() {
+        s.clone()
+    } else {
+        "a panic".to_string()
+    }
 }
 
 fn path_of(uri: &Url) -> Option<PathBuf> {
@@ -85,17 +155,75 @@ fn range_of(line: usize, col: usize, len: usize) -> Range {
     Range { start: Position { line: l, character: c }, end: Position { line: l, character: c + len.max(1) as u32 } }
 }
 
+/// The editor's buffers as a reader: a file's text when it is open.
+fn reader(docs: &HashMap<PathBuf, String>) -> impl Fn(&Path) -> Option<String> + '_ {
+    move |p: &Path| {
+        let want = p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
+        docs.iter().find(|(k, _)| k.canonicalize().unwrap_or_else(|_| (*k).clone()) == want).map(|(_, t)| t.clone())
+    }
+}
+
 impl Server {
-    fn reader(&self) -> impl Fn(&Path) -> Option<String> + '_ {
-        move |p: &Path| {
-            let want = p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
-            self.docs.iter().find(|(k, _)| k.canonicalize().unwrap_or_else(|_| (*k).clone()) == want).map(|(_, t)| t.clone())
+    /// The analysis of `entry` with the documents as they are: the
+    /// cached one when nothing changed since it was made.
+    fn analyze(&mut self, entry: &Path) -> Rc<patc::lsp::Analysis> {
+        if let Some((generation, a)) = self.cache.get(entry) {
+            if *generation == self.generation {
+                return a.clone();
+            }
         }
+        let a = Rc::new(self.analyze_now(entry));
+        self.cache.insert(entry.to_path_buf(), (self.generation, a.clone()));
+        a
     }
 
-    fn analyze(&self, entry: &Path) -> patc::lsp::Analysis {
-        let read = self.reader();
-        patc::lsp::analyze(entry, &read)
+    /// Analyze `entry` on a thread of ANALYSIS_STACK: a document above
+    /// MAX_FILE is not analysed, and a panic is a diagnostic.
+    fn analyze_now(&mut self, entry: &Path) -> patc::lsp::Analysis {
+        let size = match self.docs.get(entry) {
+            Some(text) => text.len(),
+            None => std::fs::metadata(entry).map(|m| m.len() as usize).unwrap_or(0),
+        };
+        if size > MAX_FILE {
+            return one_diagnostic(
+                entry,
+                format!("this file is {} bytes: pat-lsp analyses files up to 2 MiB ({} bytes), so it is not checked here (run `pat check`)", size, MAX_FILE),
+            );
+        }
+        self.analyses += 1;
+        if self.log {
+            eprintln!("pat-lsp: analysis {} of {}", self.analyses, entry.display());
+        }
+        let docs = &self.docs;
+        let run = std::thread::scope(|s| {
+            let worker = std::thread::Builder::new()
+                .name("analysis".to_string())
+                .stack_size(ANALYSIS_STACK)
+                .spawn_scoped(s, move || patc::lsp::analyze(entry, &reader(docs)));
+            match worker {
+                Ok(h) => h.join().map_err(|p| format!("pat-lsp's analysis of this file failed ({}): please report it", panic_text(&*p))),
+                Err(e) => Err(format!("pat-lsp cannot start an analysis: {}", e)),
+            }
+        });
+        run.unwrap_or_else(|message| one_diagnostic(entry, message))
+    }
+
+    /// A text change to an open document: its analyses are stale.
+    fn changed(&mut self) {
+        self.generation += 1;
+    }
+
+    /// Analyze the edited documents whose quiet time has ended, and
+    /// publish their diagnostics.
+    fn analyse_due(&mut self) -> Vec<Notification> {
+        let now = Instant::now();
+        let due: Vec<PathBuf> = self.pending.iter().filter(|(_, t)| **t <= now).map(|(p, _)| p.clone()).collect();
+        let mut out = Vec::new();
+        for p in due {
+            self.pending.remove(&p);
+            out.extend(self.diagnostics(&p));
+        }
+        out
     }
 
     /// Analyze `entry` and build the publishDiagnostics notifications:
@@ -145,6 +273,8 @@ impl Server {
                 if let Ok(p) = serde_json::from_value::<DidOpenTextDocumentParams>(n.params) {
                     if let Some(path) = path_of(&p.text_document.uri) {
                         self.docs.insert(path.clone(), p.text_document.text);
+                        self.changed();
+                        self.pending.remove(&path);
                         return self.diagnostics(&path);
                     }
                 }
@@ -164,13 +294,18 @@ impl Server {
                             };
                             self.docs.insert(path.clone(), text);
                         }
-                        return self.diagnostics(&path);
+                        // analysed once the edits stop for DEBOUNCE
+                        self.changed();
+                        self.pending.insert(path, Instant::now() + DEBOUNCE);
                     }
                 }
             }
             notification::DidSaveTextDocument::METHOD => {
                 if let Ok(p) = serde_json::from_value::<DidSaveTextDocumentParams>(n.params) {
                     if let Some(path) = path_of(&p.text_document.uri) {
+                        // the files on disk may have changed too
+                        self.changed();
+                        self.pending.remove(&path);
                         return self.diagnostics(&path);
                     }
                 }
@@ -179,6 +314,10 @@ impl Server {
                 if let Ok(p) = serde_json::from_value::<DidCloseTextDocumentParams>(n.params) {
                     if let Some(path) = path_of(&p.text_document.uri) {
                         self.docs.remove(&path);
+                        self.changed();
+                        self.pending.remove(&path);
+                        self.cache.remove(&path);
+                        self.last_good.remove(&path);
                     }
                 }
             }
