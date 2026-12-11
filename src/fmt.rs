@@ -1665,6 +1665,7 @@ mod tests {
             "def a()throws r.r:s\n",
             "r\nf\"\"\"{:\"}\"\"\"\n",
             "x = f\"\"\"a{y:\n}b\"\"\"\n",
+            "class T:\n ansi:l\n ansi:l\n",
         ] {
             let once = format_source(src).unwrap();
             crate::parser::parse(crate::lexer::lex(&once).unwrap()).unwrap();

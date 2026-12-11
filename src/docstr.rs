@@ -244,7 +244,14 @@ pub fn complete(doc: &Doc, shape: &DocShape, kind: NameKind) -> Doc {
     // parameter lines in signature order; a source line covering several
     // names stays together at the position of its first name
     let mut placed: Vec<bool> = vec![false; doc.params.len()];
+    // a name the signature repeats (a field declared twice, an error the
+    // checker reports) is described once
+    let mut seen: Vec<&String> = Vec::new();
     for name in &shape.names {
+        if seen.contains(&name) {
+            continue;
+        }
+        seen.push(name);
         if let Some(i) = doc.params.iter().position(|(ns, _)| ns.contains(name)) {
             if !placed[i] {
                 placed[i] = true;
@@ -265,7 +272,10 @@ pub fn complete(doc: &Doc, shape: &DocShape, kind: NameKind) -> Doc {
     } else if let Some(r) = &doc.returns {
         out.returns = Some(marked(r, "[no result]"));
     }
-    for t in &shape.throws {
+    for (k, t) in shape.throws.iter().enumerate() {
+        if shape.throws[..k].contains(t) {
+            continue;
+        }
         let m = doc.throws.iter().find(|(ty, _)| ty == t).map(|(_, m)| m.clone());
         out.throws.push((t.clone(), m.unwrap_or_else(|| TODO.to_string())));
     }
@@ -418,6 +428,11 @@ mod tests {
         let once = render_lines(&complete(&doc, &none, NameKind::Param));
         assert_eq!(once, vec!["F.", "", "returns: x. [no result]"]);
         assert_eq!(render_lines(&complete(&parse_doc(&once.join("\n"), &none), &none, NameKind::Param)), once);
+        // a name or an error type the signature repeats is described once
+        let twice = DocShape { names: vec!["ansi".into(), "ansi".into()], returns: false, throws: vec!["V".into(), "V".into()] };
+        let once = render_lines(&complete(&parse_doc("T.", &twice), &twice, NameKind::Field));
+        assert_eq!(once, vec!["T.", "", "ansi: TODO", "throws V: TODO"]);
+        assert_eq!(render_lines(&complete(&parse_doc(&once.join("\n"), &twice), &twice, NameKind::Field)), once);
         let qualified = DocShape { names: vec![], returns: false, throws: vec!["errors.ParseError".into()] };
         let doc = parse_doc("F.\n\nthrows errors.ParseError: a bad line.\n", &qualified);
         assert_eq!(doc.throws, vec![("errors.ParseError".to_string(), "a bad line.".to_string())]);
