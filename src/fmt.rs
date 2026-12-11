@@ -302,15 +302,24 @@ fn fstring_source(value: &str) -> String {
         }
     }
     pieces.push((false, &value[lit_start..]));
-    let mut out = "f\"".to_string();
+    // a format spec is literal text up to the field's `}`: a quote or a
+    // line break in one cannot be escaped, so the literal is then
+    // triple-quoted and its fields kept as written
+    let triple = pieces.iter().any(|&(code, text)| {
+        code && matches!(crate::lexer::scan_fstring_field(text, None), Ok(f) if f.colon.map_or(false, |c| text[c..].contains(['"', '\n'])))
+    });
+    let quote = if triple { "\"\"\"" } else { "\"" };
+    let mut out = format!("f{}", quote);
     for (code, text) in pieces {
-        if code {
-            out.push_str(&join_field_lines(text));
-        } else {
+        if !code {
             out.push_str(&escape_str(text, false));
+        } else if triple {
+            out.push_str(text);
+        } else {
+            out.push_str(&join_field_lines(text));
         }
     }
-    out.push('"');
+    out.push_str(quote);
     out
 }
 
@@ -1643,6 +1652,28 @@ mod tests {
     /// A summary wrapped onto a line starting with a parameter's name is
     /// left as written (fixed bug: the line was taken for the entry and
     /// the real entry tagged "[not a parameter]").
+    /// Formatting is idempotent where the fuzzer (fuzz/, target `fmt`)
+    /// found it was not: a marker added to a docstring line is not added
+    /// again, a `throws` line naming a qualified type is one, and an
+    /// f-string whose format spec holds a quote stays an f-string that
+    /// lexes.
+    #[test]
+    fn formatting_twice_changes_nothing() {
+        for src in [
+            "\"\"\"P\n\nthrows V:\"\"\"\n",
+            "\"\"\"M.\"\"\"\n\ndef f():\n    \"\"\"F.\n\n    returns: x.\n    \"\"\"\n    pass\n",
+            "def a()throws r.r:s\n",
+            "r\nf\"\"\"{:\"}\"\"\"\n",
+            "x = f\"\"\"a{y:\n}b\"\"\"\n",
+        ] {
+            let once = format_source(src).unwrap();
+            crate::parser::parse(crate::lexer::lex(&once).unwrap()).unwrap();
+            assert_eq!(format_source(&once).unwrap(), once, "from {:?}", src);
+        }
+        assert_eq!(format_source("r\nf\"\"\"{:\"}\"\"\"\n").unwrap(), "\"\"\"TODO\"\"\"\n\nr\nf\"\"\"{:\"}\"\"\"\n");
+        assert!(format_source("\"\"\"P\n\nthrows V:\"\"\"\n").unwrap().contains("throws V: [not declared]\n"));
+    }
+
     #[test]
     fn keeps_a_wrapped_summary_line_starting_with_a_parameter_name() {
         let src = "\"\"\"Doc.\"\"\"\n\ndef f(visits: int) -> int:\n    \"\"\"Count, as `g` counts its\n    visits: one a call.\n\n    visits: the visits so far.\n    returns: one more.\n    \"\"\"\n    return visits + 1\n";
