@@ -8959,3 +8959,163 @@ def main() throws IoError, ValueError:
     remove("sales.csv")?
     remove("sales.parquet")?
 "#;
+
+// ----- malformed input to the std parsers -----
+
+/// A program run in the four native modes (the interpreter, the JIT,
+/// patc, patc --release) in a fresh directory holding `files`: each
+/// mode's (name, success, stdout, stderr).
+fn malformed_in_four_modes(tag: &str, files: &[(&str, Vec<u8>)], prog: &str) -> Vec<(&'static str, bool, String, String)> {
+    let dir = std::env::temp_dir().join(format!("pat_cli_malformed_{}_{}", tag, std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    for (name, bytes) in files {
+        std::fs::write(dir.join(name), bytes).unwrap();
+    }
+    std::fs::write(dir.join("p.pat"), prog).unwrap();
+    let mut outs = Vec::new();
+    for (mode, args) in [("interp", &["run", "--interp", "p.pat"][..]), ("jit", &["run", "p.pat"][..])] {
+        let (ok, out, err) = pat(&dir, args);
+        outs.push((mode, ok, out, err));
+    }
+    for (bin, flags) in [("dev", &[][..]), ("rel", &["--release"][..])] {
+        let st = Command::new(env!("CARGO_BIN_EXE_patc")).args(["p.pat", "-o", bin]).args(flags).current_dir(&dir).output().unwrap();
+        assert!(st.status.success(), "{}", String::from_utf8_lossy(&st.stderr));
+        let run = Command::new(dir.join(bin)).current_dir(&dir).output().unwrap();
+        outs.push((
+            bin,
+            run.status.success(),
+            String::from_utf8_lossy(&run.stdout).into_owned(),
+            String::from_utf8_lossy(&run.stderr).into_owned(),
+        ));
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    outs
+}
+
+/// zlib's CRC-32 of bytes (gzip's trailer).
+fn crc32(data: &[u8]) -> u32 {
+    let mut c = !0u32;
+    for &b in data {
+        c ^= b as u32;
+        for _ in 0..8 {
+            c = if c & 1 != 0 { (c >> 1) ^ 0xEDB8_8320 } else { c >> 1 };
+        }
+    }
+    !c
+}
+
+/// One BGZF block (a gzip member with the BC extra field) holding
+/// `data` in a stored deflate block: gzip, BGZF and tabix readers all
+/// take it. At most 65,280 bytes.
+fn bgzf_block(data: &[u8]) -> Vec<u8> {
+    assert!(data.len() <= 65280);
+    let n = data.len();
+    // header 18 + stored block header 5 + data + trailer 8, minus one
+    let bsize = 18 + 5 + n + 8 - 1;
+    let mut out = vec![31, 139, 8, 4, 0, 0, 0, 0, 0, 255, 6, 0, b'B', b'C', 2, 0];
+    out.extend_from_slice(&(bsize as u16).to_le_bytes());
+    out.push(1);
+    out.extend_from_slice(&(n as u16).to_le_bytes());
+    out.extend_from_slice(&(!(n as u16)).to_le_bytes());
+    out.extend_from_slice(data);
+    out.extend_from_slice(&crc32(data).to_le_bytes());
+    out.extend_from_slice(&(n as u32).to_le_bytes());
+    out
+}
+
+/// Bytes as BGZF: their blocks, then the end-of-file block.
+fn bgzf(data: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    for c in data.chunks(65280) {
+        out.extend(bgzf_block(c));
+    }
+    out.extend(bgzf_block(&[]));
+    out
+}
+
+/// Text read from outside the program is UTF-8 with each ill-formed
+/// sequence replaced by U+FFFD (Python's errors="replace"), in every
+/// mode: a File's reads, gz_open's, csv_reader's, a BGZF reader's; a
+/// string made so slices, indexes, reverses and formats within its
+/// bytes. read_file refuses such bytes; decode_utf8_lossy replaces them
+/// as the readers do; line_slice refuses an offset inside a character.
+#[test]
+fn invalid_utf8_from_readers_is_replaced_in_every_mode() {
+    let mut data = b"ok \xc3\xa9\nbad \xff\xfe end\ncut \xe2\x82\ntrail \xf0\x9f\x98\n".to_vec();
+    data.extend(std::iter::repeat_n(b'x', 3000));
+    data.extend(b"\xc3\n");
+    let csv = b"a,\"b\xff\nc\",d\ne\xe2,f\n".to_vec();
+    let files = [("bad.txt", data.clone()), ("bad.gz", bgzf(&data)), ("bad.csv", csv)];
+    let prog = r#""""Invalid UTF-8 from the readers."""
+
+from std.bgzf import bgzf_open
+from std.crypto import decode_utf8_lossy, encode_utf8
+from std.csv import csv_reader, csv_split
+
+def show(s: str):
+    """A line's lengths, slices and reverse.
+
+    s: the line.
+    """
+    print(len(s), s.byte_len(), s[0:6], s.reversed()[0:4], f"<{s[-3:]}>", s[len(s) - 1])
+
+def main() throws IoError:
+    """Every reader.
+
+    throws IoError: a file is missing.
+    """
+    var f = open("bad.txt", "r")?
+    for line in f:
+        show(line)
+    var s = open("bad.txt", "r")?.read()?
+    print(len(s), s.byte_len())
+    var ls = open("bad.txt", "r")?.lines()?
+    print(len(ls), ls[1])
+    var r = open("bad.txt", "r")?
+    print(r.read_line()?, r.read_line()?)
+    var g = gz_open("bad.gz", "r")?
+    for line in g:
+        show(line)
+    var h = gz_open("bad.gz", "r")?
+    print(h.skip_line(), h.line_slice(3, 5), h.line_text())
+    print(h.skip_line(), h.line_slice(0, 6), h.line_text())
+    var b = bgzf_open("bad.gz")?
+    for line in b:
+        show(line)
+    var c = csv_reader("bad.csv", ',')?
+    for rec in c:
+        print(rec, len(rec[0]))
+    match read_file("bad.txt"):
+        case Ok(t):
+            print(len(t))
+        case Err(e):
+            print(e)
+    var raw: list[uint8] = [uint8(97), uint8(0xE0), uint8(0x80), uint8(0x80), uint8(0xF0), uint8(0x9F), uint8(0x98), uint8(98), uint8(0xED), uint8(0xA0), uint8(0x80), uint8(0xC3), uint8(0xA9)]
+    var t = decode_utf8_lossy(raw)
+    print(t, len(t), encode_utf8(t) == encode_utf8("a����b���é"))
+    h = gz_open("bad.gz", "r")?
+    h.skip_line()
+    print(h.line_slice(3, 4))
+"#;
+    let rep = "\u{FFFD}";
+    let want = format!(
+        "4 5 ok é é ko <k é> é\n10 14 bad {r}{r} dne  <end> d\n5 7 cut {r} {r} tu <t {r}> {r}\n7 9 trail  {r} li <l {r}> {r}\n3001 3003 xxxxxx {r}xxx <xx{r}> {r}\n",
+        r = rep
+    );
+    let mut all = want.clone();
+    all.push_str("3032 3043\n");
+    all.push_str(&format!("5 bad {r}{r} end\n", r = rep));
+    all.push_str("ok é ");
+    all.push_str(&format!("bad {r}{r} end\n", r = rep));
+    all.push_str(&want);
+    all.push_str(&format!("5 é ok é\n10 bad {r}{r} bad {r}{r} end\n", r = rep));
+    all.push_str(&want);
+    all.push_str(&format!("[a, b{r}\nc, d] 1\n[e{r}, f] 2\n", r = rep));
+    all.push_str("IoError(\"cannot read bad.txt: not UTF-8 text (read_bytes reads its bytes)\")\n");
+    all.push_str(&format!("a{r}{r}{r}{r}b{r}{r}{r}é 10 true\n", r = rep));
+    for (mode, ok, out, err) in malformed_in_four_modes("utf8", &files, prog) {
+        assert_eq!(out, all, "{}: {}", mode, err);
+        assert!(!ok && err.contains("IndexError: line byte offset inside a UTF-8 character"), "{}: {}", mode, err);
+    }
+}

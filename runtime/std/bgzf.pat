@@ -240,12 +240,12 @@ class BgzfReader:
                 n = n + take
                 if not nl.is_null():
                     self.__pos = self.__pos + take + 1
-                    return Some(__str_make(dst, n))
+                    return Some(__str_make_lossy(dst, n))
                 self.__pos = self.__len
             if not any:
                 return None
             var dst: ptr[uint8] = ptr_at(self.__line)
-            return Some(__str_make(dst, n))
+            return Some(__str_make_lossy(dst, n))
 
 def __bgzf_release(f: int, block: int, scratch: int, line: int):
     """Close a reader's stream and free its buffers (none when f is 0:

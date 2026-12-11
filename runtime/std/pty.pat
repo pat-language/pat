@@ -249,7 +249,7 @@ async def __pty_read(fd: int, stop: int, n: int) -> str throws IoError:
         if r < 0:
             buf.free()
             raise __pty_error("read", -r)
-        var s = __str_make(buf, r)
+        var s = __str_make_lossy(buf, r)
         buf.free()
         return s
     return ""

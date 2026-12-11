@@ -12,6 +12,8 @@ extern "C":
     fn __c_strlen(s: ptr[uint8]) -> int
     fn __c_pat_retain(v: int) -> int
     fn __c_pat_parse_float_span(t: ptr[uint8], n: int) -> int
+    fn __c_pat_utf8_valid(p: ptr[uint8], n: int) -> int
+    fn __c_pat_utf8_lossy(p: ptr[uint8], n: int, dst: ptr[uint8]) -> int
 
 def __str_box(bytes: int) -> ptr[int]:
     """A new string's box with room for its text inline (one allocation;
@@ -83,7 +85,10 @@ def __str_char_at(t: ptr[uint8], p: int) -> char:
         return __str_char_slow(t, p)
 
 def __str_char_slow(t: ptr[uint8], p: int) -> char:
-    """The character of a multi-byte UTF-8 sequence.
+    """The character of a multi-byte UTF-8 sequence. A sequence cut
+    short (a byte that does not continue it: the text's closing NUL at
+    the latest) is U+FFFD, read no further: a string's text is
+    well-formed, this keeps a slip within its bytes.
 
     t: the text.
     p: the sequence's first byte.
@@ -91,18 +96,24 @@ def __str_char_slow(t: ptr[uint8], p: int) -> char:
     """
     unsafe:
         var cp = int(t[p])
+        var b1 = int(t[p + 1])
+        var c: char = __from_bits(65533)
+        if b1 & 192 != 128:
+            return c
         if cp < 224:
-            cp = ((cp & 31) << 6) | (int(t[p + 1]) & 63)
-        elif cp < 240:
-            cp = ((cp & 15) << 12) | ((int(t[p + 1]) & 63) << 6) | (int(t[p + 2]) & 63)
+            cp = ((cp & 31) << 6) | (b1 & 63)
         else:
-            cp = (
-                ((cp & 7) << 18)
-                | ((int(t[p + 1]) & 63) << 12)
-                | ((int(t[p + 2]) & 63) << 6)
-                | (int(t[p + 3]) & 63)
-            )
-        var c: char = __from_bits(cp)
+            var b2 = int(t[p + 2])
+            if b2 & 192 != 128:
+                return c
+            if cp < 240:
+                cp = ((cp & 15) << 12) | ((b1 & 63) << 6) | (b2 & 63)
+            else:
+                var b3 = int(t[p + 3])
+                if b3 & 192 != 128:
+                    return c
+                cp = ((cp & 7) << 18) | ((b1 & 63) << 12) | ((b2 & 63) << 6) | (b3 & 63)
+        c = __from_bits(cp)
         return c
 
 def __str_make(t: ptr[uint8], bytes: int) -> str:
@@ -117,6 +128,26 @@ def __str_make(t: ptr[uint8], bytes: int) -> str:
         var text: ptr[uint8] = ptr_at(o[2])
         __c_memcpy(text, t, bytes)
         o[4] = __utf8_count(text, bytes)
+        return __from_addr(o.addr())
+
+def __str_make_lossy(t: ptr[uint8], bytes: int) -> str:
+    """A new string of bytes from outside the program (a file, a
+    stream, a socket, a terminal, a process; copied): UTF-8, each
+    ill-formed sequence replaced by U+FFFD (Python's
+    `errors="replace"`), so the string's text is well-formed.
+
+    t: the bytes.
+    bytes: how many.
+    returns: the string.
+    """
+    unsafe:
+        if __c_pat_utf8_valid(t, bytes) != 0:
+            return __str_make(t, bytes)
+        var m = __c_pat_utf8_lossy(t, bytes, null())
+        var o = __str_box(m)
+        var text: ptr[uint8] = ptr_at(o[2])
+        __c_pat_utf8_lossy(t, bytes, text)
+        o[4] = __utf8_count(text, m)
         return __from_addr(o.addr())
 
 def __utf8_count(t: ptr[uint8], bytes: int) -> int:
@@ -570,13 +601,18 @@ def __str_byte_of(s: str, i: int) -> int:
     """
     unsafe:
         var o: ptr[int] = ptr_at(__addr(s))
-        if o[3] == o[4]:
+        var n = o[3]
+        if n == o[4]:
             return i
         var t = __str_text(s)
         var p = 0
+        # never past the text's bytes (a string's text is well-formed:
+        # this keeps a slip within them)
         for k in range(i):
+            if p >= n:
+                return n
             p += __utf8_width(__str_char_at(t, p))
-        return p
+        return p if p < n else n
 
 def __str_slice(s: str, lo: int, hi: int) -> str:
     """`s[lo:hi]`, `s.slice(lo, hi)`: the code points between two

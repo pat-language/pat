@@ -115,7 +115,8 @@ class GzFile:
 
         i: the first byte's offset.
         j: the offset past the last byte; 0 <= i <= j <= the line's
-            length, else an IndexError panic.
+            length and neither offset inside a UTF-8 character (at a
+            continuation byte), else an IndexError panic.
         returns: the string.
         """
         unsafe:
@@ -123,7 +124,10 @@ class GzFile:
             if i < 0 or j < i or j > d[10]:
                 panic("IndexError: line byte offsets out of bounds")
             var buf: ptr[uint8] = ptr_at(d[5])
-            return __str_make(buf.offset(d[9] + i), j - i)
+            var t = buf.offset(d[9])
+            if (i < d[10] and int(t[i]) & 192 == 128) or (j < d[10] and int(t[j]) & 192 == 128):
+                panic("IndexError: line byte offset inside a UTF-8 character (slice at a character's first byte)")
+            return __str_make_lossy(t.offset(i), j - i)
 
     def lines(self) -> Result[list[str], IoError]:
         """The remaining lines, without their newlines.
@@ -170,7 +174,7 @@ class GzFile:
                 if got == 0:
                     break
                 n += got
-            var s = __str_make(buf, n)
+            var s = __str_make_lossy(buf, n)
             buf.free()
             return Ok(s)
 
@@ -322,7 +326,7 @@ def __gz_text(d: ptr[int], n: int) -> str:
     """
     unsafe:
         var buf: ptr[uint8] = ptr_at(d[5])
-        return __str_make(buf.offset(d[9]), n)
+        return __str_make_lossy(buf.offset(d[9]), n)
 
 def __bgzf_block(f: ptr[uint8], data: ptr[uint8], n: int) -> bool:
     """Write one BGZF block: a gzip member of raw deflate data whose BC

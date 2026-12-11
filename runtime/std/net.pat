@@ -267,7 +267,7 @@ async def __net_read(fd: int, n: int) -> str throws IoError:
         while true:
             var r = __c_recv(int32(fd), buf, size, int32(0))
             if r >= 0:
-                var s = __str_make(buf, r)
+                var s = __str_make_lossy(buf, r)
                 buf.free()
                 return s
             var e = __c_pat_sock_wait(fd, 0)
@@ -463,7 +463,7 @@ async def __net_http_get(url: str) -> str throws IoError:
             buf.free()
             raise IoError(f"HTTP {status}")
         var at = __net_find(buf, len, 0, "\r\n\r\n")
-        var body = "" if at < 0 else __str_make(buf.offset(at + 4), len - at - 4)
+        var body = "" if at < 0 else __str_make_lossy(buf.offset(at + 4), len - at - 4)
         buf.free()
         return body
 

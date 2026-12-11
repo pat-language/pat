@@ -1,4 +1,4 @@
-# names: sha256 sha256_hex hmac_sha256 blake2b argon2 argon2id_hash argon2_verify b64encode b64decode urlsafe_b64encode urlsafe_b64decode b64encode_nopad b64decode_nopad urlsafe_b64encode_nopad urlsafe_b64decode_nopad hexlify unhexlify random_bytes compare_digest encode_utf8 decode_utf8
+# names: sha256 sha256_hex hmac_sha256 blake2b argon2 argon2id_hash argon2_verify b64encode b64decode urlsafe_b64encode urlsafe_b64decode b64encode_nopad b64decode_nopad urlsafe_b64encode_nopad urlsafe_b64decode_nopad hexlify unhexlify random_bytes compare_digest encode_utf8 decode_utf8 decode_utf8_lossy
 # calls: fmt
 """std.crypto: hashes, MACs, password hashing, base64, OS randomness.
 
@@ -97,6 +97,63 @@ def decode_utf8(b: list[uint8]) -> str throws ValueError:
     if not __utf8_ok(b):
         raise ValueError("'utf-8' codec can't decode the bytes: invalid UTF-8")
     return __bytes_str(b)
+
+def decode_utf8_lossy(b: list[uint8]) -> str:
+    """The text of bytes that should be UTF-8, each ill-formed sequence
+    replaced by U+FFFD (Python's `b.decode(errors="replace")`: one
+    U+FFFD for each maximal part of a well-formed sequence), as a file's
+    lines are read.
+
+    b: the bytes.
+    returns: the text.
+    """
+    if __utf8_ok(b):
+        return __bytes_str(b)
+    var out: list[uint8] = []
+    var n = len(b)
+    var i = 0
+    while i < n:
+        var c = b[i]
+        var k = 0
+        var lo = 0x80
+        var hi = 0xBF
+        if int(c) < 0x80:
+            out.append(c)
+            i += 1
+            continue
+        if int(c) >= 0xC2 and int(c) <= 0xDF:
+            k = 1
+        elif int(c) >= 0xE0 and int(c) <= 0xEF:
+            k = 2
+            if int(c) == 0xE0:
+                lo = 0xA0
+            if int(c) == 0xED:
+                hi = 0x9F
+        elif int(c) >= 0xF0 and int(c) <= 0xF4:
+            k = 3
+            if int(c) == 0xF0:
+                lo = 0x90
+            if int(c) == 0xF4:
+                hi = 0x8F
+        # the bytes that continue the sequence, as far as it is well-formed
+        var j = 1
+        while j <= k and i + j < n:
+            var d = int(b[i + j])
+            if j == 1:
+                if d < lo or d > hi:
+                    break
+            elif d < 0x80 or d > 0xBF:
+                break
+            j += 1
+        if k > 0 and j == k + 1:
+            for m in range(j):
+                out.append(b[i + m])
+        else:
+            out.append(uint8(0xEF))
+            out.append(uint8(0xBF))
+            out.append(uint8(0xBD))
+        i += j
+    return __bytes_str(out)
 
 def hexlify(data: list[uint8]) -> str:
     """The bytes as lowercase hexadecimal, two digits each (Python's

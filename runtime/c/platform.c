@@ -2468,6 +2468,12 @@ static void files_settle(void) { pat_files_settle(); }
 int64_t pat_utf8_valid(const uint8_t *p, int64_t n) {
     int64_t i = 0;
     while (i < n) {
+        /* eight ASCII bytes at a time */
+        if (i + 8 <= n) {
+            uint64_t w;
+            memcpy(&w, p + i, 8);
+            if ((w & 0x8080808080808080ULL) == 0) { i += 8; continue; }
+        }
         uint8_t c = p[i];
         if (c < 0x80) { i++; continue; }
         int k;
@@ -2485,6 +2491,42 @@ int64_t pat_utf8_valid(const uint8_t *p, int64_t n) {
         i += k + 1;
     }
     return 1;
+}
+
+/* The bytes from outside the program (a file, a stream, a socket, a
+ * terminal, a process) as UTF-8: each ill-formed sequence replaced by
+ * U+FFFD, one for each maximal subpart of a well-formed sequence (the
+ * Unicode practice Python's errors="replace" and Rust's from_utf8_lossy
+ * follow). Writes to dst when it is not NULL; returns the length. */
+int64_t pat_utf8_lossy(const uint8_t *p, int64_t n, uint8_t *dst) {
+    int64_t i = 0, o = 0;
+    while (i < n) {
+        uint8_t c = p[i];
+        int k = 0;
+        uint8_t lo = 0x80, hi = 0xBF;
+        if (c < 0x80) { if (dst) dst[o] = c; o++; i++; continue; }
+        if (c >= 0xC2 && c <= 0xDF) k = 1;
+        else if (c >= 0xE0 && c <= 0xEF) { k = 2; if (c == 0xE0) lo = 0xA0; if (c == 0xED) hi = 0x9F; }
+        else if (c >= 0xF0 && c <= 0xF4) { k = 3; if (c == 0xF0) lo = 0x90; if (c == 0xF4) hi = 0x8F; }
+        int j = 1;
+        if (k > 0) {
+            while (j <= k && i + j < n) {
+                uint8_t b = p[i + j];
+                if (j == 1 ? (b < lo || b > hi) : (b & 0xC0) != 0x80) break;
+                j++;
+            }
+        }
+        if (k > 0 && j == k + 1) {
+            if (dst) memcpy(dst + o, p + i, (size_t)j);
+            o += j;
+            i += j;
+        } else {
+            if (dst) { dst[o] = 0xEF; dst[o + 1] = 0xBF; dst[o + 2] = 0xBD; }
+            o += 3;
+            i += j;
+        }
+    }
+    return o;
 }
 
 /* the word runtime/std/fs.pat keeps standard input's reader in */

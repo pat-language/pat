@@ -623,7 +623,16 @@ pub(crate) fn m_gz_line_slice(_i: &mut Interp, recv: Value, args: Vec<Value>) ->
     if i < 0 || j < i || j > n {
         return Err(Signal::Panic(exception("IndexError", "line byte offsets out of bounds")));
     }
-    Ok(str_val(&gz.last.as_ref().unwrap()[i as usize..j as usize]))
+    let line = gz.last.as_ref().unwrap();
+    // an offset at a continuation byte cuts a character: refused, as the
+    // compiled modes do
+    if [i, j].iter().any(|&k| k < n && line[k as usize] & 0xC0 == 0x80) {
+        return Err(Signal::Panic(exception(
+            "IndexError",
+            "line byte offset inside a UTF-8 character (slice at a character's first byte)",
+        )));
+    }
+    Ok(str_val(&line[i as usize..j as usize]))
 }
 
 /// `g.line_text()`: the line last read, "" when none.

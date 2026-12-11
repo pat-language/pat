@@ -844,6 +844,9 @@ impl Checker {
         // modes' runtime library defines them in pat): a str from C bytes, a
         // File over a C stream, the streams flushed
         def("__str_make", Type::Function(vec![Type::Ptr(Box::new(Type::Any)), Type::Int], Box::new(Type::Str)));
+        // the same of bytes from outside the program, each ill-formed
+        // UTF-8 sequence replaced by U+FFFD (std.bgzf, std.process)
+        def("__str_make_lossy", Type::Function(vec![Type::Ptr(Box::new(Type::Any)), Type::Int], Box::new(Type::Str)));
         def("__file_of", Type::Function(vec![Type::Ptr(Box::new(Type::Any))], Box::new(Type::Class("File".into(), vec![]))));
         def("__files_settle", Type::Function(vec![], Box::new(Type::None)));
         // null() -> ptr[T]  (std.ptr)

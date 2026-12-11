@@ -90,7 +90,7 @@ class File:
             while __fill(d) > 0:
                 pass
             var buf: ptr[uint8] = ptr_at(d[1])
-            var s = __str_make(buf.offset(d[3]), d[4] - d[3])
+            var s = __str_make_lossy(buf.offset(d[3]), d[4] - d[3])
             d[3] = d[4]
             return Ok(s)
 
@@ -109,7 +109,7 @@ class File:
                 if n < 0:
                     break
                 var buf: ptr[uint8] = ptr_at(d[1])
-                out.append(__str_make(buf.offset(d[6]), n))
+                out.append(__str_make_lossy(buf.offset(d[6]), n))
             return Ok(out)
 
     def next(var self) -> Option[str]:
@@ -126,7 +126,7 @@ class File:
             if n < 0:
                 return None
             var buf: ptr[uint8] = ptr_at(d[1])
-            return Some(__str_make(buf.offset(d[6]), n))
+            return Some(__str_make_lossy(buf.offset(d[6]), n))
 
     def close(self):
         """Close the file (a later read or write is a RuntimeError
@@ -239,7 +239,7 @@ def __read_line(d: ptr[int]) -> str:
         if n < 0:
             return ""
         var buf: ptr[uint8] = ptr_at(d[1])
-        return __str_make(buf.offset(d[6]), n)
+        return __str_make_lossy(buf.offset(d[6]), n)
 
 def __read_all(f: ptr[uint8]) -> str:
     """The rest of a stream as one string.
@@ -252,7 +252,7 @@ def __read_all(f: ptr[uint8]) -> str:
         while __fill(d) > 0:
             pass
         var buf: ptr[uint8] = ptr_at(d[1])
-        var s = __str_make(buf, d[4])
+        var s = __str_make_lossy(buf, d[4])
         buf.free()
         d.free()
         return s
@@ -606,7 +606,7 @@ def __fs_list_dir(path: str) -> Result[list[str], IoError]:
         var start = 0
         for i in range(n):
             if buf[i] == uint8(0):
-                names.append(__str_make(buf.offset(start), i - start))
+                names.append(__str_make_lossy(buf.offset(start), i - start))
                 start = i + 1
         __c_free(buf)
     names.sort()
@@ -634,7 +634,7 @@ def __fs_c_text(p: ptr[uint8]) -> str:
     returns: its text.
     """
     unsafe:
-        var t = __str_make(p, __c_strlen(p))
+        var t = __str_make_lossy(p, __c_strlen(p))
         __c_free(p)
         return t
 

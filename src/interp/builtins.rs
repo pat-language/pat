@@ -31,9 +31,10 @@ pub(crate) fn bi_eprint(interp: &mut Interp, args: Vec<Value>) -> InterpResult<V
 /// `read_line() -> Result[str, IoError]`: one line from stdin (without
 /// the newline); the empty string at EOF.
 pub(crate) fn bi_read_line(_interp: &mut Interp, _args: Vec<Value>) -> InterpResult<Value> {
-    let mut line = String::new();
-    match std::io::stdin().read_line(&mut line) {
-        Ok(_) => Ok(enum_val("Result", "Ok", vec![Value::Str(Rc::new(line.trim_end_matches('\n').to_string()))])),
+    use std::io::BufRead;
+    let mut line = Vec::new();
+    match std::io::stdin().lock().read_until(b'\n', &mut line) {
+        Ok(_) => Ok(enum_val("Result", "Ok", vec![Value::Str(Rc::new(text_line(&line)))])),
         Err(e) => Ok(enum_val("Result", "Err", vec![exception("IoError", &format!("cannot read stdin: {}", e))])),
     }
 }
@@ -2237,14 +2238,26 @@ fn with_file(recv: &Value, f: impl FnOnce(&mut std::io::BufReader<std::fs::File>
     }
 }
 
+/// Bytes read from outside the program as text: UTF-8, each ill-formed
+/// sequence replaced by U+FFFD (spec/stdlib.md, std.fs), as the compiled
+/// modes' `__str_make_lossy`.
+pub(crate) fn text_of(b: &[u8]) -> String {
+    String::from_utf8_lossy(b).into_owned()
+}
+
+/// A line read with its newline, as text without it.
+fn text_line(b: &[u8]) -> String {
+    text_of(b.strip_suffix(b"\n").unwrap_or(b))
+}
+
 pub(crate) fn m_file_read_line(_i: &mut Interp, recv: Value, _args: Vec<Value>) -> InterpResult<Value> {
     use std::io::BufRead;
     with_file(&recv, |f| {
-        let mut line = String::new();
+        let mut line = Vec::new();
         // spec: Result[str, IoError] (the empty string at EOF)
-        match f.read_line(&mut line) {
+        match f.read_until(b'\n', &mut line) {
             Ok(0) => Ok(ok_val(Value::Str(Rc::new(String::new())))),
-            Ok(_) => Ok(ok_val(Value::Str(Rc::new(line.trim_end_matches('\n').to_string())))),
+            Ok(_) => Ok(ok_val(Value::Str(Rc::new(text_line(&line))))),
             Err(e) => Ok(err_val(exception("IoError", &e.to_string()))),
         }
     })
@@ -2255,10 +2268,10 @@ pub(crate) fn m_file_read_line(_i: &mut Interp, recv: Value, _args: Vec<Value>) 
 pub(crate) fn m_file_next(_i: &mut Interp, recv: Value, _args: Vec<Value>) -> InterpResult<Value> {
     use std::io::BufRead;
     with_file(&recv, |f| {
-        let mut line = String::new();
-        match f.read_line(&mut line) {
+        let mut line = Vec::new();
+        match f.read_until(b'\n', &mut line) {
             Ok(0) => Ok(enum_val("Option", "None", vec![])),
-            Ok(_) => Ok(enum_val("Option", "Some", vec![Value::Str(Rc::new(line.trim_end_matches('\n').to_string()))])),
+            Ok(_) => Ok(enum_val("Option", "Some", vec![Value::Str(Rc::new(text_line(&line)))])),
             Err(e) => Err(Signal::Panic(exception("RuntimeError", &e.to_string()))),
         }
     })
@@ -2281,9 +2294,9 @@ pub(crate) fn m_file_write(_i: &mut Interp, recv: Value, args: Vec<Value>) -> In
 pub(crate) fn m_file_read(_i: &mut Interp, recv: Value, _args: Vec<Value>) -> InterpResult<Value> {
     use std::io::Read;
     with_file(&recv, |f| {
-        let mut s = String::new();
-        match f.read_to_string(&mut s) {
-            Ok(_) => Ok(ok_val(Value::Str(Rc::new(s)))),
+        let mut s = Vec::new();
+        match f.read_to_end(&mut s) {
+            Ok(_) => Ok(ok_val(Value::Str(Rc::new(text_of(&s))))),
             Err(e) => Ok(err_val(exception("IoError", &e.to_string()))),
         }
     })
@@ -2295,10 +2308,10 @@ pub(crate) fn m_file_lines(_i: &mut Interp, recv: Value, _args: Vec<Value>) -> I
     with_file(&recv, |f| {
         let mut out = Vec::new();
         loop {
-            let mut line = String::new();
-            match f.read_line(&mut line) {
+            let mut line = Vec::new();
+            match f.read_until(b'\n', &mut line) {
                 Ok(0) => break,
-                Ok(_) => out.push(Value::Str(Rc::new(line.trim_end_matches('\n').to_string()))),
+                Ok(_) => out.push(Value::Str(Rc::new(text_line(&line)))),
                 Err(e) => return Ok(err_val(exception("IoError", &e.to_string()))),
             }
         }

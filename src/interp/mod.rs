@@ -1432,6 +1432,7 @@ impl Interp {
         def("exit", Value::Builtin("exit".into(), builtins::bi_exit));
         def("__files_settle", Value::Builtin("__files_settle".into(), builtins::bi_files_settle));
         def("__str_make", Value::Builtin("__str_make".into(), builtins::bi_str_make));
+        def("__str_make_lossy", Value::Builtin("__str_make_lossy".into(), builtins::bi_str_make));
         def("__file_of", Value::Builtin("__file_of".into(), builtins::bi_file_of));
         def("format", Value::Builtin("format".into(), builtins::bi_format));
         def("__format", Value::Builtin("__format".into(), builtins::bi_format));

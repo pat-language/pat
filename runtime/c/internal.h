@@ -1025,6 +1025,7 @@ int64_t pat_sock_wait(int64_t fd, int64_t write);
 void *pat_spawn_async(void *tramp, Slot *args, int64_t nargs, const char *site);
 int64_t *pat_stdin_cell(void);
 int64_t pat_utf8_valid(const uint8_t *p, int64_t n);
+int64_t pat_utf8_lossy(const uint8_t *p, int64_t n, uint8_t *dst);
 int64_t pat_pread_full(int64_t fd, uint8_t *buf, int64_t n, int64_t at);
 int64_t pat_open_read(const char *path);
 void pat_files_settle(void);

@@ -644,6 +644,17 @@ methods take a `var` receiver:
 
 ## std.fs
 
+Text read from outside the program is decoded as UTF-8 with each
+ill-formed sequence replaced by U+FFFD, one for each maximal part of a
+well-formed sequence (Python's `errors="replace"`), in every mode: a
+`File`'s reads (`read_line`, `next`, `lines`, `read`; a process's
+output and standard input among them), std.gzip and std.bgzf (`Tabix.fetch`
+too), `csv_reader`, std.net, std.pty, `list_dir`'s names, `realpath`,
+`getcwd`, and std.process's `env_var`. A string's text is therefore always
+well-formed UTF-8. `read_file` alone refuses such bytes with an
+`IoError`; `read_bytes` gives them as they are, and std.crypto's
+`decode_utf8_lossy` replaces them the same way.
+
 - `File`: `open(path: str, mode: str) -> Result[File, IoError]`
   - `read_line(var self) -> Result[str, IoError]`
   - `write(var self, s: str) -> Result[none, IoError]` — buffered: the
@@ -951,8 +962,9 @@ zlib 1.3.1 vendored in runtime/vendor/zlib).
     - `line_byte(self, i: int) -> uint8` — a byte of it (from the end
       when negative; out of the line, an `IndexError` panic)
     - `line_slice(self, i: int, j: int) -> str` — its bytes `i` to `j`
-      as a new string (`0 <= i <= j <=` its length, else an
-      `IndexError` panic)
+      as a new string (`0 <= i <= j <=` its length, and neither offset
+      inside a UTF-8 character, at a continuation byte: else an
+      `IndexError` panic; an offset is never rounded)
     - `line_text(self) -> str` — all of it as a new string (`""` when
       there is none)
   - `read(self) -> Result[str, IoError]` — the rest
@@ -1774,7 +1786,10 @@ Bytes are `list[uint8]`, Python's `bytes`; a `str` carries UTF-8 text
 (the interpreter keeps strings as Rust strings, and `ptr.to_str` there
 panics on bytes that are not UTF-8). Text goes to bytes with `encode_utf8(s)` (Python's
 `s.encode()`) and back with `decode_utf8(b)` (Python's `b.decode()`;
-`ValueError` on bytes that are not UTF-8). Each function gives the
+`ValueError` on bytes that are not UTF-8) or `decode_utf8_lossy(b)`
+(Python's `b.decode(errors="replace")`: each ill-formed sequence becomes
+U+FFFD, one for each maximal part of a well-formed sequence, as std.fs
+reads text). Each function gives the
 bytes its Python reference gives, checked on the cases of
 examples/crypto.pat (tests/crypto_expected.txt from
 tools/crypto_refs.py: Python 3.15, argon2-cffi 25, RFC 9106's tags).

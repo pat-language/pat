@@ -210,7 +210,7 @@ def env_var(name: str) -> Option[str]:
         var v = __c_getenv(name)
         if v.is_null():
             return None
-        return Some(__str_make(v, __c_strlen(v)))
+        return Some(__str_make_lossy(v, __c_strlen(v)))
 
 def set_env(name: str, value: str):
     """Set an environment variable of this process (the children it starts
