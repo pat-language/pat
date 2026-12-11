@@ -219,6 +219,16 @@ dir = ""
 - While the project's own manifests name the requirements the lock
   records, builds use the locked commits and never re-resolve: the
   cache gets what it lacks, nothing else is looked up.
+- pat checks a lock before using it, and refuses it (the error says to
+  delete it and run `pat fetch`) unless each package's `commit` is a
+  full hash, its `url` and `dir` are paths that stay inside the cache
+  and the checkout, its `git` is the repository of its `url`, and each
+  requirement has its package. A lock edited by hand, or by a hostile
+  change to a repository, is refused before anything is fetched.
+- pat runs git with the transports `file`, `git`, `http`, `https` and
+  `ssh` only (`GIT_ALLOW_PROTOCOL`); a URL or a branch starting with `-`,
+  or a URL naming a remote helper (`ext::...`), is an error in
+  `pat.toml` and in `pat.lock`.
 - A locked tag that now names another commit (the tag was moved) is an
   error naming the tag and both commits. It shows when the tag is
   fetched again: the cache lacks the package, or the lock is being

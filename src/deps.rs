@@ -177,6 +177,88 @@ fn lexical(p: &Path) -> PathBuf {
     out
 }
 
+// ---------------------------------------------------------------- checks
+
+/// The transports git may use for a dependency (`GIT_ALLOW_PROTOCOL`):
+/// no `ext::` and no other remote helper, whatever a URL says.
+pub const GIT_PROTOCOLS: &str = "file:git:http:https:ssh";
+
+fn plain(s: &str) -> bool {
+    !s.is_empty() && !s.starts_with('-') && !s.chars().any(|c| c.is_control() || c.is_whitespace())
+}
+
+/// A URL git may be given: not an option, no control character, no
+/// remote helper (`<helper>::<address>`).
+pub fn check_git_url(url: &str) -> Result<(), String> {
+    if !plain(url) || url.split_once("://").map_or(url, |(scheme, _)| scheme).contains("::") {
+        return Err(format!("`{}` is not a git URL", url));
+    }
+    Ok(())
+}
+
+/// A branch name git reads as a name: letters, digits, `._/-`, not
+/// starting with `-`, no `..`.
+pub fn check_branch(b: &str) -> Result<(), String> {
+    if !plain(b) || b.contains("..") || !b.chars().all(|c| c.is_ascii_alphanumeric() || "._/-".contains(c)) {
+        return Err(format!("branch `{}` is not a branch name", b));
+    }
+    Ok(())
+}
+
+/// A relative path that stays where it is joined: plain components only.
+fn check_inside(what: &str, p: &str) -> Result<(), String> {
+    if p.chars().any(|c| c.is_control()) || p.starts_with('-') || Path::new(p).components().any(|c| !matches!(c, Component::Normal(_))) {
+        return Err(format!("{} `{}` is not a path inside its directory", what, p));
+    }
+    Ok(())
+}
+
+/// A lock entry checked before it is used: its commit a full hash, its
+/// identity and directory paths that stay inside the cache and the
+/// checkout, its URL one git may be given and one whose identity is the
+/// entry's, its version well formed.
+fn check_locked(p: &Locked) -> Result<(), String> {
+    let bad = |why: String| Err(format!("package `{}`: {}", p.name, why));
+    if !(p.commit.len() == 40 || p.commit.len() == 64) || !p.commit.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()) {
+        return bad(format!("commit `{}` is not a full commit hash", p.commit));
+    }
+    if p.url.is_empty() {
+        return bad("no `url`".to_string());
+    }
+    if let Err(e) = check_inside("url", &p.url).and_then(|_| check_git_url(&p.git)) {
+        return bad(e);
+    }
+    if !p.dir.is_empty() {
+        if let Err(e) = check_inside("dir", &p.dir) {
+            return bad(e);
+        }
+    }
+    let (_, id) = normalize(&p.git, Path::new("/"));
+    if id != p.url {
+        return bad(format!("git `{}` is not the repository of `{}`", p.git, p.url));
+    }
+    match &p.at {
+        GitRef::Tag(t) if Version::parse_tag(t).is_none() => bad(format!("version `{}` is not a release tag", t)),
+        GitRef::Rev(r) if r.len() < 7 || !p.commit.starts_with(&r.to_lowercase()) => bad(format!("rev `{}` is not commit {}", r, p.commit)),
+        GitRef::Branch(b) => check_branch(b).or_else(bad),
+        _ => Ok(()),
+    }
+}
+
+/// A lock checked against the project's requirements: every package well
+/// formed, and every requirement of the project's manifests in it.
+fn check_lock(lock: &Lock) -> Result<(), String> {
+    for p in &lock.packages {
+        check_locked(p)?;
+    }
+    for r in &lock.requirements {
+        if !lock.packages.iter().any(|p| p.url == r.url && p.dir == r.dir) {
+            return Err(format!("requirement `{}` ({}) has no package", r.name, r.url));
+        }
+    }
+    Ok(())
+}
+
 // ---------------------------------------------------------------- the lock
 
 /// A git requirement of the project's own manifests (its own and its
@@ -294,7 +376,10 @@ impl Lock {
 pub fn read_lock(root: &Path) -> Result<Option<Lock>, ProjectError> {
     let path = root.join(LOCK);
     match std::fs::read_to_string(&path) {
-        Ok(text) => Lock::parse(&text).map(Some).map_err(|message| ProjectError { path, message }),
+        Ok(text) => match Lock::parse(&text).and_then(|l| check_lock(&l).map(|_| l)) {
+            Ok(l) => Ok(Some(l)),
+            Err(e) => Err(ProjectError { path, message: format!("{}; delete pat.lock and run `pat fetch` to make it again", e) }),
+        },
         Err(_) => Ok(None),
     }
 }
@@ -352,6 +437,7 @@ impl Ctx {
             return Ok(db);
         }
         self.refuse(id, "not in the cache")?;
+        check_git_url(url)?;
         let parent = db.parent().unwrap();
         std::fs::create_dir_all(parent).map_err(|e| format!("cannot create {}: {}", parent.display(), e))?;
         let tmp = parent.join(format!(".tmp-{}-{}", std::process::id(), unique()));
@@ -378,7 +464,7 @@ impl Ctx {
         if self.fetched.borrow().contains(id) {
             return Ok(true);
         }
-        git(Some(&db), &["fetch", "--quiet", "--force", url, "+refs/heads/*:refs/heads/*", "+refs/tags/*:refs/tags/*"]).map_err(|e| format!("cannot fetch {}: {}", url, e))?;
+        git(Some(&db), &["fetch", "--quiet", "--force", "--", url, "+refs/heads/*:refs/heads/*", "+refs/tags/*:refs/tags/*"]).map_err(|e| format!("cannot fetch {}: {}", url, e))?;
         self.fetched.borrow_mut().insert(id.to_string());
         Ok(true)
     }
@@ -496,6 +582,7 @@ fn git_env(db: Option<&Path>, args: &[&str], env: &[(&str, &Path)]) -> Result<St
         cmd.arg("--git-dir").arg(db);
     }
     cmd.args(args);
+    cmd.env("GIT_ALLOW_PROTOCOL", GIT_PROTOCOLS);
     for (k, v) in env {
         cmd.env(k, v);
     }
@@ -977,6 +1064,42 @@ mod tests {
         assert_eq!(back.packages[1].at, GitRef::Branch("main".into()));
         assert!(text.contains("version = \"v0.3.0\""));
         assert!(Lock::parse("[[package]]\nurl = \"x\"\n").is_err());
+    }
+
+    #[test]
+    fn a_lock_is_checked_before_use() {
+        let good = || Locked {
+            name: "geo".into(),
+            url: "github.com/o/geo".into(),
+            git: "https://github.com/o/geo".into(),
+            at: GitRef::Tag("v0.1.0".into()),
+            commit: "a".repeat(40),
+            dir: String::new(),
+        };
+        assert!(check_locked(&good()).is_ok());
+        let cases: Vec<(Box<dyn Fn(&mut Locked)>, &str)> = vec![
+            (Box::new(|p| p.commit = "-x".into()), "not a full commit hash"),
+            (Box::new(|p| p.commit = "A".repeat(40)), "not a full commit hash"),
+            (Box::new(|p| p.url = "../../x".into()), "not a path inside"),
+            (Box::new(|p| p.dir = "../up".into()), "not a path inside"),
+            (Box::new(|p| p.git = "--upload-pack=x".into()), "not a git URL"),
+            (Box::new(|p| p.git = "ext::sh -c x".into()), "not a git URL"),
+            (Box::new(|p| p.git = "https://example.org/other".into()), "is not the repository of"),
+            (Box::new(|p| p.at = GitRef::Branch("-x".into())), "not a branch name"),
+            (Box::new(|p| p.at = GitRef::Rev("bbbbbbb".into())), "is not commit"),
+        ];
+        for (edit, why) in cases {
+            let mut p = good();
+            edit(&mut p);
+            let e = check_locked(&p).unwrap_err();
+            assert!(e.contains(why), "{} (expected {})", e, why);
+        }
+        // a requirement without its package
+        let lock = Lock { requirements: vec![LockReq { name: "geo".into(), url: "github.com/o/geo".into(), at: GitRef::Tag("v0.1.0".into()), dir: String::new() }], packages: vec![] };
+        assert!(check_lock(&lock).unwrap_err().contains("has no package"));
+        assert!(check_git_url("git@github.com:o/geo.git").is_ok());
+        assert!(check_git_url("ssh://[::1]/r").is_ok());
+        assert!(check_branch("feature/x-1.2").is_ok());
     }
 
     #[test]

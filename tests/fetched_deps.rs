@@ -305,3 +305,46 @@ fn a_path_dependency_of_the_project_replaces_a_fetched_one() {
     assert!(lock.contains("name = \"lib\"") && !lock.contains("name = \"json\""), "{}", lock);
     let _ = std::fs::remove_dir_all(&d);
 }
+
+#[test]
+fn a_lock_that_does_not_match_its_entries_is_refused() {
+    let d = base("tampered");
+    let cache = d.join("cache");
+    let geo = d.join("geo");
+    repo(&geo);
+    write_pkg(&geo, "geo", "", "vec", "", "\"geo\"");
+    commit(&geo, "1");
+    vcs(&geo, &["tag", "v0.1.0"]);
+    let other = d.join("other");
+    repo(&other);
+    write_pkg(&other, "geo", "", "vec", "", "\"other\"");
+    commit(&other, "1");
+    let app = d.join("app");
+    write_app(&app, &format!("geo = {{ git = \"{}\", tag = \"v0.1.0\" }}\n", geo.display()), "\nfrom geo.vec import f\n", "f()");
+    let (ok, out, err) = pat(&app, &cache, &["run"], &[]);
+    assert!(ok, "{}{}", out, err);
+    assert_eq!(out, "geo\n");
+    let good = std::fs::read_to_string(app.join("pat.lock")).unwrap();
+    let fresh = d.join("cache_fresh");
+    // a package fetched from another repository than its identity's
+    let swapped = good.replace(&format!("git = \"{}\"", geo.display()), &format!("git = \"{}\"", other.display()));
+    assert_ne!(swapped, good);
+    std::fs::write(app.join("pat.lock"), &swapped).unwrap();
+    let (ok, _, err) = pat(&app, &fresh, &["check"], &[]);
+    assert!(!ok && err.contains("is not the repository of") && err.contains("delete pat.lock"), "{}", err);
+    assert!(!err.contains("fetching"), "{}", err);
+    // an extra package whose identity leaves the cache, and a git option for a URL
+    for extra in [
+        "\n[[package]]\nname = \"x\"\nurl = \"../../x\"\ngit = \"/x\"\nversion = \"v0.1.0\"\ncommit = \"0000000000000000000000000000000000000000\"\ndir = \"\"\n",
+        "\n[[package]]\nname = \"x\"\nurl = \"x\"\ngit = \"--upload-pack=touch\"\nversion = \"v0.1.0\"\ncommit = \"0000000000000000000000000000000000000000\"\ndir = \"\"\n",
+    ] {
+        std::fs::write(app.join("pat.lock"), format!("{}{}", good, extra)).unwrap();
+        let (ok, _, err) = pat(&app, &fresh, &["check"], &[]);
+        assert!(!ok && err.contains("package `x`") && err.contains("delete pat.lock"), "{}", err);
+        assert!(!err.contains("fetching"), "{}", err);
+    }
+    // removed, the lock is made again
+    std::fs::remove_file(app.join("pat.lock")).unwrap();
+    let (ok, out, err) = pat(&app, &fresh, &["run"], &[]);
+    assert!(ok && out == "geo\n", "{}{}", out, err);
+}

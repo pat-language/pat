@@ -718,9 +718,7 @@ pub fn load_project(root: &Path) -> Result<Project, ProjectError> {
                         _ => get("git").unwrap(),
                     };
                     // git would read a leading `-` as an option (`--upload-pack=...`)
-                    if url.trim_start().starts_with('-') {
-                        return Err(err(format!("`{}` is not a git URL", url)));
-                    }
+                    crate::deps::check_git_url(url.trim()).map_err(err)?;
                     let at = match versions.as_slice() {
                         ["tag"] => {
                             let tag = get("tag").unwrap();
@@ -736,7 +734,11 @@ pub fn load_project(root: &Path) -> Result<Project, ProjectError> {
                             }
                             GitRef::Rev(rev.to_lowercase())
                         }
-                        ["branch"] => GitRef::Branch(get("branch").unwrap()),
+                        ["branch"] => {
+                            let b = get("branch").unwrap();
+                            crate::deps::check_branch(&b).map_err(err)?;
+                            GitRef::Branch(b)
+                        }
                         [] => return Err(err("give its version: `tag`, `rev` or `branch`".to_string())),
                         _ => return Err(err(format!("give one of `tag`, `rev`, `branch`, not {}", versions.join(" and ")))),
                     };
