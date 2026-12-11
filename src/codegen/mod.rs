@@ -518,7 +518,7 @@ impl Default for JitSession {
 
 /// A lowered program: its MIR, every expression typed (the backends keep
 /// scalars unboxed where the type says so).
-pub(crate) struct Lowered {
+pub struct Lowered {
     pub mir: crate::mir::MirModule,
 }
 
