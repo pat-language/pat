@@ -48,6 +48,10 @@ YAML_LITERAL = 3
 YAML_FOLDED = 4
 
 YAML_MAX_DEPTH = 512
+# the nodes aliases may copy in a document: 10,000 plus 100 a node of
+# its own (a "billion laughs" text fails at once)
+YAML_ALIAS_BASE = 10000
+YAML_ALIAS_PER_NODE = 100
 YAML_CORE = "tag:yaml.org,2002:"
 
 def yaml_token_name(kind: int) -> str:
@@ -1743,6 +1747,9 @@ class YamlParser:
     handles: the current document's tag handles.
     depth: the collections open.
     merge: the node just read was a merge key `<<`.
+    sizes: the nodes of each anchored value (copies included).
+    nodes: the current document's nodes read from its text.
+    copied: the nodes its aliases copied.
     """
     sc: YamlScanner
     pyyaml: bool
@@ -1751,6 +1758,9 @@ class YamlParser:
     handles: dict[str, str]
     depth: int
     merge: bool
+    sizes: dict[str, int]
+    nodes: int
+    copied: int
 
     def fail(var self, msg: str) throws ValueError:
         """Raise an error at the next token.
@@ -1790,6 +1800,9 @@ class YamlParser:
                 )
             self.handles = {"!": "!", "!!": YAML_CORE}
             self.anchors = {}
+            self.sizes = {}
+            self.nodes = 0
+            self.copied = 0
             var directives = false
             var version = false
             while k == YAML_DIRECTIVE:
@@ -1883,6 +1896,18 @@ class YamlParser:
                     line,
                     col,
                 )
+            match self.sizes.get(name):
+                case Some(n):
+                    self.copied += n
+                    var limit = YAML_ALIAS_BASE + YAML_ALIAS_PER_NODE * self.nodes
+                    if self.copied > limit:
+                        self.sc.fail(
+                            f"found aliases that copy more than {limit} nodes (10,000 plus 100 per node of the document): a document of nested aliases",
+                            line,
+                            col,
+                        )
+                case None:
+                    pass
             match self.anchors.get(name):
                 case Some(v):
                     self.merge = false
@@ -1909,6 +1934,9 @@ class YamlParser:
             k = self.sc.peek_kind()
         if anchor != "":
             self.open.append(anchor)
+        # this node counted as read, then what it holds
+        self.nodes += 1
+        var before = self.nodes + self.copied - 1
         h = self.sc.head
         var v = JsonNull
         var merge = false
@@ -1977,6 +2005,7 @@ class YamlParser:
         if anchor != "":
             self.open.pop()
             self.anchors[anchor] = v.clone()
+            self.sizes[anchor] = self.nodes + self.copied - before
         self.merge = merge
         return v
 
@@ -2304,7 +2333,7 @@ def yaml_parse(text: str, all: bool, pyyaml: bool) -> list[Json] throws ValueErr
     returns: their values.
     throws ValueError: the text is not YAML, or holds what a Json value cannot.
     """
-    var p = YamlParser(yaml_scanner(text), pyyaml, {}, [], {}, 0, false)
+    var p = YamlParser(yaml_scanner(text), pyyaml, {}, [], {}, 0, false, {}, 0, 0)
     return p.documents(all)
 
 def yaml_loads(text: str, pyyaml: bool = false) -> Json throws ValueError:
@@ -2316,8 +2345,9 @@ def yaml_loads(text: str, pyyaml: bool = false) -> Json throws ValueError:
         by default YAML 1.2's core schema.
     returns: the document's value (JsonNull for a stream without one).
     throws ValueError: the text is not YAML, holds more than one
-        document, a recursive alias, or a sequence or a mapping as a
-        key (the message gives the line and the column).
+        document, a recursive alias, aliases that copy more nodes than
+        the document's budget, or a sequence or a mapping as a key (the
+        message gives the line and the column).
     """
     var docs = yaml_parse(text, false, pyyaml)
     if len(docs) == 0:

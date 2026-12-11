@@ -9355,3 +9355,43 @@ def main():
         }
     }
 }
+
+/// YAML aliases copy at most 10,000 nodes plus 100 per node of the
+/// document: a "billion laughs" text (nine levels of nine aliases) is a
+/// ValueError naming the limit within a second, in every mode; a
+/// document's ordinary aliases and merge keys read as before.
+#[test]
+fn yaml_alias_copies_have_a_budget_in_every_mode() {
+    let prog = r#""""YAML alias budget."""
+
+from std.json import json_dumps
+from std.time import time_ns
+from std.yaml import yaml_loads
+
+def main() throws ValueError:
+    """Each case.
+
+    throws ValueError: a text that is not YAML.
+    """
+    var lol = "a: &a [\"lol\",\"lol\",\"lol\",\"lol\",\"lol\",\"lol\",\"lol\",\"lol\",\"lol\"]\n"
+    var names = "abcdefghi"
+    for k in range(1, 9):
+        var p = names.byte_slice(k - 1, k)
+        var q = names.byte_slice(k, k + 1)
+        lol = lol + q + ": &" + q + " [" + ", ".join([f"*{p}" for _ in range(9)]) + "]\n"
+    print(lol.byte_len())
+    var t0 = time_ns()
+    try:
+        print(json_dumps(yaml_loads(lol)).byte_len())
+    except ValueError as e:
+        print(e)
+    print((time_ns() - t0) < 1000000000)
+    print(json_dumps(yaml_loads("base: &b {x: 1, y: [1, 2]}\nuse: *b\nmore: {<<: *b, z: 3}\nlist: [*b, *b]\n")))
+"#;
+    let want = "406\nValueError(\"found aliases that copy more than 12000 nodes (10,000 plus 100 per node of the document): a document of nested aliases: line 5 column 8\")\ntrue\n\
+                {\"base\": {\"x\": 1, \"y\": [1, 2]}, \"use\": {\"x\": 1, \"y\": [1, 2]}, \"more\": {\"x\": 1, \"y\": [1, 2], \"z\": 3}, \"list\": [{\"x\": 1, \"y\": [1, 2]}, {\"x\": 1, \"y\": [1, 2]}]}\n";
+    for (mode, ok, out, err) in malformed_in_four_modes("yaml_alias", &[], prog) {
+        assert!(ok, "{}: {}", mode, err);
+        assert_eq!(out, want, "{}", mode);
+    }
+}

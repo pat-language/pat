@@ -847,7 +847,10 @@ The syntax is YAML 1.2's, checked against the yaml-test-suite
   refuses it), `%TAG` handles, other directives skipped;
 - anchors `&a` and aliases `*a`: an alias is a copy of the anchored
   value (a document's anchors are its own); an alias inside the node it
-  names (a recursive structure, which PyYAML builds) is refused;
+  names (a recursive structure, which PyYAML builds) is refused; the
+  copies a document's aliases make hold at most 10,000 nodes plus 100
+  for each node of the document's own text, a `ValueError` past that (a
+  "billion laughs" text of nested aliases fails at once);
 - PyYAML's merge key: a plain `<<` key whose value is a mapping or a
   sequence of mappings puts their members first, then the mapping's own
   (an own member over a merged one, of two `<<` keys the later, in a

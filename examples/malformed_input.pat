@@ -150,6 +150,19 @@ def patterns():
             case Err(e):
                 print(e)
 
+def aliases():
+    """Nested YAML aliases stop at the document's budget."""
+    var text = "a: &a [lol, lol, lol, lol, lol, lol, lol, lol, lol]\n"
+    var names = "abcdefghi"
+    for k in range(1, 9):
+        var p = names.byte_slice(k - 1, k)
+        var q = names.byte_slice(k, k + 1)
+        text = text + q + ": &" + q + " [" + ", ".join([f"*{p}" for _ in range(9)]) + "]\n"
+    try:
+        print(json_dumps(yaml_loads(text)).byte_len())
+    except ValueError as e:
+        print(e)
+
 def main() throws IoError:
     """Run each case.
 
@@ -158,6 +171,7 @@ def main() throws IoError:
     invalid_utf8()
     parsers()
     patterns()
+    aliases()
 
 def le(v: int, n: int) -> str:
     """A little-endian integer's bytes, each below 128, as text.
