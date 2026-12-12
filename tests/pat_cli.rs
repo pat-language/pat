@@ -9946,3 +9946,30 @@ fn globals_named_like_runtime_locals_in_every_mode() {
     let own = "\"\"\"Own.\"\"\"\n\ny = [7]\n\ndef take(l: own list[int]) -> int:\n    \"\"\"Take.\n\n    l: the list.\n    returns: its length.\n    \"\"\"\n    return len(l)\n\ndef f() -> int:\n    \"\"\"Loop.\n\n    returns: the lengths.\n    \"\"\"\n    var t = 0\n    for i in range(3):\n        var y = [i, i]\n        t += take(y)\n    var j = 0\n    while j < 2:\n        var y = [j]\n        t += take(y)\n        j += 1\n    return t\n\nprint(f(), y)\n";
     runs_in_every_mode("loop_hides_global", own, "8 [7]\n");
 }
+
+/// tests/data/borrowing/match_arms.pat: a `match` arm whose paths all
+/// end in a `return` or a `raise` moves nothing for the code after the
+/// match, as an `if` branch does not — in a nested match, with a guard,
+/// beside `case _`, and a move before a `break` in an arm (fixed bug:
+/// "use of moved value" after the match). An arm that goes on, a guard,
+/// a `break` or a `continue` still carry their move where it goes: after
+/// the match, to the later arms, after the loop, to the next pass (the
+/// `break` case was accepted and crashed the compiled modes).
+#[test]
+fn match_arms_that_leave_move_nothing_after_in_every_mode() {
+    let src = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/borrowing/match_arms.pat")).unwrap();
+    runs_in_every_mode("match_arms", &src, "3 3\n4\nnone 5\n9 8 8\n900 10 0\n12 20\none\n18\n");
+    let head = "\"\"\"Rejected.\"\"\"\n\nclass Opts:\n    \"\"\"Options.\n\n    n: a number.\n    \"\"\"\n    n: int\n\ndef take(o: own Opts) -> int:\n    \"\"\"Take.\n\n    o: the options.\n    returns: n.\n    \"\"\"\n    return o.n\n\ndef f(x: Option[int], o: own Opts) -> int:\n    \"\"\"F.\n\n    x: maybe.\n    o: the options.\n    returns: a number.\n    \"\"\"\n";
+    let rejected = [
+        ("goes_on", "    match x:\n        case Some(v):\n            var n = take(o)\n        case None:\n            pass\n    return take(o)\n", "30:17: error: use of moved value `o`"),
+        ("guard", "    match x:\n        case Some(v) if take(o) > v:\n            return 1\n        case _:\n            return take(o)\n", "29:25: error: use of moved value `o`"),
+        ("break", "    for i in range(3):\n        if i == 1:\n            var n = take(o)\n            break\n    return take(o)\n", "29:17: error: use of moved value `o`"),
+        ("continue", "    var t = 0\n    for i in range(3):\n        match i:\n            case 1:\n                t += take(o)\n                continue\n            case _:\n                t += i\n    return t\n", "26:5: error: `o` is moved inside a loop"),
+    ];
+    for (tag, body, want) in rejected {
+        let src = format!("{}{}\nprint(f(Some(1), Opts(2)))\n", head, body);
+        for (mode, ok, _, err) in in_every_mode(&format!("match_arms_{}", tag), &src) {
+            assert!(!ok && err.contains(&format!("main.pat:{}", want)), "{} {}: {}", tag, mode, err);
+        }
+    }
+}

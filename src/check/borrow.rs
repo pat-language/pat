@@ -887,6 +887,7 @@ pub fn check_top(c: &Checker, top: &[HirStmt]) -> CResult<()> {
         ref_params: HashSet::new(),
         top: true,
         decl_at: HashMap::new(),
+        jumps: Vec::new(),
     };
     bc.check_stmts(top)?;
     super::handles::check_body(c, top, &[], true)
@@ -923,6 +924,7 @@ pub fn check_body(c: &Checker, body: &[HirStmt], params: &[Param], returns_ref: 
         ref_params,
         top: false,
         decl_at: HashMap::new(),
+        jumps: Vec::new(),
     };
     bc.check_stmts(body)?;
     super::handles::check_body(c, body, params, false)
@@ -962,6 +964,7 @@ pub fn check_method_body(c: &Checker, body: &[HirStmt], params: &[Param], return
         ref_params,
         top: false,
         decl_at: HashMap::new(),
+        jumps: Vec::new(),
     };
     bc.check_stmts(body)?;
     super::handles::check_body(c, body, params, false)
@@ -991,6 +994,7 @@ pub fn check_lambda_body(c: &Checker, body: &HirExpr, params: &[String], var_par
         ref_params: HashSet::new(),
         top: false,
         decl_at: HashMap::new(),
+        jumps: Vec::new(),
     };
     bc.check_expr(body)
 }
@@ -1062,6 +1066,25 @@ struct BorrowChecker<'a> {
     /// where each local of the function was declared (its line:col in
     /// a redeclaration error)
     decl_at: HashMap<String, Span>,
+    /// per enclosing loop, innermost last: the states at its `break`s
+    /// (they reach the code after the loop) and at its `continue`s (they
+    /// reach the next pass)
+    jumps: Vec<LoopJumps>,
+}
+
+/// The binding states a loop's `break`s and `continue`s leave with.
+#[derive(Default)]
+struct LoopJumps {
+    breaks: Vec<HashMap<String, Binding>>,
+    continues: Vec<HashMap<String, Binding>>,
+}
+
+/// Do the statements never go on past their end: every path ends in a
+/// `return`, `raise`, `panic`, `break` or `continue` (spec/ownership.md
+/// §3: a branch that does not go on moves nothing for the code after
+/// it)? A `break` or `continue` leaves its state to its loop.
+fn never_go_on(stmts: &[HirStmt]) -> bool {
+    super::flow::open_path(stmts, Span::default()).is_none()
 }
 
 /// A borrower as an error names it: a tuple assignment's hidden
@@ -1404,11 +1427,7 @@ impl<'a> BorrowChecker<'a> {
         let result = self.check_stmts(stmts);
         self.pop_scope();
         result?;
-        let leaves = matches!(
-            stmts.last().map(|s| &s.kind),
-            Some(HirStmtKind::Return { .. } | HirStmtKind::Raise { .. } | HirStmtKind::Panic { .. } | HirStmtKind::Break | HirStmtKind::Continue)
-        );
-        Ok(if leaves { None } else { Some(self.bindings.clone()) })
+        Ok(if never_go_on(stmts) { None } else { Some(self.bindings.clone()) })
     }
 
     /// Check a branch/loop body (its own scope; outer state merged after).
@@ -1633,6 +1652,33 @@ impl<'a> BorrowChecker<'a> {
             _ => return true,
         };
         matches!(elem, Type::Any | Type::Var(_)) || self.c.type_satisfies_bound(&elem, "Copy")
+    }
+
+    /// Close a loop's pass (its scope and its jumps are the innermost):
+    /// what a `continue` leaves reaches the next pass, as the end of the
+    /// body does, and is checked with it; what a `break` leaves reaches
+    /// the code after the loop, as the loop's normal end does.
+    fn end_loop_pass(&mut self, snapshot: &HashMap<String, Binding>, span: Span, result: CResult<()>) -> CResult<()> {
+        let jumps = self.jumps.pop().unwrap_or_default();
+        for c in &jumps.continues {
+            self.merge_moves(c);
+        }
+        let moves = self.check_loop_moves(snapshot, span);
+        self.pop_scope();
+        self.merge_snapshot(snapshot.clone());
+        for b in &jumps.breaks {
+            self.merge_moves(b);
+        }
+        result.and(moves)
+    }
+
+    /// A binding moved in `state` (a jump's) is moved here too.
+    fn merge_moves(&mut self, state: &HashMap<String, Binding>) {
+        for (name, b) in self.bindings.iter_mut() {
+            if state.get(name).is_some_and(|s| s.moved) {
+                b.moved = true;
+            }
+        }
     }
 
     /// A loop body that leaves a binding of the enclosing scope moved
@@ -2095,11 +2141,9 @@ impl<'a> BorrowChecker<'a> {
                 self.check_expr(cond)?;
                 let snapshot = self.bindings.clone();
                 self.push_scope();
+                self.jumps.push(LoopJumps::default());
                 let result = self.check_stmts(body);
-                let moves = self.check_loop_moves(&snapshot, stmt.span);
-                self.pop_scope();
-                self.merge_snapshot(snapshot);
-                result.and(moves)
+                self.end_loop_pass(&snapshot, stmt.span, result)
             }
             HirStmtKind::For { targets, mutable, iter, body } => {
                 self.check_expr(iter)?;
@@ -2123,11 +2167,9 @@ impl<'a> BorrowChecker<'a> {
                     // the body; otherwise it is an immutable binding
                     self.declare_new(t, Binding { mutable: *mutable, borrow, moved: false, origin: Origin::For(stmt.span.line) }, stmt.span)?;
                 }
+                self.jumps.push(LoopJumps::default());
                 let result = self.check_stmts(body);
-                let moves = self.check_loop_moves(&snapshot, stmt.span);
-                self.pop_scope();
-                self.merge_snapshot(snapshot);
-                result.and(moves)
+                self.end_loop_pass(&snapshot, stmt.span, result)
             }
             HirStmtKind::Try { body, handlers, orelse, finally } => {
                 self.check_branch(body)?;
@@ -2174,26 +2216,58 @@ impl<'a> BorrowChecker<'a> {
                     }
                 };
                 let borrow = if owned { BorrowKind::Owned } else { BorrowKind::Shared };
+                // each arm starts from the state before the `match` (with
+                // what the guards before it moved: a guard that fails
+                // passes on to the next arm); after it, a binding is moved
+                // if an arm that goes on moved it, as after an `if`
+                let mut start = self.bindings.clone();
+                let mut ends = Vec::new();
                 for case in cases {
-                    let snapshot = self.bindings.clone();
+                    self.bindings = start.clone();
                     self.push_scope();
                     self.declare_pattern_bindings(&case.pattern, borrow, stmt.span)?;
-                    if let Some(g) = &case.guard {
-                        self.check_expr(g)?;
-                    }
+                    let after_guard = match &case.guard {
+                        Some(g) => {
+                            self.check_expr(g)?;
+                            Some(self.bindings.clone())
+                        }
+                        None => None,
+                    };
                     let result = self.check_stmts(&case.body);
                     self.pop_scope();
-                    self.merge_snapshot(snapshot);
                     result?;
+                    if !never_go_on(&case.body) {
+                        ends.push(self.bindings.clone());
+                    }
+                    if let Some(g) = after_guard {
+                        self.bindings = g;
+                        self.merge_snapshot(start);
+                        start = self.bindings.clone();
+                    }
+                }
+                self.bindings = start;
+                for end in ends {
+                    let snapshot = std::mem::replace(&mut self.bindings, end);
+                    self.merge_snapshot(snapshot);
                 }
                 Ok(())
             }
             HirStmtKind::Block { stmts, .. } => self.check_branch(stmts),
             // a block of its own, as the type checker scopes it
             HirStmtKind::Unsafe { body } => self.check_branch(body),
-            HirStmtKind::Break
-            | HirStmtKind::Continue
-            | HirStmtKind::Pass
+            HirStmtKind::Break => {
+                if let Some(j) = self.jumps.last_mut() {
+                    j.breaks.push(self.bindings.clone());
+                }
+                Ok(())
+            }
+            HirStmtKind::Continue => {
+                if let Some(j) = self.jumps.last_mut() {
+                    j.continues.push(self.bindings.clone());
+                }
+                Ok(())
+            }
+            HirStmtKind::Pass
             | HirStmtKind::Panic { .. }
             | HirStmtKind::Import { .. }
             | HirStmtKind::ImportFrom { .. } => Ok(()),
@@ -2851,6 +2925,7 @@ pub fn cell_effects(c: &Checker, stmts: &[HirStmt]) -> CellEffects {
         ref_params: HashSet::new(),
         top: false,
         decl_at: HashMap::new(),
+        jumps: Vec::new(),
     };
     let mut uses = HashMap::new();
     collect_uses_stmts(stmts, &mut uses);

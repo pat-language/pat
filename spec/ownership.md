@@ -140,6 +140,18 @@ suggests `move` or `.clone()`. A move inside a loop is an error unless
 the body binds the name again before the iteration ends (the next
 iteration would use the moved value).
 
+A move counts for the code its path reaches. A branch of an `if` or an
+arm of a `match` whose every path ends in a `return`, a `raise`, a
+`panic`, a `break` or a `continue` (directly, or through an inner `if`
+with an `else` or an inner `match` whose branches all end so) moves
+nothing for the code after the statement; a branch that goes on leaves
+the name moved after it. A move before a `break` reaches the code after
+the loop; a move before a `continue` reaches the next iteration, where
+the rule above applies. A `case` guard runs before its arm is chosen:
+what it moves stays moved for the later arms and after the `match`. A
+name the loop's body binds is a new binding each iteration, even when
+it hides a module-level binding of the same name.
+
 ### Tuple assignment
 
 `a, b = e1, e2` (spec/grammar.md) evaluates every element first, then
