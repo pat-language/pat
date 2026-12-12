@@ -333,3 +333,38 @@ $ cd shop && pat run --interp src/main.pat
 ```
 
 A dependency is a directory (`path`) or a git repository (`git = "<url>"` or `github = "owner/repo"`, with `tag`, `rev` or `branch`); pat fetches git dependencies on the first build and records their exact commits in `pat.lock`, committed with the project. There is no central registry: a package is its repository. A path dependency of the project replaces a git dependency of the same name anywhere in the graph, to work on a library locally. A dependency's `pat.toml` brings its own dependencies (transitively), and the same name bound to two different directories is an error. Inside `<geo>`, the package's modules import each other by their bare names (`import vectors`). The tools find the project from the file you give them: the closest `pat.toml` in the file's directory or above — `patc file.pat`, `pat run file.pat` and the language server thus resolve a project's imports.
+
+### Auditing dependencies: `pat audit`
+
+Before trusting a dependency — or a new version of one — `pat audit` reports what the code of the project and of every package it depends on is able to do. It runs offline: it reads `pat.toml`, `pat.lock` and the cache as they are, and fetches, builds and runs nothing (a git dependency missing from the cache is an error that says to run `pat fetch`). Each package's section names its source — the project's directory, a path dependency's directory, or a git dependency's URL, version and locked commit, with whether the cached source matches the lock — then lists the capabilities its code uses, each use with its `file:line:col`: `process` and `pty` (starting, waiting for, signaling another program), `net` (sockets), `fs-read` and `fs-write`, `env-read` and `env-write`, `gpu`, `ffi` (`extern "C"` declarations and foreign code), `unsafe` blocks, and `native` (`[native]` sections). A use through another package's function is reported as indirect, with the call path. The table of what gives each capability is in `spec/tooling.md`.
+
+```sh
+$ pat audit
+app (the project)
+  source: /tmp/a/app
+  modules: 1
+  capabilities: net, fs-read
+    net:
+      main.pat:12:13  connect
+    fs-read (indirect):
+      main.pat:11:11 calls load -> lib: src/lib.pat:13:12  read_file
+
+lib (dependency)
+  source: git /tmp/a/lib v1.0.2 (commit 92db1742…); the cached source matches the lock
+  modules: 1
+  capabilities: process, fs-read
+    process:
+      src/lib.pat:22:12  run_process
+    fs-read:
+      src/lib.pat:13:12  read_file
+```
+
+`pat audit --diff OLD_LOCK` reports only the capabilities each package gained or lost since another lock file — read it before accepting an update:
+
+```sh
+$ git show HEAD~1:pat.lock > /tmp/old.lock
+$ pat update
+$ pat audit --diff /tmp/old.lock
+```
+
+`pat audit --deny process,net` prints the report, then exits 1 with one `denied: <package> uses <capability>: <where>  <what>` line per use on stderr when a dependency — not the project itself — uses a denied capability; that is the CI check. `--json` prints the same report as data. Two limits: a method called by its operator (`a + b`) and a method on a type-parameter receiver are not followed; and for the project, only the files under the entry's directory are read (`tests/`, `bench/` are left out).

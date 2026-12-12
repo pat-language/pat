@@ -362,3 +362,38 @@ $ cd shop && pat run --interp src/main.pat
 ```
 
 Une dépendance est un répertoire (`path`) ou un dépôt git (`git = "<url>"` ou `github = "owner/repo"`, avec `tag`, `rev` ou `branch`) ; pat récupère les dépendances git au premier build et note leurs commits exacts dans `pat.lock`, versionné avec le projet. Il n'y a pas de registre central : un paquet, c'est son dépôt. Une dépendance à chemin du projet remplace une dépendance git de même nom partout dans le graphe, pour travailler localement sur une bibliothèque. Le `pat.toml` d'une dépendance apporte ses propres dépendances (transitivement), et un même nom lié à deux répertoires différents est une erreur. À l'intérieur de `<geo>`, les modules du paquet s'importent entre eux par leurs noms nus (`import vectors`). Les outils trouvent le projet depuis le fichier qu'on leur donne : le `pat.toml` le plus proche dans le répertoire du fichier ou au-dessus — `patc file.pat`, `pat run file.pat` et le serveur de langage résolvent ainsi les imports d'un projet.
+
+### Auditer les dépendances : `pat audit`
+
+Avant de faire confiance à une dépendance — ou à une nouvelle version d'une dépendance — `pat audit` rapporte ce que le code du projet et celui de chaque paquet dont il dépend est capable de faire. La commande travaille hors ligne : elle lit `pat.toml`, `pat.lock` et le cache tels quels, et ne récupère, ne compile et n'exécute rien (une dépendance git absente du cache est une erreur qui dit de lancer `pat fetch`). La section de chaque paquet nomme sa source — le répertoire du projet, le répertoire d'une dépendance à chemin, ou l'URL, la version et le commit verrouillé d'une dépendance git, avec l'indication de si la source en cache correspond au verrou — puis liste les capacités que son code utilise, chaque utilisation avec son `file:line:col` : `process` et `pty` (démarrer, attendre, signaler un autre programme), `net` (sockets), `fs-read` et `fs-write`, `env-read` et `env-write`, `gpu`, `ffi` (déclarations `extern "C"` et code étranger), les blocs `unsafe`, et `native` (sections `[native]`). Une utilisation via la fonction d'un autre paquet est rapportée comme indirecte, avec le chemin d'appels. Le tableau de ce qui donne chaque capacité est dans `spec/tooling.md`.
+
+```sh
+$ pat audit
+app (the project)
+  source: /tmp/a/app
+  modules: 1
+  capabilities: net, fs-read
+    net:
+      main.pat:12:13  connect
+    fs-read (indirect):
+      main.pat:11:11 calls load -> lib: src/lib.pat:13:12  read_file
+
+lib (dependency)
+  source: git /tmp/a/lib v1.0.2 (commit 92db1742…); the cached source matches the lock
+  modules: 1
+  capabilities: process, fs-read
+    process:
+      src/lib.pat:22:12  run_process
+    fs-read:
+      src/lib.pat:13:12  read_file
+```
+
+`pat audit --diff OLD_LOCK` ne rapporte que les capacités que chaque paquet a gagnées ou perdues depuis un autre fichier de verrou — à lire avant d'accepter une mise à jour :
+
+```sh
+$ git show HEAD~1:pat.lock > /tmp/old.lock
+$ pat update
+$ pat audit --diff /tmp/old.lock
+```
+
+`pat audit --deny process,net` affiche le rapport, puis quitte avec le statut 1 et une ligne `denied: <package> uses <capability>: <where>  <what>` par utilisation sur stderr quand une dépendance — pas le projet lui-même — utilise une capacité refusée ; c'est la vérification de CI. `--json` affiche le même rapport sous forme de données. Deux limites : une méthode appelée par son opérateur (`a + b`) et une méthode sur un récepteur de type paramétré ne sont pas suivies ; et pour le projet, seuls les fichiers sous le répertoire de l'entrée sont lus (`tests/`, `bench/` sont exclus).
