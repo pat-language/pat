@@ -12,7 +12,8 @@ extern "C":
     fn __c_strlen(s: ptr[uint8]) -> int
     fn __c_pat_retain(v: int) -> int
     fn __c_pat_parse_float_span(t: ptr[uint8], n: int) -> int
-    fn __c_pat_utf8_valid(p: ptr[uint8], n: int) -> int
+    fn __c_pat_utf8_count_valid(p: ptr[uint8], n: int) -> int
+    fn __c_pat_release(v: int)
     fn __c_pat_utf8_lossy(p: ptr[uint8], n: int, dst: ptr[uint8]) -> int
 
 def __str_box(bytes: int) -> ptr[int]:
@@ -141,8 +142,31 @@ def __str_make_lossy(t: ptr[uint8], bytes: int) -> str:
     returns: the string.
     """
     unsafe:
-        if __c_pat_utf8_valid(t, bytes) != 0:
-            return __str_make(t, bytes)
+        var s = __str_box(bytes)
+        var u: ptr[uint8] = ptr_at(s[2])
+        __c_memcpy(u, t, bytes)
+        # ASCII (no byte's high bit set) is well-formed, a code point a
+        # byte: the copy's words (it is word-aligned) OR-ed, then its
+        # last bytes; other text is checked and counted in one pass
+        var words: ptr[int] = ptr_at(u.addr())
+        var acc = 0
+        var i = 0
+        while i.wrapping_add(8) <= bytes:
+            acc = acc | words[i >> 3]
+            i = i.wrapping_add(8)
+        while i < bytes:
+            acc = acc | int(u[i])
+            i = i.wrapping_add(1)
+        var cps = bytes
+        # 0x8080808080808080: each byte's high bit
+        if acc & -9187201950435737472 != 0:
+            cps = __c_pat_utf8_count_valid(u, bytes)
+        if cps >= 0:
+            s[4] = cps
+            return __from_addr(s.addr())
+        # ill-formed: the copy is dropped, the text made anew
+        s[4] = 0
+        __c_pat_release(s.addr())
         var m = __c_pat_utf8_lossy(t, bytes, null())
         var o = __str_box(m)
         var text: ptr[uint8] = ptr_at(o[2])

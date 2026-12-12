@@ -2493,6 +2493,38 @@ int64_t pat_utf8_valid(const uint8_t *p, int64_t n) {
     return 1;
 }
 
+/* The code points of n bytes when they are well-formed UTF-8, else -1:
+ * pat_utf8_valid's walk, counting as it goes, so a string made from
+ * outside bytes is checked and counted in one pass. */
+int64_t pat_utf8_count_valid(const uint8_t *p, int64_t n) {
+    int64_t i = 0, cps = 0;
+    while (i < n) {
+        /* eight ASCII bytes at a time */
+        if (i + 8 <= n) {
+            uint64_t w;
+            memcpy(&w, p + i, 8);
+            if ((w & 0x8080808080808080ULL) == 0) { i += 8; cps += 8; continue; }
+        }
+        uint8_t c = p[i];
+        cps++;
+        if (c < 0x80) { i++; continue; }
+        int k;
+        uint32_t cp;
+        if (c >= 0xC2 && c <= 0xDF) { k = 1; cp = c & 0x1F; }
+        else if (c >= 0xE0 && c <= 0xEF) { k = 2; cp = c & 0x0F; }
+        else if (c >= 0xF0 && c <= 0xF4) { k = 3; cp = c & 0x07; }
+        else return -1;
+        for (int j = 1; j <= k; j++) {
+            if (i + j >= n || (p[i + j] & 0xC0) != 0x80) return -1;
+            cp = (cp << 6) | (p[i + j] & 0x3F);
+        }
+        if ((k == 2 && (cp < 0x800 || (cp >= 0xD800 && cp <= 0xDFFF))) || (k == 3 && (cp < 0x10000 || cp > 0x10FFFF)))
+            return -1;
+        i += k + 1;
+    }
+    return cps;
+}
+
 /* The bytes from outside the program (a file, a stream, a socket, a
  * terminal, a process) as UTF-8: each ill-formed sequence replaced by
  * U+FFFD, one for each maximal subpart of a well-formed sequence (the
