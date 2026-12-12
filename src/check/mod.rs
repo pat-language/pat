@@ -4915,15 +4915,20 @@ impl Checker {
                 let module = path.get(1).map(|m| m.as_str()).unwrap_or("");
                 for n in names {
                     match crate::codegen::std_module_gives(module, &n.name) {
-                        (Some(true), _) => {}
-                        (Some(false), owners) => {
+                        Ok(()) => {}
+                        Err(owners) if !owners.is_empty() => {
                             return Err(self.err(
                                 format!("`{}` has no name `{}`\n  help: it is in {}", path.join("."), n.name, owners.join(", ")),
                                 stmt.span,
                             ));
                         }
-                        (None, _) if self.is_builtin_name(&n.name) => {}
-                        (None, _) => return Err(self.err(format!("`{}` has no name `{}`", path.join("."), n.name), stmt.span)),
+                        Err(_) if self.is_builtin_name(&n.name) && !n.name.starts_with("__") => {
+                            return Err(self.err(
+                                format!("`{}` has no name `{}`\n  help: `{}` is a builtin: use it without an import", path.join("."), n.name, n.name),
+                                stmt.span,
+                            ));
+                        }
+                        Err(_) => return Err(self.err(format!("`{}` has no name `{}`", path.join("."), n.name), stmt.span)),
                     }
                 }
                 Ok(())

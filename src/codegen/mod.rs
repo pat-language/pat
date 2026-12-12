@@ -825,94 +825,70 @@ fn module_decl(src: &str) -> (Vec<&str>, Vec<&str>) {
     (names, calls)
 }
 
-/// The names each std module gives `from std.X import`, for the names
-/// that belong to a module: those runtime/std/*.pat writes in pat (by the
-/// files a module is made of) and the builtins implemented in Rust or C
-/// that spec/stdlib.md places in a module, with the re-exports the spec
-/// and the examples use (`std.task` gives `Channel`, `std.dataframe`
-/// gives `read_parquet`). A builtin of no module (`len`, `Option`, an
-/// error type) is in none of them.
+/// The names each std module gives `from std.X import`, read from
+/// where pat defines them: the module-level names of the runtime/std
+/// files a module is made of (their `# names:` and every definition but
+/// the `__` ones), the builtins the interpreter's std modules hold (the
+/// functions and types implemented in Rust: std.math's, std.io's,
+/// std.option's...), and the few names neither has (RESIDUE).
 pub(crate) fn std_module_table() -> &'static std::collections::HashMap<String, std::collections::HashSet<String>> {
     static TABLE: std::sync::OnceLock<std::collections::HashMap<String, std::collections::HashSet<String>>> = std::sync::OnceLock::new();
     TABLE.get_or_init(|| {
-        let header = |stem: &str| -> Vec<String> {
-            RUNTIME_LIBRARY
-                .iter()
-                .find(|(p, _)| *p == format!("runtime/std/{}.pat", stem))
-                .map(|(_, src)| module_decl(src).0.into_iter().map(|n| n.to_string()).collect())
-                .unwrap_or_default()
-        };
-        // a module's pat files (its own stem, unless listed)
-        const FILES: &[(&str, &[&str])] = &[
-            ("csv", &["csv", "csvreader"]),
-            ("gzip", &["gz"]),
-            ("io", &[]),
-            ("task", &[]),
-            ("future", &[]),
-        ];
-        // builtins outside the pat files, and re-exports
-        const MORE: &[(&str, &[&str])] = &[
-            ("args", &["argv"]),
-            (
-                "math",
-                &[
-                    "acos", "asin", "atan", "atan2", "cbrt", "ceil", "cos", "cosh", "e", "erf", "erfc", "erfcinv", "erfinv", "exp", "expm1",
-                    "fabs", "floor", "fma", "hypot", "inf", "isfinite", "isinf", "isnan", "log", "log10", "log1p", "log2", "nan", "ndtr",
-                    "ndtri", "pi", "sin", "sinh", "sqrt", "tan", "tanh", "tau", "trunc",
-                ],
-            ),
-            ("io", &["print", "eprint", "exit"]),
-            ("time", &["perf_counter", "time_ns", "local_utc_offset", "sleep"]),
-            ("future", &["block_on", "gather", "sleep", "spawn_local", "spawn_blocking", "yield_now"]),
-            ("task", &["Task", "par_map", "spawn_blocking", "set_threads", "yield_now", "Channel"]),
-            ("python", &["py_eval", "py_eval_array", "py_run", "py_set_array"]),
-            ("array", &["save_npy"]),
+        // the module of a runtime/std file whose stem is not its module's
+        // name (std.csv is csv.pat and csvreader.pat; builtins.pat and
+        // fmt.pat are the prelude's, of no module)
+        const FILE_MODULES: &[(&str, &[&str])] =
+            &[("csvreader", &["csv"]), ("gz", &["gzip", "gz"]), ("floatfmt", &["str"]), ("builtins", &[]), ("fmt", &[])];
+        // the names no file and no interpreter module defines: the
+        // compiled modes' intrinsics (std.gpu's cooperative matrices,
+        // std.ptr's), the builtins only the compiled modes have
+        // (`exit`, std.time's `sleep`), and the second modules spec/stdlib.md
+        // gives a name (std.task's `Channel`, std.dataframe's Parquet
+        // functions, std.plot's `newick`)
+        const RESIDUE: &[(&str, &[&str])] = &[
+            ("io", &["exit"]),
+            ("time", &["sleep"]),
+            ("future", &["spawn_blocking"]),
+            ("task", &["Channel", "yield_now"]),
             ("gpu", &["coop_load", "coop_load_t", "coop_mat", "coop_mul_add", "coop_store", "CoopMat", "kernel"]),
             ("ptr", &["alloc", "ptr_at"]),
-            ("fs", &["File"]),
-            ("gzip", &["GzFile"]),
-            ("gz", &["GzFile"]),
-            ("re", &["Regex"]),
             ("dataframe", &["read_parquet", "write_parquet"]),
             ("plot", &["newick"]),
         ];
         let mut t: std::collections::HashMap<String, std::collections::HashSet<String>> = std::collections::HashMap::new();
-        for (p, _) in RUNTIME_LIBRARY.iter().filter(|(p, _)| p.starts_with("runtime/std/")) {
+        for (p, src) in RUNTIME_LIBRARY.iter().filter(|(p, _)| p.starts_with("runtime/std/")) {
             let stem = p.trim_start_matches("runtime/std/").trim_end_matches(".pat");
-            if matches!(stem, "builtins" | "fmt" | "floatfmt" | "csvreader") {
-                continue;
+            let modules: Vec<&str> = FILE_MODULES.iter().find(|(f, _)| *f == stem).map_or(vec![stem], |(_, ms)| ms.to_vec());
+            let mut names: std::collections::HashSet<String> = module_decl(src).0.into_iter().map(|n| n.to_string()).collect();
+            let parsed = crate::lexer::lex_file(src, 0).ok().and_then(|tokens| crate::parser::parse(tokens).ok());
+            if let Some(m) = parsed {
+                names.extend(crate::modules::exports_of(&m).into_iter().filter(|n| !n.starts_with("__")));
             }
-            t.entry(stem.to_string()).or_default().extend(header(stem));
-        }
-        for (m, files) in FILES {
-            let e = t.entry(m.to_string()).or_default();
-            for f in *files {
-                e.extend(header(f));
+            for m in modules {
+                t.entry(m.to_string()).or_default().extend(names.iter().cloned());
             }
         }
-        for (m, names) in MORE {
+        for (m, names) in crate::interp::std_module_names() {
+            t.entry(m).or_default().extend(names);
+        }
+        for (m, names) in RESIDUE {
             t.entry(m.to_string()).or_default().extend(names.iter().map(|n| n.to_string()));
         }
         t
     })
 }
 
-/// Whether `from std.<module> import <name>` names something: Some(true)
-/// when the module gives it, Some(false) with the modules that do when
-/// the name belongs to others, None for a name of no module (a builtin
-/// every module leaves to the checker).
-pub fn std_module_gives(module: &str, name: &str) -> (Option<bool>, Vec<String>) {
+/// Whether `from std.<module> import <name>` names something: Ok when
+/// the module gives it, else the std modules that do (none for a name
+/// of no module).
+pub fn std_module_gives(module: &str, name: &str) -> Result<(), Vec<String>> {
     let t = std_module_table();
     if t.get(module).is_some_and(|n| n.contains(name)) {
-        return (Some(true), vec![]);
+        return Ok(());
     }
     let mut owners: Vec<String> = t.iter().filter(|(_, n)| n.contains(name)).map(|(m, _)| format!("std.{}", m)).collect();
     owners.sort();
-    if owners.is_empty() {
-        (None, owners)
-    } else {
-        (Some(false), owners)
-    }
+    Err(owners)
 }
 
 /// The names the pure-pat std modules declare (their `# names:`).

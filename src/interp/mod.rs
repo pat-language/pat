@@ -137,6 +137,14 @@ pub struct ExceptionVal {
 }
 
 /// A function whose body is a `MirBlock` (lowered MIR).
+/// The names the interpreter's std modules hold, by module (`math` →
+/// `sqrt`, `pi`...): the std builtins implemented in Rust, as `from
+/// std.X import` finds them.
+pub fn std_module_names() -> HashMap<String, std::collections::HashSet<String>> {
+    let interp = Interp::new();
+    interp.modules.iter().filter_map(|(k, m)| Some((k.strip_prefix("std.")?.to_string(), m.keys().cloned().collect()))).collect()
+}
+
 pub struct MirFuncVal {
     pub def: Rc<crate::mir::MirFunc>,
     pub env: Rc<Env>,

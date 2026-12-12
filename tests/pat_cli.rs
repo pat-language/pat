@@ -884,6 +884,9 @@ fn unknown_std_imports_are_errors() {
         ("module.pat", "import std.nosuchmod", "module.pat:3:1: error: no std module `std.nosuchmod`"),
         ("frommod.pat", "from std.sys import argv", "frommod.pat:3:1: error: no std module `std.sys`"),
         ("wrongmod.pat", "from std.process import argv", "wrongmod.pat:3:1: error: `std.process` has no name `argv`\n  help: it is in std.args"),
+        ("wrongfs.pat", "from std.process import read_file", "wrongfs.pat:3:1: error: `std.process` has no name `read_file`\n  help: it is in std.fs"),
+        ("builtin.pat", "from std.process import len", "builtin.pat:3:1: error: `std.process` has no name `len`\n  help: `len` is a builtin: use it without an import"),
+        ("internal.pat", "from std.process import __random_bits", "internal.pat:3:1: error: `std.process` has no name `__random_bits`"),
     ];
     for (f, import, want) in cases {
         std::fs::write(dir.join(f), format!("\"\"\"I.\"\"\"\n\n{}\n\nprint(\"ran\")\n", import)).unwrap();
@@ -896,11 +899,13 @@ fn unknown_std_imports_are_errors() {
     }
     std::fs::write(
         dir.join("ok.pat"),
-        "\"\"\"I.\"\"\"\n\nfrom std.args import argv\nfrom std.task import Channel, par_map\nfrom std.math import sqrt, pi\nfrom std.sync import Mutex, Arc\nfrom std.json import json_dumps as js, JsonInt\nimport std.math\n\nprint(len(argv()), js(JsonInt(1)))\n",
+        "\"\"\"I.\"\"\"\n\nfrom std.args import argv\nfrom std.task import Channel, par_map\nfrom std.math import sqrt, pi\nfrom std.sync import Mutex, Arc\nfrom std.json import json_dumps as js, JsonInt\nfrom std.str import rust_display\nfrom std.option import Option\nimport std.math\n\nprint(len(argv()), js(JsonInt(1)), rust_display(0.5))\n",
     )
     .unwrap();
-    let (ok, out, err) = pat(&dir, &["run", "ok.pat"]);
-    assert!(ok && out == "0 1\n", "{}{}", out, err);
+    for args in [&["run", "ok.pat"][..], &["run", "--interp", "ok.pat"][..]] {
+        let (ok, out, err) = pat(&dir, args);
+        assert!(ok && out == "0 1 0.5\n", "{:?}: {}{}", args, out, err);
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }
 

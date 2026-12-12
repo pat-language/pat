@@ -45,9 +45,11 @@ from modules.shapes.circle import Circle, area as circle_area
   well: `std.task` also gives `Channel`, `set_threads`, `yield_now`
   and `spawn_blocking`; `std.future` `yield_now`; `std.io` `print` and
   `eprint`; `std.dataframe` `read_parquet` and `write_parquet`;
-  `std.plot` `newick`; `std.gz` and `std.gzip` the same names. The
-  builtins of no module (`len`, `Option`, the error types) import from
-  any std module.
+  `std.plot` `newick`; `std.gz` and `std.gzip` the same names. A
+  module gives the names it defines and no others: a builtin of no
+  module (`len`, the error types) is used without an import, and
+  importing it from a std module is the same error (`from std.process
+  import len`: "`len` is a builtin: use it without an import").
 - A module loads once. Modules initialize in dependency order: an
   imported module's top-level statements run before the importer's, each
   exactly once; the entry's run last, then its `main`. The std modules
