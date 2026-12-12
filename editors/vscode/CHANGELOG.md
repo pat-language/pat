@@ -7,6 +7,7 @@
 - A `pat.toolPath` that is not an absolute path is refused with a message
   naming the setting, and neither `patfmt` nor `pat-lsp` is run.
 - The extension declares that it does not support untrusted workspaces.
+- Published with pat v0.7.7, by the release's tag.
 
 ## 0.7.6
 

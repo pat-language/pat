@@ -603,6 +603,50 @@ v0.1.0 and v0.3.0:
   all inputs; read_df on one thread is about 2 times slower than
   pandas' C engine.
 
+- **v0.7.7** (2026-12-12, tag `v0.7.7`): `pat audit`, hardening,
+  fuzzing tools, fixes.
+  - *`pat audit`* reports the capabilities each package of a project
+    uses (process, net, fs-read, fs-write, env-read, env-write, pty,
+    gpu, ffi, unsafe, native) at their file:line, with the path of each
+    indirect use through another package. `--json` gives it as data,
+    `--deny` fails when a dependency uses a listed capability, `--diff
+    OLD_LOCK` shows what each package gained or lost. It runs offline
+    and builds nothing.
+  - *Input checks*: `pat.lock` is checked before anything is fetched,
+    and git runs with known transports only. Invalid UTF-8 read from
+    outside the program becomes U+FFFD, as Python's `errors="replace"`.
+    `read_parquet` checks each record batch against the file's schema.
+    json, yaml and tabix raise their promised error on malformed input.
+    A regex matches over all its bytes, a NUL included, and checks
+    character class names. YAML aliases copy at most 10,000 nodes plus
+    100 for each node of the text. `csv_reader` is linear on an
+    unclosed quote.
+  - *Nesting limit*: code nested deeper than 64 levels is a parse
+    error naming the limit, in every tool. The deepest code in the
+    examples, std and the companion projects nests 24 levels.
+  - *pat-lsp* analyses on a large-stack thread, once edits pause for
+    150 ms, reuses the analysis for hover, definition, completion and
+    rename, and skips documents above 2 MiB.
+  - *Fuzzing*: `fuzz/` holds libFuzzer targets for the lexer, parser,
+    checker, formatter and MIR; `tools/fuzz_std.sh` fuzzes std's
+    parsers under AddressSanitizer in three modes;
+    `tools/fuzz_diff.sh` compares random programs across the
+    interpreter, the JIT, patc, patc `--release` and wasm.
+  - *Destructors*: only `def drop(own self)` is a destructor. A `drop`
+    taking `self` or `var self` alone is a compile error that asks for
+    `own self` or another name.
+  - *Fixed*: a program's global no longer hides a local of a runtime
+    library function; a `match` arm that returns or raises moves nothing
+    after the match; `from std.X import n` accepts the module's own
+    names only, read from its sources; `par_map` over a comprehension
+    written in its call compiles; a `try` body that copies an enclosing
+    name captures it; the interpreter's dict literals keep one entry a
+    key and its gzip lines keep their NUL bytes; a program importing
+    `csv_reader` alone compiles; `yaml_loads("-0")` is
+    0; patfmt keeps an f-string whose format spec holds a quote or a
+    line break, adds a docstring marker once and describes a repeated
+    field once.
+
 - **v0.7.6** (2026-12-09, tag `v0.7.6`): generic code, static
   methods, function types with modes, fixes.
   - *Default type parameters*: `class Graph[V: Clone + Eq = CellVal]`;
