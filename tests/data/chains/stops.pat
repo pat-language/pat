@@ -45,7 +45,7 @@ class D:
         """
         return self.n >= other.n
 
-    def drop(var self):
+    def drop(own self):
         """Print the number.
 
         self: the value.

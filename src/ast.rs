@@ -261,6 +261,13 @@ pub fn type_expr_name(t: &TypeExpr) -> String {
     }
 }
 
+/// Is the method `name(params)` a destructor: `drop(own self)`, the
+/// `Drop` trait's signature (spec/ownership.md §5)? A `drop` taking
+/// `self` otherwise, or more parameters, is an ordinary method.
+pub fn is_destructor(name: &str, params: &[Param]) -> bool {
+    name == "drop" && matches!(params, [Param { kind: ParamKind::SelfOwn }])
+}
+
 /// The trait named by a `@trait(Name)` decorator, if present.
 pub fn decorator_trait(decorators: &[Decorator]) -> Option<String> {
     decorators

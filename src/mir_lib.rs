@@ -428,7 +428,7 @@ fn drop_free_classes(m: &MirModule) -> std::collections::HashSet<String> {
         .stmts
         .iter()
         .filter_map(|s| match &s.kind {
-            MirStmtKind::ClassDef(c) if !c.methods.iter().any(|m| matches!(&m.kind, MirStmtKind::FuncDef(f) if f.name == "drop")) => Some(&c.def),
+            MirStmtKind::ClassDef(c) if !c.methods.iter().any(|m| matches!(&m.kind, MirStmtKind::FuncDef(f) if crate::ast::is_destructor(&f.name, &f.params))) => Some(&c.def),
             _ => None,
         })
         .collect();

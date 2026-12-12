@@ -3318,8 +3318,8 @@ impl Lowerer<'_> {
     }
 
     /// Lower a function body, pre-registering the parameters in the
-    /// scope (owned params are dropped at scope end). A `drop` method
-    /// consumes its receiver: `self` is not dropped again (that would
+    /// scope (owned params are dropped at scope end). The destructor,
+    /// `drop(own self)`, consumes its receiver: `self` is not dropped again (that would
     /// recurse into `drop` forever). In a function returning `ref T`,
     /// every parameter but `own` is a borrow (the result may be one).
     fn lower_body_with_params(&mut self, body: &[HirStmt], params: &[Param], func_name: &str, returns_ref: bool) -> Result<MirBlock<HirExpr>, Unsupported> {
@@ -3327,7 +3327,7 @@ impl Lowerer<'_> {
         for p in params {
             match &p.kind {
                 ParamKind::SelfRef | ParamKind::SelfMut | ParamKind::SelfOwn => {
-                    let owned = matches!(p.kind, ParamKind::SelfOwn) && func_name != "drop";
+                    let owned = matches!(p.kind, ParamKind::SelfOwn) && !crate::ast::is_destructor(func_name, params);
                     scope.declare("self", owned);
                 }
                 ParamKind::Normal { name, ty, .. } => {

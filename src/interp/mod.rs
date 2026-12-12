@@ -1818,16 +1818,14 @@ impl Interp {
             {
                 let tn = s.def.name.clone();
                 // methods of classes defined in lowered MIR
-                if let Some(f) = self.mir_inherent.get(&tn).and_then(|ms| ms.get("drop")).cloned() {
+                // the destructor: `drop(own self)` (another `drop` is a
+                // method)
+                let destructor = |ms: &HashMap<String, Rc<MirFuncVal>>| ms.get("drop").filter(|f| crate::ast::is_destructor("drop", &f.def.params)).cloned();
+                if let Some(f) = self.mir_inherent.get(&tn).and_then(destructor) {
                     let _ = self.call_mir_function(&f, vec![v.clone()]);
                     return;
                 }
-                if let Some(f) = self
-                    .mir_trait_impls
-                    .iter()
-                    .find(|((_, t), ms)| *t == tn && ms.contains_key("drop"))
-                    .and_then(|(_, ms)| ms.get("drop").cloned())
-                {
+                if let Some(f) = self.mir_trait_impls.iter().filter(|((_, t), _)| *t == tn).find_map(|(_, ms)| destructor(ms)) {
                     let _ = self.call_mir_function(&f, vec![v.clone()]);
                 }
             }

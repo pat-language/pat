@@ -374,7 +374,7 @@ fn build_program<M: Module>(
                     .collect();
                 cg.class_kinds.insert(c.def.name.clone(), kinds);
                 // a small `@copy` class: by value, an aggregate of its fields
-                let has_drop = c.methods.iter().any(|m| matches!(&m.kind, MirStmtKind::FuncDef(f) if f.name == "drop"));
+                let has_drop = c.methods.iter().any(|m| matches!(&m.kind, MirStmtKind::FuncDef(f) if crate::ast::is_destructor(&f.name, &f.params)));
                 cg.layouts.borrow_mut().declare_class(&c.def, has_drop);
                 let params = c.def.type_params.iter().map(|p| p.name.clone()).collect();
                 let fields = c.def.fields.iter().map(|f| f.ty.clone()).collect();
@@ -6437,6 +6437,9 @@ impl<M: Module> Codegen<M> {
                         sig.returns.push(AbiParam::new(types::I64));
                         let tid = self.module.declare_function(&tramp_name, Linkage::Import, &sig).map_err(|e| e.to_string())?;
                         self.method_regs.push((type_name.to_string(), mf.name.clone(), tid));
+                        if crate::ast::is_destructor(&mf.name, &mf.params) {
+                            self.method_regs.push((type_name.to_string(), "__drop".to_string(), tid));
+                        }
                         if mf.name == "fmt" && crate::ast::decorator_trait(&mf.decorators).as_deref() == Some("Display") {
                             self.display_regs.push((type_name.to_string(), tid));
                         }
@@ -6444,6 +6447,11 @@ impl<M: Module> Codegen<M> {
                     }
                     let tid = self.lower_method_trampoline(mf, &tramp_name, fid, mf.throws.is_empty(), &abi)?;
                     self.method_regs.push((type_name.to_string(), mf.name.clone(), tid));
+                    // the destructor, registered under the runtime's own
+                    // name for it too (any other `drop` is a method)
+                    if crate::ast::is_destructor(&mf.name, &mf.params) {
+                        self.method_regs.push((type_name.to_string(), "__drop".to_string(), tid));
+                    }
                     if mf.name == "fmt" && crate::ast::decorator_trait(&mf.decorators).as_deref() == Some("Display") {
                         self.display_regs.push((type_name.to_string(), tid));
                     }

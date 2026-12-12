@@ -16,7 +16,7 @@ class Item:
     """
     key: int
 
-    def drop(var self):
+    def drop(own self):
         """Say so."""
         print("drop", self.key)
 

@@ -9973,3 +9973,14 @@ fn match_arms_that_leave_move_nothing_after_in_every_mode() {
         }
     }
 }
+
+/// tests/data/borrowing/drop_method.pat: only `drop(own self)` is the
+/// destructor; a method named `drop` taking `var self` and a key, or
+/// `self`, is an ordinary method, called where the program calls it and
+/// never at the end of the value's scope (fixed bug: the compiled modes
+/// crashed calling `S.drop(var self, key)` as the destructor).
+#[test]
+fn a_drop_method_other_than_the_destructor_in_every_mode() {
+    let src = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/borrowing/drop_method.pat")).unwrap();
+    runs_in_every_mode("drop_method", &src, "made 1\nu 2\nend\ndrop 1\n");
+}

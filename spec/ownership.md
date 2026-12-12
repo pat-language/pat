@@ -333,7 +333,9 @@ Compile errors (each with a span and a suggested fix):
 - `def m(var self)` — mutable borrow; the receiver must be a `var` binding.
 - `def m(own self)` — consumes the receiver (move).
 - `def drop(own self)` — destructor, run at end of owning scope and during
-  unwinding.
+  unwinding. Only this signature is the destructor: a method named `drop`
+  that takes `self` or `var self`, or other parameters, is an ordinary
+  method, called where the program calls it.
 
 ## 5b. Privacy and construction
 

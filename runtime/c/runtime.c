@@ -1853,10 +1853,12 @@ static PatMethodFn method_lookup(const char *tn, const char *name) {
     return fn;
 }
 
-/* a class's registered `drop`, NULL when none */
+/* a class's registered destructor (`drop(own self)`, registered as
+ * `__drop` too: a `drop` with another signature is a plain method), NULL
+ * when none */
 static void *drop_method_of(const char *class_name) {
     for (int64_t i = 0; i < g_methods_len; i++) {
-        if (strcmp(g_methods[i].class_name, class_name) == 0 && strcmp(g_methods[i].method_name, "drop") == 0) {
+        if (strcmp(g_methods[i].class_name, class_name) == 0 && strcmp(g_methods[i].method_name, "__drop") == 0) {
             return (void *)g_methods[i].fn;
         }
     }
@@ -1895,7 +1897,7 @@ void pat_register_method(const char *class_name, const char *method_name, PatMet
         g_methods_len++;
     }
     /* after the table: a descriptor made from now on finds it there */
-    if (strcmp(method_name, "drop") == 0) class_drop_set(class_name, fn);
+    if (strcmp(method_name, "__drop") == 0) class_drop_set(class_name, fn);
 }
 
 /* Display impls (`@trait(Display) def fmt(self) -> str`): class/enum
