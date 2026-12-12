@@ -9981,11 +9981,35 @@ fn match_arms_that_leave_move_nothing_after_in_every_mode() {
 
 /// tests/data/borrowing/drop_method.pat: only `drop(own self)` is the
 /// destructor; a method named `drop` taking `var self` and a key, or
-/// `self`, is an ordinary method, called where the program calls it and
+/// `self` and a number, is an ordinary method, called where the program calls it and
 /// never at the end of the value's scope (fixed bug: the compiled modes
 /// crashed calling `S.drop(var self, key)` as the destructor).
 #[test]
 fn a_drop_method_other_than_the_destructor_in_every_mode() {
     let src = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/borrowing/drop_method.pat")).unwrap();
     runs_in_every_mode("drop_method", &src, "made 1\nu 2\nend\ndrop 1\n");
+}
+
+/// A `drop` whose only parameter is its receiver, taken as `self` or
+/// `var self`, is a compile error at its `def` in every mode: it reads as
+/// a destructor and would not be one (the destructor is `drop(own
+/// self)`). A `drop` with further parameters is a method (above).
+#[test]
+fn a_receiver_only_drop_without_own_is_an_error_in_every_mode() {
+    for receiver in ["self", "var self"] {
+        let src = format!(
+            "\"\"\"D.\"\"\"\n\nclass V:\n    \"\"\"V.\n\n    n: n.\n    \"\"\"\n    n: int\n\n    def drop({}):\n        \"\"\"Go.\"\"\"\n        print(self.n)\n\nprint(V(1).n)\n",
+            receiver
+        );
+        for (mode, ok, out, err) in in_every_mode("drop_receiver", &src) {
+            assert!(!ok && out.is_empty(), "{} {}: accepted", receiver, mode);
+            assert!(
+                err.contains("main.pat:10:5: error: a destructor is `def drop(own self)`; give this method another name if it is not one"),
+                "{} {}: {}",
+                receiver,
+                mode,
+                err
+            );
+        }
+    }
 }

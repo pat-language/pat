@@ -26,18 +26,19 @@ class T:
         print("drop", self.n)
 
 class U:
-    """A `drop` that borrows its receiver.
+    """A `drop` that borrows its receiver and takes a number.
 
     n: its number.
     """
     n: int
 
-    def drop(self) -> int:
+    def drop(self, k: int) -> int:
         """Not a destructor.
 
-        returns: the number.
+        k: added to the number.
+        returns: the sum.
         """
-        return self.n
+        return self.n + k
 
 def main():
     """Run."""
@@ -48,5 +49,5 @@ def main():
     print("made", len(s.cur))
     var t = T(1)
     var u = U(2)
-    print("u", u.drop())
+    print("u", u.drop(0))
     print("end")

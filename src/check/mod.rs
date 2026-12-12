@@ -4400,6 +4400,14 @@ impl Checker {
                             method.span,
                         ));
                     }
+                    // a `drop` taking only its receiver, not `own`: meant
+                    // as the destructor, which it would not be
+                    if f.name == "drop" && matches!(f.params.as_slice(), [Param { kind: ParamKind::SelfRef | ParamKind::SelfMut }]) {
+                        return Err(self.err(
+                            "a destructor is `def drop(own self)`; give this method another name if it is not one".to_string(),
+                            method.span,
+                        ));
+                    }
                     if f.decorators.iter().any(|d| d.name == "staticmethod") {
                         return Err(self.err(
                             format!(

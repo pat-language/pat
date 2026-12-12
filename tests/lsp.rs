@@ -341,3 +341,23 @@ fn a_file_above_the_size_limit_is_not_analysed() {
     lsp.stop();
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A `drop` taking only `self` or `var self` is a diagnostic at its
+/// `def`: the destructor is `drop(own self)`.
+#[test]
+fn a_receiver_only_drop_without_own_is_a_diagnostic() {
+    let dir = scratch("drop_receiver");
+    let entry = dir.join("d.pat");
+    let text = "\"\"\"D.\"\"\"\n\nclass V:\n    \"\"\"V.\n\n    n: n.\n    \"\"\"\n    n: int\n\n    def drop(var self):\n        \"\"\"Go.\"\"\"\n        print(self.n)\n\nprint(V(1).n)\n";
+    std::fs::write(&entry, text).unwrap();
+    let uri = file_uri(&entry);
+    let mut lsp = Lsp::start().ready();
+    lsp.open(&uri, text);
+    let diags = lsp.diagnostics_for(&uri);
+    assert_eq!(diags.len(), 1, "{:?}", diags);
+    let msg = diags[0]["message"].as_str().unwrap();
+    assert!(msg.contains("a destructor is `def drop(own self)`; give this method another name if it is not one"), "{}", msg);
+    assert_eq!(diags[0]["range"]["start"]["line"].as_u64(), Some(9));
+    lsp.stop();
+    let _ = std::fs::remove_dir_all(&dir);
+}
