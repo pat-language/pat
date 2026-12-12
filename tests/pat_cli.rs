@@ -9278,7 +9278,9 @@ IoError("names.vcf.gz.tbi: a truncated index (its names run past its 40 bytes)")
 /// is longer than 16 bytes with a ValueError naming it, before the C
 /// library reads the pattern (Apple's overflows its stack on 32 `é`),
 /// in every mode; `[:` outside a bracket expression, or a bracket
-/// expression holding `:`, is no class name.
+/// expression holding `:`, is no class name, and a collating element
+/// before one is skipped (`[.-.]`: glibc refuses a multibyte one,
+/// macOS takes it).
 #[test]
 fn regex_class_names_are_checked_in_every_mode() {
     let prog = r#""""Character class names."""
@@ -9286,7 +9288,7 @@ fn regex_class_names_are_checked_in_every_mode() {
 def main():
     """Each pattern."""
     var e = "é" * 32
-    for p in ["[[:" + e + ":]]", "[[:" + "a" * 17 + ":]]", "x[^[:dígit:]]", "[[:alpha:]]x", "a[:é:]", "\\[[:é:]]", "[]a[:alpha:]]+", "[[.é.][:alnum:]]"]:
+    for p in ["[[:" + e + ":]]", "[[:" + "a" * 17 + ":]]", "x[^[:dígit:]]", "[[:alpha:]]x", "a[:é:]", "\\[[:é:]]", "[]a[:alpha:]]+", "[[.-.][:alnum:]]"]:
         match regex(p):
             case Ok(r):
                 print("ok", r.matches("x"), r.matches("é"))
@@ -9403,8 +9405,11 @@ def main() throws ValueError:
 
 /// csv_reader carries a record's quote state from line to line: a
 /// 400 KB file whose quote never closes reads as one record in well
-/// under a second, in every mode; quoted line breaks, doubled quotes,
-/// blank lines and CRLF read as before.
+/// under 5 seconds, in every mode (the interpreter takes 0.2 to 0.6 s
+/// alone, more beside the other tests; rescanning the record at each
+/// line took minutes); quoted line breaks, doubled quotes, blank lines
+/// and CRLF read as before. The program imports csv_reader alone: its
+/// module links csv_split's.
 #[test]
 fn csv_reader_unclosed_quote_is_linear_in_every_mode() {
     let mut big = b"x,\"".to_vec();
@@ -9414,7 +9419,7 @@ fn csv_reader_unclosed_quote_is_linear_in_every_mode() {
     let files = [("big.csv", big), ("ok.csv", b"a,\"b\nc\"\"\nd\",e\n\n\"f\"\"g\",h\r\n\"i\nj".to_vec())];
     let prog = r#""""csv_reader on an unclosed quote."""
 
-from std.csv import csv_reader, csv_split
+from std.csv import csv_reader
 from std.time import time_ns
 
 def main() throws IoError:
@@ -9427,7 +9432,7 @@ def main() throws IoError:
     for rec in csv_reader("big.csv", ',')?:
         n += 1
         print(len(rec), rec[0], rec[1].byte_len())
-    print(n, (time_ns() - t0) < 1000000000)
+    print(n, (time_ns() - t0) < 5000000000)
     var r = csv_reader("ok.csv", ',')?
     for rec in r:
         print(rec, r.line)

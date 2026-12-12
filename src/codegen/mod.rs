@@ -4361,6 +4361,63 @@ mod tests {
         assert!(files("print(1)\n").contains(&"runtime/std/fmt.pat"));
         let csv = files("r = csv_split(\"a,b\", ',')\n");
         assert!(["runtime/std/csv.pat", "runtime/std/fs.pat", "runtime/std/fmt.pat"].iter().all(|f| csv.contains(f)));
+        // a std module that calls another's declared name declares that
+        // it calls the module (`# calls:`), so a program naming only the
+        // first links both
+        for (path, src) in &RUNTIME_LIBRARY[core..] {
+            let (own, calls) = module_decl(src);
+            // the code, docstrings and comments left out
+            let code: String = src.split("\"\"\"").step_by(2).collect::<Vec<_>>().join(" ");
+            let code: String = code.lines().map(|l| l.split('#').next().unwrap_or("")).collect::<Vec<_>>().join("\n");
+            // and the strings' text
+            let mut quote = None;
+            let mut escaped = false;
+            let code: String = code
+                .chars()
+                .filter(|&c| match quote {
+                    Some(q) => {
+                        let end = !escaped && c == q;
+                        escaped = !escaped && c == '\\';
+                        if end || c == '\n' {
+                            quote = None;
+                        }
+                        false
+                    }
+                    None => {
+                        if c == '"' || c == '\'' {
+                            quote = Some(c);
+                        }
+                        true
+                    }
+                })
+                .collect();
+            // `name(` as a call: not a method, an attribute or a def
+            let calls_name = |n: &str| {
+                code.match_indices(&format!("{}(", n)).any(|(i, _)| {
+                    let before = code[..i].chars().next_back();
+                    !before.is_some_and(|c| c.is_alphanumeric() || c == '_' || c == '.') && !code[..i].ends_with("def ")
+                })
+            };
+            // the modules it links, as library_files_for follows them
+            let mut linked: Vec<usize> = Vec::new();
+            let mut todo: Vec<usize> = calls.iter().map(|m| std_module(m)).collect();
+            while let Some(i) = todo.pop() {
+                if !linked.contains(&i) {
+                    linked.push(i);
+                    todo.extend(module_decl(RUNTIME_LIBRARY[i].1).1.iter().map(|m| std_module(m)));
+                }
+            }
+            for (k, (other, osrc)) in RUNTIME_LIBRARY.iter().enumerate().skip(core) {
+                let stem = other.trim_start_matches("runtime/std/").trim_end_matches(".pat");
+                // fmt's names are builtins (`str`) and node kinds that
+                // bring it in, not functions of its own
+                if other == path || stem == "fmt" || linked.contains(&k) {
+                    continue;
+                }
+                let used: Vec<&str> = module_decl(osrc).0.into_iter().filter(|n| !own.contains(n) && calls_name(n)).collect();
+                assert!(used.is_empty(), "{} uses {:?} of {} without `# calls: {}`", path, used, other, stem);
+            }
+        }
     }
 
     /// Compile `src` to a native binary and run it; returns (stdout,

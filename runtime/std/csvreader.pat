@@ -1,5 +1,5 @@
 # names: csv_reader CsvReader
-# calls: fs builtins
+# calls: csv fs builtins
 """std.csv's streaming reader, in every mode: the records of a
 delimited file one at a time (`for rec in r`), by the rules of
 `read_csv` (a quoted field may span lines, blank lines are skipped,
