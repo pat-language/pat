@@ -850,11 +850,19 @@ fn global_bindings(c: &Checker, body: &[HirStmt], last_use: &HashMap<String, Spa
     // the scopes of the functions enclosing a nested `def`: the global
     // scope is the first, the body's own the last
     let enclosing = c.scopes.get(1..c.scopes.len().saturating_sub(1)).unwrap_or(&[]);
+    // a body of the runtime library sees the library's module-level
+    // bindings only: a std function's local `y` is no program's global
+    // `y`
+    let in_library = |file: usize| crate::codegen::library_file_name(file).is_some();
+    let library_body = body.first().is_some_and(|s| in_library(s.span.file));
     named
         .into_iter()
         .filter_map(|n| {
             let g = *c.imm_globals.get(&n)?;
             if enclosing.iter().any(|sc| sc.contains_key(&n)) {
+                return None;
+            }
+            if library_body && !in_library(g.file) {
                 return None;
             }
             Some((n, Binding { mutable: false, borrow: BorrowKind::Owned, moved: false, origin: Origin::Global(g) }))
@@ -1630,7 +1638,13 @@ impl<'a> BorrowChecker<'a> {
     /// A loop body that leaves a binding of the enclosing scope moved
     /// would use it again on the next iteration.
     fn check_loop_moves(&self, before: &HashMap<String, Binding>, span: Span) -> CResult<()> {
+        // a binding the pass declares is a new one each pass, whatever
+        // binding of the same name (a module-level one) it hides
+        let own = self.scopes.last();
         for (name, b) in &self.bindings {
+            if own.is_some_and(|sc| sc.contains(name)) {
+                continue;
+            }
             if b.moved && before.get(name).map_or(false, |o| !o.moved) {
                 return Err(err(
                     format!(

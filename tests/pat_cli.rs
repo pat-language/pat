@@ -9820,3 +9820,129 @@ fn walk_for(dir: &Path, suffix: &str) -> Option<PathBuf> {
     }
     None
 }
+
+/// Run the program `src` in every mode, in a directory of its own named
+/// after `tag`: `pat check` (a pat.toml names it the entry), `pat run`,
+/// `pat run --interp`, the binary patc builds and the one `patc
+/// --release` builds. Each mode's name, success, standard output and
+/// error (a build that fails gives its own error, and no output).
+fn in_every_mode(tag: &str, src: &str) -> Vec<(&'static str, bool, String, String)> {
+    let dir = std::env::temp_dir().join(format!("pat_cli_{}_{}", tag, std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("main.pat"), src).unwrap();
+    std::fs::write(dir.join("pat.toml"), format!("[package]\nname = \"{}\"\nentry = \"main.pat\"\n", tag)).unwrap();
+    let mut outs = Vec::new();
+    for (mode, args) in [("check", &["check"][..]), ("jit", &["run", "main.pat"][..]), ("interp", &["run", "--interp", "main.pat"][..])] {
+        let (ok, out, err) = pat(&dir, args);
+        outs.push((mode, ok, out, err));
+    }
+    for (mode, flags) in [("patc", &[][..]), ("patc --release", &["--release"][..])] {
+        let st = Command::new(env!("CARGO_BIN_EXE_patc")).args(["main.pat", "-o", "bin"]).args(flags).current_dir(&dir).output().unwrap();
+        if !st.status.success() {
+            outs.push((mode, false, String::new(), String::from_utf8_lossy(&st.stderr).into_owned()));
+            continue;
+        }
+        let run = Command::new(dir.join("bin")).current_dir(&dir).output().unwrap();
+        let _ = std::fs::remove_file(dir.join("bin"));
+        outs.push((mode, run.status.success(), String::from_utf8_lossy(&run.stdout).into_owned(), String::from_utf8_lossy(&run.stderr).into_owned()));
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    outs
+}
+
+/// Every mode accepts `src` and prints `want` (`pat check` prints
+/// nothing).
+fn runs_in_every_mode(tag: &str, src: &str, want: &str) {
+    for (mode, ok, out, err) in in_every_mode(tag, src) {
+        assert!(ok, "{}: {}", mode, err);
+        if mode != "check" {
+            assert_eq!(out, want, "{}: {}", mode, err);
+        }
+    }
+}
+
+/// The names the runtime library's functions bind (their locals and
+/// loop variables), read from runtime/core and runtime/std.
+fn runtime_local_names() -> std::collections::BTreeSet<String> {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("runtime");
+    let ident = |s: &str| -> String { s.chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect() };
+    let mut names = std::collections::BTreeSet::new();
+    for sub in ["core", "std"] {
+        for e in std::fs::read_dir(root.join(sub)).unwrap().flatten() {
+            if e.path().extension().map_or(true, |x| x != "pat") {
+                continue;
+            }
+            for line in std::fs::read_to_string(e.path()).unwrap().lines() {
+                if !line.starts_with(' ') {
+                    continue;
+                }
+                let t = line.trim_start();
+                if let Some(rest) = t.strip_prefix("for ") {
+                    // `for a, b in ...`, `for var i in ...`
+                    if let Some((targets, _)) = rest.split_once(" in ") {
+                        names.extend(targets.trim_start_matches("var ").split(|c: char| !(c.is_alphanumeric() || c == '_')).map(ident));
+                    }
+                    continue;
+                }
+                let t = t.strip_prefix("var ").unwrap_or(t);
+                let n = ident(t);
+                let rest = t[n.len()..].trim_start();
+                // `n = ...`, `n: T = ...`, not `n == ...`
+                let binds = (rest.starts_with('=') && !rest.starts_with("==")) || (rest.starts_with(':') && rest.contains(" = "));
+                if binds {
+                    names.insert(n);
+                }
+            }
+        }
+    }
+    names.retain(|n| n.chars().next().is_some_and(|c| c.is_alphabetic()) && !matches!(n.as_str(), "self" | "var" | "in"));
+    names
+}
+
+/// A module-level binding named like a local of a runtime library
+/// function leaves the library's functions their own locals, in every
+/// mode (fixed bug: `y = 1` failed the compiled modes with "`y` is moved
+/// inside a loop" at runtime/core/list.pat). The program binds a global
+/// for every name the library's functions bind and brings in the std
+/// modules; `pat check` and `patc --check` also see std.gpu,
+/// std.parquet and std.pty, which the program cannot run in every mode.
+/// A loop of the program's own that binds a module-level name again
+/// passes too.
+#[test]
+fn globals_named_like_runtime_locals_in_every_mode() {
+    let names = runtime_local_names();
+    assert!(names.contains("y") && names.contains("x") && names.len() > 500, "{}", names.len());
+    let imports = [
+        ("args", "getopt"), ("array", "matmul"), ("bgzf", "bgzf_open"), ("crypto", "sha256"), ("csv", "csv_split"),
+        ("csv", "csv_reader"), ("dataframe", "DataFrame"), ("datetime", "make_date"), ("fs", "read_file"),
+        ("gzip", "gz_open"), ("hash", "fnv1a64"), ("json", "json_loads"), ("math", "normal_cdf"), ("net", "connect"),
+        ("plot", "Figure"), ("process", "run_process"), ("random", "pcg32"), ("re", "regex"), ("stats", "mean"),
+        ("sync", "Arc"), ("table", "line_reader"), ("yaml", "yaml_loads"),
+    ];
+    let program = |imports: &[(&str, &str)]| {
+        let mut src = String::from("\"\"\"Globals named like the runtime library's locals.\"\"\"\n\n");
+        for (m, n) in imports {
+            src.push_str(&format!("from std.{} import {}\n", m, n));
+        }
+        src.push('\n');
+        for n in names.iter().filter(|n| !imports.iter().any(|(_, i)| i == n)) {
+            src.push_str(&format!("{} = 1\n", n));
+        }
+        src.push_str("\nprint(sorted([3, 1, 2]), {\"a\": 1}, {2}, \"ab\".upper(), y, x)\n");
+        src
+    };
+    runs_in_every_mode("runtime_locals", &program(&imports), "[1, 2, 3] {a: 1} {2} AB 1 1\n");
+    let dir = std::env::temp_dir().join(format!("pat_cli_runtime_locals_check_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut all = imports.to_vec();
+    all.extend([("gpu", "Device"), ("dataframe", "read_parquet"), ("pty", "start_pty")]);
+    std::fs::write(dir.join("all.pat"), program(&all)).unwrap();
+    let c = Command::new(env!("CARGO_BIN_EXE_patc")).args(["all.pat", "--check"]).current_dir(&dir).output().unwrap();
+    assert!(c.status.success(), "{}", String::from_utf8_lossy(&c.stderr));
+    let _ = std::fs::remove_dir_all(&dir);
+    // a loop's own binding hides a module-level one of the same name
+    let own = "\"\"\"Own.\"\"\"\n\ny = [7]\n\ndef take(l: own list[int]) -> int:\n    \"\"\"Take.\n\n    l: the list.\n    returns: its length.\n    \"\"\"\n    return len(l)\n\ndef f() -> int:\n    \"\"\"Loop.\n\n    returns: the lengths.\n    \"\"\"\n    var t = 0\n    for i in range(3):\n        var y = [i, i]\n        t += take(y)\n    var j = 0\n    while j < 2:\n        var y = [j]\n        t += take(y)\n        j += 1\n    return t\n\nprint(f(), y)\n";
+    runs_in_every_mode("loop_hides_global", own, "8 [7]\n");
+}
