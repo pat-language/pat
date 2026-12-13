@@ -521,6 +521,8 @@ struct Collector<'a> {
 fn is_mode_write(args: &[HirExpr]) -> Option<bool> {
     match args.get(1).map(|a| &a.kind) {
         Some(HirExprKind::Str(m)) => Some(m.chars().any(|c| matches!(c, 'w' | 'a' | 'x' | '+'))),
+        // no mode: "r"
+        None if args.len() == 1 => Some(false),
         _ => None,
     }
 }

@@ -286,6 +286,14 @@ def __fs_open(path: str, mode: str) -> Result[File, IoError]:
             return Err(IoError(f"cannot open {path}"))
         return Ok(__file_of(f))
 
+def __fs_open_read(path: str) -> Result[File, IoError]:
+    """`open(path)`: `open(path, "r")`.
+
+    path: the file.
+    returns: the File, or an IoError.
+    """
+    return __fs_open(path, "r")
+
 def __fs_read_file(path: str) -> Result[str, IoError]:
     """`read_file(path)`: a file's text (UTF-8; other bytes are an
     IoError: read_bytes reads them).

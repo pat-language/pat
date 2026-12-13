@@ -203,6 +203,7 @@ fn clone_fn(f: &str, targs: &[Type]) -> String {
 /// count.
 fn library_fn(name: &str, nargs: usize) -> Option<&'static str> {
     Some(match (name, nargs) {
+        ("open", 1) => "__fs_open_read",
         ("open", 2) => "__fs_open",
         ("read_file", 1) => "__fs_read_file",
         ("read_bytes", 1) => "__fs_read_bytes",

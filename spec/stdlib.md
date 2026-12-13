@@ -655,7 +655,9 @@ well-formed UTF-8. `read_file` alone refuses such bytes with an
 `IoError`; `read_bytes` gives them as they are, and std.crypto's
 `decode_utf8_lossy` replaces them the same way.
 
-- `File`: `open(path: str, mode: str) -> Result[File, IoError]`
+- `File`: `open(path: str, mode: str = "r") -> Result[File, IoError]`
+  — `"r"` reads, `"w"` writes (truncating), `"a"` appends; `open(path)`
+  reads, as Python's
   - `read_line(var self) -> Result[str, IoError]`
   - `write(var self, s: str) -> Result[none, IoError]` — buffered: the
     text reaches the file when it is closed (or dropped, or the program

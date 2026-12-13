@@ -223,16 +223,18 @@ pub(crate) fn bi_type(interp: &mut Interp, args: Vec<Value>) -> InterpResult<Val
 }
 
 pub(crate) fn bi_open(_interp: &mut Interp, args: Vec<Value>) -> InterpResult<Value> {
-    if args.len() != 2 {
-        return Err(type_error("open() takes 2 arguments (path, mode)".to_string()));
+    // `open(path)` reads, as Python's
+    if args.len() != 1 && args.len() != 2 {
+        return Err(type_error("open() takes 1 or 2 arguments (path, mode)".to_string()));
     }
     let path = match &args[0] {
         Value::Str(s) => s.to_string(),
         other => return Err(type_error(format!("open() path must be str, got {}", type_name(other)))),
     };
-    let mode = match &args[1] {
-        Value::Str(s) => s.to_string(),
-        other => return Err(type_error(format!("open() mode must be str, got {}", type_name(other)))),
+    let mode = match args.get(1) {
+        None => "r".to_string(),
+        Some(Value::Str(s)) => s.to_string(),
+        Some(other) => return Err(type_error(format!("open() mode must be str, got {}", type_name(other)))),
     };
     let file = match mode.as_str() {
         "r" => std::fs::File::open(&path),

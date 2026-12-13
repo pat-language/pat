@@ -7397,6 +7397,44 @@ def main() throws IoError:
         print(str(e))
 "#;
 
+/// `open(path)` reads, as `open(path, "r")`, in every mode (it passed
+/// the checker and then failed in each).
+#[test]
+fn open_with_one_argument_reads_in_every_mode() {
+    let dir = std::env::temp_dir().join(format!("pat_cli_open1_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("t.pat"), OPEN_ONE_ARG).unwrap();
+    std::fs::write(dir.join("in.txt"), "first\n\nthird\n").unwrap();
+    let want = "first\n\nthird\n3\n";
+    for args in [&["run", "t.pat"][..], &["run", "--interp", "t.pat"][..]] {
+        let st = Command::new(env!("CARGO_BIN_EXE_pat")).args(args).current_dir(&dir).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&st.stdout), want, "{:?}: {}", args, String::from_utf8_lossy(&st.stderr));
+    }
+    for rel in [&[][..], &["--release"][..]] {
+        let st = Command::new(env!("CARGO_BIN_EXE_patc")).args(["t.pat", "-o", "tbin"]).args(rel).current_dir(&dir).output().unwrap();
+        assert!(st.status.success(), "{}", String::from_utf8_lossy(&st.stderr));
+        let run = Command::new(dir.join("tbin")).current_dir(&dir).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&run.stdout), want, "{:?}", rel);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+const OPEN_ONE_ARG: &str = r#""""open(path) reads."""
+
+
+def main() throws IoError:
+    """Read a file through open(path).
+
+    throws IoError: it cannot be read.
+    """
+    var n = 0
+    for line in open("in.txt")?:
+        print(line)
+        n += 1
+    print(n)
+"#;
+
 #[test]
 fn string_literals_hold_nul_in_every_mode() {
     let dir = std::env::temp_dir().join(format!("pat_cli_nul_{}", std::process::id()));
