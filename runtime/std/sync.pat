@@ -36,11 +36,68 @@ extern "C":
     fn __c_pat_atomic_store(a: int, v: int)
     fn __c_pat_atomic_add(a: int, d: int) -> int
     fn __c_pat_atomic_cas(a: int, expected: int, v: int) -> int
+    fn __c_pat_future_event_new() -> ptr[uint8]
+    fn __c_pat_future_event_free(e: ptr[uint8])
+    fn __c_pat_future_event_set(e: ptr[uint8])
+    fn __c_pat_future_event_clear(e: ptr[uint8])
+    fn __c_pat_future_event_is_set(e: ptr[uint8]) -> int
+    fn __c_pat_future_event_wait(e: ptr[uint8])
 
 def __future_yield_now():
     """`yield_now()` (std.future)."""
     unsafe:
         __c_pat_yield_now()
+
+def __event_new() -> ptr[uint8]:
+    """A new Event's state (std.future, runtime/std/future.pat): not set,
+    nobody waiting.
+
+    returns: its handle.
+    """
+    unsafe:
+        return __c_pat_future_event_new()
+
+def __event_free(e: ptr[uint8]):
+    """An Event's state let go.
+
+    e: its handle.
+    """
+    unsafe:
+        __c_pat_future_event_free(e)
+
+def __event_set(e: ptr[uint8]):
+    """Set an Event: every future waiting on it is woken.
+
+    e: its handle.
+    """
+    unsafe:
+        __c_pat_future_event_set(e)
+
+def __event_clear(e: ptr[uint8]):
+    """Clear an Event.
+
+    e: its handle.
+    """
+    unsafe:
+        __c_pat_future_event_clear(e)
+
+def __event_is_set(e: ptr[uint8]) -> bool:
+    """Is an Event set?
+
+    e: its handle.
+    returns: whether it is.
+    """
+    unsafe:
+        return __c_pat_future_event_is_set(e) != 0
+
+def __event_wait(e: ptr[uint8]):
+    """Wait until an Event is set: at once when it is, else the running
+    future suspends until `set` wakes it.
+
+    e: its handle.
+    """
+    unsafe:
+        __c_pat_future_event_wait(e)
 
 def __task_set_threads(n: int):
     """`set_threads(n)` (std.task).

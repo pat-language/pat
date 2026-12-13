@@ -1198,6 +1198,18 @@ The functions over native arrays (spec/types.md, *Native arrays*):
   future still running when its `block_on` returns stops there.
 - `sleep(seconds: float) -> Future[none]` — suspend without blocking the
   thread
+- `Event()` — a flag futures wait on (Python's `asyncio.Event`), not
+  set at first: `set()` sets it and wakes every future waiting on it,
+  `clear()` clears it, `is_set() -> bool`, and `wait() -> Future[none]`
+  completes once it is set (at once when it is already). A woken future
+  completes even if the event is cleared before it runs again. A server
+  uses one for a long poll: the request that waits awaits `wait()`, the
+  connection that queues a message calls `set()`, on the same event
+  loop, without polling. A wait that nothing can end is the event
+  loop's deadlock panic. An `Event` belongs to its thread's event
+  loops: it is neither `Send` nor `Sync`, so a spawned task cannot use
+  one (moved to it, through `Arc`/`Mutex`, or as a global) — a compile
+  error, not a race. In every mode, the wasm target's included
 - `yield_now()` — give the event loop's other ready futures a turn: the
   calling one goes to the back of the ready queue, and the next ready one
   runs at once (a direct switch, some 15 ns). A plain function may call

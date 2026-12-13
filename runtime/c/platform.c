@@ -1115,6 +1115,8 @@ struct Exec {
     Waiter *timers;        /* sorted by (deadline, seq) */
     Waiter *fds;           /* in registration order */
     int64_t seq;
+    uint64_t id;           /* unique among the executors (std.future's Event) */
+    Exec *outer;           /* the executor this one's block_on was called in */
 };
 
 /* the context switch: save the callee-saved registers on the current
@@ -1422,10 +1424,14 @@ static void exec_wait(Exec *ex) {
 }
 
 /* the event loop of a root future: run until it is done */
+static uint64_t g_exec_ids = 0;
+
 static void *exec_block_on(void *fut) {
     Exec ex;
     memset(&ex, 0, sizeof ex);
     Exec *saved = t_exec;
+    ex.id = __atomic_add_fetch(&g_exec_ids, 1, __ATOMIC_RELAXED);
+    ex.outer = saved;
     t_exec = &ex;
     Coro *root = coro_new(fut);
     exec_ready(&ex, root);
@@ -1446,6 +1452,87 @@ static void *exec_block_on(void *fut) {
     coro_free(root);
     t_exec = saved;
     return result;
+}
+
+/* ----- std.future's Event (runtime/std/future.pat has the rest) -----
+ * A flag and the coroutines waiting for it, each with its executor's id.
+ * `set` wakes the waiters of the running executor; a waiter of an
+ * executor that ended is let go (it never runs again); one of an outer
+ * executor (a block_on called from a future) panics: that loop is not
+ * running. An Event is not Send (its handle is a pointer): another
+ * thread cannot reach it. */
+typedef struct EvWaiter {
+    Coro *coro;
+    uint64_t exec_id;
+    struct EvWaiter *next;
+} EvWaiter;
+
+typedef struct EventData {
+    int set;
+    EvWaiter *waiters;     /* in registration order */
+} EventData;
+
+void *pat_future_event_new(void) {
+    EventData *e = (EventData *)calloc(1, sizeof(EventData));
+    if (!e) pat_panic_msg("out of memory");
+    return e;
+}
+
+void pat_future_event_free(void *ev) {
+    EventData *e = (EventData *)ev;
+    while (e->waiters) {
+        EvWaiter *w = e->waiters;
+        e->waiters = w->next;
+        free(w);
+    }
+    free(e);
+}
+
+/* is an executor running on this thread (the current one or an outer)? */
+static Exec *exec_live(uint64_t id) {
+    for (Exec *x = t_exec; x; x = x->outer)
+        if (x->id == id) return x;
+    return NULL;
+}
+
+void pat_future_event_set(void *ev) {
+    EventData *e = (EventData *)ev;
+    Exec *ex = t_exec;
+    for (EvWaiter *w = e->waiters; w; w = w->next) {
+        Exec *x = exec_live(w->exec_id);
+        if (x && x != ex)
+            pat_panic_msg("RuntimeError: Event.set(): a future of an outer event loop waits on it (set it from that loop)");
+    }
+    e->set = 1;
+    EvWaiter *w = e->waiters;
+    e->waiters = NULL;
+    while (w) {
+        EvWaiter *next = w->next;
+        if (ex && w->exec_id == ex->id) exec_ready(ex, w->coro);
+        free(w);
+        w = next;
+    }
+}
+
+void pat_future_event_clear(void *ev) { ((EventData *)ev)->set = 0; }
+
+int64_t pat_future_event_is_set(void *ev) { return ((EventData *)ev)->set; }
+
+/* the body of `await event.wait()`: at once when it is set, else the
+ * running coroutine waits until `set` wakes it */
+void pat_future_event_wait(void *ev) {
+    EventData *e = (EventData *)ev;
+    if (e->set) return;
+    Exec *ex = t_exec;
+    if (!ex || !ex->current) pat_panic_msg("RuntimeError: deadlock: Event.wait() outside an event loop, and nothing can set the event");
+    EvWaiter *w = (EvWaiter *)calloc(1, sizeof(EvWaiter));
+    if (!w) pat_panic_msg("out of memory");
+    w->coro = ex->current;
+    w->exec_id = ex->id;
+    EvWaiter **at = &e->waiters;
+    while (*at) at = &(*at)->next;
+    *at = w;
+    coro_suspend();
 }
 
 /* yield_now(): the current coroutine to the back of the ready queue,

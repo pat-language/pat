@@ -7716,6 +7716,124 @@ def main() throws IoError:
     print(listen_unix("nodir/x.sock", 0o600).is_err())
 "#;
 
+/// std.future's `Event`: a long poll on a Unix socket server waits for
+/// another connection's request to set it, on one event loop, without
+/// polling; the same in every mode. An Event is not Send: spawned work
+/// that would set it from another thread is a compile error.
+#[test]
+fn event_wakes_a_long_poll_in_every_mode() {
+    let dir = std::env::temp_dir().join(format!("pat_cli_event_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("t.pat"), EVENT_LONG_POLL).unwrap();
+    let want = "[served, woken, posted]\ntrue\n";
+    for (mode, mut c) in every_mode_commands(&dir, "t.pat") {
+        let st = c.output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&st.stdout), want, "{}: {}", mode, String::from_utf8_lossy(&st.stderr));
+    }
+    std::fs::write(dir.join("s.pat"), EVENT_SPAWNED).unwrap();
+    for args in [&["run", "s.pat"][..], &["run", "--interp", "s.pat"][..]] {
+        let st = Command::new(env!("CARGO_BIN_EXE_pat")).args(args).current_dir(&dir).output().unwrap();
+        assert!(!st.status.success());
+        let err = String::from_utf8_lossy(&st.stderr);
+        assert!(err.contains("`e` is not Send (Event)"), "{:?}: {}", args, err);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+const EVENT_LONG_POLL: &str = r#""""A long poll woken by another connection's request, on one loop."""
+
+from std.future import Event, block_on, gather, sleep
+from std.net import listen_unix, connect_unix
+
+
+async def handle(c: Conn, ready: Event) -> none throws IoError:
+    """One request: `wait` answers once a post came (a long poll, without
+    polling); `post` wakes it.
+
+    c: the connection.
+    ready: set by a post.
+    throws IoError: a socket failed.
+    """
+    var req = await c.read(100)
+    if req == "wait":
+        await ready.wait()
+        await c.write("woken")
+    else:
+        ready.set()
+        await c.write("posted")
+    c.close()
+
+
+async def serve(l: Listener, ready: Event, n: int) -> str throws IoError:
+    """Serve n connections, each beside the others.
+
+    l: the listener.
+    ready: the event.
+    n: how many.
+    returns: done.
+    throws IoError: a socket failed.
+    """
+    var handles: list[Future[none]] = []
+    for i in range(n):
+        var c = await l.accept()
+        handles.append(spawn_local(handle(c, ready)))
+    for h in handles:
+        await h
+    return "served"
+
+
+async def ask(path: str, req: str, delay: float) -> str throws IoError:
+    """One request after a delay.
+
+    path: the socket.
+    req: the request.
+    delay: seconds to wait first.
+    returns: the answer.
+    throws IoError: a socket failed.
+    """
+    await sleep(delay)
+    var c = await connect_unix(path)
+    await c.write(req)
+    return await c.read(100)
+
+
+def main() throws IoError:
+    """A waiting client, then a posting one.
+
+    throws IoError: a socket failed.
+    """
+    if exists("lp.sock"):
+        remove("lp.sock")?
+    var l = listen_unix("lp.sock", 0o600)?
+    var ready = Event()
+    print(block_on(gather([serve(l, ready, 2), ask("lp.sock", "wait", 0.0), ask("lp.sock", "post", 0.05)])))
+    print(ready.is_set())
+    remove("lp.sock")?
+"#;
+
+const EVENT_SPAWNED: &str = r#""""An Event set from another thread."""
+
+from std.future import Event
+
+
+def setter(e: Event) -> int:
+    """Set it.
+
+    e: the event.
+    returns: 1.
+    """
+    e.set()
+    return 1
+
+
+def main():
+    """Run."""
+    var e = Event()
+    var t = spawn setter(e)
+    print(t.join())
+"#;
+
 #[test]
 fn string_literals_hold_nul_in_every_mode() {
     let dir = std::env::temp_dir().join(format!("pat_cli_nul_{}", std::process::id()));

@@ -1112,6 +1112,9 @@ pub struct Interp {
     sched: sched::Sched,
     /// the async executor running (inside `block_on`)
     exec: Option<Box<aio::Exec>>,
+    /// std.future's Events (runtime/std/future.pat), by handle; the
+    /// executors running (their ids, the innermost last) and the last id
+    events: aio::Events,
     /// the locks a panic left poisoned, weakly held: a poisoned lock
     /// still goes (its value dropped) with its last holder, and its
     /// address is not reused while the entry is kept
@@ -1151,6 +1154,7 @@ impl Interp {
             live_guards: Vec::new(),
             sched: sched::Sched::default(),
             exec: None,
+            events: aio::Events::default(),
             poisoned_locks: Vec::new(),
             checker: None,
             ptr_boxes: HashMap::new(),
@@ -1474,6 +1478,16 @@ impl Interp {
         def("perf_counter", Value::Builtin("perf_counter".into(), builtins::bi_perf_counter));
         def("exit", Value::Builtin("exit".into(), builtins::bi_exit));
         def("__files_settle", Value::Builtin("__files_settle".into(), builtins::bi_files_settle));
+        for (n, f) in [
+            ("__event_new", aio::bi_event_new as fn(&mut Interp, Vec<Value>) -> InterpResult<Value>),
+            ("__event_free", aio::bi_event_free),
+            ("__event_set", aio::bi_event_set),
+            ("__event_clear", aio::bi_event_clear),
+            ("__event_is_set", aio::bi_event_is_set),
+            ("__event_wait", aio::bi_event_wait),
+        ] {
+            def(n, Value::Builtin(n.into(), f));
+        }
         def("__str_make", Value::Builtin("__str_make".into(), builtins::bi_str_make));
         def("__str_make_lossy", Value::Builtin("__str_make_lossy".into(), builtins::bi_str_make));
         def("__file_of", Value::Builtin("__file_of".into(), builtins::bi_file_of));

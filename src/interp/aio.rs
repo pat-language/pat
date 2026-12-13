@@ -147,6 +147,18 @@ pub struct Exec {
     /// registration order, and their waits
     sched_waits: Vec<(usize, super::sched::Wait)>,
     seq: u64,
+    /// unique among the executors (an Event's waiters carry it)
+    id: u64,
+}
+
+/// std.future's Events: each one's flag and waiters (the coroutine and
+/// its executor's id), by handle; the executors running, innermost last.
+#[derive(Default)]
+pub struct Events {
+    states: HashMap<usize, (bool, Vec<(u64, usize)>)>,
+    last: usize,
+    running: Vec<u64>,
+    last_exec: u64,
 }
 
 impl Interp {
@@ -273,9 +285,13 @@ impl Interp {
 
     /// The event loop of a root future: run until it is done.
     pub(crate) fn exec_block_on(&mut self, fut: Value) -> InterpResult<Value> {
-        let saved = self.exec.replace(Box::new(Exec::default()));
+        self.events.last_exec += 1;
+        let id = self.events.last_exec;
+        self.events.running.push(id);
+        let saved = self.exec.replace(Box::new(Exec { id, ..Exec::default() }));
         let result = self.exec_loop(fut);
         self.exec = saved;
+        self.events.running.pop();
         result
     }
 
@@ -849,4 +865,86 @@ pub(crate) fn bi_gather(_interp: &mut Interp, args: Vec<Value>) -> InterpResult<
         Value::List(l) => Ok(aio_value(AioFuture::Gather(l.borrow().clone()))),
         other => Err(type_error(format!("gather() expects a list of futures, got {}", type_name(&other)))),
     }
+}
+
+/// An Event's handle (a `ptr[uint8]` in runtime/std/future.pat).
+fn event_handle(args: &[Value]) -> InterpResult<usize> {
+    match args.first() {
+        Some(Value::Ptr(p)) => Ok(p.addr),
+        _ => Err(type_error("an Event's handle".to_string())),
+    }
+}
+
+/// `__event_new()`: a new Event's state (not set, nobody waiting).
+pub(crate) fn bi_event_new(interp: &mut Interp, _args: Vec<Value>) -> InterpResult<Value> {
+    interp.events.last += 1;
+    let h = interp.events.last;
+    interp.events.states.insert(h, (false, Vec::new()));
+    Ok(Value::Ptr(PtrVal { addr: h, owned: Rc::new(std::cell::Cell::new(false)), elem: None }))
+}
+
+/// `__event_free(e)`: its state let go.
+pub(crate) fn bi_event_free(interp: &mut Interp, args: Vec<Value>) -> InterpResult<Value> {
+    let h = event_handle(&args)?;
+    interp.events.states.remove(&h);
+    Ok(Value::None)
+}
+
+/// `__event_set(e)`: set; the waiters of the running executor are
+/// woken, those of an executor that ended let go; one of an outer
+/// executor (not running) panics, as the runtime's does.
+pub(crate) fn bi_event_set(interp: &mut Interp, args: Vec<Value>) -> InterpResult<Value> {
+    let h = event_handle(&args)?;
+    let current = interp.exec.as_ref().map(|e| e.id);
+    let waiters = match interp.events.states.get(&h) {
+        Some((_, w)) => w.clone(),
+        None => return Ok(Value::None),
+    };
+    if waiters.iter().any(|(x, _)| Some(*x) != current && interp.events.running.contains(x)) {
+        return Err(Signal::Panic(exception("RuntimeError", "Event.set(): a future of an outer event loop waits on it (set it from that loop)")));
+    }
+    if let Some(st) = interp.events.states.get_mut(&h) {
+        st.0 = true;
+        st.1.clear();
+    }
+    for (x, id) in waiters {
+        if Some(x) == current {
+            interp.exec_mut().ready.push_back(id);
+        }
+    }
+    Ok(Value::None)
+}
+
+/// `__event_clear(e)`
+pub(crate) fn bi_event_clear(interp: &mut Interp, args: Vec<Value>) -> InterpResult<Value> {
+    let h = event_handle(&args)?;
+    if let Some(st) = interp.events.states.get_mut(&h) {
+        st.0 = false;
+    }
+    Ok(Value::None)
+}
+
+/// `__event_is_set(e) -> bool`
+pub(crate) fn bi_event_is_set(interp: &mut Interp, args: Vec<Value>) -> InterpResult<Value> {
+    let h = event_handle(&args)?;
+    Ok(Value::Bool(interp.events.states.get(&h).map_or(false, |st| st.0)))
+}
+
+/// `__event_wait(e)`: at once when the event is set, else the running
+/// coroutine waits until `set` wakes it.
+pub(crate) fn bi_event_wait(interp: &mut Interp, args: Vec<Value>) -> InterpResult<Value> {
+    let h = event_handle(&args)?;
+    if interp.events.states.get(&h).map_or(true, |st| st.0) {
+        return Ok(Value::None);
+    }
+    if !interp.in_coroutine() {
+        return Err(Signal::Panic(exception("RuntimeError", "deadlock: Event.wait() outside an event loop, and nothing can set the event")));
+    }
+    let ex = interp.exec_mut();
+    let (x, id) = (ex.id, ex.current.unwrap());
+    if let Some(st) = interp.events.states.get_mut(&h) {
+        st.1.push((x, id));
+    }
+    interp.coro_suspend();
+    Ok(Value::None)
 }

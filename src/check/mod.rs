@@ -853,6 +853,16 @@ impl Checker {
         def("__str_make_lossy", Type::Function(vec![Type::Ptr(Box::new(Type::Any)), Type::Int], Box::new(Type::Str)));
         def("__file_of", Type::Function(vec![Type::Ptr(Box::new(Type::Any))], Box::new(Type::Class("File".into(), vec![]))));
         def("__files_settle", Type::Function(vec![], Box::new(Type::None)));
+        // the helpers std.future's Event (runtime/std/future.pat) calls:
+        // the interpreter's builtins, std.sync's functions in the compiled
+        // modes
+        let ev = || Type::Ptr(Box::new(Type::Num(crate::num::Num::U8)));
+        def("__event_new", Type::Function(vec![], Box::new(ev())));
+        def("__event_free", Type::Function(vec![ev()], Box::new(Type::None)));
+        def("__event_set", Type::Function(vec![ev()], Box::new(Type::None)));
+        def("__event_clear", Type::Function(vec![ev()], Box::new(Type::None)));
+        def("__event_is_set", Type::Function(vec![ev()], Box::new(Type::Bool)));
+        def("__event_wait", Type::Function(vec![ev()], Box::new(Type::None)));
         // null() -> ptr[T]  (std.ptr)
         def("null", Type::Function(vec![], Box::new(Type::Ptr(Box::new(Type::Any)))));
         // range(N) / range(lo, hi) / range(lo, hi, step) -> range (lazy)
