@@ -7636,6 +7636,86 @@ def main() throws IoError:
     print(block_on(gather([serve(t), tcp_client(t.port())])))
 "#;
 
+/// `listen_unix(path, mode)`: the socket has its mode from its creation
+/// (bound in a private directory beside the path, which is gone after),
+/// an existing path is refused as by `listen_unix(path)`, the process's
+/// umask is left alone, `listen_unix(path)` is unchanged; every mode.
+#[test]
+fn listen_unix_with_a_mode_in_every_mode() {
+    let dir = std::env::temp_dir().join(format!("pat_cli_unix_mode_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("t.pat"), UNIX_MODE).unwrap();
+    let want = "true\n600 [m.sock]\n[hi, ok]\ntrue\ntrue\n[m.sock]\n640\ntrue\ntrue\n";
+    for (mode, mut c) in every_mode_commands(&dir, "t.pat") {
+        let _ = std::fs::remove_dir_all(dir.join("d"));
+        let st = c.output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&st.stdout), want, "{}: {}", mode, String::from_utf8_lossy(&st.stderr));
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+const UNIX_MODE: &str = r#""""A Unix socket's mode from its creation."""
+
+from std.future import gather
+from std.net import listen_unix, connect_unix
+
+
+async def serve(l: Listener) -> str throws IoError:
+    """Answer one connection.
+
+    l: the listener.
+    returns: what it read.
+    throws IoError: a socket failed.
+    """
+    var c = await l.accept()
+    var s = await c.read(10)
+    await c.write("ok")
+    return s
+
+
+async def client(path: str) -> str throws IoError:
+    """Send, read the answer.
+
+    path: the socket.
+    returns: the answer.
+    throws IoError: a socket failed.
+    """
+    var c = await connect_unix(path)
+    await c.write("hi")
+    return await c.read(10)
+
+
+def main() throws IoError:
+    """Run it.
+
+    throws IoError: a socket failed.
+    """
+    makedirs("d")?
+    write_file("before.txt", "")?
+    var l = listen_unix("d/m.sock", 0o600)?
+    # the process's umask is left alone
+    write_file("after.txt", "")?
+    print(file_mode("before.txt")? == file_mode("after.txt")?)
+    print(format(file_mode("d/m.sock")?, "o"), list_dir("d")?)
+    print(block_on(gather([serve(l), client("d/m.sock")])))
+    print(listen_unix("d/m.sock", 0o600).is_err())
+    match listen_unix("d/m.sock", 0o660):
+        case Err(e):
+            print("Address already in use" in str(e))
+        case Ok(_):
+            print("listened twice")
+    print(list_dir("d")?)
+    remove("d/m.sock")?
+    var l2 = listen_unix("m2.sock", 0o640)?
+    print(format(file_mode("m2.sock")?, "o"))
+    remove("m2.sock")?
+    var l3 = listen_unix("m3.sock")?
+    print(exists("m3.sock"))
+    remove("m3.sock")?
+    print(listen_unix("nodir/x.sock", 0o600).is_err())
+"#;
+
 #[test]
 fn string_literals_hold_nul_in_every_mode() {
     let dir = std::env::temp_dir().join(format!("pat_cli_nul_{}", std::process::id()));

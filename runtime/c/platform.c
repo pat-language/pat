@@ -1983,6 +1983,7 @@ void pat_future_detach(void *fut) {
 }
 
 #ifndef __wasi__
+#include <sys/stat.h>
 /* ----- std.net's platform layer (runtime/std/net.pat has the rest) -----
  * What differs between C libraries: resolving a host and opening a
  * socket (`getaddrinfo`, the socket addresses), making one non-blocking
@@ -2094,6 +2095,60 @@ int64_t pat_sock_open_unix(const char *path, int64_t listener) {
     }
     close(fd);
     return -e;
+}
+
+/* A non-blocking Unix domain stream socket listening at a path with the
+ * permission bits `mode` from its creation: bound in a new private
+ * (0700) directory beside the path, given the mode there, then linked
+ * into place (link, unlike rename, refuses an existing path, as bind
+ * does: EADDRINUSE) and its temporary name removed. Nobody reaches it
+ * before it has its mode, and the process's umask is left alone (a
+ * change of it would race with every other thread creating a file).
+ * The descriptor, or -errno. */
+int64_t pat_sock_listen_unix_mode(const char *path, int64_t mode) {
+    struct sockaddr_un a;
+    if (strlen(path) >= sizeof a.sun_path) return -ENAMETOOLONG;
+    const char *slash = strrchr(path, '/');
+    size_t dlen = slash ? (size_t)(slash - path) + 1 : 0;
+    /* <dir>/.patXXXXXX and <dir>/.patXXXXXX/s */
+    char dir[sizeof a.sun_path + 16], tmp[sizeof dir + 2];
+    memcpy(dir, path, dlen);
+    strcpy(dir + dlen, ".patXXXXXX");
+    if (strlen(dir) + 2 >= sizeof a.sun_path) return -ENAMETOOLONG;
+    if (!mkdtemp(dir)) return -errno;
+    snprintf(tmp, sizeof tmp, "%s/s", dir);
+    memset(&a, 0, sizeof a);
+    a.sun_family = AF_UNIX;
+    strcpy(a.sun_path, tmp);
+    int e = 0;
+    int fd = socket(AF_UNIX, SOCK_STREAM, 0);
+    if (fd < 0) {
+        e = errno;
+        rmdir(dir);
+        return -e;
+    }
+    pat_sock_prepare(fd);
+    if (bind(fd, (struct sockaddr *)&a, sizeof a) < 0 || chmod(tmp, (mode_t)(mode & 07777)) < 0 || listen(fd, 128) < 0) {
+        e = errno;
+    } else if (link(tmp, path) < 0) {
+        e = errno;
+        if (e == EEXIST) e = EADDRINUSE;
+        /* a file system without hard links: rename, after a look (the
+         * one moment another process could create the path meanwhile) */
+        else if (e == EPERM || e == ENOTSUP || e == EOPNOTSUPP) {
+            struct stat st;
+            if (lstat(path, &st) == 0) e = EADDRINUSE;
+            else if (rename(tmp, path) < 0) e = errno;
+            else e = 0;
+        }
+    }
+    unlink(tmp);
+    rmdir(dir);
+    if (e) {
+        close(fd);
+        return -e;
+    }
+    return fd;
 }
 
 /* 1 when a socket is a Unix domain one, 0 when not, -errno */

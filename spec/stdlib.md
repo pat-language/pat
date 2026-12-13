@@ -1225,10 +1225,17 @@ The functions over native arrays (spec/types.md, *Native arrays*):
   `Listener.close()`
 - `connect(host: str, port: int) -> Future[Conn]`
 - `listen_unix(path: str) -> Result[Listener, IoError]`,
+  `listen_unix(path: str, mode: int) -> Result[Listener, IoError]`,
   `connect_unix(path: str) -> Future[Conn]` — the same over a Unix
   domain socket at a path. `listen_unix` refuses a path that exists
   (`Address already in use`): remove a stale socket first. Its
-  `Listener.port()` is 0.
+  `Listener.port()` is 0. Without `mode`, the socket gets the process's
+  umask, as any new file. With it (`0o600`: only its owner connects),
+  the socket has those permission bits from its creation: it is bound
+  in a new private directory (`0o700`) beside the path, given the mode
+  there, then linked into place and the directory removed, so no other
+  user can connect in between. The process's umask is left alone (a
+  change of it would race with every other thread creating a file)
 - `Conn.read(n: int) -> Future[str]` — up to `n` bytes (`""` at end of
   stream); `Conn.write(s: str) -> Future[none]` — all of `s`;
   `Conn.close()`

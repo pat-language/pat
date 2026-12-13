@@ -605,18 +605,79 @@ pub(crate) fn bi_connect_unix(_interp: &mut Interp, args: Vec<Value>) -> InterpR
     }
 }
 
-/// `listen_unix(path) -> Result[Listener, IoError]`
+/// `listen_unix(path, mode) -> Result[Listener, IoError]` (`mode`
+/// optional: the socket's permission bits from its creation)
 pub(crate) fn bi_listen_unix(_interp: &mut Interp, args: Vec<Value>) -> InterpResult<Value> {
-    let Value::Str(p) = one_arg(args, "listen_unix")? else {
-        return Err(type_error("listen_unix(path: str)".to_string()));
+    let (p, mode) = match args.as_slice() {
+        [Value::Str(p)] => (p.clone(), None),
+        [Value::Str(p), Value::Int(m)] => (p.clone(), Some(*m)),
+        _ => return Err(type_error("listen_unix(path: str, mode: int)".to_string())),
     };
-    match std::os::unix::net::UnixListener::bind(p.as_str()) {
+    let bound = match mode {
+        None => std::os::unix::net::UnixListener::bind(p.as_str()),
+        Some(m) => listen_unix_mode(p.as_str(), m),
+    };
+    match bound {
         Ok(l) => {
             l.set_nonblocking(true).ok();
             Ok(enum_val("Result", "Ok", vec![sock_value(Sock::UnixListener(l))]))
         }
         Err(e) => Ok(enum_val("Result", "Err", vec![exception("IoError", &format!("listen {}: {}", p, e))])),
     }
+}
+
+/// A Unix domain socket listening at `path` with the permission bits
+/// `mode` from its creation (runtime/c/platform.c's
+/// `pat_sock_listen_unix_mode`, the same steps): bound in a new private
+/// (0700) directory beside the path, given the mode there, then linked
+/// into place (an existing path refused, as bind refuses it) and its
+/// temporary name removed. The process's umask is left alone.
+fn listen_unix_mode(path: &str, mode: i64) -> std::io::Result<std::os::unix::net::UnixListener> {
+    use std::os::unix::fs::PermissionsExt;
+    extern "C" {
+        fn mkdtemp(template: *mut std::ffi::c_char) -> *mut std::ffi::c_char;
+    }
+    // sockaddr_un's sun_path: 104 bytes on macOS and the BSDs, 108 on Linux
+    let max = if cfg!(target_os = "linux") { 108 } else { 104 };
+    let too_long = || std::io::Error::from_raw_os_error(if cfg!(target_os = "linux") { 36 } else { 63 });
+    // EADDRINUSE: the path exists (bind's error, as listen_unix(path) gives)
+    let in_use = || std::io::Error::from_raw_os_error(if cfg!(target_os = "linux") { 98 } else { 48 });
+    if path.len() >= max {
+        return Err(too_long());
+    }
+    let cut = path.rfind('/').map_or(0, |i| i + 1);
+    let template = format!("{}.patXXXXXX", &path[..cut]);
+    if template.len() + 2 >= max {
+        return Err(too_long());
+    }
+    let mut t = std::ffi::CString::new(template).map_err(|_| std::io::Error::from(std::io::ErrorKind::InvalidInput))?.into_bytes_with_nul();
+    // SAFETY: a NUL-terminated template ending in XXXXXX, rewritten in place
+    if unsafe { mkdtemp(t.as_mut_ptr() as *mut std::ffi::c_char) }.is_null() {
+        return Err(std::io::Error::last_os_error());
+    }
+    t.pop();
+    let dir = String::from_utf8(t).expect("the template's bytes");
+    let tmp = format!("{}/s", dir);
+    let result = (|| {
+        let l = std::os::unix::net::UnixListener::bind(&tmp)?;
+        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode((mode & 0o7777) as u32))?;
+        match std::fs::hard_link(&tmp, path) {
+            Ok(()) => Ok(l),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Err(in_use()),
+            // a file system without hard links: rename, after a look
+            Err(e) if matches!(e.raw_os_error(), Some(1) | Some(45) | Some(95) | Some(102)) => {
+                if std::fs::symlink_metadata(path).is_ok() {
+                    return Err(in_use());
+                }
+                std::fs::rename(&tmp, path)?;
+                Ok(l)
+            }
+            Err(e) => Err(e),
+        }
+    })();
+    let _ = std::fs::remove_file(&tmp);
+    let _ = std::fs::remove_dir(&dir);
+    result
 }
 
 /// `http_get(url) -> Future[str]`

@@ -23,6 +23,7 @@ extern "C":
     fn __c_getsockname(fd: int32, addr: ptr[uint8], len: ptr[int]) -> int32
     fn __c_strerror(e: int32) -> ptr[uint8]
     fn __c_pat_sock_is_unix(fd: int) -> int
+    fn __c_pat_sock_listen_unix_mode(path: str, mode: int) -> int
     fn __c_pat_sock_peer_uid(fd: int) -> int
 
 class Conn:
@@ -223,6 +224,22 @@ def __net_listen_unix(path: str) -> Result[Listener, IoError]:
     var fd = 0
     unsafe:
         fd = __c_pat_sock_open_unix(path, 1)
+    if fd < 0:
+        return Err(__net_error(f"listen {path}", -fd))
+    return Ok(Listener(fd))
+
+def __net_listen_unix_mode(path: str, mode: int) -> Result[Listener, IoError]:
+    """`listen_unix(path, mode)`: bound at a path with the permission bits
+    `mode` from its creation (bound in a private directory, given the
+    mode, then linked into place), and listening.
+
+    path: the socket's path (an existing one is an error: remove it).
+    mode: its permission bits (0o600: its owner alone connects).
+    returns: the Listener, or an IoError.
+    """
+    var fd = 0
+    unsafe:
+        fd = __c_pat_sock_listen_unix_mode(path, mode)
     if fd < 0:
         return Err(__net_error(f"listen {path}", -fd))
     return Ok(Listener(fd))

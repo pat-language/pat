@@ -225,6 +225,7 @@ fn library_fn(name: &str, nargs: usize) -> Option<&'static str> {
         ("file_size", 1) => "__fs_file_size",
         ("mtime", 1) => "__fs_mtime",
         ("listen_unix", 1) => "__net_listen_unix",
+        ("listen_unix", 2) => "__net_listen_unix_mode",
         ("connect_unix", 1) => "__net_connect_unix",
         ("read_head", 2) => "__fs_read_head",
         ("realpath", 1) => "__fs_realpath",

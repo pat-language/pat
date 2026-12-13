@@ -1119,8 +1119,9 @@ impl Checker {
                 is_async: false, returns_ref: false,
             },
         );
-        // connect_unix(path), listen_unix(path): the same over a Unix
-        // domain socket
+        // connect_unix(path), listen_unix(path, mode): the same over a
+        // Unix domain socket (`mode`, optional: its permission bits from
+        // its creation)
         self.functions.insert(
             "connect_unix".to_string(),
             FuncSig {
@@ -1140,8 +1141,8 @@ impl Checker {
                 value_params: vec![],
                 type_params: vec![],
                 bounds: HashMap::new(),
-                params: vec![Type::Str],
-                param_quals: vec![ParamQual::Shared],
+                params: vec![Type::Str, Type::Int],
+                param_quals: vec![ParamQual::Shared, ParamQual::Shared],
                 ret: Type::Result(Box::new(Type::Class("Listener".into(), vec![])), Box::new(Type::Error("IoError".into()))),
                 throws: vec![],
                 is_async: false, returns_ref: false,
