@@ -303,6 +303,12 @@ sqrt` is allowed and redundant); a program's own definition of the name
   too
 - `read_line() -> Result[str, IoError]` — read one line from stdin
   (without the newline; the empty string at end of input)
+- `stdin() -> File` — standard input as a [`File`](#stdfs) (Python's
+  `sys.stdin`): `for line in stdin()` reads each line as it arrives,
+  empty lines included, and ends at the end of input, where a loop on
+  `read_line` cannot tell an empty line from the end. It reads the
+  buffer `read_line` reads, so the two mix; its `close()` closes
+  standard input, and dropping it does not
 - `exit(code: int)` — end the program at once with that exit status,
   from any function: stdout, stderr and open files are flushed first; no
   `finally` block and no drop runs (C's `exit`, Python's `os._exit`

@@ -7492,6 +7492,67 @@ def main():
     block_on(sleep(60.0))
 "#;
 
+/// `for line in stdin()`: each line as it comes through a pipe (the
+/// answer read before the next line is written), empty lines kept, the
+/// loop ended by the end of input; `read_line` before and after reads
+/// the same buffer.
+#[test]
+fn stdin_loop_sees_empty_lines_and_ends_in_every_mode() {
+    use std::io::{BufRead, Write};
+    use std::process::Stdio;
+    let dir = std::env::temp_dir().join(format!("pat_cli_stdin_loop_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("t.pat"), STDIN_LOOP).unwrap();
+    for (mode, mut c) in every_mode_commands(&dir, "t.pat") {
+        let mut child = c.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+        let mut input = child.stdin.take().unwrap();
+        let mut out = std::io::BufReader::new(child.stdout.take().unwrap());
+        let mut got = Vec::new();
+        let next = |out: &mut std::io::BufReader<std::process::ChildStdout>| {
+            let mut l = String::new();
+            out.read_line(&mut l).unwrap();
+            l
+        };
+        input.write_all(b"head\na\n").unwrap();
+        input.flush().unwrap();
+        got.push(next(&mut out));
+        got.push(next(&mut out));
+        // an empty line, answered before the input ends
+        input.write_all(b"\n").unwrap();
+        input.flush().unwrap();
+        got.push(next(&mut out));
+        input.write_all(b"b\nlast").unwrap();
+        drop(input);
+        let mut rest = String::new();
+        std::io::Read::read_to_string(&mut out, &mut rest).unwrap();
+        let st = child.wait().unwrap();
+        assert!(st.success(), "{}", mode);
+        assert_eq!(got.concat() + &rest, "<head>\n[a]\n[]\n[b]\n[last]\n4\n<>\n", "{}", mode);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+const STDIN_LOOP: &str = r#""""Read standard input to its end."""
+
+
+def main() throws IoError:
+    """Echo a first line, each line of the rest as it comes (empty ones
+    too), their count, and what read_line gives at the end.
+
+    throws IoError: standard input cannot be read.
+    """
+    print(f"<{read_line()?}>")
+    flush()
+    var n = 0
+    for line in stdin():
+        print(f"[{line}]")
+        flush()
+        n += 1
+    print(n)
+    print(f"<{read_line()?}>")
+"#;
+
 #[test]
 fn string_literals_hold_nul_in_every_mode() {
     let dir = std::env::temp_dir().join(format!("pat_cli_nul_{}", std::process::id()));

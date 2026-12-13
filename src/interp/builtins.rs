@@ -46,6 +46,13 @@ pub(crate) fn bi_read_line(_interp: &mut Interp, _args: Vec<Value>) -> InterpRes
     }
 }
 
+/// `stdin() -> File` (std.io): standard input as a File, read through
+/// the buffer `read_line` reads (a loop on it ends at the end of input,
+/// and keeps empty lines).
+pub(crate) fn bi_stdin(_interp: &mut Interp, _args: Vec<Value>) -> InterpResult<Value> {
+    Ok(Value::Native(Rc::new(NativeVal::File(RefCell::new(Some(FileReader::Stdin))))))
+}
+
 /// `exists(path) -> bool`
 pub(crate) fn bi_exists(_interp: &mut Interp, args: Vec<Value>) -> InterpResult<Value> {
     let path = match &one_arg(args, "exists")? {
@@ -253,7 +260,7 @@ pub(crate) fn bi_open(_interp: &mut Interp, args: Vec<Value>) -> InterpResult<Va
         Ok(f) => Ok(enum_val(
             "Result",
             "Ok",
-            vec![Value::Native(Rc::new(NativeVal::File(RefCell::new(Some(std::io::BufReader::new(f))))))],
+            vec![Value::Native(Rc::new(NativeVal::File(RefCell::new(Some(FileReader::Disk(std::io::BufReader::new(f)))))))],
         )),
         Err(e) => Ok(enum_val(
             "Result",
@@ -648,7 +655,7 @@ pub(crate) fn bi_file_of(_interp: &mut Interp, args: Vec<Value>) -> InterpResult
         return Err(Signal::Panic(exception("RuntimeError", "__file_of: dup failed")));
     }
     let file = unsafe { std::fs::File::from_raw_fd(fd) };
-    Ok(Value::Native(Rc::new(NativeVal::File(RefCell::new(Some(std::io::BufReader::new(file)))))))
+    Ok(Value::Native(Rc::new(NativeVal::File(RefCell::new(Some(FileReader::Disk(std::io::BufReader::new(file))))))))
 }
 
 /// `perf_counter() -> float` (std.time): seconds of a monotonic clock,
@@ -2238,7 +2245,7 @@ pub(crate) fn m_task_join(i: &mut Interp, recv: Value, _args: Vec<Value>) -> Int
 
 /// The open file behind a File value, given to `f`; a closed file is a
 /// fault (RuntimeError: reading or writing it is a bug, not bad input).
-fn with_file(recv: &Value, f: impl FnOnce(&mut std::io::BufReader<std::fs::File>) -> InterpResult<Value>) -> InterpResult<Value> {
+fn with_file(recv: &Value, f: impl FnOnce(&mut FileReader) -> InterpResult<Value>) -> InterpResult<Value> {
     let Value::Native(n) = recv else { unreachable!() };
     let NativeVal::File(cell) = n.as_ref() else { unreachable!() };
     match cell.borrow_mut().as_mut() {
@@ -2292,7 +2299,7 @@ pub(crate) fn m_file_write(_i: &mut Interp, recv: Value, args: Vec<Value>) -> In
     with_file(&recv, |f| {
         // BufReader is read-only; write through to the inner File
         // spec: Result[none, IoError]
-        match f.get_mut().write_all(to_display(&s).as_bytes()) {
+        match f.write_all(to_display(&s).as_bytes()) {
             Ok(()) => Ok(ok_val(Value::None)),
             Err(e) => Ok(err_val(exception("IoError", &e.to_string()))),
         }

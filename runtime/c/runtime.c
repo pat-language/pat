@@ -4018,8 +4018,9 @@ void *pat_format(void *v, void *specv) {
     return r;
 }
 
-/* standard output (1) or standard error (2), for runtime/std/fmt.pat */
-void *pat_stdio(int64_t which) { return which == 2 ? stderr : stdout; }
+/* a standard stream, for runtime/std/fmt.pat and fs.pat: standard input
+ * (0), standard output (1) or standard error (2) */
+void *pat_stdio(int64_t which) { return which == 0 ? (void *)stdin : which == 2 ? (void *)stderr : (void *)stdout; }
 
 /* display a value to a stream (shared by print and pat_display) */
 /* The name a value shows: a name qualified by its module (`geo.Vec2`,

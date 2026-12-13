@@ -783,6 +783,8 @@ impl Checker {
                 Box::new(Type::Result(Box::new(Type::Str), Box::new(Type::Error("IoError".into())))),
             ),
         );
+        // stdin() -> File  (std.io: standard input, `for line in stdin()`)
+        def("stdin", Type::Function(vec![], Box::new(Type::Class("File".into(), vec![]))));
         // flush()  (std.io: what `print` wrote reaches standard output now)
         def("flush", Type::Function(vec![], Box::new(Type::None)));
         // set_threads(n)  (std.task: the pool's size, before its first task)

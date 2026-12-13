@@ -292,8 +292,41 @@ pub enum TypeKind {
     Named(String),
 }
 
+/// A File's reader: a file's own buffer, or standard input's (`stdin()`:
+/// the process's one buffer, which `read_line` reads too).
+pub enum FileReader {
+    Disk(std::io::BufReader<std::fs::File>),
+    Stdin,
+}
+
+impl FileReader {
+    pub fn read_until(&mut self, delim: u8, buf: &mut Vec<u8>) -> std::io::Result<usize> {
+        use std::io::BufRead;
+        match self {
+            FileReader::Disk(r) => r.read_until(delim, buf),
+            FileReader::Stdin => std::io::stdin().lock().read_until(delim, buf),
+        }
+    }
+
+    pub fn read_to_end(&mut self, buf: &mut Vec<u8>) -> std::io::Result<usize> {
+        use std::io::Read;
+        match self {
+            FileReader::Disk(r) => r.read_to_end(buf),
+            FileReader::Stdin => std::io::stdin().lock().read_to_end(buf),
+        }
+    }
+
+    pub fn write_all(&mut self, b: &[u8]) -> std::io::Result<()> {
+        use std::io::Write;
+        match self {
+            FileReader::Disk(r) => r.get_mut().write_all(b),
+            FileReader::Stdin => Err(std::io::Error::new(std::io::ErrorKind::Other, "standard input is not writable")),
+        }
+    }
+}
+
 pub enum NativeVal {
-    File(RefCell<Option<std::io::BufReader<std::fs::File>>>),
+    File(RefCell<Option<FileReader>>),
     /// `Arc(x)` / `Rc(x)`: a shared box (a clone is the same box)
     Arc(Value),
     /// `Mutex(x)` (false) / `RwLock(x)` (true): the value behind a lock
@@ -1404,6 +1437,7 @@ impl Interp {
         def("eprint", Value::Builtin("eprint".into(), builtins::bi_eprint));
         def("read_line", Value::Builtin("read_line".into(), builtins::bi_read_line));
         def("flush", Value::Builtin("flush".into(), builtins::bi_flush));
+        def("stdin", Value::Builtin("stdin".into(), builtins::bi_stdin));
         def("exists", Value::Builtin("exists".into(), builtins::bi_exists));
         def("remove", Value::Builtin("remove".into(), builtins::bi_remove));
         def("mkdir", Value::Builtin("mkdir".into(), builtins::bi_mkdir));
@@ -1529,6 +1563,7 @@ impl Interp {
         std_io.insert("eprint".to_string(), Value::Builtin("eprint".into(), builtins::bi_eprint));
         std_io.insert("read_line".to_string(), Value::Builtin("read_line".into(), builtins::bi_read_line));
         std_io.insert("flush".to_string(), Value::Builtin("flush".into(), builtins::bi_flush));
+        std_io.insert("stdin".to_string(), Value::Builtin("stdin".into(), builtins::bi_stdin));
         let mut std_args = HashMap::new();
         std_args.insert("argv".to_string(), Value::Builtin("argv".into(), builtins::bi_argv));
         std_args.insert("getopt".to_string(), Value::Builtin("getopt".into(), builtins::bi_getopt));

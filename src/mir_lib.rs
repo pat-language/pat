@@ -233,6 +233,7 @@ fn library_fn(name: &str, nargs: usize) -> Option<&'static str> {
         ("chmod", 2) => "__fs_chmod",
         ("read_line", 0) => "__io_read_line",
         ("flush", 0) => "__io_flush",
+        ("stdin", 0) => "__io_stdin",
         ("csv_split", 2) => "__csv_split",
         ("csv_join", 2) => "__csv_join",
         ("read_csv", 2) => "__read_csv",

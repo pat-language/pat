@@ -1,5 +1,5 @@
 """Python's builtins: abs, min, max, sum, round, sorted, any, all,
-enumerate and zip; and flush."""
+enumerate and zip; flush and stdin."""
 
 def size(s: str) -> int:
     """A word's length.
@@ -51,3 +51,8 @@ def main():
     # what print wrote reaches standard output now
     flush()
     print("flushed")
+    # standard input's lines to its end (the sweep gives none)
+    var lines = 0
+    for line in stdin():
+        lines += 1
+    print("lines on stdin:", lines)

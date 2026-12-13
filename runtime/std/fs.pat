@@ -1,4 +1,4 @@
-# names: open read_file read_bytes read_head write_file write_bytes exists remove read_line flush mkdir makedirs rename list_dir is_dir is_file file_size mtime realpath getcwd file_mode chmod is_link stat lstat
+# names: open read_file read_bytes read_head write_file write_bytes exists remove read_line flush stdin mkdir makedirs rename list_dir is_dir is_file file_size mtime realpath getcwd file_mode chmod is_link stat lstat
 """Files in Pat (typed MIR, milestone 6): std.fs and std.io for the
 compiled modes, over C's stdio and file descriptors (the interpreter
 keeps its own, the reference). `File` replaces the checker's opaque type
@@ -46,8 +46,9 @@ extern "C":
 class File:
     """An open file. Its words: the stdio stream (0 once closed), the
     read buffer, its capacity, the first byte not yet read and the end
-    of the bytes in it, the file descriptor, and where the last line
-    read starts.
+    of the bytes in it, the file descriptor, where the last line read
+    starts, and 1 for standard input's (`stdin()`: the reader
+    `read_line` reads too, kept for the program's life).
 
     __d: the address of the words.
     """
@@ -147,14 +148,15 @@ class File:
         return "<native>"
 
     def drop(own self):
-        """Close the stream, free the buffer."""
+        """Close the stream, free the buffer (standard input's stay)."""
         unsafe:
             var d: ptr[int] = ptr_at(self.__d)
-            if d[0] != 0:
-                __c_pat_fclose(ptr_at(d[0]))
-            var buf: ptr[uint8] = ptr_at(d[1])
-            buf.free()
-            d.free()
+            if d[7] == 0:
+                if d[0] != 0:
+                    __c_pat_fclose(ptr_at(d[0]))
+                var buf: ptr[uint8] = ptr_at(d[1])
+                buf.free()
+                d.free()
 
 def __files_settle():
     """Flush every stream (see the module's docstring)."""
@@ -169,7 +171,7 @@ def __read_words(fd: int) -> ptr[int]:
     returns: the words (the stream word is left 0).
     """
     unsafe:
-        var d: ptr[int] = alloc(7)
+        var d: ptr[int] = alloc(8)
         var buf: ptr[uint8] = alloc(65536)
         d[1] = buf.addr()
         d[2] = 65536
@@ -626,6 +628,30 @@ def __io_flush():
     unsafe:
         __c_fflush(__c_pat_stdio(1))
 
+def __io_stdin_words() -> ptr[int]:
+    """Standard input's reader, made at its first read and kept for the
+    program's life (in a C word: a task may read too).
+
+    returns: its words.
+    """
+    unsafe:
+        var cell = __c_pat_stdin_cell()
+        if cell[0] == 0:
+            var d = __read_words(0)
+            d[0] = __c_pat_stdio(0).addr()
+            d[7] = 1
+            cell[0] = d.addr()
+        return ptr_at(cell[0])
+
+def __io_stdin() -> File:
+    """`stdin()`: standard input as a File, over the reader `read_line`
+    reads (`for line in stdin()` ends at the end of input).
+
+    returns: the File.
+    """
+    unsafe:
+        return File(__io_stdin_words().addr())
+
 def __io_read_line() -> Result[str, IoError]:
     """`read_line()`: a line of standard input without its newline; ""
     at the end.
@@ -633,13 +659,7 @@ def __io_read_line() -> Result[str, IoError]:
     returns: the line.
     """
     __files_settle()
-    unsafe:
-        # standard input's reader, made at the first read and kept for
-        # the program's life (in a C word: a task may read too)
-        var cell = __c_pat_stdin_cell()
-        if cell[0] == 0:
-            cell[0] = __read_words(0).addr()
-        return Ok(__read_line(ptr_at(cell[0])))
+    return Ok(__read_line(__io_stdin_words()))
 
 def __fs_c_text(p: ptr[uint8]) -> str:
     """A malloc'd C string as a str, freed.
