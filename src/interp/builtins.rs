@@ -628,15 +628,16 @@ pub(crate) fn bi_str_make(_interp: &mut Interp, args: Vec<Value>) -> InterpResul
 }
 
 /// `__file_of(stream)` (std.process): a File over a C stream (`fdopen`'s
-/// on a pipe). The File gets a duplicate of its descriptor, close-on-exec
-/// as every descriptor the interpreter opens, and the stream is closed,
-/// so the descriptor has one owner.
+/// on a pipe). The File gets the stream's descriptor under the same
+/// number, close-on-exec as every descriptor the interpreter opens, and
+/// the stream is closed, so the descriptor has one owner.
 pub(crate) fn bi_file_of(_interp: &mut Interp, args: Vec<Value>) -> InterpResult<Value> {
     use std::os::fd::FromRawFd;
     extern "C" {
         fn fileno(f: *mut std::ffi::c_void) -> std::ffi::c_int;
         fn fclose(f: *mut std::ffi::c_void) -> std::ffi::c_int;
         fn fcntl(fd: std::ffi::c_int, cmd: std::ffi::c_int, ...) -> std::ffi::c_int;
+        fn close(fd: std::ffi::c_int) -> std::ffi::c_int;
     }
     #[cfg(target_os = "macos")]
     const F_DUPFD_CLOEXEC: std::ffi::c_int = 67;
@@ -649,12 +650,25 @@ pub(crate) fn bi_file_of(_interp: &mut Interp, args: Vec<Value>) -> InterpResult
         return Err(Signal::Panic(exception("RuntimeError", "__file_of: no stream")));
     }
     // SAFETY: a FILE* from fdopen; its descriptor is duplicated before
-    // the stream closes it
+    // the stream closes it, then moved back to its own number (the lowest
+    // free one from there: the same, unless another thread took it in
+    // between), so `fdopen(fd).fileno() == fd` as in the compiled modes
     let fd = unsafe {
         let f = p.addr as *mut std::ffi::c_void;
-        let fd = fcntl(fileno(f), F_DUPFD_CLOEXEC, 0 as std::ffi::c_int);
+        let orig = fileno(f);
+        let tmp = fcntl(orig, F_DUPFD_CLOEXEC, 0 as std::ffi::c_int);
         fclose(f);
-        fd
+        if tmp < 0 {
+            tmp
+        } else {
+            let back = fcntl(tmp, F_DUPFD_CLOEXEC, orig);
+            if back < 0 {
+                tmp
+            } else {
+                close(tmp);
+                back
+            }
+        }
     };
     if fd < 0 {
         return Err(Signal::Panic(exception("RuntimeError", "__file_of: dup failed")));
@@ -2404,6 +2418,17 @@ fn err_val(e: Value) -> Value {
 }
 
 /// `f.close()`: the file closes (a second close does nothing).
+/// `f.fileno()` — the descriptor under the file (0 for `stdin()`)
+pub(crate) fn m_file_fileno(_i: &mut Interp, recv: Value, _args: Vec<Value>) -> InterpResult<Value> {
+    use std::os::unix::io::AsRawFd;
+    with_file(&recv, |f| {
+        Ok(Value::Int(match f {
+            FileReader::Disk(r) => r.get_ref().as_raw_fd() as i64,
+            FileReader::Stdin => 0,
+        }))
+    })
+}
+
 pub(crate) fn m_file_close(_i: &mut Interp, recv: Value, _args: Vec<Value>) -> InterpResult<Value> {
     match recv {
         Value::Native(n) => match n.as_ref() {

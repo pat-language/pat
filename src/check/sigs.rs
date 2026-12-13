@@ -481,6 +481,8 @@ pub(crate) fn builtin_method_n(vt: &Type, name: &str, arity: Option<usize>) -> O
         Type::Class(n, _) if n == "File" => match name {
             // the next line, None at the end (`for line in f`)
             "next" => Some(sig(vec![], Type::Option(Box::new(Type::Str)))),
+            // the descriptor under the file (`poll`, a child's `pass_fds`)
+            "fileno" => Some(sig(vec![], Type::Int)),
             "read_line" => Some(sig(
                 vec![],
                 Type::Result(Box::new(Type::Str), Box::new(Type::Error("IoError".into()))),

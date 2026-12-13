@@ -9951,7 +9951,7 @@ fn pass_fds_hands_a_pipe_to_a_child_in_every_mode() {
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("parent.pat"), PASS_FDS_PARENT).unwrap();
     std::fs::write(dir.join("child.pat"), PASS_FDS_CHILD).unwrap();
-    let want = "read from the descriptor given: ticket-42\nother open descriptors: []\nstatus 0\nclosed twice: true\nstart true: pass_fds holds 1, a standard stream\n";
+    let want = "read from the descriptor given: ticket-42\nother open descriptors: []\nstatus 0\nfileno: true true 0\nclosed twice: true\nstart true: pass_fds holds 1, a standard stream\n";
     let pat_bin = env!("CARGO_BIN_EXE_pat");
     let mut runs: Vec<(String, Vec<String>)> = Vec::new();
     for mode in [&["run"][..], &["run", "--interp"][..]] {
@@ -10006,7 +10006,9 @@ def main() throws IoError:
     print(p.out.trim())
     print(f"status {p.status}")
     close_fd(r)?
-    close_fd(r2)?
+    var f2 = fdopen(r2)?
+    print(f"fileno: {f2.fileno() == r2} {held.fileno() > 2} {stdin().fileno()}")
+    f2.close()
     close_fd(w2)?
     match close_fd(r):
         case Ok(_):

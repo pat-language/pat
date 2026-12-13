@@ -244,6 +244,7 @@ impl Interp {
                     "lines" => native(m_file_lines),
                     "write" => native(m_file_write),
                     "close" => native(m_file_close),
+                    "fileno" => native(m_file_fileno),
                     _ => None,
                 },
                 NativeVal::Arc(_) => match name {

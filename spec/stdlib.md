@@ -682,6 +682,10 @@ well-formed UTF-8. `read_file` alone refuses such bytes with an
   - `next(var self) -> Option[str]` — the next line without its
     newline, `None` at the end: a `File` is an iterator, and `for line
     in f` reads one line a pass (a file of any size in constant memory)
+  - `fileno(self) -> int` — the descriptor under the file (Python's
+    `f.fileno()`), for a `poll` loop or a child's `pass_fds`; `0` for
+    `stdin()`, and `fdopen(fd).fileno() == fd`. The `File` still owns
+    it: closing the `File` closes it
   - reading or writing a closed file panics with `RuntimeError: file is
     closed` ([a fault](types.md#what-try-catches): a correct program does not use a file it closed)
 - `read_file(path: str) -> Result[str, IoError]` — a file's text: bytes

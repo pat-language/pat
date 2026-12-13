@@ -130,6 +130,19 @@ class File:
             var buf: ptr[uint8] = ptr_at(d[1])
             return Some(__str_make_lossy(buf.offset(d[6]), n))
 
+    def fileno(self) -> int:
+        """The file's descriptor, as Python's `f.fileno()`: for `poll`
+        or a child's `pass_fds`. The File still owns it: closing the File
+        closes it.
+
+        returns: the descriptor (0 for `stdin()`).
+        """
+        unsafe:
+            var d: ptr[int] = ptr_at(self.__d)
+            if d[0] == 0:
+                panic("RuntimeError: file is closed")
+            return int(__c_fileno(ptr_at(d[0])))
+
     def close(self):
         """Close the file (a later read or write is a RuntimeError
         panic)."""
