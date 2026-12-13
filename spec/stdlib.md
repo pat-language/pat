@@ -936,6 +936,82 @@ PyYAML loads; tests/data/yaml holds the yaml-test-suite's cases and 17
 of these files with their expected values (test
 `yaml_matches_reference`, every mode).
 
+## std.toml — TOML text (TOML 1.0.0)
+
+Pure pat (runtime/std/toml.pat): the same results in the interpreter
+and every compiled mode. A document reads into std.json's `Json`, so
+TOML, YAML and JSON share their accessors (`get`, `at`, `as_int`, ...).
+Imported as `from std.toml import toml_loads`.
+
+- `toml_loads(text: str) -> Json throws ValueError` — a TOML 1.0.0
+  document; its root table is a `JsonObject` (`{}` for an empty text or
+  one of comments only)
+
+The syntax is the whole of TOML 1.0.0, checked against toml-test
+(v2.2.0): every valid document of its TOML 1.0.0 set reads as its
+expected value (205), every invalid one is refused (474; 11 of them are
+not UTF-8 and stop at `decode_utf8`, before a `str` exists). Read:
+
+- keys: bare (`A-Za-z0-9_-`), quoted (basic or literal, one line) and
+  dotted, whitespace around the dots (`3.14159 = 1` is the table `3`
+  holding the key `14159`);
+- tables `[a.b]`, the tables of its path made when absent and defined
+  later at most once; arrays of tables `[[a.b]]`, a header under one
+  reaching its last table; inline tables `{ a = 1, b.c = 2 }` on one
+  line, without a comma after the last pair;
+- arrays, their values of any types mixed, over several lines with
+  comments and a trailing comma;
+- basic strings with the escapes `\b \t \n \f \r \" \\`, `\uXXXX` and
+  `\UXXXXXXXX` (a Unicode scalar value: a surrogate or a value beyond
+  U+10FFFF is refused); literal strings; multi-line basic and literal
+  strings, a line break right after the opening quotes dropped, up to
+  two quotes before the closing three kept, a backslash ending a line
+  dropping the whitespace and line breaks after it. A line break inside
+  a multi-line string reads as `\n`, written `\n` or `\r\n`, as Python's
+  `tomllib` reads it;
+- integers in decimal (no leading zero, a sign allowed), `0x`, `0o` and
+  `0b` (unsigned), `_` between two digits; floats with a fraction, an
+  exponent or both, `inf`, `nan`, each signed or not; `true`, `false`;
+- offset date-times (`1979-05-27T07:32:00Z`, `-07:00`, a fraction of a
+  second), local date-times, local dates and local times, `T`, `t` or a
+  space between the date and the time, `Z` or `z`; the fields checked
+  (a month's days, February 29 on leap years only, hours to 23, seconds
+  to 60);
+- comments, `\n` and `\r\n` line breaks, a byte-order mark starting the
+  text.
+
+| TOML | value |
+|---|---|
+| table, inline table | `JsonObject`, its keys in the order they are first written |
+| array, array of tables | `JsonArray` |
+| string | `JsonStr` |
+| integer | `JsonInt` |
+| float | `JsonFloat` (`nan` of any sign is NaN) |
+| boolean | `JsonBool` |
+| date-time, date, time | `JsonStr`: its text exactly as written (`1979-05-27 07:32:00z` stays as it is), as `yaml_loads` leaves a timestamp; std.datetime's `datetime_fromisoformat`, `date_fromisoformat` and `time_fromisoformat` read them, written with a capital `T` or a space and a capital `Z` |
+
+Refused, each a `ValueError`: a key defined twice; a table defined
+twice by headers, or by a header and by dotted keys; a table a header
+defined, extended by dotted keys under another header; an inline
+table or an array extended by a header or a dotted key; `[[a]]` where
+`a` is not an array of tables; an integer outside 64 bits; a bad
+escape; a control character (U+0000 to U+001F but the tab, and U+007F)
+outside a line break, a carriage return without its line feed; a
+key/value pair or a header followed by anything but a comment and a
+line break; tables and arrays nested deeper than 512 (as `json_loads`
+and `yaml_loads`, the root table counted). The message names what was
+found, then the line and column (from 1): `key 'name' defined twice:
+line 2 column 1`, `an integer outside 64 bits '9223372036854775808':
+line 1 column 5`.
+
+Time is linear in the text's length. Speed: a 10 MB file of 50,000
+arrays-of-tables entries (strings with escapes, floats, dates, inline
+tables, multi-line strings) reads in 0.46 s (LLVM; 0.67 s Cranelift)
+where Python's `tomllib` takes 1.4 s (Apple M2 Pro).
+tests/data/toml/cases.pat holds valid and invalid documents of each of
+toml-test's categories and the nesting limit, with their expected output
+(test `toml_cases_in_every_mode`, every mode).
+
 ## std.re
 
 POSIX extended regular expressions, compiled by the C library's

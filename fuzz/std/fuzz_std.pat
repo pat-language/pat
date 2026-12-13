@@ -425,6 +425,44 @@ def tokens_of(parser: str) -> list[str]:
             ],
         )
         return common
+    if parser == "toml":
+        common.extend(
+            [
+                "=",
+                ".",
+                "[",
+                "]",
+                "[[",
+                "]]",
+                "{",
+                "}",
+                ",",
+                "\"",
+                "'",
+                "\"\"\"",
+                "'''",
+                "\\",
+                "\\u00e9",
+                "\\U0001F600",
+                "#",
+                "\r\n",
+                "true",
+                "inf",
+                "nan",
+                "0x",
+                "0o",
+                "0b",
+                "_",
+                "e+",
+                "1979-05-27",
+                "T07:32:00",
+                " 07:32:00.999",
+                "Z",
+                "-08:00",
+                "a.b.c",
+            ],
+        )
+        return common
     if parser == "csv":
         common.extend([",", "\"\"", "\",\"", "\n\"", "\"\n"])
         return common
@@ -743,7 +781,7 @@ def main() throws IoError, ValueError:
         if k not in opts:
             print(f"fuzz_std: --{k} is required")
             return
-    var parsers = opts.get("parsers").unwrap_or("json,yaml,csv,gzip,bgzf,tabix,re,datetime,codec,numbers,parquet").split(
+    var parsers = opts.get("parsers").unwrap_or("json,yaml,toml,csv,gzip,bgzf,tabix,re,datetime,codec,numbers,parquet").split(
         ",",
     )
     var cases = opts.get("cases").unwrap_or("2000").parse_int().unwrap_or(2000)

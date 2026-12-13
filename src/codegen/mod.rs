@@ -569,6 +569,7 @@ pub(crate) const RUNTIME_LIBRARY: &[(&str, &str)] = &[
     ("runtime/std/floatfmt.pat", include_str!("../../runtime/std/floatfmt.pat")),
     ("runtime/std/math.pat", include_str!("../../runtime/std/math.pat")),
     ("runtime/std/yaml.pat", include_str!("../../runtime/std/yaml.pat")),
+    ("runtime/std/toml.pat", include_str!("../../runtime/std/toml.pat")),
     ("runtime/std/table.pat", include_str!("../../runtime/std/table.pat")),
     ("runtime/std/future.pat", include_str!("../../runtime/std/future.pat")),
 ];
@@ -1554,7 +1555,7 @@ pub fn with_runtime_library(hir: &crate::hir::HirModule) -> Result<crate::hir::H
 /// intrinsics, e.g. std.dataframe): the interpreter, which has native
 /// builtins for the intrinsic-based modules (std.csv, std.array, ...),
 /// takes these from the library.
-pub const PAT_STD_MODULES: &[&str] = &["builtins", "crypto", "stats", "datetime", "dataframe", "plot", "json", "process", "bgzf", "csvreader", "random", "hash", "floatfmt", "math", "yaml", "table", "parquet", "future"];
+pub const PAT_STD_MODULES: &[&str] = &["builtins", "crypto", "stats", "datetime", "dataframe", "plot", "json", "process", "bgzf", "csvreader", "random", "hash", "floatfmt", "math", "yaml", "toml", "table", "parquet", "future"];
 
 /// A program with the std modules of `stems` it names prepended (see
 /// PAT_STD_MODULES).

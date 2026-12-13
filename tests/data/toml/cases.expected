@@ -1,0 +1,206 @@
+== spec example
+{"title": "TOML Example", "owner": {"name": "Tom Preston-Werner", "dob": "1979-05-27T07:32:00-08:00"}, "database": {"enabled": true, "ports": [8000, 8001, 8002], "data": [["delta", "phi"], [3.14]], "temp_targets": {"cpu": 79.5, "case": 72.0}}, "servers": {"alpha": {"ip": "10.0.0.1", "role": "frontend"}, "beta": {"ip": "10.0.0.2", "role": "backend"}}}
+== empty
+{}
+== blank lines and comments
+{}
+== crlf
+{"a": 1, "t": {"b": "x"}}
+== no final line break
+{"a": 1}
+== keys
+{"bare_key": 1, "bare-key": 2, "1234": 3, "127.0.0.1": 4, "ʎǝʞ": 5, "quoted \"value\"": 6, "": 7, "3": {"14159": "pi"}}
+== dotted keys
+{"name": "Orange", "physical": {"color": "orange", "shape": "round"}, "site": {"google.com": true}, "fruit": {"flavor": "banana"}}
+== dotted keys out of order
+{"apple": {"type": "fruit", "skin": "thin"}, "orange": {"type": "fruit"}}
+== basic strings
+{"s": "I'm a string. \"You can quote me\". Name\tJosé\nLocation\tSF.", "escapes": "\b\t\n\f\r\"\\", "big": "😀 δ", "tab": "a\tb"}
+== literal strings
+{"winpath": "C:\\Users\\nodejs\\templates", "quoted": "Tom \"Dubs\" Preston-Werner", "regex": "<\\i\\c*\\s*>"}
+== multi-line basic strings
+{"s1": "Roses are red\nViolets are blue", "s2": "The quick brown fox jumps over the lazy dog.", "s3": "Here are two quotation marks: \"\". Simple enough.", "s4": "\"This,\" she said, \"is just a pointless statement.\"", "s5": "\"\"five\"\"", "crlf": "a\nb"}
+== multi-line literal strings
+{"regex2": "I [dw]on't need \\d{2} apples", "lines": "The first newline is\ntrimmed in raw strings.\n   All other whitespace\n   is preserved.\n", "quot15": "Here are fifteen quotation marks: \"\"\"\"\"\"\"\"\"\"\"\"\"\"\"", "apos": "'That,' she said, 'is still pointless.'"}
+== integers
+{"a": 99, "b": 42, "c": 0, "d": -17, "e": 1000, "f": 5349221, "g": 12345, "h": 3735928559, "i": 3735928559, "j": 342391, "k": 493, "l": 214, "m": 9223372036854775807, "n": -9223372036854775808, "o": 9223372036854775807, "p": 0, "q": 0}
+== floats
+{"a": 1.0, "b": 3.1415, "c": -0.01, "d": 5e+22, "e": 1000000.0, "f": -0.02, "g": 6.626e-34, "h": 224617.445991228, "i": Infinity, "j": Infinity, "k": -Infinity, "l": -0.0, "m": 0.0, "n": 10000000000.0}
+== nan
+{"a": NaN, "b": NaN, "c": NaN}
+== booleans
+{"t": true, "f": false}
+== offset date-times
+{"odt1": "1979-05-27T07:32:00Z", "odt2": "1979-05-27T00:32:00-07:00", "odt3": "1979-05-27T00:32:00.999999-07:00", "odt4": "1979-05-27 07:32:00Z", "lower": "1987-07-05t17:45:00z"}
+== local dates and times
+{"ldt1": "1979-05-27T07:32:00", "ldt2": "1979-05-27T00:32:00.999999", "ld1": "1979-05-27", "lt1": "07:32:00", "lt2": "00:32:00.999999", "leap": "2000-02-29", "edge": ["0001-01-01", "9999-12-31 23:59:59Z"], "leap_second": "1990-12-31T23:59:60Z"}
+== date-like strings
+{"s": "1979-05-27T07:32:00Z"}
+== arrays
+{"integers": [1, 2, 3], "colors": ["red", "yellow", "green"], "nested_arrays_of_ints": [[1, 2], [3, 4, 5]], "nested_mixed_array": [[1, 2], ["a", "b", "c"]], "numbers": [0.1, 0.2, 0.5, 1, 2, 5], "contributors": ["Foo Bar <foo@example.com>", {"name": "Baz Qux", "email": "bazqux@example.com", "url": "https://example.com/bazqux"}], "integers3": [1, 2], "empty": [], "empty2": []}
+== inline tables
+{"name": {"first": "Tom", "last": "Preston-Werner"}, "point": {"x": 1, "y": 2}, "animal": {"type": {"name": "pug"}}, "empty": {}, "nested": {"a": {"b": {"c": [{"d": 1}]}}}, "spaces": {"a": 1, "b": 2}}
+== tables
+{"table-1": {"key1": "some string", "key2": 123}, "table-2": {"key1": "another string", "key2": 456}, "dog": {"tater.man": {"type": {"name": "pug"}}}, "j": {"ʞ": {"l": {"x": 1}}}}
+== implicit super-tables
+{"x": {"y": {"z": {"w": {}}}}}
+== table after its sub-table
+{"a": {"b": {"c": 1}, "d": 2}}
+== sub-table of dotted keys
+{"fruit": {"apple": {"color": "red", "taste": {"sweet": true}, "texture": {"smooth": true}}}}
+== arrays of tables
+{"products": [{"name": "Hammer", "sku": 738594937}, {}, {"name": "Nail", "sku": 284758393, "color": "gray"}]}
+== nested arrays of tables
+{"fruits": [{"name": "apple", "physical": {"color": "red", "shape": "round"}, "varieties": [{"name": "red delicious"}, {"name": "granny smith"}]}, {"name": "banana", "varieties": [{"name": "plantain"}]}]}
+== comments after values
+{"a": 1, "b": [2], "t": {}}
+== byte order mark
+{"a": 1}
+== duplicate key
+ERROR: key 'name' defined twice: line 2 column 1
+== duplicate quoted key
+ERROR: key 'spelling' defined twice: line 2 column 1
+== key then dotted key
+ERROR: key 'a' is a value, which a dotted key cannot extend: line 2 column 1
+== table defined twice
+ERROR: table 'fruit' defined twice: line 4 column 1
+== table over a key
+ERROR: key 'apple' is a value, which a header cannot define: line 4 column 8
+== table over dotted keys
+ERROR: table 'apple' defined twice: line 4 column 1
+== dotted keys into a defined table
+ERROR: table 'c' is defined by a header, which a dotted key cannot extend: line 5 column 3
+== table header twice around a sub-table
+ERROR: table 'a' defined twice: line 6 column 1
+== inline table extended by a key
+ERROR: key 'type' is an inline table, which a dotted key cannot extend: line 3 column 1
+== inline table extended by a header
+ERROR: table 'type' defined twice: line 4 column 1
+== inline table then its sub-table
+ERROR: key 'a' is an inline table, which a header cannot extend: line 2 column 2
+== array then a sub-table
+ERROR: key 'a' is an array, which a header cannot extend: line 2 column 2
+== dotted key into an array of tables
+ERROR: key 'a' is an array of tables, which a dotted key cannot extend: line 3 column 1
+== dotted key through an array
+ERROR: key 'a' is an array, which a dotted key cannot extend: line 2 column 1
+== key twice in an inline table
+ERROR: key 'b' defined twice: line 1 column 14
+== array of tables over an array
+ERROR: key 'fruits' is an array, not an array of tables: line 3 column 3
+== table over an array of tables
+ERROR: key 'a' is an array of tables, which a header cannot define: line 2 column 2
+== array of tables over a table
+ERROR: key 'a' is a table, not an array of tables: line 2 column 3
+== integer beyond 64 bits
+ERROR: an integer outside 64 bits '9223372036854775808': line 1 column 5
+== integer below 64 bits
+ERROR: an integer outside 64 bits '-9223372036854775809': line 1 column 5
+== hex beyond 64 bits
+ERROR: an integer outside 64 bits '0x8000000000000000': line 1 column 5
+== leading zero
+ERROR: a number with a leading zero '01': line 1 column 5
+== signed hex
+ERROR: an invalid value '+0xff': line 1 column 5
+== capital prefix
+ERROR: an invalid value '0X1F': line 1 column 5
+== double underscore
+ERROR: an invalid value '1__000': line 1 column 5
+== trailing underscore
+ERROR: an invalid value '1_': line 1 column 5
+== leading dot
+ERROR: an invalid value '.5': line 1 column 5
+== trailing dot
+ERROR: an invalid value '1.': line 1 column 5
+== exponent without digits
+ERROR: an invalid value '1e': line 1 column 5
+== capital inf
+ERROR: an invalid value 'Inf': line 1 column 5
+== capital true
+ERROR: an invalid value 'True': line 1 column 5
+== bad escape
+ERROR: an invalid escape: a backslash then 'x': line 1 column 6
+== escape of a later TOML
+ERROR: an invalid escape: a backslash then 'e': line 1 column 6
+== surrogate escape
+ERROR: an escape that is not a Unicode scalar value: line 1 column 6
+== escape beyond Unicode
+ERROR: an escape that is not a Unicode scalar value: line 1 column 6
+== short unicode escape
+ERROR: a Unicode escape without its 4 hex digits: line 1 column 6
+== backslash then space in a single-line string
+ERROR: an invalid escape: a backslash then ' ': line 1 column 7
+== control character in a string
+ERROR: a control character in a string: line 1 column 7
+== delete in a literal string
+ERROR: a control character in a string: line 1 column 7
+== control character in a comment
+ERROR: a control character in a comment: line 1 column 9
+== bare carriage return
+ERROR: a carriage return without a line feed: line 1 column 6
+== line break in a string
+ERROR: an unterminated string: line 1 column 5
+== unterminated string
+ERROR: an unterminated string: line 1 column 5
+== unterminated multi-line string
+ERROR: an unterminated multi-line string: line 1 column 5
+== six quotes closing
+ERROR: more than two quotes before a multi-line string's end: line 1 column 9
+== multi-line key
+ERROR: expected '=' after a key, but found '"': line 1 column 3
+== missing line break
+ERROR: expected a line break after a key/value pair, but found 'b': line 1 column 7
+== missing line break after a header
+ERROR: expected a line break after a table header, but found 'b': line 1 column 5
+== text after a string
+ERROR: expected a line break after a key/value pair, but found 'y': line 1 column 9
+== key without a value
+ERROR: expected a value, but found a line break: line 1 column 4
+== value without a key
+ERROR: expected a key, but found '=': line 1 column 1
+== key without =
+ERROR: expected '=' after a key, but found a line break: line 1 column 2
+== line break in an inline table
+ERROR: expected a key, but found a line break: line 1 column 13
+== trailing comma in an inline table
+ERROR: expected a key, but found '}': line 1 column 14
+== array without its comma
+ERROR: expected ',' or ']' in an array, but found '2': line 1 column 9
+== unclosed array
+ERROR: expected ',' or ']' in an array, but found the end of the text: line 2 column 1
+== empty array element
+ERROR: expected a value, but found ',': line 1 column 10
+== unclosed header
+ERROR: expected ']' after a table's key, but found a line break: line 1 column 3
+== empty header
+ERROR: expected a key, but found ']': line 1 column 2
+== header with a trailing dot
+ERROR: expected a key, but found ']': line 1 column 4
+== spaced array of tables brackets
+ERROR: expected ']]' after an array of tables' key, but found ']': line 1 column 4
+== bare word value
+ERROR: an invalid value 'hello': line 1 column 5
+== February 29 of a common year
+ERROR: an invalid date or time '1999-02-29': line 1 column 5
+== hour 24
+ERROR: an invalid date or time '24:00:00': line 1 column 5
+== second 61
+ERROR: an invalid date or time '2006-01-01T00:00:61Z': line 1 column 5
+== date-time without seconds
+ERROR: an invalid date or time '1979-05-27T07:32Z': line 1 column 5
+== date without leading zeros
+ERROR: an invalid value '1979-5-27': line 1 column 5
+== offset on a local time
+ERROR: an invalid date or time '07:32:00Z': line 1 column 5
+== offset without minutes
+ERROR: an invalid date or time '1979-05-27T07:32:00+07': line 1 column 5
+== fraction without digits
+ERROR: an invalid date or time '07:32:00.': line 1 column 5
+== 511 nested arrays
+1029
+== 512 nested arrays
+ERROR: tables and arrays nested deeper than 512: line 1 column 516
+== 512 nested tables
+ERROR: tables and arrays nested deeper than 512: line 1 column 1026
+== 600 nested inline tables
+ERROR: tables and arrays nested deeper than 512: line 1 column 2560

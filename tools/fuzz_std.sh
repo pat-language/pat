@@ -18,7 +18,7 @@
 #   tools/fuzz_std.sh -p re -s 7 --case 123   # one case again
 #
 # Options: -n cases per parser (2000), -s seed (1), -p parsers (all:
-# json,yaml,csv,gzip,bgzf,tabix,re,datetime,codec,numbers,parquet),
+# json,yaml,toml,csv,gzip,bgzf,tabix,re,datetime,codec,numbers,parquet),
 # -j parallel cases (the CPU count), -m modes (interp,clif,llvm),
 # -w work directory (a new temporary one), --case N (one case again),
 # -o found directory (fuzz/std/found). PAT and PATC name the binaries
@@ -29,7 +29,7 @@ PAT=${PAT:-$ROOT/target/release/pat}
 PATC=${PATC:-$ROOT/target/release/patc}
 CASES=2000
 SEED=1
-PARSERS=json,yaml,csv,gzip,bgzf,tabix,re,datetime,codec,numbers,parquet
+PARSERS=json,yaml,toml,csv,gzip,bgzf,tabix,re,datetime,codec,numbers,parquet
 JOBS=$(sysctl -n hw.ncpu 2>/dev/null || nproc)
 MODES=interp,clif,llvm
 WORK=

@@ -504,7 +504,7 @@ Every std module, decided:
 | std.time, std.datetime | none: clocks (`time_ns`, `datetime_now`, `date_today`, `local_utc_offset`) and `sleep` | |
 | std.crypto, std.random | none: `random_bytes` and `os_seed` read the system's random source, nothing outside changes | |
 | std.task, std.future, std.sync | none: the process's threads, tasks, channels and locks (`set_threads` too) | |
-| std.json, std.yaml, std.re, std.hash, std.math, std.stats, std.str, std.char, std.collections, std.option, std.result | none: computation | |
+| std.json, std.yaml, std.toml, std.re, std.hash, std.math, std.stats, std.str, std.char, std.collections, std.option, std.result | none: computation | |
 
 A direct call of a runtime-library internal is followed down to the C
 functions the library declares: the process, pty, socket, GPU and

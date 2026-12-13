@@ -58,6 +58,27 @@ def texts(root: str) throws IoError:
         "tags.yaml",
         "%TAG !e! tag:example.com,2000:\n---\n- !e!foo bar\n- !<tag:yaml.org,2002:str> baz\n- !!s%C3%A9q [1]\n- !!binary aGVsbG8=\n",
     )
+    var t = root + "/toml"
+    put(
+        t,
+        "config.toml",
+        "# a configuration\ntitle = \"x\"\nwhen = 1979-05-27T07:32:00-08:00\n[server]\nports = [8000, 8001]\nlimits = { cpu = 79.5, mem = 0x7fff_ffff }\ntimeout.read = 1e3\n[server.alpha]\nip = '10.0.0.1'\n[[users]]\nname = \"a\"\n[[users]]\nname = \"b\"\nroles = [\n  \"r\", # c\n]\n",
+    )
+    put(
+        t,
+        "strings.toml",
+        "a = \"\\b\\t\\n\\f\\r\\\"\\\\\\u00e9\\U0001F600\"\nb = 'C:\\x'\nc = \"\"\"\nline \\\n  more\"\"\"\"\nd = '''\nraw ''\n'''\n\"q k\" = 1\n'l k' = 2\n",
+    )
+    put(
+        t,
+        "values.toml",
+        "i = [+99, -17, 0, 1_000, 0xDEAD_beef, 0o755, 0b1101, 9223372036854775807, -9223372036854775808]\nf = [+1.0, -0.01, 5e+22, 6.626e-34, 224_617.445_991, inf, -inf, nan, -0.0]\nd = [1979-05-27, 07:32:00.5, 1979-05-27 07:32:00Z, 1979-05-27t00:32:00.999999]\nb = [true, false]\nn = [[[[{a = [{}]}]]]]\n",
+    )
+    put(
+        t,
+        "tables.toml",
+        "[a.b.c]\nz = 1\n[a]\nb.d = 2\n[x.y]\n[x]\n[[p.q]]\n[p.q.r]\n[[p.q]]\nfruit.apple.color = \"red\"\n[fruit2]\napple.color = 'red'\n[fruit2.apple.texture]\nsmooth = true\n",
+    )
     var c = root + "/csv"
     put(
         c,

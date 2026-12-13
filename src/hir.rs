@@ -859,7 +859,7 @@ impl Lowerer {
             "args", "array", "bgzf", "char", "collections", "crypto", "csv", "dataframe", "datetime", "fs",
             "future", "gpu", "gz", "gzip", "hash", "http", "io", "json", "math", "net", "option", "parquet",
             "plot", "process", "ptr", "pty", "python", "random", "re", "result", "stats", "str", "sync",
-            "table", "task", "time", "yaml",
+            "table", "task", "time", "toml", "yaml",
         ];
         match path {
             [_, m] if STD_MODULES.contains(&m.as_str()) => Ok(()),

@@ -9923,6 +9923,19 @@ def main() throws ValueError:
     prints_in_every_mode("yaml_minus_zero", src, "-0 0 0\n+0 0 0\n-00 0 0\n[-0, +0] [0, 0] [0, 0]\n- -0 [0] [0]\n-0x0 \"-0x0\" 0\n");
 }
 
+/// std.toml reads TOML 1.0.0 and refuses what is not TOML, with the
+/// same values and errors in every mode: tests/data/toml/cases.pat,
+/// valid and invalid documents of each of toml-test's categories
+/// (github.com/toml-lang/toml-test, whose TOML 1.0.0 set toml_loads
+/// passes whole) and the nesting limit, its output
+/// tests/data/toml/cases.expected.
+#[test]
+fn toml_cases_in_every_mode() {
+    let src = include_str!("data/toml/cases.pat");
+    let want = include_str!("data/toml/cases.expected");
+    prints_in_every_mode("toml_cases", src, want);
+}
+
 /// A NUL byte in a line read by std.gzip is a byte of the line in every
 /// mode (fixed bug, found by tools/fuzz_std.sh: the interpreter's lines
 /// stopped at a NUL and lost the rest of the line, its newline included).

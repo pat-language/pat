@@ -69,7 +69,7 @@ tools/fuzz_std.sh -p re -s 7 --case 123   # one case again
 ```
 
 - **Harnesses:** `fuzz/std/harness/<parser>.pat`, one a parser: json,
-  yaml, csv (`read_csv` and `csv_reader`), gzip, bgzf, tabix, re (pattern
+  yaml, toml, csv (`read_csv` and `csv_reader`), gzip, bgzf, tabix, re (pattern
   and text), datetime, codec (base64, hex, UTF-8), numbers (`parse_int`,
   `parse_float`) and parquet. Each prints a digest of what it read, or the
   error the API promises; it panics where a round trip or two readers
