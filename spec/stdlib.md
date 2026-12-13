@@ -1926,7 +1926,7 @@ DateTime, TimeDelta, ...` (or named directly, as every stdlib name).
   and maximum constants, hashing (a value as a dict key or in a set
   compares structurally).
 
-## std.crypto — hashes, MACs, password hashing, base64, randomness
+## std.crypto — hashes, MACs, signatures, password hashing, base64, randomness
 
 Bytes are `list[uint8]`, Python's `bytes`; a `str` carries UTF-8 text
 (the interpreter keeps strings as Rust strings, and `ptr.to_str` there
@@ -1938,17 +1938,49 @@ U+FFFD, one for each maximal part of a well-formed sequence, as std.fs
 reads text). Each function gives the
 bytes its Python reference gives, checked on the cases of
 examples/crypto.pat (tests/crypto_expected.txt from
-tools/crypto_refs.py: Python 3.15, argon2-cffi 25, RFC 9106's tags).
+tools/crypto_refs.py: Python 3.15, argon2-cffi 25, cryptography 51,
+RFC 9106's tags).
 Pure pat, the hot loops over `ptr` memory: the same bytes in the
 interpreter and every compiled mode, wasm included.
 
 - Hashes: `sha256(data) -> list[uint8]` (32 bytes), `sha256_hex(data)
-  -> str`; `blake2b(data, digest_size = 64, key = [])` (RFC 7693; 1 to
-  64 bytes of digest, a key of up to 64 bytes makes it a MAC).
+  -> str`; `sha512(data) -> list[uint8]` (64 bytes), `sha512_hex(data)
+  -> str` (FIPS 180-4); `blake2b(data, digest_size = 64, key = [])` (RFC
+  7693; 1 to 64 bytes of digest, a key of up to 64 bytes makes it a
+  MAC).
 - `hmac_sha256(key, msg) -> list[uint8]` (RFC 2104; JWT's HS256).
 - `compare_digest(a, b) -> bool` — equal bytes, in a time that depends
   on the lengths only (`hmac.compare_digest`); compare MACs and tags
   with it.
+- Ed25519 signatures (RFC 8032, pure Ed25519: no context, no
+  prehash). A secret key is its 32-byte seed, or the 64-byte form that
+  libsodium and NaCl use (the seed, then the public key); a public key
+  is 32 bytes, a signature 64.
+  - `ed25519_keypair(seed = []) -> (list[uint8], list[uint8])` — the
+    64-byte secret key and the public key; an empty seed is 32 bytes of
+    `random_bytes` (a new key)
+  - `ed25519_public_key(seed) -> list[uint8]` — the public key of a seed
+    (or of a 64-byte secret key, from its seed)
+  - `ed25519_sign(secret, msg) -> list[uint8]` — the signature,
+    deterministic (cryptography's `Ed25519PrivateKey.sign`). A 64-byte
+    key's public half must be its seed's public key: signing with a
+    wrong one would give away the key, so it is a `ValueError`
+  - `ed25519_verify(public, msg, sig) -> bool` — the equation without
+    the cofactor, `[S]B = R + [k]A`, compared as encodings (libsodium's
+    and cryptography's). False for an S of L or more (a malleable
+    signature), a public key or an R that is not a point or whose y is
+    not under p, and keys or signatures of the wrong length. Small-order
+    and mixed-order public keys are not refused (RFC 8032 does not
+    refuse them; Wycheproof calls them acceptable)
+  - `ValueError` for a seed or secret key that is not 32 or 64 bytes.
+  Signing and deriving the public key run in constant time with respect
+  to the key and the nonce: no branch and no memory index depends on
+  them (the base point's multiple reads its window table by masks, the
+  reductions mod L are arithmetic alone); verification works on public
+  data only. Checked on RFC 8032's vectors (section 7.1) in every mode
+  and on Wycheproof's 210 Ed25519 cases (tests/data/ed25519/); compiled
+  with `--release` (Apple M2 Pro), a signature takes 0.14 ms, a
+  verification 0.09 ms.
 - Argon2 (RFC 9106, version 0x13; the lanes are computed one after the
   other, the tag is the RFC's):
   - `argon2(kind, password, salt, time_cost = 3, memory_kib = 65536,

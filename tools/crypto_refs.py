@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """std.crypto's reference cases: the lines examples/crypto.pat prints,
-computed with Python's hashlib, hmac, base64, binascii and argon2-cffi.
+computed with Python's hashlib, hmac, base64, binascii, argon2-cffi and
+cryptography (Ed25519).
 
     python3 tools/crypto_refs.py > tests/crypto_expected.txt
 
-(argon2-cffi: `pip install argon2-cffi`.) The lines that depend on
+(`pip install argon2-cffi cryptography`.) The lines that depend on
 randomness (`random`, `phc.fresh`) are printed as their deterministic
 outcome. RFC 9106's Argon2 cases with a secret and associated data are
 the RFC's published tags (section 5).
@@ -16,6 +17,7 @@ import hashlib
 import hmac
 
 from argon2.low_level import Type, hash_secret_raw
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 
 def pattern(n, a, b):
@@ -47,6 +49,8 @@ def main():
     msgs = [b"", b"abc", b"The quick brown fox jumps over the lazy dog", pattern(55, 1, 0), pattern(56, 3, 1), pattern(64, 5, 2), pattern(1000, 7, 3)]
     for i, m in enumerate(msgs):
         print(f"sha256.{i} " + hashlib.sha256(m).hexdigest())
+        print(f"sha512.{i} " + hashlib.sha512(m).hexdigest())
+        print(f"sha512raw.{i} " + base64.b64encode(hashlib.sha512(m).digest()).decode())
         print(f"blake2b.{i} " + hashlib.blake2b(m).hexdigest())
         print(f"blake2b32.{i} " + hashlib.blake2b(m, digest_size=32).hexdigest())
         print(f"blake2b_keyed.{i} " + hashlib.blake2b(m, key=pattern(64, 1, 0)).hexdigest())
@@ -96,6 +100,20 @@ def main():
     print("compare.same " + str(hmac.compare_digest(pattern(32, 3, 1), pattern(32, 3, 1))).lower())
     print("compare.diff " + str(hmac.compare_digest(pattern(32, 3, 1), pattern(32, 3, 2))).lower())
     print("compare.len " + str(hmac.compare_digest(pattern(32, 3, 1), pattern(31, 3, 1))).lower())
+    for i in range(3):
+        key = Ed25519PrivateKey.from_private_bytes(pattern(32, 7 + 2 * i, 3 * i))
+        public = key.public_key().public_bytes_raw()
+        print(f"ed25519.public.{i} " + public.hex())
+        print(f"ed25519.sig.{i} " + key.sign(msgs[2 * i]).hex())
+        print(f"ed25519.verify.{i} true")
+        print(f"ed25519.other.{i} false")
+    key = Ed25519PrivateKey.from_private_bytes(pattern(32, 7, 0))
+    print("ed25519.keypair " + (pattern(32, 7, 0) + key.public_key().public_bytes_raw()).hex() + " true")
+    print("ed25519.fresh 64 32 true")
+    print("ed25519.s_too_big false")
+    print("ed25519.short false")
+    print("ed25519 error: ed25519_sign: the secret key's public half is not its own")
+    print("ed25519 error: ed25519: the secret key has 31 bytes, not 32 or 64")
     print("random 300 false")
     # RFC 9106, section 5 (version 0x13, a secret and associated data)
     print("rfc9106.id 0d640df58d78766c08c037a34a8b53c9d01ef0452d75b65eb52520e96b01e659")

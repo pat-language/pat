@@ -30,6 +30,8 @@ Authors, under the SIL Open Font License 1.1
 | --- | --- | --- |
 | `tests/data/yaml/suite/` | yaml-test-suite, data-2022-01-17 (<https://github.com/yaml/yaml-test-suite>) | MIT (`tests/data/yaml/suite/LICENSE`) |
 | `tests/data/log/log.wc.gz` | CORE-MATH's worst cases for `log` (`src/binary64/log/log.wc`) | MIT (see `runtime/vendor/core-math/LICENSE`) |
+| `tests/data/ed25519/wycheproof.pat` | Wycheproof's Ed25519 cases (`testvectors_v1/ed25519_test.json`, <https://github.com/C2SP/wycheproof>), converted to a pat list | Apache-2.0 (`LICENSE-APACHE`) |
+| `tests/data/ed25519/rfc8032.pat` | RFC 8032's Ed25519 test vectors (section 7.1) | IETF Trust; code components under the Revised BSD License |
 
 ## Benchmarks
 

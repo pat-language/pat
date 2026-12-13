@@ -1,12 +1,13 @@
-# names: sha256 sha256_hex hmac_sha256 blake2b argon2 argon2id_hash argon2_verify b64encode b64decode urlsafe_b64encode urlsafe_b64decode b64encode_nopad b64decode_nopad urlsafe_b64encode_nopad urlsafe_b64decode_nopad hexlify unhexlify random_bytes compare_digest encode_utf8 decode_utf8 decode_utf8_lossy
+# names: sha256 sha256_hex sha512 sha512_hex hmac_sha256 blake2b argon2 argon2id_hash argon2_verify b64encode b64decode urlsafe_b64encode urlsafe_b64decode b64encode_nopad b64decode_nopad urlsafe_b64encode_nopad urlsafe_b64decode_nopad hexlify unhexlify random_bytes compare_digest encode_utf8 decode_utf8 decode_utf8_lossy ed25519_public_key ed25519_keypair ed25519_sign ed25519_verify
 # calls: fmt
-"""std.crypto: hashes, MACs, password hashing, base64, OS randomness.
+"""std.crypto: hashes, MACs, Ed25519 signatures, password hashing,
+base64, OS randomness.
 
 Bytes are `list[uint8]` (Python's `bytes`); text is `str`, its UTF-8
 bytes through `encode_utf8` and back through `decode_utf8`. Each
 function gives the bytes its reference gives: hashlib (`sha256`,
-`blake2b`), hmac, base64 and binascii, argon2-cffi / pwdlib (Argon2,
-RFC 9106 version 0x13). Pure pat: the hot loops (Argon2's compression,
+`sha512`, `blake2b`), hmac, base64 and binascii, argon2-cffi / pwdlib
+(Argon2, RFC 9106 version 0x13), cryptography (Ed25519, RFC 8032). Pure pat: the hot loops (Argon2's compression,
 the hashes' rounds) run over `ptr` memory inside `unsafe`, the same in
 the interpreter and every compiled mode.
 """
@@ -962,6 +963,178 @@ def blake2b(data: list[uint8], digest_size: int = 64, key: list[uint8] = []) -> 
         v.free()
     return out
 
+# ---------------------------------------------------------------- SHA-512
+
+def __sha512_k() -> list[uint64]:
+    """SHA-512's round constants (FIPS 180-4).
+
+    returns: the 80 words.
+    """
+    return [
+        0x428a2f98d728ae22,
+        0x7137449123ef65cd,
+        0xb5c0fbcfec4d3b2f,
+        0xe9b5dba58189dbbc,
+        0x3956c25bf348b538,
+        0x59f111f1b605d019,
+        0x923f82a4af194f9b,
+        0xab1c5ed5da6d8118,
+        0xd807aa98a3030242,
+        0x12835b0145706fbe,
+        0x243185be4ee4b28c,
+        0x550c7dc3d5ffb4e2,
+        0x72be5d74f27b896f,
+        0x80deb1fe3b1696b1,
+        0x9bdc06a725c71235,
+        0xc19bf174cf692694,
+        0xe49b69c19ef14ad2,
+        0xefbe4786384f25e3,
+        0x0fc19dc68b8cd5b5,
+        0x240ca1cc77ac9c65,
+        0x2de92c6f592b0275,
+        0x4a7484aa6ea6e483,
+        0x5cb0a9dcbd41fbd4,
+        0x76f988da831153b5,
+        0x983e5152ee66dfab,
+        0xa831c66d2db43210,
+        0xb00327c898fb213f,
+        0xbf597fc7beef0ee4,
+        0xc6e00bf33da88fc2,
+        0xd5a79147930aa725,
+        0x06ca6351e003826f,
+        0x142929670a0e6e70,
+        0x27b70a8546d22ffc,
+        0x2e1b21385c26c926,
+        0x4d2c6dfc5ac42aed,
+        0x53380d139d95b3df,
+        0x650a73548baf63de,
+        0x766a0abb3c77b2a8,
+        0x81c2c92e47edaee6,
+        0x92722c851482353b,
+        0xa2bfe8a14cf10364,
+        0xa81a664bbc423001,
+        0xc24b8b70d0f89791,
+        0xc76c51a30654be30,
+        0xd192e819d6ef5218,
+        0xd69906245565a910,
+        0xf40e35855771202a,
+        0x106aa07032bbd1b8,
+        0x19a4c116b8d2d0c8,
+        0x1e376c085141ab53,
+        0x2748774cdf8eeb99,
+        0x34b0bcb5e19b48a8,
+        0x391c0cb3c5c95a63,
+        0x4ed8aa4ae3418acb,
+        0x5b9cca4f7763e373,
+        0x682e6ff3d6b2b8a3,
+        0x748f82ee5defb2fc,
+        0x78a5636f43172f60,
+        0x84c87814a1f0ab72,
+        0x8cc702081a6439ec,
+        0x90befffa23631e28,
+        0xa4506cebde82bde9,
+        0xbef9a3f7b2c67915,
+        0xc67178f2e372532b,
+        0xca273eceea26619c,
+        0xd186b8c721c0c207,
+        0xeada7dd6cde0eb1e,
+        0xf57d4f7fee6ed178,
+        0x06f067aa72176fba,
+        0x0a637dc5a2c898a6,
+        0x113f9804bef90dae,
+        0x1b710b35131c471b,
+        0x28db77f523047d84,
+        0x32caab7b40c72493,
+        0x3c9ebe0a15c9bebc,
+        0x431d67c49c100d4c,
+        0x4cc5d4becb3e42b6,
+        0x597f299cfc657e2a,
+        0x5fcb6fab3ad6faec,
+        0x6c44198c4a475817,
+    ]
+
+def sha512(data: list[uint8]) -> list[uint8]:
+    """SHA-512 (FIPS 180-4; Python's `hashlib.sha512(data).digest()`).
+
+    data: the bytes.
+    returns: the 64-byte digest.
+    """
+    var k = __sha512_k()
+    var hv = __b2_iv()
+    var n = len(data)
+    # the message, its padding and its length in bits (128 bits, big-endian)
+    var total = (n + 17 + 127) / 128 * 128
+    var out: list[uint8] = []
+    unsafe:
+        var msg: ptr[uint8] = alloc(total)
+        for i in range(n):
+            msg[i] = data[i]
+        msg[n] = 0x80
+        var bits = uint64(n) * 8
+        for j in range(8):
+            msg[total - 1 - j] = uint8((bits >> uint64(8 * j)) & 255)
+        msg[total - 9] = uint8(uint64(n) >> 61)
+        var w: ptr[uint64] = alloc(80)
+        var blk = 0
+        while blk < total:
+            for t in range(16):
+                var x: uint64 = 0
+                for j in range(8):
+                    x = (x << 8) | uint64(msg[blk + 8 * t + j])
+                w[t] = x
+            for t in range(16, 80):
+                var x = w[t - 15]
+                var y = w[t - 2]
+                var s0 = __rotr64(x, 1) ^ __rotr64(x, 8) ^ (x >> 7)
+                var s1 = __rotr64(y, 19) ^ __rotr64(y, 61) ^ (y >> 6)
+                w[t] = w[t - 16].wrapping_add(s0).wrapping_add(w[t - 7]).wrapping_add(s1)
+            var a = hv[0]
+            var b = hv[1]
+            var c = hv[2]
+            var d = hv[3]
+            var e = hv[4]
+            var f = hv[5]
+            var g = hv[6]
+            var h = hv[7]
+            for t in range(80):
+                var t1 = h.wrapping_add(__rotr64(e, 14) ^ __rotr64(e, 18) ^ __rotr64(e, 41)).wrapping_add((e & f) ^ (~e & g)).wrapping_add(k[t]).wrapping_add(
+                    w[t],
+                )
+                var t2 = (__rotr64(a, 28) ^ __rotr64(a, 34) ^ __rotr64(a, 39)).wrapping_add(
+                    (a & b) ^ (a & c) ^ (b & c),
+                )
+                h = g
+                g = f
+                f = e
+                e = d.wrapping_add(t1)
+                d = c
+                c = b
+                b = a
+                a = t1.wrapping_add(t2)
+            hv[0] = hv[0].wrapping_add(a)
+            hv[1] = hv[1].wrapping_add(b)
+            hv[2] = hv[2].wrapping_add(c)
+            hv[3] = hv[3].wrapping_add(d)
+            hv[4] = hv[4].wrapping_add(e)
+            hv[5] = hv[5].wrapping_add(f)
+            hv[6] = hv[6].wrapping_add(g)
+            hv[7] = hv[7].wrapping_add(h)
+            blk += 128
+        w.free()
+        msg.free()
+    for x in hv:
+        for j in range(8):
+            out.append(uint8((x >> uint64(56 - 8 * j)) & 255))
+    return out
+
+def sha512_hex(data: list[uint8]) -> str:
+    """SHA-512 in hexadecimal (Python's `hashlib.sha512(data).hexdigest()`).
+
+    data: the bytes.
+    returns: the 128 lowercase digits.
+    """
+    return hexlify(sha512(data))
+
 # ---------------------------------------------------------------- Argon2
 
 def __le32(x: int) -> list[uint8]:
@@ -1518,3 +1691,933 @@ def argon2_verify(password: str, phc: str) -> bool:
         return compare_digest(got, want)
     except ValueError:
         return false
+
+# ---------------------------------------------------------------- Ed25519
+#
+# RFC 8032's Ed25519 (pure, no context). Field elements mod 2^255 - 19 are
+# 5 limbs of 51 bits in uint64 memory, products in 128 bits (mul_high);
+# points are extended coordinates (X, Y, Z, T), 20 words. The scalar
+# reduction mod L is TweetNaCl's (public domain). Everything that touches
+# the secret key or the nonce runs with no branch and no memory index that
+# depends on them: the key's multiple of the base point reads its window
+# table by masks, the scalars are reduced by arithmetic alone.
+
+def __fe_mul(o: ptr[uint64], a: ptr[uint64], b: ptr[uint64]):
+    """o = a b mod p (limbs under 2^54 in, under 2^52 out; o may be a or b).
+
+    o: the result.
+    a: the first factor.
+    b: the second.
+    """
+    unsafe:
+        var a0 = a[0]
+        var a1 = a[1]
+        var a2 = a[2]
+        var a3 = a[3]
+        var a4 = a[4]
+        var b0 = b[0]
+        var b1 = b[1]
+        var b2 = b[2]
+        var b3 = b[3]
+        var b4 = b[4]
+        var c1 = b1.wrapping_mul(19)
+        var c2 = b2.wrapping_mul(19)
+        var c3 = b3.wrapping_mul(19)
+        var c4 = b4.wrapping_mul(19)
+        var x: uint64 = 0
+        var s: uint64 = 0
+        # r0
+        var l0 = a0.wrapping_mul(b0)
+        var h0 = a0.mul_high(b0)
+        x = a1.wrapping_mul(c4)
+        s = l0.wrapping_add(x)
+        h0 = h0.wrapping_add(a1.mul_high(c4)).wrapping_add(((l0 & x) | ((l0 | x) & ~s)) >> 63)
+        l0 = s
+        x = a2.wrapping_mul(c3)
+        s = l0.wrapping_add(x)
+        h0 = h0.wrapping_add(a2.mul_high(c3)).wrapping_add(((l0 & x) | ((l0 | x) & ~s)) >> 63)
+        l0 = s
+        x = a3.wrapping_mul(c2)
+        s = l0.wrapping_add(x)
+        h0 = h0.wrapping_add(a3.mul_high(c2)).wrapping_add(((l0 & x) | ((l0 | x) & ~s)) >> 63)
+        l0 = s
+        x = a4.wrapping_mul(c1)
+        s = l0.wrapping_add(x)
+        h0 = h0.wrapping_add(a4.mul_high(c1)).wrapping_add(((l0 & x) | ((l0 | x) & ~s)) >> 63)
+        l0 = s
+        # r1
+        var l1 = a0.wrapping_mul(b1)
+        var h1 = a0.mul_high(b1)
+        x = a1.wrapping_mul(b0)
+        s = l1.wrapping_add(x)
+        h1 = h1.wrapping_add(a1.mul_high(b0)).wrapping_add(((l1 & x) | ((l1 | x) & ~s)) >> 63)
+        l1 = s
+        x = a2.wrapping_mul(c4)
+        s = l1.wrapping_add(x)
+        h1 = h1.wrapping_add(a2.mul_high(c4)).wrapping_add(((l1 & x) | ((l1 | x) & ~s)) >> 63)
+        l1 = s
+        x = a3.wrapping_mul(c3)
+        s = l1.wrapping_add(x)
+        h1 = h1.wrapping_add(a3.mul_high(c3)).wrapping_add(((l1 & x) | ((l1 | x) & ~s)) >> 63)
+        l1 = s
+        x = a4.wrapping_mul(c2)
+        s = l1.wrapping_add(x)
+        h1 = h1.wrapping_add(a4.mul_high(c2)).wrapping_add(((l1 & x) | ((l1 | x) & ~s)) >> 63)
+        l1 = s
+        # r2
+        var l2 = a0.wrapping_mul(b2)
+        var h2 = a0.mul_high(b2)
+        x = a1.wrapping_mul(b1)
+        s = l2.wrapping_add(x)
+        h2 = h2.wrapping_add(a1.mul_high(b1)).wrapping_add(((l2 & x) | ((l2 | x) & ~s)) >> 63)
+        l2 = s
+        x = a2.wrapping_mul(b0)
+        s = l2.wrapping_add(x)
+        h2 = h2.wrapping_add(a2.mul_high(b0)).wrapping_add(((l2 & x) | ((l2 | x) & ~s)) >> 63)
+        l2 = s
+        x = a3.wrapping_mul(c4)
+        s = l2.wrapping_add(x)
+        h2 = h2.wrapping_add(a3.mul_high(c4)).wrapping_add(((l2 & x) | ((l2 | x) & ~s)) >> 63)
+        l2 = s
+        x = a4.wrapping_mul(c3)
+        s = l2.wrapping_add(x)
+        h2 = h2.wrapping_add(a4.mul_high(c3)).wrapping_add(((l2 & x) | ((l2 | x) & ~s)) >> 63)
+        l2 = s
+        # r3
+        var l3 = a0.wrapping_mul(b3)
+        var h3 = a0.mul_high(b3)
+        x = a1.wrapping_mul(b2)
+        s = l3.wrapping_add(x)
+        h3 = h3.wrapping_add(a1.mul_high(b2)).wrapping_add(((l3 & x) | ((l3 | x) & ~s)) >> 63)
+        l3 = s
+        x = a2.wrapping_mul(b1)
+        s = l3.wrapping_add(x)
+        h3 = h3.wrapping_add(a2.mul_high(b1)).wrapping_add(((l3 & x) | ((l3 | x) & ~s)) >> 63)
+        l3 = s
+        x = a3.wrapping_mul(b0)
+        s = l3.wrapping_add(x)
+        h3 = h3.wrapping_add(a3.mul_high(b0)).wrapping_add(((l3 & x) | ((l3 | x) & ~s)) >> 63)
+        l3 = s
+        x = a4.wrapping_mul(c4)
+        s = l3.wrapping_add(x)
+        h3 = h3.wrapping_add(a4.mul_high(c4)).wrapping_add(((l3 & x) | ((l3 | x) & ~s)) >> 63)
+        l3 = s
+        # r4
+        var l4 = a0.wrapping_mul(b4)
+        var h4 = a0.mul_high(b4)
+        x = a1.wrapping_mul(b3)
+        s = l4.wrapping_add(x)
+        h4 = h4.wrapping_add(a1.mul_high(b3)).wrapping_add(((l4 & x) | ((l4 | x) & ~s)) >> 63)
+        l4 = s
+        x = a2.wrapping_mul(b2)
+        s = l4.wrapping_add(x)
+        h4 = h4.wrapping_add(a2.mul_high(b2)).wrapping_add(((l4 & x) | ((l4 | x) & ~s)) >> 63)
+        l4 = s
+        x = a3.wrapping_mul(b1)
+        s = l4.wrapping_add(x)
+        h4 = h4.wrapping_add(a3.mul_high(b1)).wrapping_add(((l4 & x) | ((l4 | x) & ~s)) >> 63)
+        l4 = s
+        x = a4.wrapping_mul(b0)
+        s = l4.wrapping_add(x)
+        h4 = h4.wrapping_add(a4.mul_high(b0)).wrapping_add(((l4 & x) | ((l4 | x) & ~s)) >> 63)
+        l4 = s
+        # the carries, each under 2^64
+        x = (l0 >> 51) | (h0 << 13)
+        l0 = l0 & 0x7ffffffffffff
+        s = l1.wrapping_add(x)
+        h1 = h1.wrapping_add(((l1 & x) | ((l1 | x) & ~s)) >> 63)
+        l1 = s
+        x = (l1 >> 51) | (h1 << 13)
+        l1 = l1 & 0x7ffffffffffff
+        s = l2.wrapping_add(x)
+        h2 = h2.wrapping_add(((l2 & x) | ((l2 | x) & ~s)) >> 63)
+        l2 = s
+        x = (l2 >> 51) | (h2 << 13)
+        l2 = l2 & 0x7ffffffffffff
+        s = l3.wrapping_add(x)
+        h3 = h3.wrapping_add(((l3 & x) | ((l3 | x) & ~s)) >> 63)
+        l3 = s
+        x = (l3 >> 51) | (h3 << 13)
+        l3 = l3 & 0x7ffffffffffff
+        s = l4.wrapping_add(x)
+        h4 = h4.wrapping_add(((l4 & x) | ((l4 | x) & ~s)) >> 63)
+        l4 = s
+        x = (l4 >> 51) | (h4 << 13)
+        l4 = l4 & 0x7ffffffffffff
+        # 2^255 is 19: the top carry times 19 into r0, in 128 bits
+        var y = x.wrapping_mul(19)
+        var hy = x.mul_high(19)
+        s = l0.wrapping_add(y)
+        hy = hy.wrapping_add(((l0 & y) | ((l0 | y) & ~s)) >> 63)
+        o[0] = s & 0x7ffffffffffff
+        o[1] = l1.wrapping_add((s >> 51) | (hy << 13))
+        o[2] = l2
+        o[3] = l3
+        o[4] = l4
+
+def __fe_carry(o: ptr[uint64]):
+    """Bring every limb under 2^52 (limbs under 2^63 in).
+
+    o: the element, in place.
+    """
+    unsafe:
+        var c: uint64 = 0
+        for i in range(4):
+            c = o[i] >> 51
+            o[i] = o[i] & 0x7ffffffffffff
+            o[i + 1] = o[i + 1] + c
+        c = o[4] >> 51
+        o[4] = o[4] & 0x7ffffffffffff
+        o[0] = o[0] + c * 19
+        c = o[0] >> 51
+        o[0] = o[0] & 0x7ffffffffffff
+        o[1] = o[1] + c
+
+def __fe_add(o: ptr[uint64], a: ptr[uint64], b: ptr[uint64]):
+    """o = a + b (o may be a or b).
+
+    o: the result.
+    a: the first term.
+    b: the second.
+    """
+    unsafe:
+        for i in range(5):
+            o[i] = a[i] + b[i]
+    __fe_carry(o)
+
+def __fe_sub(o: ptr[uint64], a: ptr[uint64], b: ptr[uint64]):
+    """o = a - b, as a + 4p - b (o may be a or b).
+
+    o: the result.
+    a: the first term.
+    b: the one taken off (limbs under 2^53).
+    """
+    unsafe:
+        o[0] = a[0] + 0x1fffffffffffb4 - b[0]
+        for i in range(1, 5):
+            o[i] = a[i] + 0x1ffffffffffffc - b[i]
+    __fe_carry(o)
+
+def __fe_copy(o: ptr[uint64], a: ptr[uint64]):
+    """o = a.
+
+    o: the copy.
+    a: the element.
+    """
+    unsafe:
+        for i in range(5):
+            o[i] = a[i]
+
+def __fe_set(o: ptr[uint64], w: list[uint64]):
+    """o = the limbs given.
+
+    o: the element.
+    w: its 5 limbs.
+    """
+    unsafe:
+        for i in range(5):
+            o[i] = w[i]
+
+def __fe_sqn(o: ptr[uint64], a: ptr[uint64], n: int):
+    """o = a^(2^n), n squarings (o may be a).
+
+    o: the result.
+    a: the element.
+    n: the count, 1 or more.
+    """
+    __fe_mul(o, a, a)
+    for i in range(1, n):
+        __fe_mul(o, o, o)
+
+def __fe_pow_chain(o: ptr[uint64], z: ptr[uint64], t: ptr[uint64], invert: bool):
+    """z^(p - 2) (the inverse) or z^((p - 5) / 8), by the addition chain of
+    ref10: the exponent is public, the steps the same for every z.
+
+    o: the result (not z, not in t).
+    z: the element.
+    t: 20 words of room.
+    invert: true for the inverse.
+    """
+    unsafe:
+        var z2 = t
+        var z9 = t.offset(5)
+        var z11 = t.offset(10)
+        var u = t.offset(15)
+        __fe_mul(z2, z, z)
+        __fe_sqn(u, z2, 2)
+        __fe_mul(z9, u, z)
+        __fe_mul(z11, z9, z2)
+        __fe_mul(u, z11, z11)
+        # z^(2^5 - 1), in z2 from here on
+        __fe_mul(z2, u, z9)
+        __fe_sqn(u, z2, 5)
+        # z^(2^10 - 1), in z9
+        __fe_mul(z9, u, z2)
+        __fe_sqn(u, z9, 10)
+        # z^(2^20 - 1), in o
+        __fe_mul(o, u, z9)
+        __fe_sqn(u, o, 20)
+        __fe_mul(u, u, o)
+        __fe_sqn(u, u, 10)
+        # z^(2^50 - 1), in z2
+        __fe_mul(z2, u, z9)
+        __fe_sqn(u, z2, 50)
+        # z^(2^100 - 1), in z9
+        __fe_mul(z9, u, z2)
+        __fe_sqn(u, z9, 100)
+        __fe_mul(u, u, z9)
+        __fe_sqn(u, u, 50)
+        # z^(2^250 - 1)
+        __fe_mul(u, u, z2)
+        if invert:
+            __fe_sqn(u, u, 5)
+            __fe_mul(o, u, z11)
+        else:
+            __fe_sqn(u, u, 2)
+            __fe_mul(o, u, z)
+
+def __fe_from_bytes(o: ptr[uint64], b: list[uint8], at: int):
+    """o = the 255 low bits of 32 little-endian bytes (the top bit dropped).
+
+    o: the element.
+    b: the bytes.
+    at: where the 32 start.
+    """
+    unsafe:
+        var w: ptr[uint64] = alloc(4)
+        for i in range(4):
+            var x: uint64 = 0
+            for j in range(8):
+                x = x | (uint64(b[at + 8 * i + j]) << uint64(8 * j))
+            w[i] = x
+        o[0] = w[0] & 0x7ffffffffffff
+        o[1] = ((w[0] >> 51) | (w[1] << 13)) & 0x7ffffffffffff
+        o[2] = ((w[1] >> 38) | (w[2] << 26)) & 0x7ffffffffffff
+        o[3] = ((w[2] >> 25) | (w[3] << 39)) & 0x7ffffffffffff
+        o[4] = (w[3] >> 12) & 0x7ffffffffffff
+        w.free()
+
+def __fe_to_bytes(a: ptr[uint64]) -> list[uint8]:
+    """The canonical 32 little-endian bytes of an element (fully reduced,
+    in constant time).
+
+    a: the element (limbs under 2^54).
+    returns: the bytes.
+    """
+    var out: list[uint8] = []
+    unsafe:
+        var h: ptr[uint64] = alloc(5)
+        __fe_copy(h, a)
+        __fe_carry(h)
+        __fe_carry(h)
+        # q = 1 when h >= p: h + 19 reaches 2^255
+        var q = (h[0] + 19) >> 51
+        for i in range(1, 5):
+            q = (h[i] + q) >> 51
+        h[0] = h[0] + 19 * q
+        for i in range(4):
+            h[i + 1] = h[i + 1] + (h[i] >> 51)
+            h[i] = h[i] & 0x7ffffffffffff
+        h[4] = h[4] & 0x7ffffffffffff
+        var w0 = h[0] | (h[1] << 51)
+        var w1 = (h[1] >> 13) | (h[2] << 38)
+        var w2 = (h[2] >> 26) | (h[3] << 25)
+        var w3 = (h[3] >> 39) | (h[4] << 12)
+        for x in [w0, w1, w2, w3]:
+            for j in range(8):
+                out.append(uint8((x >> uint64(8 * j)) & 255))
+        h.free()
+    return out
+
+def __fe_cmov(o: ptr[uint64], a: ptr[uint64], n: int, mask: uint64):
+    """o = a where the mask is all ones, o kept where it is zero, by masks
+    alone, over n words.
+
+    o: the words replaced.
+    a: the words that replace them.
+    n: the count.
+    mask: 0 or 0xffffffffffffffff.
+    """
+    unsafe:
+        for i in range(n):
+            o[i] = o[i] ^ (mask & (o[i] ^ a[i]))
+
+def __ed_consts(k: ptr[uint64]):
+    """The constants, in 5-word elements: 0 the zero, 5 one, 10 2d,
+    15 d, 20 sqrt(-1), 25 the base point (X, Y, Z, T: 20 words).
+
+    k: 45 words.
+    """
+    unsafe:
+        for i in range(45):
+            k[i] = 0
+        k[5] = 1
+        __fe_set(
+            k.offset(10),
+            [0x69b9426b2f159, 0x35050762add7a, 0x3cf44c0038052, 0x6738cc7407977, 0x2406d9dc56dff],
+        )
+        __fe_set(
+            k.offset(15),
+            [0x34dca135978a3, 0x1a8283b156ebd, 0x5e7a26001c029, 0x739c663a03cbb, 0x52036cee2b6ff],
+        )
+        __fe_set(
+            k.offset(20),
+            [0x61b274a0ea0b0, 0xd5a5fc8f189d, 0x7ef5e9cbd0c60, 0x78595a6804c9e, 0x2b8324804fc1d],
+        )
+        __fe_set(
+            k.offset(25),
+            [0x62d608f25d51a, 0x412a4b4f6592a, 0x75b7171a4b31d, 0x1ff60527118fe, 0x216936d3cd6e5],
+        )
+        __fe_set(
+            k.offset(30),
+            [0x6666666666658, 0x4cccccccccccc, 0x1999999999999, 0x3333333333333, 0x6666666666666],
+        )
+        k[35] = 1
+        __fe_set(
+            k.offset(40),
+            [0x68ab3a5b7dda3, 0xeea2a5eadbb, 0x2af8df483c27e, 0x332b375274732, 0x67875f0fd78b7],
+        )
+
+def __ge_identity(o: ptr[uint64]):
+    """o = the neutral point (0, 1, 1, 0).
+
+    o: 20 words.
+    """
+    unsafe:
+        for i in range(20):
+            o[i] = 0
+        o[5] = 1
+        o[10] = 1
+
+def __ge_add(r: ptr[uint64], p: ptr[uint64], q: ptr[uint64], t: ptr[uint64], d2: ptr[uint64]):
+    """r = p + q (RFC 8032's addition, complete: doubling and the neutral
+    point included; r may be p or q).
+
+    r: the sum.
+    p: the first point.
+    q: the second.
+    t: 40 words of room.
+    d2: the constant 2d.
+    """
+    unsafe:
+        var a = t
+        var b = t.offset(5)
+        var c = t.offset(10)
+        var d = t.offset(15)
+        var e = t.offset(20)
+        var f = t.offset(25)
+        var g = t.offset(30)
+        var h = t.offset(35)
+        __fe_sub(a, p.offset(5), p)
+        __fe_sub(e, q.offset(5), q)
+        __fe_mul(a, a, e)
+        __fe_add(b, p.offset(5), p)
+        __fe_add(e, q.offset(5), q)
+        __fe_mul(b, b, e)
+        __fe_mul(c, p.offset(15), q.offset(15))
+        __fe_mul(c, c, d2)
+        __fe_mul(d, p.offset(10), q.offset(10))
+        __fe_add(d, d, d)
+        __fe_sub(e, b, a)
+        __fe_sub(f, d, c)
+        __fe_add(g, d, c)
+        __fe_add(h, b, a)
+        __fe_mul(r, e, f)
+        __fe_mul(r.offset(5), g, h)
+        __fe_mul(r.offset(10), f, g)
+        __fe_mul(r.offset(15), e, h)
+
+def __ge_double(r: ptr[uint64], p: ptr[uint64], t: ptr[uint64]):
+    """r = 2p (dbl-2008-hwcd with a = -1; r may be p).
+
+    r: the double.
+    p: the point.
+    t: 40 words of room.
+    """
+    unsafe:
+        var a = t
+        var b = t.offset(5)
+        var c = t.offset(10)
+        var e = t.offset(15)
+        var f = t.offset(20)
+        var g = t.offset(25)
+        var h = t.offset(30)
+        var z = t.offset(35)
+        __fe_mul(a, p, p)
+        __fe_mul(b, p.offset(5), p.offset(5))
+        __fe_mul(c, p.offset(10), p.offset(10))
+        __fe_add(c, c, c)
+        __fe_add(e, p, p.offset(5))
+        __fe_mul(e, e, e)
+        __fe_sub(e, e, a)
+        __fe_sub(e, e, b)
+        __fe_sub(g, b, a)
+        __fe_sub(f, g, c)
+        for i in range(5):
+            z[i] = 0
+        __fe_add(h, a, b)
+        __fe_sub(h, z, h)
+        __fe_mul(r, e, f)
+        __fe_mul(r.offset(5), g, h)
+        __fe_mul(r.offset(10), f, g)
+        __fe_mul(r.offset(15), e, h)
+
+def __ge_to_bytes(p: ptr[uint64]) -> list[uint8]:
+    """A point's 32-byte encoding: y, and x's parity in the top bit.
+
+    p: the point.
+    returns: the bytes.
+    """
+    var out: list[uint8] = []
+    unsafe:
+        var t: ptr[uint64] = alloc(35)
+        var zi = t.offset(20)
+        var x = t.offset(25)
+        var y = t.offset(30)
+        __fe_pow_chain(zi, p.offset(10), t, true)
+        __fe_mul(x, p, zi)
+        __fe_mul(y, p.offset(5), zi)
+        out = __fe_to_bytes(y)
+        var xb = __fe_to_bytes(x)
+        out[31] = out[31] | ((xb[0] & 1) << 7)
+        t.free()
+    return out
+
+def __ge_from_bytes(o: ptr[uint64], s: list[uint8], k: ptr[uint64]) -> bool:
+    """Decode a point (RFC 8032, 5.1.3): a y of p or more, or a y with no
+    x, is refused. Not constant time: public data only.
+
+    o: the point (20 words).
+    s: its 32 bytes.
+    k: the constants (`__ed_consts`).
+    returns: true when the bytes encode a point.
+    """
+    var ys: list[uint8] = []
+    for i in range(32):
+        ys.append(s[i])
+    var sign = int(ys[31] >> 7)
+    ys[31] = ys[31] & 127
+    var ok = true
+    unsafe:
+        var t: ptr[uint64] = alloc(60)
+        var y = o.offset(5)
+        var u = t.offset(20)
+        var v = t.offset(25)
+        var x = t.offset(30)
+        var w = t.offset(35)
+        var v3 = t.offset(40)
+        __fe_from_bytes(y, ys, 0)
+        if __fe_to_bytes(y) != ys:
+            ok = false
+        # u = y^2 - 1, v = d y^2 + 1
+        __fe_mul(u, y, y)
+        __fe_mul(v, u, k.offset(15))
+        __fe_sub(u, u, k.offset(5))
+        __fe_add(v, v, k.offset(5))
+        # x = u v^3 (u v^7)^((p - 5) / 8)
+        __fe_mul(v3, v, v)
+        __fe_mul(v3, v3, v)
+        __fe_mul(w, v3, v3)
+        __fe_mul(w, w, v)
+        __fe_mul(w, w, u)
+        __fe_pow_chain(x, w, t, false)
+        __fe_mul(x, x, v3)
+        __fe_mul(x, x, u)
+        # v x^2 against u and -u
+        __fe_mul(w, x, x)
+        __fe_mul(w, w, v)
+        var vx2 = __fe_to_bytes(w)
+        __fe_sub(w, k, u)
+        if vx2 == __fe_to_bytes(w):
+            __fe_mul(x, x, k.offset(20))
+        elif vx2 != __fe_to_bytes(u):
+            ok = false
+        var xb = __fe_to_bytes(x)
+        var zero = true
+        for b in xb:
+            if b != 0:
+                zero = false
+        if zero and sign == 1:
+            ok = false
+        if int(xb[0] & 1) != sign:
+            __fe_sub(x, k, x)
+        __fe_copy(o, x)
+        __fe_copy(o.offset(10), k.offset(5))
+        __fe_mul(o.offset(15), x, y)
+        t.free()
+    return ok
+
+def __ge_table(tb: ptr[uint64], p: ptr[uint64], t: ptr[uint64], d2: ptr[uint64]):
+    """The multiples 0 p to 15 p, 20 words each.
+
+    tb: 320 words.
+    p: the point.
+    t: 40 words of room.
+    d2: the constant 2d.
+    """
+    unsafe:
+        __ge_identity(tb)
+        for i in range(20):
+            tb[20 + i] = p[i]
+        for j in range(2, 16):
+            __ge_add(tb.offset(20 * j), tb.offset(20 * (j - 1)), p, t, d2)
+
+def __nibble(s: list[uint8], i: int) -> uint64:
+    """A scalar's 4-bit digit.
+
+    s: the scalar's 32 little-endian bytes.
+    i: the digit's place, 0 to 63.
+    returns: the digit.
+    """
+    return uint64((s[i / 2] >> uint8(4 * (i % 2))) & 15)
+
+def __ge_base_mul(o: ptr[uint64], s: list[uint8], k: ptr[uint64]):
+    """o = s B, for a secret s: 4-bit windows, each digit's multiple read
+    from the table by masks over all 16 entries.
+
+    o: the point (20 words).
+    s: the scalar's 32 little-endian bytes.
+    k: the constants (`__ed_consts`).
+    """
+    unsafe:
+        var m: ptr[uint64] = alloc(400)
+        var tb = m
+        var t = m.offset(320)
+        var sel = m.offset(360)
+        var d2 = k.offset(10)
+        __ge_table(tb, k.offset(25), t, d2)
+        __ge_identity(o)
+        var i = 63
+        while i >= 0:
+            if i != 63:
+                for j in range(4):
+                    __ge_double(o, o, t)
+            var digit = __nibble(s, i)
+            __ge_identity(sel)
+            for j in range(16):
+                # all ones when j is the digit: (x - 1) has its top bit
+                # set only for x = 0
+                var x = digit ^ uint64(j)
+                var mask = ((x.wrapping_sub(1)) >> 63).wrapping_neg()
+                __fe_cmov(sel, tb.offset(20 * j), 20, mask)
+            __ge_add(o, o, sel, t, d2)
+            i -= 1
+        m.free()
+
+def __ge_double_mul(o: ptr[uint64], a: list[uint8], p: ptr[uint64], b: list[uint8], k: ptr[uint64]):
+    """o = a B + b p, for public scalars (the digits index the tables).
+
+    o: the point (20 words).
+    a: the base point's scalar, 32 little-endian bytes.
+    p: the other point.
+    b: its scalar.
+    k: the constants (`__ed_consts`).
+    """
+    unsafe:
+        var m: ptr[uint64] = alloc(680)
+        var tb = m
+        var tp = m.offset(320)
+        var t = m.offset(640)
+        var d2 = k.offset(10)
+        __ge_table(tb, k.offset(25), t, d2)
+        __ge_table(tp, p, t, d2)
+        __ge_identity(o)
+        var i = 63
+        while i >= 0:
+            if i != 63:
+                for j in range(4):
+                    __ge_double(o, o, t)
+            __ge_add(o, o, tb.offset(20 * int(__nibble(a, i))), t, d2)
+            __ge_add(o, o, tp.offset(20 * int(__nibble(b, i))), t, d2)
+            i -= 1
+        m.free()
+
+def __sc_l() -> list[int]:
+    """L = 2^252 + 27742317777372353535851937790883648493, the base point's
+    order, in 32 little-endian bytes.
+
+    returns: the bytes.
+    """
+    return [
+        0xed,
+        0xd3,
+        0xf5,
+        0x5c,
+        0x1a,
+        0x63,
+        0x12,
+        0x58,
+        0xd6,
+        0x9c,
+        0xf7,
+        0xa2,
+        0xde,
+        0xf9,
+        0xde,
+        0x14,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0x10,
+    ]
+
+def __sc_reduce(x: ptr[int]) -> list[uint8]:
+    """A number mod L, by TweetNaCl's modL (arithmetic only, no branch on
+    the value).
+
+    x: 64 signed digits of 8 bits, little-endian (each under 2^21 in
+        size; overwritten).
+    returns: the 32 bytes of the remainder.
+    """
+    var l = __sc_l()
+    var out: list[uint8] = []
+    unsafe:
+        var i = 63
+        while i >= 32:
+            var carry = 0
+            var j = i - 32
+            while j < i - 12:
+                x[j] = x[j] + carry - 16 * x[i] * l[j - (i - 32)]
+                carry = (x[j] + 128) >> 8
+                x[j] = x[j] - carry * 256
+                j += 1
+            x[j] = x[j] + carry
+            x[i] = 0
+            i -= 1
+        var carry = 0
+        for j in range(32):
+            x[j] = x[j] + carry - (x[31] >> 4) * l[j]
+            carry = x[j] >> 8
+            x[j] = x[j] & 255
+        for j in range(32):
+            x[j] = x[j] - carry * l[j]
+        for j in range(32):
+            x[j + 1] = x[j + 1] + (x[j] >> 8)
+            out.append(uint8(x[j] & 255))
+    return out
+
+def __sc_muladd(a: list[uint8], b: list[uint8], c: list[uint8]) -> list[uint8]:
+    """(a b + c) mod L.
+
+    a: 32 little-endian bytes.
+    b: 32 little-endian bytes.
+    c: 32 little-endian bytes.
+    returns: the 32 bytes of the result.
+    """
+    unsafe:
+        var x: ptr[int] = alloc(64)
+        for i in range(32):
+            x[i] = int(c[i])
+        for i in range(32):
+            for j in range(32):
+                x[i + j] = x[i + j] + int(a[i]) * int(b[j])
+        var r = __sc_reduce(x)
+        x.free()
+        return r
+
+def __sc_reduce64(h: list[uint8]) -> list[uint8]:
+    """A 64-byte hash, little-endian, mod L.
+
+    h: the 64 bytes.
+    returns: the 32 bytes of the remainder.
+    """
+    unsafe:
+        var x: ptr[int] = alloc(64)
+        for i in range(64):
+            x[i] = int(h[i])
+        var r = __sc_reduce(x)
+        x.free()
+        return r
+
+def __ed_expand(seed: list[uint8]) -> (list[uint8], list[uint8]):
+    """The secret scalar (clamped) and the nonce prefix of a seed (RFC 8032,
+    5.1.5).
+
+    seed: the 32-byte seed.
+    returns: the scalar's 32 bytes, the prefix's 32.
+    """
+    var h = sha512(seed)
+    var a: list[uint8] = []
+    var prefix: list[uint8] = []
+    for i in range(32):
+        a.append(h[i])
+        prefix.append(h[32 + i])
+    a[0] = a[0] & 248
+    a[31] = (a[31] & 127) | 64
+    return (a, prefix)
+
+def __ed_seed(secret: list[uint8]) -> list[uint8] throws ValueError:
+    """The seed of a secret key: the 32-byte seed itself, or the first half
+    of the 64-byte form (seed, then public key).
+
+    secret: the key.
+    returns: the seed.
+    throws ValueError: a key of another length.
+    """
+    if len(secret) != 32 and len(secret) != 64:
+        raise ValueError(f"ed25519: the secret key has {len(secret)} bytes, not 32 or 64")
+    var seed: list[uint8] = []
+    for i in range(32):
+        seed.append(secret[i])
+    return seed
+
+def ed25519_public_key(seed: list[uint8]) -> list[uint8] throws ValueError:
+    """The Ed25519 public key of a secret seed (RFC 8032, 5.1.5; Python
+    cryptography's `Ed25519PrivateKey.from_private_bytes(seed)
+    .public_key().public_bytes_raw()`).
+
+    seed: the 32-byte seed (or the 64-byte secret key, whose first half
+        is the seed).
+    returns: the 32-byte public key.
+    throws ValueError: a key of another length.
+    """
+    var ex = __ed_expand(__ed_seed(seed))
+    var a = ex[0]
+    var out: list[uint8] = []
+    unsafe:
+        var k: ptr[uint64] = alloc(45)
+        var p: ptr[uint64] = alloc(20)
+        __ed_consts(k)
+        __ge_base_mul(p, a, k)
+        out = __ge_to_bytes(p)
+        p.free()
+        k.free()
+    return out
+
+def ed25519_keypair(seed: list[uint8] = []) -> (list[uint8], list[uint8]) throws ValueError:
+    """An Ed25519 key pair: the secret key in its 64-byte form (the seed,
+    then the public key: libsodium's and NaCl's) and the public key.
+
+    seed: the 32-byte seed; empty (the default), 32 bytes of
+        `random_bytes` (a new key).
+    returns: the 64-byte secret key, the 32-byte public key.
+    throws ValueError: a seed of another length.
+    """
+    var s = seed
+    if len(s) == 0:
+        s = random_bytes(32)
+    if len(s) != 32:
+        raise ValueError(f"ed25519_keypair: the seed has {len(s)} bytes, not 32")
+    var public = ed25519_public_key(s)
+    var secret: list[uint8] = []
+    for x in s:
+        secret.append(x)
+    for x in public:
+        secret.append(x)
+    return (secret, public)
+
+def ed25519_sign(secret: list[uint8], msg: list[uint8]) -> list[uint8] throws ValueError:
+    """An Ed25519 signature (RFC 8032, 5.1.6; deterministic: the same key
+    and message give the same bytes). Constant time with respect to the
+    key and the nonce.
+
+    secret: the 32-byte seed, or the 64-byte secret key (seed, then public
+        key) whose public half is checked against the seed.
+    msg: the message.
+    returns: the 64-byte signature (R, then S).
+    throws ValueError: a key of another length, or a 64-byte key whose
+        public half is not its own.
+    """
+    var a, prefix = __ed_expand(__ed_seed(secret))
+    var sig: list[uint8] = []
+    unsafe:
+        var k: ptr[uint64] = alloc(45)
+        var p: ptr[uint64] = alloc(20)
+        __ed_consts(k)
+        __ge_base_mul(p, a, k)
+        var public = __ge_to_bytes(p)
+        if len(secret) == 64:
+            var given: list[uint8] = []
+            for i in range(32, 64):
+                given.append(secret[i])
+            if not compare_digest(public, given):
+                p.free()
+                k.free()
+                raise ValueError("ed25519_sign: the secret key's public half is not its own")
+        var rh: list[uint8] = []
+        for x in prefix:
+            rh.append(x)
+        for x in msg:
+            rh.append(x)
+        var r = __sc_reduce64(sha512(rh))
+        __ge_base_mul(p, r, k)
+        var rb = __ge_to_bytes(p)
+        var kh: list[uint8] = []
+        for x in rb:
+            kh.append(x)
+        for x in public:
+            kh.append(x)
+        for x in msg:
+            kh.append(x)
+        var s = __sc_muladd(__sc_reduce64(sha512(kh)), a, r)
+        for x in rb:
+            sig.append(x)
+        for x in s:
+            sig.append(x)
+        p.free()
+        k.free()
+    return sig
+
+def ed25519_verify(public: list[uint8], msg: list[uint8], sig: list[uint8]) -> bool:
+    """Is a signature the public key's on the message (RFC 8032, 5.1.7,
+    the equation without the cofactor: [S]B = R + [k]A, compared as
+    encodings)? A signature whose S is not under L, a public key or an R
+    that does not decode, a y of p or more, the wrong lengths: all false.
+
+    public: the 32-byte public key.
+    msg: the message.
+    sig: the 64-byte signature.
+    returns: true when it verifies.
+    """
+    if len(public) != 32 or len(sig) != 64:
+        return false
+    var rb: list[uint8] = []
+    var s: list[uint8] = []
+    for i in range(32):
+        rb.append(sig[i])
+        s.append(sig[32 + i])
+    # S < L, compared from the top byte
+    var l = __sc_l()
+    var i = 31
+    while i >= 0:
+        if int(s[i]) < l[i]:
+            break
+        if int(s[i]) > l[i] or i == 0:
+            return false
+        i -= 1
+    var ok = false
+    unsafe:
+        var k: ptr[uint64] = alloc(45)
+        var pa: ptr[uint64] = alloc(20)
+        var r: ptr[uint64] = alloc(20)
+        __ed_consts(k)
+        if __ge_from_bytes(pa, public, k):
+            var kh: list[uint8] = []
+            for x in rb:
+                kh.append(x)
+            for x in public:
+                kh.append(x)
+            for x in msg:
+                kh.append(x)
+            var h = __sc_reduce64(sha512(kh))
+            # -A: x and t negated
+            __fe_sub(pa, k, pa)
+            __fe_sub(pa.offset(15), k, pa.offset(15))
+            __ge_double_mul(r, s, pa, h, k)
+            ok = __ge_to_bytes(r) == rb
+        r.free()
+        pa.free()
+        k.free()
+    return ok

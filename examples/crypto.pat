@@ -1,7 +1,8 @@
 """std.crypto: the reference cases.
 
 Each line is `label value`; tools/crypto_refs.py computes the same cases
-with Python (hashlib, hmac, base64, binascii, argon2-cffi) into
+with Python (hashlib, hmac, base64, binascii, argon2-cffi, cryptography's
+Ed25519) into
 tests/crypto_expected.txt, and the crypto test compares the two. The
 Argon2 cases use small memory: the interpreter runs them too.
 """
@@ -9,6 +10,8 @@ Argon2 cases use small memory: the interpreter runs them too.
 from std.crypto import (
     sha256,
     sha256_hex,
+    sha512,
+    sha512_hex,
     hmac_sha256,
     blake2b,
     argon2,
@@ -28,6 +31,10 @@ from std.crypto import (
     compare_digest,
     encode_utf8,
     decode_utf8,
+    ed25519_public_key,
+    ed25519_keypair,
+    ed25519_sign,
+    ed25519_verify,
 )
 
 def pattern(n: int, a: int, b: int) -> list[uint8]:
@@ -91,6 +98,8 @@ def main():
     for i in range(len(msgs)):
         var m = msgs[i]
         print("sha256." + str(i) + " " + sha256_hex(m))
+        print("sha512." + str(i) + " " + sha512_hex(m))
+        print("sha512raw." + str(i) + " " + b64encode(sha512(m)))
         print("blake2b." + str(i) + " " + hexlify(blake2b(m)))
         print("blake2b32." + str(i) + " " + hexlify(blake2b(m, 32)))
         print("blake2b_keyed." + str(i) + " " + hexlify(blake2b(m, 64, pattern(64, 1, 0))))
@@ -160,6 +169,43 @@ def main():
     print("compare.same " + str(compare_digest(pattern(32, 3, 1), pattern(32, 3, 1))))
     print("compare.diff " + str(compare_digest(pattern(32, 3, 1), pattern(32, 3, 2))))
     print("compare.len " + str(compare_digest(pattern(32, 3, 1), pattern(31, 3, 1))))
+    for i in range(3):
+        try:
+            var seed = pattern(32, 7 + 2 * i, 3 * i)
+            var m = msgs[2 * i]
+            var public = ed25519_public_key(seed)
+            var sig = ed25519_sign(seed, m)
+            print("ed25519.public." + str(i) + " " + hexlify(public))
+            print("ed25519.sig." + str(i) + " " + hexlify(sig))
+            print("ed25519.verify." + str(i) + " " + str(ed25519_verify(public, m, sig)))
+            print(
+                "ed25519.other." + str(i) + " " + str(ed25519_verify(public, msgs[2 * i + 1], sig)),
+            )
+        except ValueError as e:
+            print("ed25519 error: " + e.message())
+    try:
+        var secret, public = ed25519_keypair(pattern(32, 7, 0))
+        var sig = ed25519_sign(secret, msgs[0])
+        print(
+            "ed25519.keypair " + hexlify(secret) + " " + str(sig == ed25519_sign(pattern(32, 7, 0), msgs[0])),
+        )
+        var fresh_secret, fresh_public = ed25519_keypair()
+        print(
+            "ed25519.fresh " + str(len(fresh_secret)) + " " + str(len(fresh_public)) + " " + str(ed25519_verify(fresh_public, msgs[1], ed25519_sign(fresh_secret, msgs[1]))),
+        )
+        var high = sig.clone()
+        high[63] = high[63] | 0x10
+        print("ed25519.s_too_big " + str(ed25519_verify(public, msgs[0], high)))
+        print("ed25519.short " + str(ed25519_verify(public, msgs[0], pattern(63, 1, 0))))
+        var wrong = secret.clone()
+        wrong[40] = wrong[40] ^ 1
+        print("ed25519.wrong_half " + hexlify(ed25519_sign(wrong, msgs[0])))
+    except ValueError as e:
+        print("ed25519 error: " + e.message())
+    try:
+        print("ed25519.seed31 " + hexlify(ed25519_public_key(pattern(31, 1, 0))))
+    except ValueError as e:
+        print("ed25519 error: " + e.message())
     var r1 = random_bytes(300)
     var r2 = random_bytes(300)
     print("random " + str(len(r1)) + " " + str(compare_digest(r1, r2)))

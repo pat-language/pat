@@ -9936,6 +9936,58 @@ fn toml_cases_in_every_mode() {
     prints_in_every_mode("toml_cases", src, want);
 }
 
+/// std.crypto's Ed25519 on RFC 8032's test vectors (section 7.1, all
+/// five): each seed gives its public key and its signature, which
+/// verifies; another message or S + L in place of S does not. The same
+/// in every mode (tests/data/ed25519/rfc8032.pat).
+#[test]
+fn ed25519_rfc8032_vectors_in_every_mode() {
+    let src = include_str!("data/ed25519/rfc8032.pat");
+    let mut want = String::new();
+    for name in ["1", "2", "3", "1024", "SHA(abc)"] {
+        want.push_str(&format!("TEST {}: public true, signature true, verifies true\n  other message false, S + L false\n", name));
+    }
+    prints_in_every_mode("ed25519_rfc8032", src, &want);
+}
+
+/// std.crypto's ed25519_verify on Wycheproof's 210 Ed25519 cases
+/// (tests/data/ed25519/wycheproof.pat): every valid signature verifies,
+/// every invalid one (S of L or more, malformed points, truncated or
+/// padded signatures, bit flips) is refused; the 29 `acceptable` ones
+/// (small-order and mixed-order public keys) verify, as the equation
+/// without the cofactor has them. Compiled by Cranelift (the JIT and
+/// patc), by LLVM, and for wasm when the WASI toolchain is installed.
+/// The interpreter runs the RFC 8032 vectors (above) and the example's
+/// cases: 210 verifications are half a minute there.
+#[test]
+fn ed25519_wycheproof_vectors_compiled_and_on_wasm() {
+    let src = include_str!("data/ed25519/wycheproof.pat");
+    let want = "210 cases: 117 valid verified, 64 invalid refused\nacceptable: 29 accepted, 0 refused\n";
+    let dir = std::env::temp_dir().join(format!("pat_cli_wycheproof_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("w.pat"), src).unwrap();
+    let (ok, out, err) = pat(&dir, &["run", "w.pat"]);
+    assert!(ok, "jit: {}", err);
+    assert_eq!(out, want, "jit");
+    for (bin, flags) in [("dev", &[][..]), ("rel", &["--release"][..])] {
+        let st = Command::new(env!("CARGO_BIN_EXE_patc")).args(["w.pat", "-o", bin]).args(flags).current_dir(&dir).output().unwrap();
+        assert!(st.status.success(), "{}: {}", bin, String::from_utf8_lossy(&st.stderr));
+        let run = Command::new(dir.join(bin)).current_dir(&dir).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&run.stdout), want, "{}", bin);
+    }
+    if Command::new("wasmtime").arg("--version").output().map(|o| o.status.success()).unwrap_or(false) {
+        let st = Command::new(env!("CARGO_BIN_EXE_patc")).args(["w.pat", "-o", "w.wasm", "--target", "wasm"]).current_dir(&dir).output().unwrap();
+        let err = String::from_utf8_lossy(&st.stderr).to_string();
+        if !(err.contains("needs a WASI sysroot") || err.contains("needs wasm-ld")) {
+            assert!(st.status.success(), "{}", err);
+            let run = Command::new("wasmtime").args(["run", "w.wasm"]).current_dir(&dir).output().unwrap();
+            assert_eq!(String::from_utf8_lossy(&run.stdout), want, "wasm");
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A NUL byte in a line read by std.gzip is a byte of the line in every
 /// mode (fixed bug, found by tools/fuzz_std.sh: the interpreter's lines
 /// stopped at a NUL and lost the rest of the line, its newline included).
