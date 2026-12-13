@@ -1356,12 +1356,19 @@ Every mode but wasm (the interpreter runs the same pat module over the
 runtime's C functions).
 
 - `start_process(argv: list[str], cwd: str = "", env: dict[str, str] =
-  {}) -> Result[Process, IoError]` — start a program (found on this
-  process's PATH when its name has no slash) with its stdin, stdout and
-  stderr on pipes, in `cwd` ("": this directory), with this process's
-  environment and the variables of `env` set over it; a program that
-  does not start is `IoError("start x: No such file or directory (os
-  error 2)")`
+  {}, pass_fds: list[int] = []) -> Result[Process, IoError]` — start a
+  program (found on this process's PATH when its name has no slash)
+  with its stdin, stdout and stderr on pipes, in `cwd` ("": this
+  directory), with this process's environment and the variables of
+  `env` set over it; a program that does not start is
+  `IoError("start x: No such file or directory (os error 2)")`. The
+  child gets the descriptors of `pass_fds` open under the same numbers
+  (Python's `pass_fds`) and no other besides its stdin, stdout and
+  stderr, whatever this process holds open (Python's `close_fds`;
+  `POSIX_SPAWN_CLOEXEC_DEFAULT` on macOS, every other descriptor marked
+  close-on-exec first on Linux). A descriptor of `pass_fds` that is not
+  open is `IoError("start x: Bad file descriptor (os error 9)")`; one
+  under 3, a standard stream, is an `IoError` too
 - `Process`: `stdin`, `stdout`, `stderr` (`File`s), `pid`
   - `send(self, text: str) -> Result[none, IoError]` — write to its stdin
     and flush (a plain `stdin.write` stays in the buffer): a line sent,
@@ -1375,9 +1382,25 @@ runtime's C functions).
     writes more than a pipe holds (64 KiB) waits until its output is
     read, so read it in a spawned task meanwhile
 - `run_process(argv: list[str], input: str = "", cwd: str = "", env:
-  dict[str, str] = {}) -> Result[ProcessOutput, IoError]` — run to the
-  end: `input` on its stdin,
-  then its stdout and stderr read (`status`, `out`, `err`)
+  dict[str, str] = {}, pass_fds: list[int] = []) ->
+  Result[ProcessOutput, IoError]` — run to the end: `input` on its
+  stdin, then its stdout and stderr read (`status`, `out`, `err`);
+  `pass_fds` as `start_process`'s
+- Descriptors, to hand a child a secret that the programs it starts in
+  turn do not get (a single-use ticket): the parent makes a pipe,
+  passes its read end, closes its own copy and writes to the write end;
+  the child reads from the number it was told.
+  - `pipe() -> Result[(int, int), IoError]` — the read end and the write
+    end of a new pipe (Python's `os.pipe`), both close-on-exec: a child
+    gets one only through `pass_fds`
+  - `fdopen(fd: int, mode: str = "r") -> Result[File, IoError]` — a
+    `File` over an open descriptor, `"r"` to read, `"w"` to write
+    (Python's `os.fdopen`): a pipe's end, or a descriptor the parent
+    passed. The `File` owns it: closing the `File` closes it. A
+    descriptor that is not open is `IoError("fdopen 5: Bad file
+    descriptor (os error 9)")`; another mode panics
+  - `close_fd(fd: int) -> Result[none, IoError]` — close a descriptor
+    (Python's `os.close`): the parent's copy of the end it passed
 - `interrupt_process(pid: int)` — SIGINT to a process by its id (a
   thread that does not own the `Process` interrupts it)
 - `getuid() -> int` — this process's real user id (Python's

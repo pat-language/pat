@@ -483,7 +483,7 @@ Every std module, decided:
 
 | module | uses | the rest |
 |---|---|---|
-| std.process | `start_process`, `run_process`, `interrupt_process` and every method of `Process`: process. `env_var`: env-read. `set_env`, `unset_env`: env-write | `ProcessOutput`, `getuid`: none |
+| std.process | `start_process`, `run_process`, `interrupt_process` and every method of `Process`: process. `env_var`: env-read. `set_env`, `unset_env`: env-write | `ProcessOutput`, `getuid`, `pipe`, `fdopen`, `close_fd`: none (descriptors this process holds; passing one to a child is `start_process`'s) |
 | std.pty | `start_pty`: pty and process; every method of `Pty`: pty | |
 | std.net | `connect`, `listen`, `connect_unix`, `listen_unix`, every method of `Conn` and `Listener`: net | |
 | std.http | `http_get`: net | |

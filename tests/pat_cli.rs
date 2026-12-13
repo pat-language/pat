@@ -9936,6 +9936,117 @@ fn toml_cases_in_every_mode() {
     prints_in_every_mode("toml_cases", src, want);
 }
 
+/// std.process's `pipe()`, `pass_fds`, `fdopen` and `close_fd`: a parent
+/// passes a pipe's read end to a child and writes a line to the write
+/// end; the child reads the line from the descriptor number it was given
+/// and finds no other descriptor open from 3 to 63 (the other pipe, the
+/// write end and a file the parent holds open are not inherited); a
+/// descriptor closed twice and a standard stream in pass_fds are
+/// IoErrors. Each mode runs its own parent and child; the wasm target
+/// refuses std.process.
+#[test]
+fn pass_fds_hands_a_pipe_to_a_child_in_every_mode() {
+    let dir = std::env::temp_dir().join(format!("pat_cli_pass_fds_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("parent.pat"), PASS_FDS_PARENT).unwrap();
+    std::fs::write(dir.join("child.pat"), PASS_FDS_CHILD).unwrap();
+    let want = "read from the descriptor given: ticket-42\nother open descriptors: []\nstatus 0\nclosed twice: true\nstart true: pass_fds holds 1, a standard stream\n";
+    let pat_bin = env!("CARGO_BIN_EXE_pat");
+    let mut runs: Vec<(String, Vec<String>)> = Vec::new();
+    for mode in [&["run"][..], &["run", "--interp"][..]] {
+        let mut argv: Vec<String> = vec![pat_bin.to_string()];
+        argv.extend(mode.iter().map(|a| a.to_string()));
+        argv.push("parent.pat".to_string());
+        argv.push(pat_bin.to_string());
+        argv.extend(mode.iter().map(|a| a.to_string()));
+        argv.push("child.pat".to_string());
+        runs.push((mode.join(" "), argv));
+    }
+    for (suffix, flags) in [("dev", &[][..]), ("rel", &["--release"][..])] {
+        for name in ["parent", "child"] {
+            let st = Command::new(env!("CARGO_BIN_EXE_patc")).args([&format!("{}.pat", name), "-o", &format!("{}_{}", name, suffix)]).args(flags).current_dir(&dir).output().unwrap();
+            assert!(st.status.success(), "{}: {}", suffix, String::from_utf8_lossy(&st.stderr));
+        }
+        runs.push((format!("patc {:?}", flags), vec![dir.join(format!("parent_{}", suffix)).display().to_string(), dir.join(format!("child_{}", suffix)).display().to_string()]));
+    }
+    for (mode, argv) in runs {
+        let st = Command::new(&argv[0]).args(&argv[1..]).current_dir(&dir).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&st.stdout), want, "{}: {}", mode, String::from_utf8_lossy(&st.stderr));
+    }
+    let st = Command::new(env!("CARGO_BIN_EXE_patc")).args(["parent.pat", "-o", "p.wasm", "--target", "wasm"]).current_dir(&dir).output().unwrap();
+    let err = String::from_utf8_lossy(&st.stderr).to_string();
+    if !(err.contains("needs a WASI sysroot") || err.contains("needs wasm-ld")) {
+        assert!(!st.status.success());
+        assert!(err.contains("does not support std.process (child processes, pipes, descriptors)"), "{}", err);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+const PASS_FDS_PARENT: &str = r#""""Pass a pipe's read end to a child."""
+
+from std.args import argv
+from std.process import pipe, fdopen, close_fd, run_process
+
+
+def main() throws IoError:
+    """Run the child given on the command line.
+
+    throws IoError: a pipe or the child failed.
+    """
+    var r, w = pipe()?
+    var r2, w2 = pipe()?
+    var held = open("parent.pat")?
+    var out = fdopen(w, "w")?
+    out.write("ticket-42\n")?
+    out.close()
+    var cmd = argv()
+    cmd.append(str(r))
+    var p = run_process(cmd, "", "", {}, [r])?
+    print(p.out.trim())
+    print(f"status {p.status}")
+    close_fd(r)?
+    close_fd(r2)?
+    close_fd(w2)?
+    match close_fd(r):
+        case Ok(_):
+            print("closed twice: false")
+        case Err(e):
+            print(f"closed twice: {e.message().contains("Bad file descriptor (os error 9)")}")
+    match run_process(["true"], "", "", {}, [1]):
+        case Ok(_):
+            print("a standard stream passed")
+        case Err(e):
+            print(e.message())
+    held.close()
+"#;
+
+const PASS_FDS_CHILD: &str = r#""""Read the line from the descriptor given, list the others open."""
+
+from std.args import argv
+from std.process import fdopen
+
+
+def main() throws IoError:
+    """Read it.
+
+    throws IoError: the descriptor given cannot be read.
+    """
+    var given = argv()[0].parse_int().unwrap()
+    var f = fdopen(given, "r")?
+    print(f"read from the descriptor given: {f.read_line()?}")
+    f.close()
+    var others: list[int] = []
+    for fd in range(3, 64):
+        match fdopen(fd, "r"):
+            case Ok(_):
+                others.append(fd)
+            case Err(e):
+                if not e.message().contains("(os error 9)"):
+                    others.append(fd)
+    print(f"other open descriptors: {others}")
+"#;
+
 /// std.crypto's Ed25519 on RFC 8032's test vectors (section 7.1, all
 /// five): each seed gives its public key and its signature, which
 /// verifies; another message or S + L in place of S does not. The same

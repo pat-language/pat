@@ -3968,12 +3968,6 @@ extern char **environ;
 int posix_spawn_file_actions_addchdir_np(posix_spawn_file_actions_t *__restrict, const char *__restrict);
 #endif
 
-/* Start `args` (the arguments, separated by \x1f) in `cwd` ("": the
- * current directory), its stdin, stdout and stderr on pipes: out[0] its
- * pid, out[1] the write end of its stdin, out[2] and out[3] the read
- * ends of its stdout and stderr (close-on-exec in this process). 0, or
- * the errno. The program then ignores SIGPIPE: a write to a child that
- * ended is an error, not the end of the program. */
 /* The environment of a child: this process's, the `K=V` entries of
  * `env` (joined with \x1f) set over it. NULL-terminated; the caller
  * frees the array, the strings are environ's and env_copy's. */
@@ -4018,7 +4012,79 @@ static char **proc_env(char *env_copy) {
  * write end held by another program keeps its reader from the end. */
 static pthread_mutex_t g_spawn_mu = PTHREAD_MUTEX_INITIALIZER;
 
-int64_t pat_proc_spawn(const char *args, const char *cwd, const char *env, int64_t *out) {
+/* std.process's pipe(): out[0] the read end, out[1] the write end, both
+ * close-on-exec (a child gets one only through pass_fds). 0, or the
+ * errno. */
+int64_t pat_pipe(int64_t *out) {
+    int fd[2];
+    pthread_mutex_lock(&g_spawn_mu);
+    if (pipe(fd)) {
+        int e = errno;
+        pthread_mutex_unlock(&g_spawn_mu);
+        return e;
+    }
+    fcntl(fd[0], F_SETFD, FD_CLOEXEC);
+    fcntl(fd[1], F_SETFD, FD_CLOEXEC);
+    pthread_mutex_unlock(&g_spawn_mu);
+    out[0] = fd[0];
+    out[1] = fd[1];
+    return 0;
+}
+
+/* std.process's close_fd(): 0, or the errno */
+int64_t pat_close_fd(int64_t fd) { return close((int)fd) ? errno : 0; }
+
+/* Is a descriptor open (fdopen's check before the stream is made)? 0, or
+ * the errno (EBADF). */
+int64_t pat_fd_check(int64_t fd) { return fcntl((int)fd, F_GETFD) < 0 ? errno : 0; }
+
+#if !defined(__APPLE__)
+#include <dirent.h>
+/* Mark every descriptor from 3 up close-on-exec, but those of `keep`:
+ * the child gets its three standard streams and the descriptors passed,
+ * nothing else (Python's close_fds). The open ones are listed from
+ * /proc/self/fd, or tried one by one up to the limit without it. Called
+ * with g_spawn_mu held. */
+static void cloexec_all_but(const int64_t *keep, int64_t nkeep) {
+    DIR *d = opendir("/proc/self/fd");
+    int dfd = d ? dirfd(d) : -1;
+    long top = 0;
+    if (!d) {
+        top = sysconf(_SC_OPEN_MAX);
+        if (top < 0 || top > 65536) top = 65536;
+    }
+    for (long i = 3;; i++) {
+        int fd;
+        if (d) {
+            struct dirent *e = readdir(d);
+            if (!e) break;
+            if (e->d_name[0] < '0' || e->d_name[0] > '9') continue;
+            fd = atoi(e->d_name);
+        } else {
+            if (i >= top) break;
+            fd = (int)i;
+        }
+        if (fd < 3 || fd == dfd) continue;
+        int kept = 0;
+        for (int64_t k = 0; k < nkeep && !kept; k++) kept = keep[k] == fd;
+        if (kept) continue;
+        int fl = fcntl(fd, F_GETFD);
+        if (fl >= 0 && !(fl & FD_CLOEXEC)) fcntl(fd, F_SETFD, fl | FD_CLOEXEC);
+    }
+    if (d) closedir(d);
+}
+#endif
+
+/* Start `args` (the arguments, separated by \x1f) in `cwd` ("": the
+ * current directory), its stdin, stdout and stderr on pipes: out[0] its
+ * pid, out[1] the write end of its stdin, out[2] and out[3] the read
+ * ends of its stdout and stderr (close-on-exec in this process). The
+ * child gets the `nkeep` descriptors of `keep` under the same numbers,
+ * and no other besides its standard streams (POSIX_SPAWN_CLOEXEC_DEFAULT
+ * on macOS; elsewhere every other descriptor is marked close-on-exec
+ * first). 0, or the errno. The program then ignores SIGPIPE: a write to
+ * a child that ended is an error, not the end of the program. */
+int64_t pat_proc_spawn(const char *args, const char *cwd, const char *env, const int64_t *keep, int64_t nkeep, int64_t *out) {
     signal(SIGPIPE, SIG_IGN);
     size_t n = 1;
     for (const char *p = args; *p; p++)
@@ -4058,6 +4124,19 @@ int64_t pat_proc_spawn(const char *args, const char *cwd, const char *env, int64
     posix_spawn_file_actions_addclose(&fa, in[0]);
     posix_spawn_file_actions_addclose(&fa, o[1]);
     posix_spawn_file_actions_addclose(&fa, e[1]);
+    posix_spawnattr_t attr;
+    posix_spawnattr_init(&attr);
+#if defined(__APPLE__)
+    /* every descriptor closed in the child but the dup2 targets and the
+     * inherited ones */
+    posix_spawnattr_setflags(&attr, POSIX_SPAWN_CLOEXEC_DEFAULT);
+    for (int64_t k = 0; k < nkeep; k++) posix_spawn_file_actions_addinherit_np(&fa, (int)keep[k]);
+#else
+    /* a descriptor duplicated onto itself loses its close-on-exec flag
+     * in the child (POSIX.1-2024; glibc since 2.29, musl) */
+    for (int64_t k = 0; k < nkeep; k++) posix_spawn_file_actions_adddup2(&fa, (int)keep[k], (int)keep[k]);
+    cloexec_all_but(keep, nkeep);
+#endif
     /* the _np name: macOS 26 deprecates it for posix_spawn_file_actions_addchdir,
      * which older macOS and glibc lack */
 #if defined(__clang__)
@@ -4072,10 +4151,11 @@ int64_t pat_proc_spawn(const char *args, const char *cwd, const char *env, int64
     char *env_copy = strdup(env ? env : "");
     if (!env_copy) pat_panic_msg("out of memory");
     char **envp = proc_env(env_copy);
-    int rc = posix_spawnp(&pid, argv[0], &fa, NULL, argv, envp);
+    int rc = posix_spawnp(&pid, argv[0], &fa, &attr, argv, envp);
     free(envp);
     free(env_copy);
     posix_spawn_file_actions_destroy(&fa);
+    posix_spawnattr_destroy(&attr);
     close(in[0]);
     close(o[1]);
     close(e[1]);

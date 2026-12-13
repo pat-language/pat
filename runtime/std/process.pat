@@ -1,4 +1,4 @@
-# names: start_process run_process env_var set_env unset_env interrupt_process getuid Process ProcessOutput
+# names: start_process run_process env_var set_env unset_env interrupt_process getuid pipe fdopen close_fd Process ProcessOutput
 # calls: fs fmt
 """std.process for the compiled modes: child processes on pipes, and the
 environment. A child's stdin, stdout and stderr are `File`s (std.fs):
@@ -6,10 +6,13 @@ environment. A child's stdin, stdout and stderr are `File`s (std.fs):
 in the buffer), so a request sent then its answer read is one exchange. The C platform
 layer starts the child (`pat_proc_spawn`: posix_spawnp, the pipes,
 close-on-exec in this process); a program that starts one ignores
-SIGPIPE (a write to a child that ended is an IoError)."""
+SIGPIPE (a write to a child that ended is an IoError). A child gets its
+three standard streams and the descriptors of `pass_fds`, nothing else
+(Python's `close_fds`): `pipe`, `fdopen` and `close_fd` hand it one, a
+single-use secret that the programs it starts in turn do not get."""
 
 extern "C":
-    fn __c_pat_proc_spawn(args: str, cwd: str, env: str, out: ptr[int]) -> int
+    fn __c_pat_proc_spawn(args: str, cwd: str, env: str, keep: ptr[int], nkeep: int, out: ptr[int]) -> int
     fn __c_pat_proc_wait(pid: int) -> int
     fn __c_pat_proc_poll(pid: int) -> int
     fn __c_pat_proc_kill(pid: int) -> int
@@ -21,6 +24,9 @@ extern "C":
     fn __c_strerror(e: int32) -> ptr[uint8]
     fn __c_strlen(s: ptr[uint8]) -> int
     fn __c_pat_getuid() -> int
+    fn __c_pat_pipe(out: ptr[int]) -> int
+    fn __c_pat_close_fd(fd: int) -> int
+    fn __c_pat_fd_check(fd: int) -> int
 
 class Process:
     """A child process.
@@ -120,10 +126,23 @@ def __env_text(env: dict[str, str]) -> str:
         parts.append(k + "=" + env[k])
     return "\x1f".join(parts)
 
+def __os_error(what: str, rc: int) -> IoError:
+    """An IoError of an errno, as Rust's io::Error words it.
+
+    what: what failed.
+    rc: the errno.
+    returns: `what: <strerror> (os error <rc>)`.
+    """
+    unsafe:
+        var m = __c_strerror(int32(rc))
+        var text = __str_make(m, __c_strlen(m))
+        return IoError(f"{what}: {text} (os error {rc})")
+
 def start_process(
     argv: list[str],
     cwd: str = "",
     env: dict[str, str] = {},
+    pass_fds: list[int] = [],
 ) -> Result[Process, IoError]:
     """Start a program (found on PATH when its name has no slash), its
     stdin, stdout and stderr on pipes.
@@ -132,20 +151,30 @@ def start_process(
     cwd: its working directory ("": this one).
     env: variables set for it, over this process's environment (which
         it gets as a whole; the program is found on this process's PATH).
+    pass_fds: descriptors of this process the child gets open, under
+        the same numbers (Python's `pass_fds`); it gets no other besides
+        its stdin, stdout and stderr.
     returns: the child, or an IoError (`start x: No such file or
-        directory (os error 2)`).
+        directory (os error 2)`; `start x: Bad file descriptor (os error
+        9)` for a descriptor of pass_fds that is not open; a descriptor
+        under 3, a standard stream, is refused).
     """
     if len(argv) == 0:
         return Err(IoError("start_process: no program"))
+    for fd in pass_fds:
+        if fd < 3:
+            return Err(IoError(f"start {argv[0]}: pass_fds holds {fd}, a standard stream"))
     var joined = "\x1f".join(argv)
     unsafe:
         var out: ptr[int] = alloc(4)
-        var rc = __c_pat_proc_spawn(joined, cwd, __env_text(env), out)
+        var keep: ptr[int] = alloc(len(pass_fds) + 1)
+        for i in range(len(pass_fds)):
+            keep[i] = pass_fds[i]
+        var rc = __c_pat_proc_spawn(joined, cwd, __env_text(env), keep, len(pass_fds), out)
+        keep.free()
         if rc != 0:
             out.free()
-            var m = __c_strerror(int32(rc))
-            var text = __str_make(m, __c_strlen(m))
-            return Err(IoError(f"start {argv[0]}: {text} (os error {rc})"))
+            return Err(__os_error(f"start {argv[0]}", rc))
         var p = Process(
             __file_of(__c_fdopen(int32(out[1]), "w")),
             __file_of(__c_fdopen(int32(out[2]), "r")),
@@ -160,6 +189,7 @@ def run_process(
     input: str = "",
     cwd: str = "",
     env: dict[str, str] = {},
+    pass_fds: list[int] = [],
 ) -> Result[ProcessOutput, IoError]:
     """Run a program to its end: `input` on its stdin, its stdout and
     stderr read (the stdout first: a child writing much to its stderr
@@ -169,9 +199,11 @@ def run_process(
     input: its standard input.
     cwd: its working directory ("": this one).
     env: variables set for it, over this process's environment.
+    pass_fds: descriptors the child gets open, under the same numbers
+        (as `start_process`).
     returns: its status and outputs, or an IoError.
     """
-    match start_process(argv, cwd, env):
+    match start_process(argv, cwd, env, pass_fds):
         case Err(e):
             return Err(e)
         case Ok(p):
@@ -208,6 +240,63 @@ def getuid() -> int:
     """
     unsafe:
         return __c_pat_getuid()
+
+def pipe() -> Result[(int, int), IoError]:
+    """A pipe (Python's `os.pipe`): what is written to its write end is
+    read from its read end. Both descriptors are close-on-exec: a child
+    gets one only through `pass_fds`.
+
+    returns: the read end and the write end, or an IoError (too many
+        open files).
+    """
+    unsafe:
+        var out: ptr[int] = alloc(2)
+        var rc = __c_pat_pipe(out)
+        var r = out[0]
+        var w = out[1]
+        out.free()
+        if rc != 0:
+            return Err(__os_error("pipe", rc))
+        return Ok((r, w))
+
+def fdopen(fd: int, mode: str = "r") -> Result[File, IoError]:
+    """A File over an open descriptor (Python's `os.fdopen`): a pipe's
+    end, or a descriptor this process was given by its parent's
+    `pass_fds`. The File owns it from then on: closing the File closes
+    it.
+
+    fd: the descriptor.
+    mode: "r" to read, "w" to write.
+    returns: the File, or an IoError (`fdopen 5: Bad file descriptor
+        (os error 9)` for one that is not open).
+    Another mode is a fault (a panic).
+    """
+    if mode != "r" and mode != "w":
+        panic("TypeError: unknown fdopen mode `" + mode + "`")
+    if fd < 0:
+        return Err(__os_error(f"fdopen {fd}", 9))
+    unsafe:
+        var rc = __c_pat_fd_check(fd)
+        if rc != 0:
+            return Err(__os_error(f"fdopen {fd}", rc))
+        var f = __c_fdopen(int32(fd), mode)
+        if f.is_null():
+            return Err(IoError(f"fdopen {fd}: cannot open it with mode {mode}"))
+        return Ok(__file_of(f))
+
+def close_fd(fd: int) -> Result[none, IoError]:
+    """Close a descriptor (Python's `os.close`): the parent's copy of a
+    pipe's end it passed to a child, so that the child alone holds it.
+
+    fd: the descriptor.
+    returns: Ok, or an IoError (`close_fd 5: Bad file descriptor (os
+        error 9)` for one that is not open).
+    """
+    unsafe:
+        var rc = __c_pat_close_fd(fd)
+        if rc != 0:
+            return Err(__os_error(f"close_fd {fd}", rc))
+        return Ok(none)
 
 def env_var(name: str) -> Option[str]:
     """An environment variable.

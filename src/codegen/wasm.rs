@@ -375,6 +375,8 @@ fn feature_of(symbol: &str) -> String {
         "std.net".to_string()
     } else if s == "getuid" {
         "std.process's `getuid`".to_string()
+    } else if symbol.starts_with("pat_") && (s.starts_with("proc_") || ["pipe", "close_fd", "fd_check"].contains(&s)) {
+        "std.process (child processes, pipes, descriptors)".to_string()
     } else if s.starts_with("gen_") {
         "generators (`yield`)".to_string()
     } else if s.starts_with("chan_") {

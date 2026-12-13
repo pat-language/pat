@@ -628,15 +628,20 @@ pub(crate) fn bi_str_make(_interp: &mut Interp, args: Vec<Value>) -> InterpResul
 }
 
 /// `__file_of(stream)` (std.process): a File over a C stream (`fdopen`'s
-/// on a pipe). The File gets a duplicate of its descriptor and the stream
-/// is closed, so the descriptor has one owner.
+/// on a pipe). The File gets a duplicate of its descriptor, close-on-exec
+/// as every descriptor the interpreter opens, and the stream is closed,
+/// so the descriptor has one owner.
 pub(crate) fn bi_file_of(_interp: &mut Interp, args: Vec<Value>) -> InterpResult<Value> {
     use std::os::fd::FromRawFd;
     extern "C" {
         fn fileno(f: *mut std::ffi::c_void) -> std::ffi::c_int;
         fn fclose(f: *mut std::ffi::c_void) -> std::ffi::c_int;
-        fn dup(fd: std::ffi::c_int) -> std::ffi::c_int;
+        fn fcntl(fd: std::ffi::c_int, cmd: std::ffi::c_int, ...) -> std::ffi::c_int;
     }
+    #[cfg(target_os = "macos")]
+    const F_DUPFD_CLOEXEC: std::ffi::c_int = 67;
+    #[cfg(not(target_os = "macos"))]
+    const F_DUPFD_CLOEXEC: std::ffi::c_int = 1030;
     let Some(Value::Ptr(p)) = args.first() else {
         return Err(type_error("__file_of() takes a stream".to_string()));
     };
@@ -647,7 +652,7 @@ pub(crate) fn bi_file_of(_interp: &mut Interp, args: Vec<Value>) -> InterpResult
     // the stream closes it
     let fd = unsafe {
         let f = p.addr as *mut std::ffi::c_void;
-        let fd = dup(fileno(f));
+        let fd = fcntl(fileno(f), F_DUPFD_CLOEXEC, 0 as std::ffi::c_int);
         fclose(f);
         fd
     };
