@@ -28,6 +28,13 @@ pub(crate) fn bi_eprint(interp: &mut Interp, args: Vec<Value>) -> InterpResult<V
     Ok(Value::None)
 }
 
+/// `flush()`: what `print` (and `eprint`) wrote reaches the streams now
+/// (the interpreter keeps a program's output until it ends otherwise).
+pub(crate) fn bi_flush(interp: &mut Interp, _args: Vec<Value>) -> InterpResult<Value> {
+    interp.emit_output();
+    Ok(Value::None)
+}
+
 /// `read_line() -> Result[str, IoError]`: one line from stdin (without
 /// the newline); the empty string at EOF.
 pub(crate) fn bi_read_line(_interp: &mut Interp, _args: Vec<Value>) -> InterpResult<Value> {

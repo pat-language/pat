@@ -1403,6 +1403,7 @@ impl Interp {
         def("print", Value::Builtin("print".into(), builtins::bi_print));
         def("eprint", Value::Builtin("eprint".into(), builtins::bi_eprint));
         def("read_line", Value::Builtin("read_line".into(), builtins::bi_read_line));
+        def("flush", Value::Builtin("flush".into(), builtins::bi_flush));
         def("exists", Value::Builtin("exists".into(), builtins::bi_exists));
         def("remove", Value::Builtin("remove".into(), builtins::bi_remove));
         def("mkdir", Value::Builtin("mkdir".into(), builtins::bi_mkdir));
@@ -1527,6 +1528,7 @@ impl Interp {
         std_io.insert("print".to_string(), Value::Builtin("print".into(), builtins::bi_print));
         std_io.insert("eprint".to_string(), Value::Builtin("eprint".into(), builtins::bi_eprint));
         std_io.insert("read_line".to_string(), Value::Builtin("read_line".into(), builtins::bi_read_line));
+        std_io.insert("flush".to_string(), Value::Builtin("flush".into(), builtins::bi_flush));
         let mut std_args = HashMap::new();
         std_args.insert("argv".to_string(), Value::Builtin("argv".into(), builtins::bi_argv));
         std_args.insert("getopt".to_string(), Value::Builtin("getopt".into(), builtins::bi_getopt));

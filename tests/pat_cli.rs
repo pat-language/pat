@@ -7435,6 +7435,63 @@ def main() throws IoError:
     print(n)
 "#;
 
+/// The commands that run a program in each mode, from `dir` (compiled
+/// there first for patc and patc --release).
+fn every_mode_commands(dir: &Path, file: &str) -> Vec<(String, Command)> {
+    let mut out = Vec::new();
+    for args in [&["run", file][..], &["run", "--interp", file][..]] {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_pat"));
+        c.args(args).current_dir(dir);
+        out.push((args.join(" "), c));
+    }
+    for rel in [&[][..], &["--release"][..]] {
+        let bin = if rel.is_empty() { "tbin" } else { "tbin_rel" };
+        let st = Command::new(env!("CARGO_BIN_EXE_patc")).args([file, "-o", bin]).args(rel).current_dir(dir).output().unwrap();
+        assert!(st.status.success(), "{}", String::from_utf8_lossy(&st.stderr));
+        let mut c = Command::new(dir.join(bin));
+        c.current_dir(dir);
+        out.push((format!("patc {:?}", rel), c));
+    }
+    out
+}
+
+/// `flush()`: a line printed to a pipe arrives while the program still
+/// runs (it then waits a minute, and is killed once the line is read).
+#[test]
+fn flush_sends_a_printed_line_through_a_pipe_in_every_mode() {
+    use std::io::BufRead;
+    use std::process::Stdio;
+    let dir = std::env::temp_dir().join(format!("pat_cli_flush_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("t.pat"), FLUSH_THEN_WAIT).unwrap();
+    for (mode, mut c) in every_mode_commands(&dir, "t.pat") {
+        let mut child = c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+        let mut out = std::io::BufReader::new(child.stdout.take().unwrap());
+        let mut line = String::new();
+        out.read_line(&mut line).unwrap();
+        // the line came while the program waits, not at its exit
+        let running = child.try_wait().unwrap().is_none();
+        child.kill().unwrap();
+        let _ = child.wait();
+        assert_eq!(line, "ready\n", "{}", mode);
+        assert!(running, "{}: the line came only when the program ended", mode);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+const FLUSH_THEN_WAIT: &str = r#""""Print, flush, then wait."""
+
+from std.future import block_on, sleep
+
+
+def main():
+    """Announce readiness, then wait a minute."""
+    print("ready")
+    flush()
+    block_on(sleep(60.0))
+"#;
+
 #[test]
 fn string_literals_hold_nul_in_every_mode() {
     let dir = std::env::temp_dir().join(format!("pat_cli_nul_{}", std::process::id()));

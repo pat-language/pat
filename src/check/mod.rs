@@ -783,6 +783,8 @@ impl Checker {
                 Box::new(Type::Result(Box::new(Type::Str), Box::new(Type::Error("IoError".into())))),
             ),
         );
+        // flush()  (std.io: what `print` wrote reaches standard output now)
+        def("flush", Type::Function(vec![], Box::new(Type::None)));
         // set_threads(n)  (std.task: the pool's size, before its first task)
         def("set_threads", Type::Function(vec![Type::Int], Box::new(Type::None)));
         // yield_now()  (std.future: the other coroutines a turn)

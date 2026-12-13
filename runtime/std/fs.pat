@@ -1,4 +1,4 @@
-# names: open read_file read_bytes read_head write_file write_bytes exists remove read_line mkdir makedirs rename list_dir is_dir is_file file_size mtime realpath getcwd file_mode chmod is_link stat lstat
+# names: open read_file read_bytes read_head write_file write_bytes exists remove read_line flush mkdir makedirs rename list_dir is_dir is_file file_size mtime realpath getcwd file_mode chmod is_link stat lstat
 """Files in Pat (typed MIR, milestone 6): std.fs and std.io for the
 compiled modes, over C's stdio and file descriptors (the interpreter
 keeps its own, the reference). `File` replaces the checker's opaque type
@@ -29,6 +29,7 @@ extern "C":
     fn __c_access(path: str, mode: int32) -> int32
     fn __c_remove(path: str) -> int32
     fn __c_pat_stdin_cell() -> ptr[int]
+    fn __c_pat_stdio(which: int) -> ptr[uint8]
     fn __c_pat_utf8_valid(p: ptr[uint8], n: int) -> int
     fn __c_pat_fs_stat(path: str, out: ptr[int]) -> int
     fn __c_pat_fs_mkdir(path: str, parents: int) -> int
@@ -619,6 +620,11 @@ def __fs_list_dir(path: str) -> Result[list[str], IoError]:
         __c_free(buf)
     names.sort()
     return Ok(names)
+
+def __io_flush():
+    """`flush()`: what `print` wrote reaches standard output now."""
+    unsafe:
+        __c_fflush(__c_pat_stdio(1))
 
 def __io_read_line() -> Result[str, IoError]:
     """`read_line()`: a line of standard input without its newline; ""

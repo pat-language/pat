@@ -1,5 +1,5 @@
 """Python's builtins: abs, min, max, sum, round, sorted, any, all,
-enumerate and zip."""
+enumerate and zip; and flush."""
 
 def size(s: str) -> int:
     """A word's length.
@@ -48,3 +48,6 @@ def main():
     for n, w in zip([1, 2, 3], words):
         print(n, w)
     print(zip(words, [1.5, 2.5, 3.5], [true, false, true]))
+    # what print wrote reaches standard output now
+    flush()
+    print("flushed")

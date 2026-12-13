@@ -295,6 +295,12 @@ sqrt` is allowed and redundant); a program's own definition of the name
   a `File`)
 - `eprint(args...)` — like `print`, to stderr (stdout is flushed first,
   so the two streams interleave in program order)
+- `flush()` — what `print` wrote reaches standard output now (Python's
+  `sys.stdout.flush()`). Written to a pipe or a file, standard output
+  is buffered: a program that prints a line and then waits (a server
+  announcing it is ready, one answering a request on its stdin) flushes
+  after printing. `eprint`, `read_line` and the program's end flush it
+  too
 - `read_line() -> Result[str, IoError]` — read one line from stdin
   (without the newline; the empty string at end of input)
 - `exit(code: int)` — end the program at once with that exit status,
