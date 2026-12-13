@@ -309,7 +309,7 @@ Inside the body, the returned value must be one of the parameters (or a place in
 
 ## `drop` and `with`: releasing for sure
 
-A class can define a destructor `def drop(own self)`, run at the end of the owner's block — and while an exception unwinds. This is the RAII of C++/Rust:
+A class can define a destructor `def drop(own self)`, run at the end of the owner's block — and while an exception unwinds. Only this signature is a destructor: a `drop` whose only parameter is its receiver taken as `self` or `var self` is a compile error at its `def` ("a destructor is `def drop(own self)`; give this method another name if it is not one"). This is the RAII of C++/Rust:
 
 ```pat
 class Res:

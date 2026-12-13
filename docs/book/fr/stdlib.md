@@ -44,6 +44,8 @@ false
 
 `write_file` / `read_file` échangent tout le texte d'un coup ; `open(path, mode)` rend un `File` (un `Result`) que l'on écrit ligne à ligne et qui se ferme tout seul à la fin de son bloc (RAII, chapitre sur la propriété) — et un `File` est un itérateur : `for line in f:` lit un fichier de n'importe quelle taille en mémoire constante. Autour : `exists`, `is_file`, `is_dir`, `file_size`, `mtime`, `list_dir` (trié), `mkdir`/`makedirs`, `rename`, `remove`, `getcwd`.
 
+Le texte lu depuis l'extérieur du programme — les lectures d'un `File`, l'entrée standard, la sortie d'un processus, une socket, `csv_reader`, gzip — est décodé en UTF-8 avec chaque séquence mal formée remplacée par U+FFFD, comme le `errors="replace"` de Python ; le texte valide est inchangé, donc le texte d'une chaîne est toujours de l'UTF-8 bien formé. Seul `read_file` refuse ces octets avec une `IoError` ; `read_bytes` les donne tels quels.
+
 ## `std.json` — le texte JSON
 
 `std.json` lit et écrit le JSON **avec le même texte que Python**, en pat pur — même résultat dans l'interpréteur et les modes compilés. La valeur parsée est un enum, `Json` (`JsonNull`, `JsonBool`, `JsonInt`, `JsonFloat`, `JsonStr`, `JsonArray`, `JsonObject`) ; ses accesseurs rendent des copies (`get`, `at`, `as_int`, `as_str`, `as_list`, `as_dict`, chacune `None` pour une autre variante) :
@@ -122,7 +124,7 @@ a#b#c#
 true false
 ```
 
-NB : c'est de l'ERE POSIX, pas la syntaxe PCRE de Python — pas de `\d` (utiliser `[0-9]` ou la classe POSIX `[[:digit:]]`), pas de modificateurs inline ; l'unité est le caractère UTF-8 (`é+` convient pour `éé`).
+NB : c'est de l'ERE POSIX, pas la syntaxe PCRE de Python — pas de `\d` (utiliser `[0-9]` ou la classe POSIX `[[:digit:]]`), pas de modificateurs inline ; l'unité est le caractère UTF-8 (`é+` convient pour `éé`). Un motif correspond à chaque octet du texte, un NUL inclus (`[a-z]+` trouve `abc` et `x` dans `"abc\0x"`), et un nom de classe inconnu (`[[:foo:]]`) fait renvoyer à `regex()` une `ValueError` qui le nomme.
 
 ## `std.math` et `std.time` — nombres et horloges
 
@@ -215,7 +217,7 @@ Une fonction déclarée `-> Iterator[T]` qui `yield` rend un générateur. `next
 
 ### `std.csv` — fichiers texte délimités
 
-`read_csv(path, sep) -> Result[list[list[str]], IoError]` lit tous les enregistrements (un champ entre guillemets peut s'étendre sur plusieurs lignes, les lignes vides sont ignorées, les fins CRLF acceptées) ; `write_csv(path, rows, sep)` écrit une ligne `csv_join` par rangée ; `csv_split`/`csv_join` gèrent un seul enregistrement. Pour un fichier de n'importe quelle taille en mémoire constante, le lecteur fluxant `csv_reader` (module `std.csvreader`) donne `for rec in r`.
+`read_csv(path, sep) -> Result[list[list[str]], IoError]` lit tous les enregistrements (un champ entre guillemets peut s'étendre sur plusieurs lignes, les lignes vides sont ignorées, les fins CRLF acceptées) ; `write_csv(path, rows, sep)` écrit une ligne `csv_join` par rangée ; `csv_split`/`csv_join` gèrent un seul enregistrement. Pour un fichier de n'importe quelle taille en mémoire constante, le lecteur fluxant `csv_reader` (module `std.csvreader`) donne `for rec in r` — linéaire en son entrée, même quand un guillemet n'est jamais fermé (il va jusqu'à la fin du fichier en une seule passe).
 
 ### `std.gzip` et `std.bgzf` — fichiers compressés
 
@@ -223,7 +225,7 @@ Une fonction déclarée `-> Iterator[T]` qui `yield` rend un générateur. `next
 
 ### `std.yaml` — le texte YAML
 
-`yaml_loads(text)` et `yaml_loads_all(text)` lisent du YAML 1.2 dans le `Json` de `std.json` (YAML et JSON partagent donc leurs accesseurs), `pyyaml = true` lit comme le `safe_load` de PyYAML ; `yaml_dumps(v)` écrit du YAML en bloc.
+`yaml_loads(text)` et `yaml_loads_all(text)` lisent du YAML 1.2 dans le `Json` de `std.json` (YAML et JSON partagent donc leurs accesseurs), `pyyaml = true` lit comme le `safe_load` de PyYAML ; `yaml_dumps(v)` écrit du YAML en bloc. Les alias se déploient en au plus 10 000 nœuds plus 100 par nœud du propre texte du document — au-delà, `yaml_loads` lève sa `ValueError` (un texte « billion laughs » échoue aussitôt).
 
 ### `std.array` — tableaux natifs
 

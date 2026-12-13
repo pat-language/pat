@@ -38,7 +38,7 @@ Il est d'emblée pensé comme un langage pourvu d'un compilateur (`patc`) et d'u
 print("Hello world!")
 ```
 
-La syntaxe est très similaire à Python, les chaînes de caractères sont délimitées par des guillemets simples ou doubles, préférentiellement doubles, triples guillemets si la chaîne est multiligne. 
+La syntaxe est très similaire à Python, les chaînes de caractères sont délimitées par des guillemets simples ou doubles, préférentiellement doubles, triples guillemets si la chaîne est multiligne. Une limite de syntaxe : du code imbriqué plus profondément que 64 niveaux est une erreur d'analyse qui nomme la limite, dans tous les outils (`pat run`, `patc`, le serveur de langage) ; le code le plus profond de la bibliothèque standard, des exemples et des projets compagnons imbrique 24 niveaux. 
 
 Les chaînes de caractères de taille 1 entourées de guillemets simples sont de type caractère (et non type chaîne de caractères).
 
@@ -51,7 +51,7 @@ Il y a trois manières de lancer un programme Pat : la boucle interactive (REPL)
 Avec la boucle interactive (le moyen le plus simple de tester une instruction) :
 ```sh
 pat
-pat 0.7.6 — interactive, compiled in memory (ctrl-D to exit)
+pat 0.7.7 — interactive, compiled in memory (ctrl-D to exit)
 >>> print("Hello world!")
 Hello world!
 >>> 

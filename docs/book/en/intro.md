@@ -38,7 +38,7 @@ It is designed from the start as a language with a compiler (`patc`) and a runne
 print("Hello world!")
 ```
 
-The syntax is very similar to Python's; strings are delimited by single or double quotes, preferably double, triple quotes if the string spans several lines.
+The syntax is very similar to Python's; strings are delimited by single or double quotes, preferably double, triple quotes if the string spans several lines. One syntax limit: code nested deeper than 64 levels is a parse error naming the limit, in every tool (`pat run`, `patc`, the language server); the deepest code in the standard library, the examples and the companion projects nests 24 levels.
 
 Single-character strings surrounded by single quotes are of type character (and not string type).
 
@@ -51,7 +51,7 @@ There are three ways to run a Pat program: the interactive loop (REPL), the just
 With the interactive loop (the simplest way to test a statement):
 ```sh
 pat
-pat 0.7.6 — interactive, compiled in memory (ctrl-D to exit)
+pat 0.7.7 — interactive, compiled in memory (ctrl-D to exit)
 >>> print("Hello world!")
 Hello world!
 >>> 

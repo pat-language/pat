@@ -309,7 +309,7 @@ print(xs)  # [a, b, c]
 
 ## `drop` et `with` : libérer à coup sûr
 
-Une classe peut définir un destructeur `def drop(own self)`, exécuté à la fin du bloc propriétaire — et pendant le déroulement d'une exception. C'est le RAII de C++/Rust :
+Une classe peut définir un destructeur `def drop(own self)`, exécuté à la fin du bloc propriétaire — et pendant le déroulement d'une exception. Seule cette signature est un destructeur : un `drop` dont le seul paramètre est son récepteur pris comme `self` ou `var self` est une erreur de compilation à son `def` (« a destructor is `def drop(own self)`; give this method another name if it is not one »). C'est le RAII de C++/Rust :
 
 ```pat
 class Res:

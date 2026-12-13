@@ -96,7 +96,7 @@ Trois formes d'import :
 
 - `import cart` charge `cart.pat` et lie le nom `cart` — l'alias par défaut est le **dernier composant** du chemin. On atteint ensuite `cart.Cart`, `cart.total`, etc. ;
 - `import prices as p` lie explicitement l'alias `p` (ici `p.catalog`, une variable globale du module `prices`, vue à travers l'alias) ;
-- `from std.math import sqrt` lie directement le nom `sqrt`. `std.*` est la bibliothèque standard : ce n'est jamais un fichier, et ses modules s'importent avec les mêmes formes (`import std.math`, puis `math.sqrt`). Importer un module de `std` qui n'existe pas, ou un nom que pat ne définit pas (`from std.process import turlututu`), est une erreur de compilation à la ligne de l'import.
+- `from std.math import sqrt` lie directement le nom `sqrt`. `std.*` est la bibliothèque standard : ce n'est jamais un fichier, et ses modules s'importent avec les mêmes formes (`import std.math`, puis `math.sqrt`). Importer un module de `std` qui n'existe pas, ou un nom que pat ne définit pas (`from std.process import turlututu`), est une erreur de compilation à la ligne de l'import. `from std.X import n` n'accepte que les noms que `X` définit dans ses propres sources : un nom qui appartient à un autre module de `std` est la même erreur, en nommant ce module (`from std.process import argv` : « it is in std.args »).
 
 On lit bien dans la sortie que les modules s'initialisent **dans l'ordre des dépendances** : `prices` (importé par `cart`) s'exécute avant `cart`, et l'entrée s'exécute en dernier — chaque module exactement une fois, même importé par deux chemins (`prices` est importé par `cart` et par l'entrée : « prices loaded » n'apparaît qu'une fois). Seul le `main` de l'entrée s'exécute : celui de `prices.pat` est ignoré.
 

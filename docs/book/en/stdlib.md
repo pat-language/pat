@@ -44,6 +44,8 @@ false
 
 `write_file` / `read_file` exchange the whole text at once; `open(path, mode)` returns a `File` (a `Result`) that you write line by line and that closes itself at the end of its block (RAII, ownership chapter) — and a `File` is an iterator: `for line in f:` reads a file of any size in constant memory. Around them: `exists`, `is_file`, `is_dir`, `file_size`, `mtime`, `list_dir` (sorted), `mkdir`/`makedirs`, `rename`, `remove`, `getcwd`.
 
+Text read from outside the program — a `File`'s reads, standard input, a process's output, a socket, `csv_reader`, gzip — is decoded as UTF-8 with each ill-formed sequence replaced by U+FFFD, as Python's `errors="replace"` does; valid text is unchanged, so a string's text is always well-formed UTF-8. `read_file` alone refuses such bytes with an `IoError`; `read_bytes` gives them as they are.
+
 ## `std.json` — JSON text
 
 `std.json` reads and writes JSON **with the same text as Python**, in pure pat — same result in the interpreter and the compiled modes. The parsed value is an enum, `Json` (`JsonNull`, `JsonBool`, `JsonInt`, `JsonFloat`, `JsonStr`, `JsonArray`, `JsonObject`); its accessors return copies (`get`, `at`, `as_int`, `as_str`, `as_list`, `as_dict`, each `None` for another variant):
@@ -122,7 +124,7 @@ a#b#c#
 true false
 ```
 
-NB: this is POSIX ERE, not Python's PCRE syntax — no `\d` (use `[0-9]` or the POSIX class `[[:digit:]]`), no inline modifiers; the unit is the UTF-8 character (`é+` matches `éé`).
+NB: this is POSIX ERE, not Python's PCRE syntax — no `\d` (use `[0-9]` or the POSIX class `[[:digit:]]`), no inline modifiers; the unit is the UTF-8 character (`é+` matches `éé`). A pattern matches over every byte of the text, a NUL included (`[a-z]+` finds `abc` and `x` in `"abc\0x"`), and an unknown class name (`[[:foo:]]`) makes `regex()` return a `ValueError` naming it.
 
 ## `std.math` and `std.time` — numbers and clocks
 
@@ -215,7 +217,7 @@ A function declared `-> Iterator[T]` that `yield`s returns a generator. `next(va
 
 ### `std.csv` — delimited text files
 
-`read_csv(path, sep) -> Result[list[list[str]], IoError]` reads every record (a quoted field may span lines, blank lines are skipped, CRLF accepted); `write_csv(path, rows, sep)` writes one `csv_join` line per row; `csv_split`/`csv_join` handle one record. For a file of any size in constant memory, the streaming `csv_reader` (module `std.csvreader`) gives `for rec in r`.
+`read_csv(path, sep) -> Result[list[list[str]], IoError]` reads every record (a quoted field may span lines, blank lines are skipped, CRLF accepted); `write_csv(path, rows, sep)` writes one `csv_join` line per row; `csv_split`/`csv_join` handle one record. For a file of any size in constant memory, the streaming `csv_reader` (module `std.csvreader`) gives `for rec in r` — linear in its input, even when a quote is never closed (it runs to the end of the file in one pass).
 
 ### `std.gzip` and `std.bgzf` — compressed files
 
@@ -223,7 +225,7 @@ A function declared `-> Iterator[T]` that `yield`s returns a generator. `next(va
 
 ### `std.yaml` — YAML text
 
-`yaml_loads(text)` and `yaml_loads_all(text)` read YAML 1.2 into `std.json`'s `Json` (so YAML and JSON share their accessors), `pyyaml = true` reads like PyYAML's `safe_load`; `yaml_dumps(v)` writes block YAML.
+`yaml_loads(text)` and `yaml_loads_all(text)` read YAML 1.2 into `std.json`'s `Json` (so YAML and JSON share their accessors), `pyyaml = true` reads like PyYAML's `safe_load`; `yaml_dumps(v)` writes block YAML. Aliases expand to at most 10,000 nodes plus 100 for each node of the document's own text — beyond that, `yaml_loads` raises its `ValueError` (a "billion laughs" text fails at once).
 
 ### `std.array` — native arrays
 
