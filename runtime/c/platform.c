@@ -4084,7 +4084,7 @@ static void cloexec_all_but(const int64_t *keep, int64_t nkeep) {
  * on macOS; elsewhere every other descriptor is marked close-on-exec
  * first). 0, or the errno. The program then ignores SIGPIPE: a write to
  * a child that ended is an error, not the end of the program. */
-int64_t pat_proc_spawn(const char *args, const char *cwd, const char *env, const int64_t *keep, int64_t nkeep, int64_t *out) {
+int64_t pat_proc_spawn_fds(const char *args, const char *cwd, const char *env, const int64_t *keep, int64_t nkeep, int64_t *out) {
     signal(SIGPIPE, SIG_IGN);
     size_t n = 1;
     for (const char *p = args; *p; p++)
@@ -4173,6 +4173,12 @@ int64_t pat_proc_spawn(const char *args, const char *cwd, const char *env, const
     out[2] = o[0];
     out[3] = e[0];
     return 0;
+}
+
+/* pat_proc_spawn_fds passing no descriptor: the signature programs that
+ * declare the runtime's spawn themselves were written against. */
+int64_t pat_proc_spawn(const char *args, const char *cwd, const char *env, int64_t *out) {
+    return pat_proc_spawn_fds(args, cwd, env, NULL, 0, out);
 }
 
 /* wait for a child: its exit status, 128 + the signal that ended it, or

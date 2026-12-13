@@ -160,6 +160,7 @@ pub const STD_METHODS: &[(&str, Option<&str>, &[Cap])] = &[
 /// the GPU's.
 const C_FNS: &[(&str, &[Cap])] = &[
     ("pat_proc_spawn", &[Process]),
+    ("pat_proc_spawn_fds", &[Process]),
     ("pat_proc_kill", &[Process]),
     ("pat_proc_interrupt", &[Process]),
     ("pat_proc_wait", &[Process]),

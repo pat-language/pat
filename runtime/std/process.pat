@@ -4,7 +4,7 @@
 environment. A child's stdin, stdout and stderr are `File`s (std.fs):
 `Process.send` writes to its stdin and flushes (a `write` alone stays
 in the buffer), so a request sent then its answer read is one exchange. The C platform
-layer starts the child (`pat_proc_spawn`: posix_spawnp, the pipes,
+layer starts the child (`pat_proc_spawn_fds`: posix_spawnp, the pipes,
 close-on-exec in this process); a program that starts one ignores
 SIGPIPE (a write to a child that ended is an IoError). A child gets its
 three standard streams and the descriptors of `pass_fds`, nothing else
@@ -12,7 +12,7 @@ three standard streams and the descriptors of `pass_fds`, nothing else
 single-use secret that the programs it starts in turn do not get."""
 
 extern "C":
-    fn __c_pat_proc_spawn(args: str, cwd: str, env: str, keep: ptr[int], nkeep: int, out: ptr[int]) -> int
+    fn __c_pat_proc_spawn_fds(args: str, cwd: str, env: str, keep: ptr[int], nkeep: int, out: ptr[int]) -> int
     fn __c_pat_proc_wait(pid: int) -> int
     fn __c_pat_proc_poll(pid: int) -> int
     fn __c_pat_proc_kill(pid: int) -> int
@@ -170,7 +170,7 @@ def start_process(
         var keep: ptr[int] = alloc(len(pass_fds) + 1)
         for i in range(len(pass_fds)):
             keep[i] = pass_fds[i]
-        var rc = __c_pat_proc_spawn(joined, cwd, __env_text(env), keep, len(pass_fds), out)
+        var rc = __c_pat_proc_spawn_fds(joined, cwd, __env_text(env), keep, len(pass_fds), out)
         keep.free()
         if rc != 0:
             out.free()
