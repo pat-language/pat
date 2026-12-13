@@ -22,6 +22,8 @@ extern "C":
     fn __c_close(fd: int32) -> int32
     fn __c_getsockname(fd: int32, addr: ptr[uint8], len: ptr[int]) -> int32
     fn __c_strerror(e: int32) -> ptr[uint8]
+    fn __c_pat_sock_is_unix(fd: int) -> int
+    fn __c_pat_sock_peer_uid(fd: int) -> int
 
 class Conn:
     """A connected socket (TCP or Unix domain).
@@ -68,6 +70,26 @@ class Conn:
         throws IoError: never at the call (the future raises it).
         """
         return __net_write_bytes(self.__fd, self.__flags, b)
+
+    def peer_uid(self) -> Result[int, IoError]:
+        """The user id of the process at the other end of a Unix domain
+        socket (getpeereid, SO_PEERCRED): who connected, as the kernel
+        saw it when the connection was made.
+
+        returns: the uid, or an IoError (a TCP connection has none).
+        """
+        if self.__fd < 0:
+            panic("RuntimeError: peer_uid: the connection is closed")
+        var r = 0
+        unsafe:
+            r = __c_pat_sock_is_unix(self.__fd)
+            if r == 1:
+                r = __c_pat_sock_peer_uid(self.__fd)
+                if r >= 0:
+                    return Ok(r)
+        if r == 0:
+            return Err(IoError("peer_uid: not a Unix domain socket"))
+        return Err(__net_error("peer_uid", -r))
 
     def close(var self):
         """Close the socket (a later operation panics with RuntimeError)."""

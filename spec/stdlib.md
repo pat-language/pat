@@ -1232,6 +1232,11 @@ The functions over native arrays (spec/types.md, *Native arrays*):
 - `Conn.read(n: int) -> Future[str]` — up to `n` bytes (`""` at end of
   stream); `Conn.write(s: str) -> Future[none]` — all of `s`;
   `Conn.close()`
+- `Conn.peer_uid() -> Result[int, IoError]` — the user id of the
+  process at the other end of a Unix domain socket, as the kernel saw
+  it when the connection was made (`getpeereid` on macOS and the BSDs,
+  `SO_PEERCRED` on Linux): a server tells which local user connected.
+  On a TCP connection, `IoError("peer_uid: not a Unix domain socket")`
 - `Conn.read_bytes(n: int) -> Future[list[uint8]]` — up to `n` bytes as
   they are (`[]` at end of stream); `Conn.write_bytes(b: list[uint8]) ->
   Future[none]` — all of `b`. For data that is not UTF-8 text (`read`
@@ -1280,6 +1285,8 @@ runtime's C functions).
   then its stdout and stderr read (`status`, `out`, `err`)
 - `interrupt_process(pid: int)` — SIGINT to a process by its id (a
   thread that does not own the `Process` interrupts it)
+- `getuid() -> int` — this process's real user id (Python's
+  `os.getuid`); compare it with `Conn.peer_uid()` (std.net)
 - `env_var(name: str) -> Option[str]` — an environment variable
 - `set_env(name: str, value: str)`, `unset_env(name: str)` — set or remove an environment variable of
   this process: `env_var` reads it, and the children started from then

@@ -7553,6 +7553,89 @@ def main() throws IoError:
     print(f"<{read_line()?}>")
 "#;
 
+/// std.process's `getuid()` and `Conn.peer_uid()`: a Unix domain
+/// socket's peer is this process's user, on both ends; a TCP connection
+/// has no peer uid (an IoError that says so); the same in every mode.
+/// The wasm target refuses both at compile time.
+#[test]
+fn peer_uid_and_getuid_in_every_mode() {
+    let dir = std::env::temp_dir().join(format!("pat_cli_peer_uid_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("t.pat"), PEER_UID).unwrap();
+    let want = "true\n[same user: true, client side: true]\n[IoError(\"peer_uid: not a Unix domain socket\"), tcp]\n";
+    for (mode, mut c) in every_mode_commands(&dir, "t.pat") {
+        let st = c.output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&st.stdout), want, "{}: {}", mode, String::from_utf8_lossy(&st.stderr));
+    }
+    let st = Command::new(env!("CARGO_BIN_EXE_patc")).args(["t.pat", "-o", "t.wasm", "--target", "wasm"]).current_dir(&dir).output().unwrap();
+    let err = String::from_utf8_lossy(&st.stderr).to_string();
+    if !(err.contains("needs a WASI sysroot") || err.contains("needs wasm-ld")) {
+        assert!(!st.status.success());
+        assert!(err.contains("does not support std.process's `getuid`, std.net"), "{}", err);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+const PEER_UID: &str = r#""""Who is connected."""
+
+from std.future import gather
+from std.net import listen, listen_unix, connect, connect_unix
+from std.process import getuid
+
+
+async def serve(l: Listener) -> str throws IoError:
+    """Accept one connection, tell its peer's uid.
+
+    l: the listener.
+    returns: whether the peer is this process's user.
+    throws IoError: a socket failed.
+    """
+    var c = await l.accept()
+    match c.peer_uid():
+        case Ok(u):
+            return f"same user: {u == getuid()}"
+        case Err(e):
+            return str(e)
+
+
+async def client(path: str) -> str throws IoError:
+    """Connect.
+
+    path: the socket.
+    returns: what the client's own side says.
+    throws IoError: a socket failed.
+    """
+    var c = await connect_unix(path)
+    return f"client side: {c.peer_uid().unwrap() == getuid()}"
+
+
+async def tcp_client(port: int) -> str throws IoError:
+    """Connect over TCP.
+
+    port: the port.
+    returns: done.
+    throws IoError: a socket failed.
+    """
+    var c = await connect("127.0.0.1", port)
+    return "tcp"
+
+
+def main() throws IoError:
+    """Run it.
+
+    throws IoError: a socket failed.
+    """
+    print(getuid() >= 0)
+    if exists("p.sock"):
+        remove("p.sock")?
+    var l = listen_unix("p.sock")?
+    print(block_on(gather([serve(l), client("p.sock")])))
+    remove("p.sock")?
+    var t = listen("127.0.0.1", 0)?
+    print(block_on(gather([serve(t), tcp_client(t.port())])))
+"#;
+
 #[test]
 fn string_literals_hold_nul_in_every_mode() {
     let dir = std::env::temp_dir().join(format!("pat_cli_nul_{}", std::process::id()));

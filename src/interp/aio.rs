@@ -637,6 +637,7 @@ pub(crate) fn m_sock(name: &str) -> Option<NativeMethod> {
         "write_bytes" => m_sock_write_bytes,
         "close" => m_sock_close,
         "port" => m_sock_port,
+        "peer_uid" => m_sock_peer_uid,
         _ => return None,
     })
 }
@@ -692,6 +693,61 @@ fn m_sock_close(_i: &mut Interp, recv: Value, _args: Vec<Value>) -> InterpResult
         *s.borrow_mut() = Sock::Closed(listener);
     }
     Ok(Value::None)
+}
+
+/// `Conn.peer_uid() -> Result[int, IoError]`: the user id of a Unix
+/// domain socket's peer (getpeereid; SO_PEERCRED on Linux), an IoError
+/// for a TCP connection.
+fn m_sock_peer_uid(_i: &mut Interp, recv: Value, _args: Vec<Value>) -> InterpResult<Value> {
+    use std::os::fd::AsRawFd;
+    let rc = sock_rc(&recv);
+    let NativeVal::Socket(s) = rc.as_ref() else { unreachable!() };
+    let fd = match &*s.borrow() {
+        Sock::UnixConn(c) => c.as_raw_fd(),
+        Sock::Conn(_) => return Ok(enum_val("Result", "Err", vec![exception("IoError", "peer_uid: not a Unix domain socket")])),
+        _ => return Err(closed("peer_uid: the connection is closed")),
+    };
+    match peer_uid(fd) {
+        Ok(uid) => Ok(enum_val("Result", "Ok", vec![Value::Int(uid as i64)])),
+        Err(e) => Ok(enum_val("Result", "Err", vec![exception("IoError", &format!("peer_uid: {}", e))])),
+    }
+}
+
+/// The user id of a Unix domain socket's peer.
+#[cfg(target_os = "linux")]
+fn peer_uid(fd: i32) -> std::io::Result<u32> {
+    #[repr(C)]
+    struct Ucred {
+        pid: i32,
+        uid: u32,
+        gid: u32,
+    }
+    extern "C" {
+        fn getsockopt(fd: i32, level: i32, name: i32, val: *mut std::ffi::c_void, len: *mut u32) -> i32;
+    }
+    const SOL_SOCKET: i32 = 1;
+    const SO_PEERCRED: i32 = 17;
+    let mut cr = Ucred { pid: 0, uid: 0, gid: 0 };
+    let mut len = std::mem::size_of::<Ucred>() as u32;
+    // SAFETY: cr is a struct ucred and len its size
+    if unsafe { getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &mut cr as *mut Ucred as *mut std::ffi::c_void, &mut len) } < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(cr.uid)
+}
+
+/// The user id of a Unix domain socket's peer.
+#[cfg(not(target_os = "linux"))]
+fn peer_uid(fd: i32) -> std::io::Result<u32> {
+    extern "C" {
+        fn getpeereid(fd: i32, uid: *mut u32, gid: *mut u32) -> i32;
+    }
+    let (mut uid, mut gid) = (0u32, 0u32);
+    // SAFETY: two out-parameters
+    if unsafe { getpeereid(fd, &mut uid, &mut gid) } < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(uid)
 }
 
 fn m_sock_port(_i: &mut Interp, recv: Value, _args: Vec<Value>) -> InterpResult<Value> {

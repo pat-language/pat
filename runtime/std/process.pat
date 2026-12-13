@@ -1,4 +1,4 @@
-# names: start_process run_process env_var set_env unset_env interrupt_process Process ProcessOutput
+# names: start_process run_process env_var set_env unset_env interrupt_process getuid Process ProcessOutput
 # calls: fs fmt
 """std.process for the compiled modes: child processes on pipes, and the
 environment. A child's stdin, stdout and stderr are `File`s (std.fs):
@@ -20,6 +20,7 @@ extern "C":
     fn __c_unsetenv(name: str) -> int32
     fn __c_strerror(e: int32) -> ptr[uint8]
     fn __c_strlen(s: ptr[uint8]) -> int
+    fn __c_pat_getuid() -> int
 
 class Process:
     """A child process.
@@ -199,6 +200,14 @@ def run_process(
                     pass
             var status = p.wait()
             return Ok(ProcessOutput(status, out, err))
+
+def getuid() -> int:
+    """This process's real user id (Python's `os.getuid`).
+
+    returns: the uid.
+    """
+    unsafe:
+        return __c_pat_getuid()
 
 def env_var(name: str) -> Option[str]:
     """An environment variable.

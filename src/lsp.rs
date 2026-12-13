@@ -690,7 +690,7 @@ fn builtin_members(type_text: &str) -> Vec<&'static str> {
     }
     let fixed: &'static [&'static str] = match head {
         "File" => &["read_line", "read", "lines", "write", "close"],
-        "Conn" => &["read", "write", "read_bytes", "write_bytes", "close"],
+        "Conn" => &["read", "write", "read_bytes", "write_bytes", "peer_uid", "close"],
         "Listener" => &["accept", "port", "close"],
         "ndarray" => &["shape", "size", "sum", "min", "max", "mean", "argmin", "argmax", "to_list", "clone"],
         _ => &[],

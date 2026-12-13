@@ -373,6 +373,8 @@ fn feature_of(symbol: &str) -> String {
         "std.gzip".to_string()
     } else if s.starts_with("sock_") || ["accept", "recv", "send", "getsockname"].contains(&symbol) {
         "std.net".to_string()
+    } else if s == "getuid" {
+        "std.process's `getuid`".to_string()
     } else if s.starts_with("gen_") {
         "generators (`yield`)".to_string()
     } else if s.starts_with("chan_") {

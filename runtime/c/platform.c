@@ -2096,6 +2096,39 @@ int64_t pat_sock_open_unix(const char *path, int64_t listener) {
     return -e;
 }
 
+/* 1 when a socket is a Unix domain one, 0 when not, -errno */
+int64_t pat_sock_is_unix(int64_t fd) {
+    struct sockaddr_storage a;
+    socklen_t len = sizeof a;
+    memset(&a, 0, sizeof a);
+    if (getsockname((int)fd, (struct sockaddr *)&a, &len) < 0) return -errno;
+    return a.ss_family == AF_UNIX;
+}
+
+#if defined(__linux__) && !defined(SO_PEERCRED)
+#define SO_PEERCRED 17
+#endif
+
+/* the user id of a connected Unix domain socket's peer (getpeereid on
+ * the BSDs and macOS, SO_PEERCRED on Linux), or -errno */
+int64_t pat_sock_peer_uid(int64_t fd) {
+#if defined(__linux__)
+    /* struct ucred, declared only under _GNU_SOURCE */
+    struct { int32_t pid; uint32_t uid; uint32_t gid; } cr;
+    socklen_t len = sizeof cr;
+    if (getsockopt((int)fd, SOL_SOCKET, SO_PEERCRED, &cr, &len) < 0) return -errno;
+    return (int64_t)cr.uid;
+#else
+    uid_t uid;
+    gid_t gid;
+    if (getpeereid((int)fd, &uid, &gid) < 0) return -errno;
+    return (int64_t)uid;
+#endif
+}
+
+/* std.process's getuid(): the real user id of this process */
+int64_t pat_getuid(void) { return (int64_t)getuid(); }
+
 #endif /* !__wasi__: std.net */
 
 /* spawn: the work (a trampoline + its arguments — a lifted `__spawnN`
