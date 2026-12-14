@@ -201,6 +201,13 @@ fn clone_fn(f: &str, targs: &[Type]) -> String {
 /// The runtime library's function for a stdlib prelude function
 /// (runtime/std/fs.pat, csv.pat, re.pat, gz.pat, net.pat, sync.pat), by name and argument
 /// count.
+/// Whether the runtime library has `name` for some argument count, and
+/// not for `nargs`: a prelude builtin called with an argument count none
+/// of its forms takes (`open` takes 1 or 2, `read_csv` 2).
+pub(crate) fn library_fn_lacks_arity(name: &str, nargs: usize) -> bool {
+    library_fn(name, nargs).is_none() && (0..=8).any(|n| library_fn(name, n).is_some())
+}
+
 fn library_fn(name: &str, nargs: usize) -> Option<&'static str> {
     Some(match (name, nargs) {
         ("open", 1) => "__fs_open_read",

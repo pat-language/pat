@@ -1662,8 +1662,12 @@ impl Checker {
                         .filter(|&i| !ds[i] && !keywords.iter().any(|(k, _)| k == &ns[i]))
                         .map(|i| format!("`{}`", ns[i]))
                         .collect(),
-                    // a function value: no default, no keyword
-                    _ if keywords.is_empty() && args.len() < params.len() && self.is_function_value(func) => {
+                    // a function value, or a prelude builtin (std.io,
+                    // std.csv, ...): no default, no keyword
+                    _ if keywords.is_empty()
+                        && args.len() < params.len()
+                        && (self.is_function_value(func) || self.is_prelude_builtin(func, args.len())) =>
+                    {
                         let shown = match &func.kind {
                             HirExprKind::Name(n) => format!("`{}`", n),
                             _ => "the function".to_string(),
@@ -1766,6 +1770,24 @@ impl Checker {
     /// Is a callee a function value (a local, a parameter, a module-level
     /// binding, a call's or an element's result), whose parameters have
     /// no default?
+    /// A call by name of a builtin of the prelude (`read_csv`,
+    /// `write_file`) with an argument count none of its runtime forms
+    /// takes: a name only the outermost scope holds, with no module-level
+    /// function or default table of the program's own. A builtin with an
+    /// optional argument (`open(path)`, `open(path, mode)`) has a form
+    /// for each count.
+    fn is_prelude_builtin(&self, func: &HirExpr, nargs: usize) -> bool {
+        match &func.kind {
+            HirExprKind::Name(n) => {
+                self.scopes.first().is_some_and(|s| s.contains_key(n))
+                    && !self.is_function_value(func)
+                    && !self.param_defaults.contains_key(n)
+                    && crate::mir_lib::library_fn_lacks_arity(n, nargs)
+            }
+            _ => false,
+        }
+    }
+
     fn is_function_value(&self, func: &HirExpr) -> bool {
         match &func.kind {
             HirExprKind::Name(n) => {

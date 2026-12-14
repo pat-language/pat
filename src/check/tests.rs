@@ -2187,6 +2187,9 @@ fn calls_missing_arguments_are_refused() {
     assert_eq!(err, "3:11: missing argument: `g` takes 2 arguments, got 1");
     let err = check_src("def apply(h: fn(int, int) -> int) -> int:\n    return h(1)\n").unwrap_err();
     assert_eq!(err, "2:12: missing argument: `h` takes 2 arguments, got 1");
+    // a prelude builtin takes each of its arguments
+    let err = check_src("def main():\n    print(read_csv(\"x.csv\"))\n").unwrap_err();
+    assert_eq!(err, "2:11: missing argument: `read_csv` takes 2 arguments, got 1");
 }
 
 /// A float's encoding: `to_bits()` gives the unsigned type of its width,
