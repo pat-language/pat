@@ -4,8 +4,8 @@ pat reads like Python (indentation, `def`, f-strings, comprehensions,
 `try`/`except`, tuple assignment) and checks like Rust (static types,
 ownership, no garbage collector, `Option`/`Result`). This guide lists
 what you need to write correct pat and, above all, what your Python or
-Rust habits would get wrong. It is checked against pat v0.7.4: every
-`pat` block below compiles, and its `#>` lines are exactly what it
+Rust habits would get wrong. It is checked against pat main at commit
+34c5286: every `pat` block below compiles, and its `#>` lines are exactly what it
 prints (`#<` lines, where present, are its stdin). A single-file program
 is built with `patc sol.pat -o sol --release` or run with
 `pat run sol.pat`.
