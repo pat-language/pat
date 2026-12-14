@@ -2877,8 +2877,10 @@ def dfc_scalar_num(op: str, l: Lit, c: Column, lit_on_left: bool) -> Column:
             ko = "float"
     var oc = dfc_kind(ko)
     var sf = l.f
+    var sflt = 1
     if l.kind == "int":
         sf = float(l.i)
+        sflt = 0
     var left = 0
     if lit_on_left:
         left = 1
@@ -2886,7 +2888,7 @@ def dfc_scalar_num(op: str, l: Lit, c: Column, lit_on_left: bool) -> Column:
     unsafe:
         ow = __c_pat_df_list_new(oc, n)
         __c_pat_df_scalar(
-            dfc_op(op) + dfc_kind(c.kind) * 256 + oc * 65536 + left * 16777216,
+            dfc_op(op) + dfc_kind(c.kind) * 256 + oc * 65536 + left * 16777216 + sflt * 4294967296,
             dfc_col_box(c),
             l.i,
             sf,

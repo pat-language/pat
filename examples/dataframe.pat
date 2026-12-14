@@ -7,7 +7,7 @@ aggregations (`.sum()`, `.mean()`, `.count()`, `.min()`, `.max()` with
 agg(keys, exprs), sort, head, join, drop_columns.
 """
 
-from std.dataframe import DataFrame, column, lit_i, lit_s, read_df, write_df
+from std.dataframe import DataFrame, column, lit_f, lit_i, lit_s, read_df, write_df
 
 def main() throws IoError, ValueError:
     """Build a small sales CSV, then query it.
@@ -54,5 +54,12 @@ def main() throws IoError, ValueError:
     var j = df.join(dim, "category", "inner").drop_columns(["qty"])
     print(j.head(3))
     write_df(q, "dataframe_out.csv")
+
+    # an int column against a float literal compares as floats, on either side
+    var ids = df.select([column("qty")])
+    print(ids.filter(column("qty").gt(lit_f(2.5))).height)
+    print(ids.filter(column("qty").lt(lit_f(2.5))).height)
+    print(ids.filter(column("qty").eq(lit_f(2.0))).height)
+    print(ids.filter(lit_f(2.5).le(column("qty"))).height)
     remove(path)
     remove("dataframe_out.csv")

@@ -6473,11 +6473,13 @@ void pat_df_binop(int64_t packed, int64_t la, int64_t lb, int64_t ow, int64_t n)
 }
 
 /* out[i] = a[i] op scalar (left != 0: scalar op a[i]); si/sf are the scalar
- * as int64 (int result path) or double (float result path) */
+ * as int64 (int result path) or double (float result path); bit 32 of
+ * packed marks a float scalar, which an int column compares as doubles */
 void pat_df_scalar(int64_t packed, int64_t la, int64_t si, double sf, int64_t ow, int64_t n) {
     int64_t op = packed & 0xff;
     char kc = (char)((packed >> 8) & 0xff), ko = (char)((packed >> 16) & 0xff);
     int64_t left = (packed >> 24) & 0xff;
+    int64_t sflt = (packed >> 32) & 1;
     ListData *A = df_ld(la), *O = df_ld(ow);
     Slot *a = A->items, *o = O->items;
     if (ko == 'o') {
@@ -6496,6 +6498,11 @@ void pat_df_scalar(int64_t packed, int64_t la, int64_t si, double sf, int64_t ow
         } else if (kc == 'f') {
             for (int64_t i = 0; i < n; i++) {
                 double x = left ? sf : df_slot_f(a[i]), y = left ? df_slot_f(a[i]) : sf;
+                o[i].i = df_cmp_f(op, x, y);
+            }
+        } else if (sflt) {
+            for (int64_t i = 0; i < n; i++) {
+                double v = (double)a[i].i, x = left ? sf : v, y = left ? v : sf;
                 o[i].i = df_cmp_f(op, x, y);
             }
         } else {
