@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.7.8
+
+- Published with pat v0.7.8, by the release's tag.
+
 ## 0.7.7
 
 - `pat.toolPath` is a machine setting: a workspace's `.vscode/settings.json`

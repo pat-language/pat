@@ -603,6 +603,41 @@ v0.1.0 and v0.3.0:
   all inputs; read_df on one thread is about 2 times slower than
   pandas' C engine.
 
+- **v0.7.8** (2026-12-14, tag `v0.7.8`): std.toml, Ed25519,
+  descriptors passed to a child, Unix socket servers, fixes.
+  - *std.toml*: `toml_loads(text)` reads a TOML 1.0.0 document into a
+    `Json` value, dates and times kept as written; every invalid
+    document is a ValueError with its line and column. toml-test
+    v2.2.0: 205/205 valid documents read as expected, 474/474 invalid
+    ones refused.
+  - *std.crypto*: `sha512`, `sha512_hex` and Ed25519 (RFC 8032):
+    `ed25519_keypair()`, `ed25519_keypair_from_seed(seed)`,
+    `ed25519_public_key`, `ed25519_sign`, `ed25519_verify`, in pure
+    pat. Signing and key derivation take no branch and no memory index
+    that depends on the key. RFC 8032's vectors and Wycheproof's 210
+    cases pass in every mode; with `--release` on an Apple M2 Pro a
+    signature takes 0.14 ms and a verification 0.09 ms.
+  - *std.process*: `pipe()`, `pass_fds` on `start_process` and
+    `run_process`, `fdopen(fd, mode)`, `close_fd(fd)` and
+    `File.fileno()`, after Python's os and subprocess. A child gets
+    its three standard streams and `pass_fds`, and no other
+    descriptor its parent holds open.
+  - *Unix socket servers*: `listen_unix(path, mode)` creates the
+    socket with its mode; `getuid()` and `Conn.peer_uid()` tell the
+    server which user connected. `Event()` lets a future wait until
+    another on its event loop sets it, without polling.
+  - *Standard streams*: `open(path)` reads, as `open(path, "r")`;
+    `flush()` sends what `print` wrote; `for line in stdin()` reads
+    standard input to its end, empty lines kept.
+  - *Skill*: the pat skill maps the standard library and the companion
+    libraries; `plot.md` and `dataframe.md` teach std.plot and
+    std.dataframe. `tools/check_skill.sh` runs the pat blocks of every
+    skill page.
+  - *Fixed*: a compiled program compares an int column with a float
+    literal as floats (`column("id").gt(lit_f(2.5))`); a runtime
+    builtin called with too few arguments is a checker error naming
+    the count it takes.
+
 - **v0.7.7** (2026-12-12, tag `v0.7.7`): `pat audit`, hardening,
   fuzzing tools, fixes.
   - *`pat audit`* reports the capabilities each package of a project
