@@ -144,10 +144,8 @@ cells through `df.column(name)`.
   (`column("a") / lit_i(2)` gives 0.5 for 1), unlike pat's integer `/`.
   `+` on str columns concatenates. int with float gives float.
 - A literal broadcasts: `df.with_column("one", lit_i(1))`.
-- Compare an int column with an int literal (`lit_i`), rounding the
-  bound yourself: in compiled programs an int column compared with a
-  `lit_f` selects the wrong rows (`column("n").gt(lit_f(2.5))` keeps
-  every row), where the interpreter is right.
+- An int column compares with a float literal as floats:
+  `column("n").gt(lit_f(2.5))` keeps 3 and up.
 - `&` and `|` combine bool expressions; there is no `not`: flip the
   comparison (`.ne` for `.eq`, `.ge` for `.lt`).
 - `.sort(by, descending)` takes one column and both arguments. Ascending
