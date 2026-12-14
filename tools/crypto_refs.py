@@ -114,6 +114,7 @@ def main():
     print("ed25519.short false")
     print("ed25519 error: ed25519_sign: the secret key's public half is not its own")
     print("ed25519 error: ed25519: the secret key has 31 bytes, not 32 or 64")
+    print("ed25519 error: ed25519_keypair_from_seed: the seed has 33 bytes, not 32")
     print("random 300 false")
     # RFC 9106, section 5 (version 0x13, a secret and associated data)
     print("rfc9106.id 0d640df58d78766c08c037a34a8b53c9d01ef0452d75b65eb52520e96b01e659")

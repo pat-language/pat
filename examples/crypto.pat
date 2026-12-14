@@ -33,6 +33,7 @@ from std.crypto import (
     decode_utf8,
     ed25519_public_key,
     ed25519_keypair,
+    ed25519_keypair_from_seed,
     ed25519_sign,
     ed25519_verify,
 )
@@ -184,7 +185,7 @@ def main():
         except ValueError as e:
             print("ed25519 error: " + e.message())
     try:
-        var secret, public = ed25519_keypair(pattern(32, 7, 0))
+        var secret, public = ed25519_keypair_from_seed(pattern(32, 7, 0))
         var sig = ed25519_sign(secret, msgs[0])
         print(
             "ed25519.keypair " + hexlify(secret) + " " + str(sig == ed25519_sign(pattern(32, 7, 0), msgs[0])),
@@ -204,6 +205,11 @@ def main():
         print("ed25519 error: " + e.message())
     try:
         print("ed25519.seed31 " + hexlify(ed25519_public_key(pattern(31, 1, 0))))
+    except ValueError as e:
+        print("ed25519 error: " + e.message())
+    try:
+        var s33, p33 = ed25519_keypair_from_seed(pattern(33, 1, 0))
+        print("ed25519.keypair33 " + hexlify(p33))
     except ValueError as e:
         print("ed25519 error: " + e.message())
     var r1 = random_bytes(300)

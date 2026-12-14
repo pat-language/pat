@@ -1983,9 +1983,11 @@ interpreter and every compiled mode, wasm included.
   prehash). A secret key is its 32-byte seed, or the 64-byte form that
   libsodium and NaCl use (the seed, then the public key); a public key
   is 32 bytes, a signature 64.
-  - `ed25519_keypair(seed = []) -> (list[uint8], list[uint8])` — the
-    64-byte secret key and the public key; an empty seed is 32 bytes of
-    `random_bytes` (a new key)
+  - `ed25519_keypair() -> (list[uint8], list[uint8])` — a new key: the
+    64-byte secret key and the public key, from 32 bytes of
+    `random_bytes` (cryptography's `Ed25519PrivateKey.generate`)
+  - `ed25519_keypair_from_seed(seed) -> (list[uint8], list[uint8])` — the
+    same pair for a 32-byte seed; another length is a `ValueError`
   - `ed25519_public_key(seed) -> list[uint8]` — the public key of a seed
     (or of a 64-byte secret key, from its seed)
   - `ed25519_sign(secret, msg) -> list[uint8]` — the signature,

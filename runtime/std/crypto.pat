@@ -1,4 +1,4 @@
-# names: sha256 sha256_hex sha512 sha512_hex hmac_sha256 blake2b argon2 argon2id_hash argon2_verify b64encode b64decode urlsafe_b64encode urlsafe_b64decode b64encode_nopad b64decode_nopad urlsafe_b64encode_nopad urlsafe_b64decode_nopad hexlify unhexlify random_bytes compare_digest encode_utf8 decode_utf8 decode_utf8_lossy ed25519_public_key ed25519_keypair ed25519_sign ed25519_verify
+# names: sha256 sha256_hex sha512 sha512_hex hmac_sha256 blake2b argon2 argon2id_hash argon2_verify b64encode b64decode urlsafe_b64encode urlsafe_b64decode b64encode_nopad b64decode_nopad urlsafe_b64encode_nopad urlsafe_b64decode_nopad hexlify unhexlify random_bytes compare_digest encode_utf8 decode_utf8 decode_utf8_lossy ed25519_public_key ed25519_keypair ed25519_keypair_from_seed ed25519_sign ed25519_verify
 # calls: fmt
 """std.crypto: hashes, MACs, Ed25519 signatures, password hashing,
 base64, OS randomness.
@@ -2483,7 +2483,15 @@ def ed25519_public_key(seed: list[uint8]) -> list[uint8] throws ValueError:
     returns: the 32-byte public key.
     throws ValueError: a key of another length.
     """
-    var ex = __ed_expand(__ed_seed(seed))
+    return __ed_public(__ed_seed(seed))
+
+def __ed_public(seed: list[uint8]) -> list[uint8]:
+    """The public key of a 32-byte seed.
+
+    seed: TODO
+    returns: TODO
+    """
+    var ex = __ed_expand(seed)
     var a = ex[0]
     var out: list[uint8] = []
     unsafe:
@@ -2496,27 +2504,42 @@ def ed25519_public_key(seed: list[uint8]) -> list[uint8] throws ValueError:
         k.free()
     return out
 
-def ed25519_keypair(seed: list[uint8] = []) -> (list[uint8], list[uint8]) throws ValueError:
-    """An Ed25519 key pair: the secret key in its 64-byte form (the seed,
-    then the public key: libsodium's and NaCl's) and the public key.
+def __ed_pair(seed: list[uint8]) -> (list[uint8], list[uint8]):
+    """The 64-byte secret key and the public key of a 32-byte seed.
 
-    seed: the 32-byte seed; empty (the default), 32 bytes of
-        `random_bytes` (a new key).
-    returns: the 64-byte secret key, the 32-byte public key.
-    throws ValueError: a seed of another length.
+    seed: TODO
+    returns: TODO
     """
-    var s = seed
-    if len(s) == 0:
-        s = random_bytes(32)
-    if len(s) != 32:
-        raise ValueError(f"ed25519_keypair: the seed has {len(s)} bytes, not 32")
-    var public = ed25519_public_key(s)
+    var public = __ed_public(seed)
     var secret: list[uint8] = []
-    for x in s:
+    for x in seed:
         secret.append(x)
     for x in public:
         secret.append(x)
     return (secret, public)
+
+def ed25519_keypair() -> (list[uint8], list[uint8]):
+    """A new Ed25519 key pair from 32 bytes of `random_bytes`
+    (cryptography's `Ed25519PrivateKey.generate`): the secret key in its
+    64-byte form (the seed, then the public key: libsodium's and NaCl's)
+    and the public key.
+
+    returns: the 64-byte secret key, the 32-byte public key.
+    """
+    return __ed_pair(random_bytes(32))
+
+def ed25519_keypair_from_seed(seed: list[uint8]) -> (list[uint8], list[uint8]) throws ValueError:
+    """The Ed25519 key pair of a seed (cryptography's
+    `Ed25519PrivateKey.from_private_bytes`), in the form
+    `ed25519_keypair` gives.
+
+    seed: the 32-byte seed.
+    returns: the 64-byte secret key, the 32-byte public key.
+    throws ValueError: a seed of another length.
+    """
+    if len(seed) != 32:
+        raise ValueError(f"ed25519_keypair_from_seed: the seed has {len(seed)} bytes, not 32")
+    return __ed_pair(seed)
 
 def ed25519_sign(secret: list[uint8], msg: list[uint8]) -> list[uint8] throws ValueError:
     """An Ed25519 signature (RFC 8032, 5.1.6; deterministic: the same key
