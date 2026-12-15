@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.7.9
+
+- Published with pat v0.7.9, by the release's tag.
+
 ## 0.7.8
 
 - Published with pat v0.7.8, by the release's tag.

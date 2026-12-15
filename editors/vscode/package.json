@@ -2,7 +2,7 @@
     "name": "pat-language",
     "displayName": "pat language",
     "description": "Syntax highlighting, patfmt formatting and the pat language server (diagnostics, hover, go to definition) for .pat files",
-    "version": "0.7.8",
+    "version": "0.7.9",
     "publisher": "pat-lang",
     "icon": "images/icon.png",
     "galleryBanner": {

@@ -603,7 +603,7 @@ v0.1.0 and v0.3.0:
   all inputs; read_df on one thread is about 2 times slower than
   pandas' C engine.
 
-- **v0.7.9** (unreleased).
+- **v0.7.9** (2026-12-15, tag `v0.7.9`): ECDSA P-256.
   - *std.crypto*: ECDSA verification over P-256 with SHA-256 (ES256,
     the signatures of WebAuthn passkeys): `p256_verify(public, msg,
     sig)` with r || s, `p256_verify_der` with a strictly read DER
