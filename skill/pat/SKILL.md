@@ -74,7 +74,7 @@ every public function.
 | std.net | TCP and Unix sockets, `http_get` | `socket`, `urllib` |
 | std.sync, std.task | `Arc`, `Mutex`, `RwLock`, `Channel`, `Atomic`; the thread pool: `spawn`, `par_map` | `threading`, `queue`, `concurrent.futures` |
 | std.future | `async def`, `await`, `block_on`, `gather`, `Event` | `asyncio` |
-| std.crypto | SHA-2, BLAKE2b, HMAC, Ed25519, Argon2, base64, OS randomness | `hashlib`, `hmac`, `base64`, `secrets` |
+| std.crypto | SHA-2, BLAKE2b, HMAC, Ed25519, ECDSA P-256 verification, Argon2, base64, OS randomness | `hashlib`, `hmac`, `base64`, `secrets` |
 | std.hash | SipHash and FNV-1a, Rust's hashers | — |
 | std.gpu | GPU compute through wgpu, kernels written in pat | CUDA, `numba.cuda` |
 

@@ -1,15 +1,17 @@
-# names: sha256 sha256_hex sha512 sha512_hex hmac_sha256 blake2b argon2 argon2id_hash argon2_verify b64encode b64decode urlsafe_b64encode urlsafe_b64decode b64encode_nopad b64decode_nopad urlsafe_b64encode_nopad urlsafe_b64decode_nopad hexlify unhexlify random_bytes compare_digest encode_utf8 decode_utf8 decode_utf8_lossy ed25519_public_key ed25519_keypair ed25519_keypair_from_seed ed25519_sign ed25519_verify
+# names: sha256 sha256_hex sha512 sha512_hex hmac_sha256 blake2b argon2 argon2id_hash argon2_verify b64encode b64decode urlsafe_b64encode urlsafe_b64decode b64encode_nopad b64decode_nopad urlsafe_b64encode_nopad urlsafe_b64decode_nopad hexlify unhexlify random_bytes compare_digest encode_utf8 decode_utf8 decode_utf8_lossy ed25519_public_key ed25519_keypair ed25519_keypair_from_seed ed25519_sign ed25519_verify p256_verify p256_verify_der p256_public_key_from_xy
 # calls: fmt
-"""std.crypto: hashes, MACs, Ed25519 signatures, password hashing,
-base64, OS randomness.
+"""std.crypto: hashes, MACs, Ed25519 signatures, ECDSA P-256
+verification, password hashing, base64, OS randomness.
 
 Bytes are `list[uint8]` (Python's `bytes`); text is `str`, its UTF-8
 bytes through `encode_utf8` and back through `decode_utf8`. Each
 function gives the bytes its reference gives: hashlib (`sha256`,
 `sha512`, `blake2b`), hmac, base64 and binascii, argon2-cffi / pwdlib
-(Argon2, RFC 9106 version 0x13), cryptography (Ed25519, RFC 8032). Pure pat: the hot loops (Argon2's compression,
-the hashes' rounds) run over `ptr` memory inside `unsafe`, the same in
-the interpreter and every compiled mode.
+(Argon2, RFC 9106 version 0x13), cryptography (Ed25519, RFC 8032;
+ECDSA over P-256 with SHA-256). Pure pat: the hot loops (Argon2's
+compression, the hashes' rounds, the curves' field arithmetic) run over
+`ptr` memory inside `unsafe`, the same in the interpreter and every
+compiled mode.
 """
 
 extern "C":
@@ -2644,3 +2646,774 @@ def ed25519_verify(public: list[uint8], msg: list[uint8], sig: list[uint8]) -> b
         pa.free()
         k.free()
     return ok
+
+# ---------------------------------------------------------------- ECDSA P-256
+#
+# ECDSA verification over NIST P-256 with SHA-256 (FIPS 186-5, SEC1;
+# JOSE's and COSE's ES256, the signatures of WebAuthn passkeys). Numbers
+# mod p and mod n are 4 limbs of 64 bits, least significant first, in
+# uint64 memory, multiplied in Montgomery form (R = 2^256) with 128-bit
+# products through mul_high; points are Jacobian (X, Y, Z: 12 words), Z =
+# 0 the point at infinity. Verification works on public data only, so
+# the code branches on it: the addition treats P + P, P + (-P) and the
+# point at infinity apart.
+
+def __p256_lt(x: uint64, y: uint64) -> uint64:
+    """1 when x < y, else 0, by bits alone: the borrow of x - y.
+
+    x: the first word.
+    y: the second.
+    returns: the borrow.
+    """
+    return ((~x & y) | (~(x ^ y) & x.wrapping_sub(y))) >> 63
+
+def __p256_mont_mul(o: ptr[uint64], a: ptr[uint64], b: ptr[uint64], m: ptr[uint64], minv: uint64):
+    """o = a b / 2^256 mod m (Montgomery's product, CIOS; o may be a or b).
+
+    o: the result, under m.
+    a: the first factor, under 2^256.
+    b: the second, under m.
+    m: the odd modulus, 4 limbs.
+    minv: -1 / m mod 2^64.
+    """
+    unsafe:
+        var b0 = b[0]
+        var b1 = b[1]
+        var b2 = b[2]
+        var b3 = b[3]
+        var m0 = m[0]
+        var m1 = m[1]
+        var m2 = m[2]
+        var m3 = m[3]
+        var t0: uint64 = 0
+        var t1: uint64 = 0
+        var t2: uint64 = 0
+        var t3: uint64 = 0
+        var t4: uint64 = 0
+        var lo: uint64 = 0
+        var hi: uint64 = 0
+        var s: uint64 = 0
+        var c: uint64 = 0
+        for i in range(4):
+            var x = a[i]
+            # t += x b
+            lo = x.wrapping_mul(b0)
+            hi = x.mul_high(b0)
+            s = t0.wrapping_add(lo)
+            c = hi + __p256_lt(s, lo)
+            t0 = s
+            lo = x.wrapping_mul(b1)
+            hi = x.mul_high(b1)
+            s = t1.wrapping_add(lo)
+            hi = hi + __p256_lt(s, lo)
+            t1 = s.wrapping_add(c)
+            c = hi + __p256_lt(t1, c)
+            lo = x.wrapping_mul(b2)
+            hi = x.mul_high(b2)
+            s = t2.wrapping_add(lo)
+            hi = hi + __p256_lt(s, lo)
+            t2 = s.wrapping_add(c)
+            c = hi + __p256_lt(t2, c)
+            lo = x.wrapping_mul(b3)
+            hi = x.mul_high(b3)
+            s = t3.wrapping_add(lo)
+            hi = hi + __p256_lt(s, lo)
+            t3 = s.wrapping_add(c)
+            c = hi + __p256_lt(t3, c)
+            t4 = t4.wrapping_add(c)
+            var t5 = __p256_lt(t4, c)
+            # t = (t + q m) / 2^64, q making the low word zero
+            var q = t0.wrapping_mul(minv)
+            lo = q.wrapping_mul(m0)
+            hi = q.mul_high(m0)
+            s = t0.wrapping_add(lo)
+            c = hi + __p256_lt(s, lo)
+            lo = q.wrapping_mul(m1)
+            hi = q.mul_high(m1)
+            s = t1.wrapping_add(lo)
+            hi = hi + __p256_lt(s, lo)
+            t0 = s.wrapping_add(c)
+            c = hi + __p256_lt(t0, c)
+            lo = q.wrapping_mul(m2)
+            hi = q.mul_high(m2)
+            s = t2.wrapping_add(lo)
+            hi = hi + __p256_lt(s, lo)
+            t1 = s.wrapping_add(c)
+            c = hi + __p256_lt(t1, c)
+            lo = q.wrapping_mul(m3)
+            hi = q.mul_high(m3)
+            s = t3.wrapping_add(lo)
+            hi = hi + __p256_lt(s, lo)
+            t2 = s.wrapping_add(c)
+            c = hi + __p256_lt(t2, c)
+            t3 = t4.wrapping_add(c)
+            t4 = t5 + __p256_lt(t3, c)
+        # under 2m: m taken off once when t is m or more
+        var ge = t4 != 0
+        if not ge:
+            ge = __p256_ge4(t0, t1, t2, t3, m)
+        if ge:
+            var d = t0.wrapping_sub(m0)
+            var br = __p256_lt(t0, m0)
+            t0 = d
+            d = t1.wrapping_sub(m1)
+            var b2r = __p256_lt(t1, m1) | __p256_lt(d, br)
+            t1 = d.wrapping_sub(br)
+            br = b2r
+            d = t2.wrapping_sub(m2)
+            b2r = __p256_lt(t2, m2) | __p256_lt(d, br)
+            t2 = d.wrapping_sub(br)
+            br = b2r
+            t3 = t3.wrapping_sub(m3).wrapping_sub(br)
+        o[0] = t0
+        o[1] = t1
+        o[2] = t2
+        o[3] = t3
+
+def __p256_ge4(t0: uint64, t1: uint64, t2: uint64, t3: uint64, m: ptr[uint64]) -> bool:
+    """Is the number of these limbs m or more?
+
+    t0: the lowest limb.
+    t1: the next.
+    t2: the next.
+    t3: the highest.
+    m: the other number, 4 limbs.
+    returns: true when t >= m.
+    """
+    unsafe:
+        if t3 != m[3]:
+            return t3 > m[3]
+        if t2 != m[2]:
+            return t2 > m[2]
+        if t1 != m[1]:
+            return t1 > m[1]
+        return t0 >= m[0]
+
+def __p256_ge(a: ptr[uint64], m: ptr[uint64]) -> bool:
+    """Is a m or more?
+
+    a: a number, 4 limbs.
+    m: the other.
+    returns: true when a >= m.
+    """
+    unsafe:
+        return __p256_ge4(a[0], a[1], a[2], a[3], m)
+
+def __p256_sub_raw(o: ptr[uint64], a: ptr[uint64], b: ptr[uint64]) -> uint64:
+    """o = a - b mod 2^256 (o may be a or b).
+
+    o: the difference.
+    a: the first term.
+    b: the one taken off.
+    returns: the borrow, 1 when b > a.
+    """
+    var br: uint64 = 0
+    unsafe:
+        for i in range(4):
+            var x = a[i]
+            var y = b[i]
+            var d = x.wrapping_sub(y)
+            var nb = __p256_lt(x, y) | __p256_lt(d, br)
+            o[i] = d.wrapping_sub(br)
+            br = nb
+    return br
+
+def __p256_add_raw(o: ptr[uint64], a: ptr[uint64], b: ptr[uint64]) -> uint64:
+    """o = a + b mod 2^256 (o may be a or b).
+
+    o: the sum.
+    a: the first term.
+    b: the second.
+    returns: the carry.
+    """
+    var c: uint64 = 0
+    unsafe:
+        for i in range(4):
+            var s = a[i].wrapping_add(b[i])
+            var nc = __p256_lt(s, b[i])
+            s = s.wrapping_add(c)
+            o[i] = s
+            c = nc | __p256_lt(s, c)
+    return c
+
+def __p256_add(o: ptr[uint64], a: ptr[uint64], b: ptr[uint64], m: ptr[uint64]):
+    """o = a + b mod m (a and b under m; o may be a or b).
+
+    o: the sum.
+    a: the first term.
+    b: the second.
+    m: the modulus.
+    """
+    var c = __p256_add_raw(o, a, b)
+    if c != 0 or __p256_ge(o, m):
+        __p256_sub_raw(o, o, m)
+
+def __p256_sub(o: ptr[uint64], a: ptr[uint64], b: ptr[uint64], m: ptr[uint64]):
+    """o = a - b mod m (a and b under m; o may be a or b).
+
+    o: the difference.
+    a: the first term.
+    b: the one taken off.
+    m: the modulus.
+    """
+    if __p256_sub_raw(o, a, b) != 0:
+        __p256_add_raw(o, o, m)
+
+def __p256_is_zero(a: ptr[uint64]) -> bool:
+    """Is a zero?
+
+    a: a number, 4 limbs.
+    returns: true when every limb is zero.
+    """
+    unsafe:
+        return (a[0] | a[1] | a[2] | a[3]) == 0
+
+def __p256_eq(a: ptr[uint64], b: ptr[uint64]) -> bool:
+    """Are a and b the same number?
+
+    a: a number, 4 limbs.
+    b: the other.
+    returns: true when every limb is equal.
+    """
+    unsafe:
+        return ((a[0] ^ b[0]) | (a[1] ^ b[1]) | (a[2] ^ b[2]) | (a[3] ^ b[3])) == 0
+
+def __p256_copy(o: ptr[uint64], a: ptr[uint64], n: int):
+    """o = a, n words.
+
+    o: the copy.
+    a: the words.
+    n: the count.
+    """
+    unsafe:
+        for i in range(n):
+            o[i] = a[i]
+
+def __p256_set(o: ptr[uint64], w: list[uint64]):
+    """o = the limbs given.
+
+    o: the number.
+    w: its 4 limbs, least significant first.
+    """
+    unsafe:
+        for i in range(4):
+            o[i] = w[i]
+
+def __p256_from_bytes(o: ptr[uint64], b: list[uint8], at: int):
+    """o = the number of 32 big-endian bytes.
+
+    o: the number, 4 limbs.
+    b: the bytes.
+    at: where the 32 start.
+    """
+    unsafe:
+        for i in range(4):
+            var x: uint64 = 0
+            for j in range(8):
+                x = (x << 8) | uint64(b[at + 8 * (3 - i) + j])
+            o[i] = x
+
+def __p256_to_bytes(a: ptr[uint64]) -> list[uint8]:
+    """The 32 big-endian bytes of a number.
+
+    a: the number, 4 limbs.
+    returns: the bytes.
+    """
+    var out: list[uint8] = []
+    unsafe:
+        var i = 3
+        while i >= 0:
+            var x = a[i]
+            var j = 7
+            while j >= 0:
+                out.append(uint8((x >> uint64(8 * j)) & 255))
+                j -= 1
+            i -= 1
+    return out
+
+def __p256_pow(
+    o: ptr[uint64],
+    a: ptr[uint64],
+    e: list[uint64],
+    m: ptr[uint64],
+    minv: uint64,
+    one: ptr[uint64],
+):
+    """o = a^e in Montgomery form, by squarings and products from the top
+    bit (the exponent is public; o is not a).
+
+    o: the power.
+    a: the base, in Montgomery form.
+    e: the exponent, 4 limbs.
+    m: the modulus.
+    minv: -1 / m mod 2^64.
+    one: R mod m, 1 in Montgomery form.
+    """
+    __p256_copy(o, one, 4)
+    var i = 255
+    while i >= 0:
+        __p256_mont_mul(o, o, o, m, minv)
+        if ((e[i / 64] >> uint64(i % 64)) & 1) != 0:
+            __p256_mont_mul(o, o, a, m, minv)
+        i -= 1
+
+def __p256_consts(k: ptr[uint64]):
+    """The constants, 4 limbs each: 0 p, 4 n, 8 R^2 mod p, 12 R^2 mod n,
+    16 R mod p (1 in Montgomery form), 20 b, 24 the base point G (X, Y,
+    Z: 12 words), 36 R mod n, 40 zero; field elements in Montgomery form.
+
+    k: 44 words.
+    """
+    unsafe:
+        __p256_set(k, [0xffffffffffffffff, 0xffffffff, 0x0, 0xffffffff00000001])
+        __p256_set(
+            k.offset(4),
+            [0xf3b9cac2fc632551, 0xbce6faada7179e84, 0xffffffffffffffff, 0xffffffff00000000],
+        )
+        __p256_set(k.offset(8), [0x3, 0xfffffffbffffffff, 0xfffffffffffffffe, 0x4fffffffd])
+        __p256_set(
+            k.offset(12),
+            [0x83244c95be79eea2, 0x4699799c49bd6fa6, 0x2845b2392b6bec59, 0x66e12d94f3d95620],
+        )
+        __p256_set(k.offset(16), [0x1, 0xffffffff00000000, 0xffffffffffffffff, 0xfffffffe])
+        __p256_set(
+            k.offset(20),
+            [0xd89cdf6229c4bddf, 0xacf005cd78843090, 0xe5a220abf7212ed6, 0xdc30061d04874834],
+        )
+        __p256_set(
+            k.offset(24),
+            [0x79e730d418a9143c, 0x75ba95fc5fedb601, 0x79fb732b77622510, 0x18905f76a53755c6],
+        )
+        __p256_set(
+            k.offset(28),
+            [0xddf25357ce95560a, 0x8b4ab8e4ba19e45c, 0xd2e88688dd21f325, 0x8571ff1825885d85],
+        )
+        __p256_set(k.offset(32), [0x1, 0xffffffff00000000, 0xffffffffffffffff, 0xfffffffe])
+        __p256_set(k.offset(36), [0xc46353d039cdaaf, 0x4319055258e8617b, 0x0, 0xffffffff])
+        __p256_set(k.offset(40), [0x0, 0x0, 0x0, 0x0])
+
+def __p256_double(r: ptr[uint64], p: ptr[uint64], k: ptr[uint64], t: ptr[uint64]):
+    """r = 2p (dbl-2001-b, a = -3; the point at infinity and a point of
+    order 2 give Z = 0; r may be p).
+
+    r: the double.
+    p: the point.
+    k: the constants (`__p256_consts`).
+    t: 20 words of room.
+    """
+    unsafe:
+        var d = t
+        var g = t.offset(4)
+        var be = t.offset(8)
+        var al = t.offset(12)
+        var u = t.offset(16)
+        var x = p
+        var y = p.offset(4)
+        var z = p.offset(8)
+        __p256_mont_mul(d, z, z, k, 1)
+        __p256_mont_mul(g, y, y, k, 1)
+        __p256_mont_mul(be, x, g, k, 1)
+        __p256_sub(al, x, d, k)
+        __p256_add(u, x, d, k)
+        __p256_mont_mul(al, al, u, k, 1)
+        __p256_add(u, al, al, k)
+        __p256_add(al, u, al, k)
+        # Z3 = (Y + Z)^2 - gamma - delta
+        __p256_add(u, y, z, k)
+        __p256_mont_mul(u, u, u, k, 1)
+        __p256_sub(u, u, g, k)
+        __p256_sub(r.offset(8), u, d, k)
+        # X3 = alpha^2 - 8 beta
+        __p256_add(be, be, be, k)
+        __p256_add(be, be, be, k)
+        __p256_add(u, be, be, k)
+        __p256_mont_mul(r, al, al, k, 1)
+        __p256_sub(r, r, u, k)
+        # Y3 = alpha (4 beta - X3) - 8 gamma^2
+        __p256_sub(u, be, r, k)
+        __p256_mont_mul(u, al, u, k, 1)
+        __p256_mont_mul(g, g, g, k, 1)
+        __p256_add(g, g, g, k)
+        __p256_add(g, g, g, k)
+        __p256_add(g, g, g, k)
+        __p256_sub(r.offset(4), u, g, k)
+
+def __p256_add_points(
+    r: ptr[uint64],
+    p: ptr[uint64],
+    q: ptr[uint64],
+    k: ptr[uint64],
+    t: ptr[uint64],
+):
+    """r = p + q (add-1998-cmo-2; the point at infinity on either side,
+    p = q and p = -q taken apart; r may be p or q).
+
+    r: the sum.
+    p: the first point.
+    q: the second.
+    k: the constants (`__p256_consts`).
+    t: 60 words of room.
+    """
+    unsafe:
+        if __p256_is_zero(p.offset(8)):
+            __p256_copy(r, q, 12)
+            return
+        if __p256_is_zero(q.offset(8)):
+            __p256_copy(r, p, 12)
+            return
+        var z1z1 = t
+        var z2z2 = t.offset(4)
+        var u1 = t.offset(8)
+        var u2 = t.offset(12)
+        var s1 = t.offset(16)
+        var s2 = t.offset(20)
+        var h = t.offset(24)
+        var rr = t.offset(28)
+        var x3 = t.offset(32)
+        var y3 = t.offset(36)
+        __p256_mont_mul(z1z1, p.offset(8), p.offset(8), k, 1)
+        __p256_mont_mul(z2z2, q.offset(8), q.offset(8), k, 1)
+        __p256_mont_mul(u1, p, z2z2, k, 1)
+        __p256_mont_mul(u2, q, z1z1, k, 1)
+        __p256_mont_mul(s1, p.offset(4), q.offset(8), k, 1)
+        __p256_mont_mul(s1, s1, z2z2, k, 1)
+        __p256_mont_mul(s2, q.offset(4), p.offset(8), k, 1)
+        __p256_mont_mul(s2, s2, z1z1, k, 1)
+        __p256_sub(h, u2, u1, k)
+        __p256_sub(rr, s2, s1, k)
+        if __p256_is_zero(h):
+            if __p256_is_zero(rr):
+                __p256_double(r, p, k, t.offset(40))
+            else:
+                for i in range(12):
+                    r[i] = 0
+            return
+        var hh = z1z1
+        var hhh = z2z2
+        var v = u2
+        var zz = s2
+        __p256_mont_mul(hh, h, h, k, 1)
+        __p256_mont_mul(hhh, h, hh, k, 1)
+        __p256_mont_mul(v, u1, hh, k, 1)
+        __p256_mont_mul(zz, p.offset(8), q.offset(8), k, 1)
+        __p256_mont_mul(zz, zz, h, k, 1)
+        # X3 = rr^2 - HHH - 2V
+        __p256_mont_mul(x3, rr, rr, k, 1)
+        __p256_sub(x3, x3, hhh, k)
+        __p256_sub(x3, x3, v, k)
+        __p256_sub(x3, x3, v, k)
+        # Y3 = rr (V - X3) - S1 HHH
+        __p256_sub(y3, v, x3, k)
+        __p256_mont_mul(y3, rr, y3, k, 1)
+        __p256_mont_mul(s1, s1, hhh, k, 1)
+        __p256_sub(y3, y3, s1, k)
+        __p256_copy(r, x3, 4)
+        __p256_copy(r.offset(4), y3, 4)
+        __p256_copy(r.offset(8), zz, 4)
+
+def __p256_rhs(o: ptr[uint64], x: ptr[uint64], k: ptr[uint64]):
+    """o = x^3 - 3x + b, the curve's right side (Montgomery form; o is not
+    x).
+
+    o: the result.
+    x: the abscissa.
+    k: the constants (`__p256_consts`).
+    """
+    unsafe:
+        __p256_mont_mul(o, x, x, k, 1)
+        __p256_mont_mul(o, o, x, k, 1)
+        __p256_sub(o, o, x, k)
+        __p256_sub(o, o, x, k)
+        __p256_sub(o, o, x, k)
+        __p256_add(o, o, k.offset(20), k)
+
+def __p256_point(o: ptr[uint64], public: list[uint8], k: ptr[uint64]) -> bool:
+    """Read a SEC1 public key, uncompressed (65 bytes, 0x04 X Y) or
+    compressed (33 bytes, 0x02 or 0x03 by the parity of Y, then X), into a
+    Jacobian point with Z = 1 (Montgomery form).
+
+    o: the point, 12 words.
+    public: the encoding.
+    k: the constants (`__p256_consts`).
+    returns: false for another length or first byte, a coordinate of p or
+    more, a point not on the curve.
+    """
+    var ok = true
+    unsafe:
+        var t: ptr[uint64] = alloc(8)
+        var x = o
+        var y = o.offset(4)
+        if len(public) == 65 and public[0] == 4:
+            __p256_from_bytes(x, public, 1)
+            __p256_from_bytes(y, public, 33)
+            if __p256_ge(x, k) or __p256_ge(y, k):
+                ok = false
+            else:
+                __p256_mont_mul(x, x, k.offset(8), k, 1)
+                __p256_mont_mul(y, y, k.offset(8), k, 1)
+                __p256_rhs(t, x, k)
+                __p256_mont_mul(t.offset(4), y, y, k, 1)
+                ok = __p256_eq(t, t.offset(4))
+        elif len(public) == 33 and (public[0] == 2 or public[0] == 3):
+            __p256_from_bytes(x, public, 1)
+            if __p256_ge(x, k):
+                ok = false
+            else:
+                __p256_mont_mul(x, x, k.offset(8), k, 1)
+                __p256_rhs(t, x, k)
+                # p = 3 mod 4: the root is rhs^((p + 1) / 4), when there is one
+                __p256_pow(
+                    y,
+                    t,
+                    [0x0, 0x40000000, 0x4000000000000000, 0x3fffffffc0000000],
+                    k,
+                    1,
+                    k.offset(16),
+                )
+                __p256_mont_mul(t.offset(4), y, y, k, 1)
+                if __p256_eq(t, t.offset(4)):
+                    # the parity of y itself, out of Montgomery form
+                    __p256_set(t.offset(4), [0x1, 0x0, 0x0, 0x0])
+                    __p256_mont_mul(t, y, t.offset(4), k, 1)
+                    if (t[0] & 1) != uint64(public[0] & 1):
+                        __p256_sub(y, k.offset(40), y, k)
+                else:
+                    ok = false
+        else:
+            ok = false
+        __p256_copy(o.offset(8), k.offset(16), 4)
+        t.free()
+    return ok
+
+def __p256_nibble(a: ptr[uint64], i: int) -> int:
+    """A number's 4-bit digit.
+
+    a: the number, 4 limbs.
+    i: the digit's place, 0 to 63.
+    returns: the digit.
+    """
+    unsafe:
+        return int((a[i / 16] >> uint64(4 * (i % 16))) & 15)
+
+def __p256_table(tb: ptr[uint64], p: ptr[uint64], k: ptr[uint64], t: ptr[uint64]):
+    """The multiples 0 p to 15 p, 12 words each.
+
+    tb: 192 words.
+    p: the point.
+    k: the constants (`__p256_consts`).
+    t: 60 words of room.
+    """
+    unsafe:
+        for i in range(12):
+            tb[i] = 0
+        __p256_copy(tb.offset(12), p, 12)
+        for j in range(2, 16):
+            __p256_add_points(tb.offset(12 * j), tb.offset(12 * (j - 1)), p, k, t)
+
+def __p256_double_mul(
+    o: ptr[uint64],
+    a: ptr[uint64],
+    q: ptr[uint64],
+    b: ptr[uint64],
+    k: ptr[uint64],
+):
+    """o = a G + b q, for public scalars (Shamir's trick over 4-bit
+    windows; the digits index the tables).
+
+    o: the point, 12 words.
+    a: the base point's scalar, 4 limbs.
+    q: the other point.
+    b: its scalar, 4 limbs.
+    k: the constants (`__p256_consts`).
+    """
+    unsafe:
+        var m: ptr[uint64] = alloc(444)
+        var tg = m
+        var tq = m.offset(192)
+        var t = m.offset(384)
+        __p256_table(tg, k.offset(24), k, t)
+        __p256_table(tq, q, k, t)
+        for i in range(12):
+            o[i] = 0
+        var i = 63
+        while i >= 0:
+            if i != 63:
+                for j in range(4):
+                    __p256_double(o, o, k, t)
+            __p256_add_points(o, o, tg.offset(12 * __p256_nibble(a, i)), k, t)
+            __p256_add_points(o, o, tq.offset(12 * __p256_nibble(b, i)), k, t)
+            i -= 1
+        m.free()
+
+def __p256_verify_rs(public: list[uint8], msg: list[uint8], sig: list[uint8], at: int) -> bool:
+    """Is (r, s) the public key's signature on the message? r and s are
+    32 big-endian bytes each, from sig[at].
+
+    public: the SEC1 public key.
+    msg: the message.
+    sig: the bytes holding r then s.
+    at: where r starts.
+    returns: true when it verifies.
+    """
+    var ok = false
+    unsafe:
+        var k: ptr[uint64] = alloc(44)
+        var m: ptr[uint64] = alloc(52)
+        __p256_consts(k)
+        var n = k.offset(4)
+        var nv: uint64 = 0xccd1c8aaee00bc4f
+        var r = m
+        var s = m.offset(4)
+        var e = m.offset(8)
+        var w = m.offset(12)
+        var u = m.offset(16)
+        var q = m.offset(20)
+        var x = m.offset(32)
+        var pt = m.offset(40)
+        __p256_from_bytes(r, sig, at)
+        __p256_from_bytes(s, sig, at + 32)
+        var in_range = not __p256_is_zero(r) and not __p256_is_zero(s)
+        in_range = in_range and not __p256_ge(r, n) and not __p256_ge(s, n)
+        if in_range and __p256_point(q, public, k):
+            # e = SHA-256(msg) as a number, under 2^256 < 2n: n taken off once
+            __p256_from_bytes(e, sha256(msg), 0)
+            if __p256_ge(e, n):
+                __p256_sub_raw(e, e, n)
+            # w = 1 / s mod n by Fermat, in Montgomery form; e w and r w come
+            # out of it in plain form
+            __p256_mont_mul(x, s, k.offset(12), n, nv)
+            __p256_pow(
+                w,
+                x,
+                [0xf3b9cac2fc63254f, 0xbce6faada7179e84, 0xffffffffffffffff, 0xffffffff00000000],
+                n,
+                nv,
+                k.offset(36),
+            )
+            __p256_mont_mul(u, e, w, n, nv)
+            __p256_mont_mul(w, r, w, n, nv)
+            __p256_double_mul(pt, u, q, w, k)
+            if not __p256_is_zero(pt.offset(8)):
+                # x(R) mod n = r, without an inverse: X = x Z^2 for x = r
+                # or, when it is under p, x = r + n
+                __p256_mont_mul(u, pt.offset(8), pt.offset(8), k, 1)
+                __p256_mont_mul(x, r, k.offset(8), k, 1)
+                __p256_mont_mul(x, x, u, k, 1)
+                ok = __p256_eq(x, pt)
+                if not ok and __p256_add_raw(e, r, n) == 0 and not __p256_ge(e, k):
+                    __p256_mont_mul(x, e, k.offset(8), k, 1)
+                    __p256_mont_mul(x, x, u, k, 1)
+                    ok = __p256_eq(x, pt)
+        m.free()
+        k.free()
+    return ok
+
+def p256_verify(public: list[uint8], msg: list[uint8], sig: list[uint8]) -> bool:
+    """Is a signature the public key's ECDSA signature on the message,
+    over P-256 with SHA-256 (ES256)? The signature is r then s, 32
+    big-endian bytes each (IEEE P1363, JOSE's and COSE's form). False for
+    an r or an s out of [1, n - 1], a public key that is not a point on
+    the curve or not 65 or 33 bytes, and a signature that is not 64
+    bytes.
+
+    public: the SEC1 public key: uncompressed (65 bytes, 0x04, X, Y) or
+        compressed (33 bytes, 0x02 or 0x03, X).
+    msg: the message (hashed here with SHA-256).
+    sig: the 64-byte signature.
+    returns: true when it verifies.
+    """
+    if len(sig) != 64:
+        return false
+    return __p256_verify_rs(public, msg, sig, 0)
+
+def __p256_der_int(der: list[uint8], at: int, out: var list[uint8]) -> int:
+    """Read a DER INTEGER of a P-256 signature: positive, minimal, at most
+    33 bytes (a 0x00 before a byte of 0x80 or more), its value written as
+    32 big-endian bytes.
+
+    der: the encoding.
+    at: where the INTEGER's tag is.
+    out: 32 bytes for the value.
+    returns: the position after it, or -1 when it is not such an INTEGER.
+    """
+    if at + 2 > len(der) or der[at] != 0x02:
+        return -1
+    var l = int(der[at + 1])
+    var start = at + 2
+    if l == 0 or l > 33 or start + l > len(der):
+        return -1
+    if (der[start] & 0x80) != 0:
+        return -1
+    if l > 1 and der[start] == 0 and (der[start + 1] & 0x80) == 0:
+        return -1
+    if l == 33:
+        if der[start] != 0:
+            return -1
+        start += 1
+        l = 32
+    for i in range(32):
+        out[i] = 0
+    for i in range(l):
+        out[32 - l + i] = der[start + i]
+    return start + l
+
+def p256_verify_der(public: list[uint8], msg: list[uint8], der_sig: list[uint8]) -> bool:
+    """`p256_verify` with the signature in ASN.1 DER (a SEQUENCE of the
+    two INTEGERs r and s: X.509's, TLS's and WebAuthn's form), read
+    strictly: false for any other encoding (a long or indefinite length,
+    a negative or non-minimal integer, an integer of more than 33 bytes,
+    bytes after the SEQUENCE).
+
+    public: the SEC1 public key (65 or 33 bytes).
+    msg: the message.
+    der_sig: the DER signature.
+    returns: true when it verifies.
+    """
+    var n = len(der_sig)
+    if n < 8 or der_sig[0] != 0x30 or der_sig[1] >= 0x80 or int(der_sig[1]) != n - 2:
+        return false
+    var rs: list[uint8] = [uint8(0)] * 64
+    var r: list[uint8] = [uint8(0)] * 32
+    var at = __p256_der_int(der_sig, 2, r)
+    if at < 0:
+        return false
+    var s: list[uint8] = [uint8(0)] * 32
+    at = __p256_der_int(der_sig, at, s)
+    if at != n:
+        return false
+    for i in range(32):
+        rs[i] = r[i]
+        rs[32 + i] = s[i]
+    return __p256_verify_rs(public, msg, rs, 0)
+
+def p256_public_key_from_xy(x: list[uint8], y: list[uint8]) -> list[uint8] throws ValueError:
+    """The uncompressed SEC1 public key (65 bytes: 0x04, x, y) of a point
+    given by its coordinates (a COSE or JWK key's x and y), checked to be
+    on P-256.
+
+    x: the abscissa, 32 big-endian bytes.
+    y: the ordinate, 32 big-endian bytes.
+    returns: the 65-byte key `p256_verify` takes.
+    throws ValueError: a coordinate is not 32 bytes, or the point is not
+        on the curve.
+    """
+    if len(x) != 32 or len(y) != 32:
+        raise ValueError(
+            f"p256_public_key_from_xy: coordinates of {len(x)} and {len(y)} bytes, not 32",
+        )
+    var public: list[uint8] = [uint8(4)]
+    for b in x:
+        public.append(b)
+    for b in y:
+        public.append(b)
+    var ok = false
+    unsafe:
+        var k: ptr[uint64] = alloc(44)
+        var q: ptr[uint64] = alloc(12)
+        __p256_consts(k)
+        ok = __p256_point(q, public, k)
+        q.free()
+        k.free()
+    if not ok:
+        raise ValueError("p256_public_key_from_xy: the point is not on P-256")
+    return public

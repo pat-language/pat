@@ -2,7 +2,7 @@
 
 Each line is `label value`; tools/crypto_refs.py computes the same cases
 with Python (hashlib, hmac, base64, binascii, argon2-cffi, cryptography's
-Ed25519) into
+Ed25519 and ECDSA) into
 tests/crypto_expected.txt, and the crypto test compares the two. The
 Argon2 cases use small memory: the interpreter runs them too.
 """
@@ -36,6 +36,9 @@ from std.crypto import (
     ed25519_keypair_from_seed,
     ed25519_sign,
     ed25519_verify,
+    p256_public_key_from_xy,
+    p256_verify,
+    p256_verify_der,
 )
 
 def pattern(n: int, a: int, b: int) -> list[uint8]:
@@ -212,6 +215,31 @@ def main():
         print("ed25519.keypair33 " + hexlify(p33))
     except ValueError as e:
         print("ed25519 error: " + e.message())
+    # ECDSA P-256: tools/crypto_refs.py signs msgs[2] with the key
+    # pattern(32, 9, 4), RFC 6979's deterministic nonce
+    try:
+        var x = unhexlify("73df5d2ba6275194a568cc8b0cfcd48059407cda1d6459b884b6d5f1bab8703f")
+        var y = unhexlify("8eed3ece071a239aa60839301b6bcb187daaf74eab027d3cce7b7b448bab50cb")
+        var der = unhexlify(
+            "3045022077707227b1d3151e417c12ec3281fcb3d3b30b804502276fffb12ce919e0c9e80221009d71a88bd58dfa6f082e2351ae687a784e22b983c19473b3c72a961f9caaa5c2",
+        )
+        var rs = unhexlify(
+            "77707227b1d3151e417c12ec3281fcb3d3b30b804502276fffb12ce919e0c9e89d71a88bd58dfa6f082e2351ae687a784e22b983c19473b3c72a961f9caaa5c2",
+        )
+        var public = p256_public_key_from_xy(x, y)
+        print("p256.public " + hexlify(public))
+        print("p256.verify_der " + str(p256_verify_der(public, msgs[2], der)))
+        print("p256.verify " + str(p256_verify(public, msgs[2], rs)))
+        var compressed: list[uint8] = [uint8(2) + (y[31] & 1)]
+        for b in x:
+            compressed.append(b)
+        print(
+            "p256.compressed " + hexlify(compressed) + " " + str(p256_verify(compressed, msgs[2], rs)),
+        )
+        print("p256.other " + str(p256_verify_der(public, msgs[1], der)))
+        print("p256.x_as_y " + hexlify(p256_public_key_from_xy(x, x)))
+    except ValueError as e:
+        print("p256 error: " + e.message())
     var r1 = random_bytes(300)
     var r2 = random_bytes(300)
     print("random " + str(len(r1)) + " " + str(compare_digest(r1, r2)))

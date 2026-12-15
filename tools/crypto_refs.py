@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """std.crypto's reference cases: the lines examples/crypto.pat prints,
 computed with Python's hashlib, hmac, base64, binascii, argon2-cffi and
-cryptography (Ed25519).
+cryptography (Ed25519, ECDSA over P-256).
 
     python3 tools/crypto_refs.py > tests/crypto_expected.txt
 
@@ -17,7 +17,11 @@ import hashlib
 import hmac
 
 from argon2.low_level import Type, hash_secret_raw
+from cryptography.exceptions import InvalidSignature
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from cryptography.hazmat.primitives.asymmetric.utils import decode_dss_signature
 
 
 def pattern(n, a, b):
@@ -115,6 +119,37 @@ def main():
     print("ed25519 error: ed25519_sign: the secret key's public half is not its own")
     print("ed25519 error: ed25519: the secret key has 31 bytes, not 32 or 64")
     print("ed25519 error: ed25519_keypair_from_seed: the seed has 33 bytes, not 32")
+    # ECDSA P-256 with SHA-256, a deterministic signature (RFC 6979)
+    key = ec.derive_private_key(int.from_bytes(pattern(32, 9, 4), "big"), ec.SECP256R1())
+    public = key.public_key()
+    numbers = public.public_numbers()
+    der = key.sign(msgs[2], ec.ECDSA(hashes.SHA256(), deterministic_signing=True))
+    r, s = decode_dss_signature(der)
+    print("p256.public " + public.public_bytes(serialization.Encoding.X962, serialization.PublicFormat.UncompressedPoint).hex())
+
+    def verifies(pub, msg, sig):
+        try:
+            pub.verify(sig, msg, ec.ECDSA(hashes.SHA256()))
+            return "true"
+        except InvalidSignature:
+            return "false"
+
+    print("p256.verify_der " + verifies(public, msgs[2], der))
+    print("p256.verify " + verifies(public, msgs[2], der))
+    compressed = public.public_bytes(serialization.Encoding.X962, serialization.PublicFormat.CompressedPoint)
+    from_compressed = ec.EllipticCurvePublicKey.from_encoded_point(ec.SECP256R1(), compressed)
+    print("p256.compressed " + compressed.hex() + " " + verifies(from_compressed, msgs[2], der))
+    print("p256.other " + verifies(public, msgs[1], der))
+    try:
+        ec.EllipticCurvePublicNumbers(numbers.x, numbers.x, ec.SECP256R1()).public_key()
+        print("p256.x_as_y on the curve")
+    except ValueError:
+        print("p256 error: p256_public_key_from_xy: the point is not on P-256")
+    # the constants examples/crypto.pat holds
+    assert numbers.x.to_bytes(32, "big").hex() == "73df5d2ba6275194a568cc8b0cfcd48059407cda1d6459b884b6d5f1bab8703f"
+    assert numbers.y.to_bytes(32, "big").hex() == "8eed3ece071a239aa60839301b6bcb187daaf74eab027d3cce7b7b448bab50cb"
+    assert der.hex() == "3045022077707227b1d3151e417c12ec3281fcb3d3b30b804502276fffb12ce919e0c9e80221009d71a88bd58dfa6f082e2351ae687a784e22b983c19473b3c72a961f9caaa5c2"
+    assert (r.to_bytes(32, "big") + s.to_bytes(32, "big")).hex() == "77707227b1d3151e417c12ec3281fcb3d3b30b804502276fffb12ce919e0c9e89d71a88bd58dfa6f082e2351ae687a784e22b983c19473b3c72a961f9caaa5c2"
     print("random 300 false")
     # RFC 9106, section 5 (version 0x13, a secret and associated data)
     print("rfc9106.id 0d640df58d78766c08c037a34a8b53c9d01ef0452d75b65eb52520e96b01e659")

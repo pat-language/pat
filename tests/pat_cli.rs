@@ -10101,6 +10101,86 @@ fn ed25519_wycheproof_vectors_compiled_and_on_wasm() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// std.crypto's ECDSA P-256 SHA-256 verification on RFC 6979's
+/// appendix A.2.5 ("sample" and "test") and NIST CAVP's SigVer cases for
+/// [P-256,SHA-256] (3 to pass, 12 with the message, the key, r or s
+/// changed): each verifies or not as published, as r || s; those that
+/// verify also as DER and with the compressed key. Then wrong lengths,
+/// r or s of 0 or n, keys off the curve, of the other parity, hybrid or
+/// at infinity, a coordinate of p, non-DER encodings: all refused, and
+/// p256_public_key_from_xy's ValueErrors. The same in every mode
+/// (tests/data/p256/vectors.pat).
+#[test]
+fn p256_vectors_in_every_mode() {
+    let src = include_str!("data/p256/vectors.pat");
+    let mut want = String::from("RFC 6979 sample P: true true true\nRFC 6979 test P: true true true\n");
+    for (i, r) in "FFFPPFFFFFFFFFP".chars().enumerate() {
+        if r == 'P' {
+            want.push_str(&format!("CAVP {} P: true true true\n", i + 1));
+        } else {
+            want.push_str(&format!("CAVP {} F: false\n", i + 1));
+        }
+    }
+    want.push_str(concat!(
+        "key true true\n",
+        "other message false\n",
+        "r = n, r = 0, s = n, s = 0 false false false false\n",
+        "short signature false long false\n",
+        "infinity key false 64-byte key false\n",
+        "hybrid key false\n",
+        "other parity false\n",
+        "off the curve false\n",
+        "x = p false\n",
+        "DER true trailing byte false\n",
+        "long length false r || s as DER false\n",
+        "p256_public_key_from_xy: the point is not on P-256\n",
+        "p256_public_key_from_xy: coordinates of 31 and 32 bytes, not 32\n",
+    ));
+    prints_in_every_mode("p256_vectors", src, &want);
+}
+
+/// std.crypto's p256_verify_der and p256_verify on Wycheproof's ECDSA
+/// P-256 SHA-256 cases (tests/data/p256/): 484 with DER signatures (174
+/// valid verified; 310 invalid refused: BER and other non-DER
+/// encodings, r or s out of range or replaced by r + n and the like,
+/// points at infinity, edge-case arithmetic) and 262 with r || s (173
+/// valid, 89 invalid); neither file has `acceptable` cases. Compiled by
+/// Cranelift (the JIT and patc), by LLVM, and for wasm when the WASI
+/// toolchain is installed. The interpreter runs the published vectors
+/// (above): a verification takes half a second there.
+#[test]
+fn p256_wycheproof_vectors_compiled_and_on_wasm() {
+    let files = [
+        ("der", include_str!("data/p256/wycheproof_der.pat"), "484 cases: 174 valid verified, 310 invalid refused\nacceptable: 0 accepted, 0 refused\n"),
+        ("p1363", include_str!("data/p256/wycheproof_p1363.pat"), "262 cases: 173 valid verified, 89 invalid refused\nacceptable: 0 accepted, 0 refused\n"),
+    ];
+    for (name, src, want) in files {
+        let dir = std::env::temp_dir().join(format!("pat_cli_p256_wycheproof_{}_{}", name, std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("w.pat"), src).unwrap();
+        let (ok, out, err) = pat(&dir, &["run", "w.pat"]);
+        assert!(ok, "{} jit: {}", name, err);
+        assert_eq!(out, want, "{} jit", name);
+        for (bin, flags) in [("dev", &[][..]), ("rel", &["--release"][..])] {
+            let st = Command::new(env!("CARGO_BIN_EXE_patc")).args(["w.pat", "-o", bin]).args(flags).current_dir(&dir).output().unwrap();
+            assert!(st.status.success(), "{} {}: {}", name, bin, String::from_utf8_lossy(&st.stderr));
+            let run = Command::new(dir.join(bin)).current_dir(&dir).output().unwrap();
+            assert_eq!(String::from_utf8_lossy(&run.stdout), want, "{} {}", name, bin);
+        }
+        if Command::new("wasmtime").arg("--version").output().map(|o| o.status.success()).unwrap_or(false) {
+            let st = Command::new(env!("CARGO_BIN_EXE_patc")).args(["w.pat", "-o", "w.wasm", "--target", "wasm"]).current_dir(&dir).output().unwrap();
+            let err = String::from_utf8_lossy(&st.stderr).to_string();
+            if !(err.contains("needs a WASI sysroot") || err.contains("needs wasm-ld")) {
+                assert!(st.status.success(), "{}: {}", name, err);
+                let run = Command::new("wasmtime").args(["run", "w.wasm"]).current_dir(&dir).output().unwrap();
+                assert_eq!(String::from_utf8_lossy(&run.stdout), want, "{} wasm", name);
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
 /// A NUL byte in a line read by std.gzip is a byte of the line in every
 /// mode (fixed bug, found by tools/fuzz_std.sh: the interpreter's lines
 /// stopped at a NUL and lost the rest of the line, its newline included).

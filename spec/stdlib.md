@@ -2010,6 +2010,38 @@ interpreter and every compiled mode, wasm included.
   and on Wycheproof's 210 Ed25519 cases (tests/data/ed25519/); compiled
   with `--release` (Apple M2 Pro), a signature takes 0.14 ms, a
   verification 0.09 ms.
+- ECDSA verification over NIST P-256 with SHA-256 (FIPS 186-5, SEC1;
+  ES256, the signatures of WebAuthn passkeys, JOSE and COSE). Verifying
+  only: no signing, no key generation. A public key is a SEC1 point,
+  uncompressed (65 bytes: `0x04`, x, y) or compressed (33 bytes: `0x02`
+  or `0x03` by the parity of y, then x).
+  - `p256_verify(public, msg, sig) -> bool` — `sig` is r then s, 32
+    big-endian bytes each (IEEE P1363: JOSE's and COSE's form); the
+    message is hashed here with SHA-256 (cryptography's
+    `EllipticCurvePublicKey.verify` with `ECDSA(SHA256())`). False for
+    an r or an s out of [1, n - 1], a key that is not a point of the
+    curve (a coordinate of p or more, a point off the curve, an x with
+    no y, the point at infinity) or not 65 or 33 bytes, and a signature
+    that is not 64 bytes
+  - `p256_verify_der(public, msg, der_sig) -> bool` — the same with the
+    signature in ASN.1 DER, a SEQUENCE of the INTEGERs r and s
+    (WebAuthn's, X.509's and TLS's form), read strictly: false for a
+    long or indefinite length, a negative or non-minimal integer, an
+    integer over 33 bytes, bytes after the SEQUENCE
+  - `p256_public_key_from_xy(x, y) -> list[uint8]` — the 65-byte
+    uncompressed key of a point given by its 32-byte coordinates (a
+    COSE key's -2 and -3, a JWK's `x` and `y` once decoded), checked to
+    be on the curve; a `ValueError` for another length or a point off
+    the curve.
+  Verification works on public data only and branches on it. Numbers
+  mod p and mod n are 4 limbs of 64 bits in Montgomery form; points are
+  Jacobian, summed by Shamir's trick over 4-bit windows; x(R) mod n = r
+  is checked as X = r Z^2 (and (r + n) Z^2), with no inverse mod p.
+  Checked in every mode on RFC 6979's vectors (A.2.5) and NIST CAVP's
+  SigVer cases for P-256 with SHA-256, and compiled (wasm included) on
+  Wycheproof's 484 DER and 262 r || s cases (tests/data/p256/; they have
+  no `acceptable` case); compiled with `--release` (Apple M2 Pro), a
+  verification takes 0.2 ms.
 - Argon2 (RFC 9106, version 0x13; the lanes are computed one after the
   other, the tag is the RFC's):
   - `argon2(kind, password, salt, time_cost = 3, memory_kib = 65536,

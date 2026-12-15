@@ -603,6 +603,15 @@ v0.1.0 and v0.3.0:
   all inputs; read_df on one thread is about 2 times slower than
   pandas' C engine.
 
+- **v0.7.9** (unreleased).
+  - *std.crypto*: ECDSA verification over P-256 with SHA-256 (ES256,
+    the signatures of WebAuthn passkeys): `p256_verify(public, msg,
+    sig)` with r || s, `p256_verify_der` with a strictly read DER
+    signature, `p256_public_key_from_xy(x, y)`; uncompressed and
+    compressed SEC1 keys. RFC 6979's and NIST CAVP's vectors pass in
+    every mode, Wycheproof's 746 cases compiled and on wasm; with
+    `--release` on an Apple M2 Pro a verification takes 0.2 ms.
+
 - **v0.7.8** (2026-12-14, tag `v0.7.8`): std.toml, Ed25519,
   descriptors passed to a child, Unix socket servers, fixes.
   - *std.toml*: `toml_loads(text)` reads a TOML 1.0.0 document into a

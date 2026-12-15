@@ -213,6 +213,12 @@ ed25519.short false
 ed25519 error: ed25519_sign: the secret key's public half is not its own
 ed25519 error: ed25519: the secret key has 31 bytes, not 32 or 64
 ed25519 error: ed25519_keypair_from_seed: the seed has 33 bytes, not 32
+p256.public 0473df5d2ba6275194a568cc8b0cfcd48059407cda1d6459b884b6d5f1bab8703f8eed3ece071a239aa60839301b6bcb187daaf74eab027d3cce7b7b448bab50cb
+p256.verify_der true
+p256.verify true
+p256.compressed 0373df5d2ba6275194a568cc8b0cfcd48059407cda1d6459b884b6d5f1bab8703f true
+p256.other false
+p256 error: p256_public_key_from_xy: the point is not on P-256
 random 300 false
 rfc9106.id 0d640df58d78766c08c037a34a8b53c9d01ef0452d75b65eb52520e96b01e659
 rfc9106.i c814d9d1dc7f37aa13f0d77f2494bda1c8de6b016dd388d29952a4c4672b6ce8
