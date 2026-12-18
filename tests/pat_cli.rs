@@ -5960,7 +5960,20 @@ fn cross_target_builds_a_linux_executable() {
     assert!(st.status.success(), "{}", err);
     let st = patc(&["x.pat", "-o", "xrel", "--target", "x86_64-linux", "--release"]);
     assert!(st.status.success(), "{}", String::from_utf8_lossy(&st.stderr));
-    for exe in ["xbin", "xrel"] {
+    // a program using TLS links mbedTLS's archive built for the target
+    // (fixed bug: macOS's ar left the ELF objects out, and the link
+    // missed pat_tls_client and the others)
+    std::fs::write(
+        dir.join("h.pat"),
+        "\"\"\"Cross TLS.\"\"\"\n\nfrom std.http import http_get\n\ndef main() throws IoError:\n    \"\"\"Run.\n\n    throws IoError: the fetch failed.\n    \"\"\"\n    print(len(block_on(http_get(\"https://example.org/\"))))\n",
+    )
+    .unwrap();
+    for rel in [&[][..], &["--release"][..]] {
+        let out = if rel.is_empty() { "hbin" } else { "hrel" };
+        let st = patc(&[&["h.pat", "-o", out, "--target", "x86_64-linux"][..], rel].concat());
+        assert!(st.status.success(), "{:?}: {}", rel, String::from_utf8_lossy(&st.stderr));
+    }
+    for exe in ["xbin", "xrel", "hbin", "hrel"] {
         let b = std::fs::read(dir.join(exe)).unwrap();
         assert_eq!(&b[..4], b"\x7fELF", "{} is not ELF", exe);
         // e_machine: 62, x86-64

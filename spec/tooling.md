@@ -794,7 +794,9 @@ A package's native library (pat.toml `[native]`) is built with `cargo
 build --target`, linked by the same clang against the same sysroot (and
 its crates' C code compiled by it); Rust's standard library for the
 target comes from `rustup target add <triple>`. Its C files are compiled
-by that clang for the target.
+by that clang for the target. std.net's TLS (mbedTLS, for a program
+on std.http or `tls_connect`) is compiled by that clang too and archived
+by the `llvm-ar` beside it, once per target, in pat's cache.
 
 A cross build makes a program: `--lib` and `--pymodule` do not apply,
 and a program on `std.gpu` or `std.parquet` is refused (their shims

@@ -613,6 +613,10 @@ v0.1.0 and v0.3.0:
     (macOS's trust store; the bundle file of Debian, RHEL, FreeBSD, or
     `SSL_CERT_FILE`) plus an optional private CA, and the host name
     against the certificate's; there is no switch to turn it off.
+  - *Cross builds with TLS*: a program on std.http or std.net's TLS
+    cross-builds (`--target x86_64-linux`): mbedTLS's archive is made
+    with the target's `llvm-ar` (macOS's `ar` left the ELF objects out,
+    and the link missed `pat_tls_client`).
   - *STARTTLS*: `tls_upgrade(conn, host, ca_file)` switches a `Conn`
     to TLS on its own socket after a clear-text exchange (SMTP on port
     587), verified as `tls_connect` is.

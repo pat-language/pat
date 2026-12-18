@@ -669,6 +669,7 @@ fn tls_archive() -> Result<PathBuf, String> {
         h.write_u8(0);
     }
     h.write(compiler_version(&compiler).as_bytes());
+    h.write(archiver().as_bytes());
     let dir = cache_dir();
     let lib = dir.join(format!("libpat_tls-{:016x}.a", h.finish()));
     if lib.exists() {
@@ -704,7 +705,7 @@ fn tls_archive() -> Result<PathBuf, String> {
             return Err(e);
         }
         let tmp = work.join("libpat_tls.a");
-        let st = Command::new("ar").arg("rcs").arg(&tmp).args(&objs).status().map_err(|e| format!("cannot run ar: {}", e))?;
+        let st = Command::new(archiver()).arg("rcs").arg(&tmp).args(&objs).status().map_err(|e| format!("cannot run ar: {}", e))?;
         if !st.success() {
             return Err("ar failed (std.net's TLS)".to_string());
         }
@@ -2286,6 +2287,23 @@ fn cc_command() -> Command {
     }
 }
 
+/// The archiver of the build: the cross target's `llvm-ar` (beside its
+/// clang, else on the PATH), the host's `ar` otherwise. macOS's `ar`
+/// leaves a target's ELF objects out of the archive it writes.
+fn archiver() -> String {
+    match cross_target() {
+        Some(t) => {
+            let beside = t.cc.with_file_name("llvm-ar");
+            if beside.exists() {
+                beside.to_string_lossy().to_string()
+            } else {
+                "llvm-ar".to_string()
+            }
+        }
+        None => "ar".to_string(),
+    }
+}
+
 /// The host's C compiler: `$CC`, else `cc` (a project's C files are
 /// compiled by the same, src/project.rs).
 pub(crate) fn host_cc() -> String {
@@ -3158,7 +3176,7 @@ fn link_objects(progs: &[PathBuf], runtime_os: &[PathBuf], out: &Path, opts: &Bu
         let mut ar_args = vec!["rcs".to_string(), out_s.clone()];
         ar_args.extend(progs.iter().map(|o| o.to_string_lossy().to_string()));
         ar_args.extend(runtime_os.iter().map(|o| o.to_string_lossy().to_string()));
-        let status = Command::new("ar")
+        let status = Command::new(archiver())
             .args(&ar_args)
             .status()
             .map_err(|e| format!("cannot run ar: {}", e))?;
