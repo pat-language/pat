@@ -10713,3 +10713,81 @@ fn a_receiver_only_drop_without_own_is_an_error_in_every_mode() {
         }
     }
 }
+
+/// std.http and std.net's TLS against servers in the same program
+/// (tests/data/tls/https.pat: TLS servers by `tls_listen`, a plain one
+/// by `listen`), the same in every mode: Content-Length, chunked and
+/// read-to-the-end bodies, a redirect, a POST with a JSON body, a 404,
+/// too many redirects, a wrong host name, a CA not trusted, a handshake
+/// timeout, plain http_get, SSL_CERT_FILE, read_bytes. The test CA and
+/// certificates (tests/data/tls) were made once, valid until 2126.
+#[test]
+fn https_and_tls_in_every_mode() {
+    let dir = std::env::temp_dir().join(format!("pat_cli_https_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/tls");
+    for f in ["https.pat", "ca.pem", "server.pem", "server.key", "other.pem", "other.key"] {
+        std::fs::copy(data.join(f), dir.join(f)).unwrap();
+    }
+    let want = r#"HttpResponse(200 OK) hello cl Some(1, 2) true
+200 hello chunked 13
+200 hello cl true
+201 POST application/json {"a": [1, 2]}
+200 to the end
+404 false no
+IoError("http: more than 2 redirects")
+IoError("tls 127.0.0.1:PORT: certificate verify failed: The certificate Common Name (CN) does not match with the expected CN")
+IoError("tls localhost:OTHER: certificate verify failed: The certificate is not correctly signed by the trusted CA")
+IoError("tls localhost:SILENT: handshake timed out")
+plain hello
+IoError("HTTP 404")
+hello chunked
+62 99 108
+[1, 1, 2, 0]
+true
+"#;
+    for (mode, mut c) in every_mode_commands(&dir, "https.pat") {
+        let st = c.env_remove("SSL_CERT_FILE").output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&st.stdout), want, "{}: {}", mode, String::from_utf8_lossy(&st.stderr));
+        assert!(st.status.success(), "{}", mode);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A real https URL through the system's CA bundle (skipped when the
+/// network is not there: the connection fails before TLS).
+#[test]
+fn https_get_of_a_public_site() {
+    let dir = std::env::temp_dir().join(format!("pat_cli_https_public_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let src = r#""""A public page."""
+
+
+async def fetch() -> str:
+    """The page, or why not.
+
+    returns: a line.
+    """
+    try:
+        var r = await http_request("GET", "https://example.com/")
+        return f"{r.status} {r.text().contains("Example Domain")}"
+    except IoError as e:
+        return str(e)
+
+
+def main():
+    """Run."""
+    print(block_on(fetch()))
+"#;
+    std::fs::write(dir.join("t.pat"), src).unwrap();
+    let st = Command::new(env!("CARGO_BIN_EXE_pat")).args(["run", "t.pat"]).current_dir(&dir).env_remove("SSL_CERT_FILE").output().unwrap();
+    let out = String::from_utf8_lossy(&st.stdout).trim().to_string();
+    let _ = std::fs::remove_dir_all(&dir);
+    if out.starts_with("connect ") {
+        eprintln!("offline, skipped: {}", out);
+        return;
+    }
+    assert_eq!(out, "200 true", "{}", String::from_utf8_lossy(&st.stderr));
+}

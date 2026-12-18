@@ -46,6 +46,12 @@ fn main() {
         assert!(status.success(), "compiling {} for the JIT failed", src.display());
         objs.push(obj);
     }
+    // std.net's TLS (runtime/c/tls.c over mbedTLS, runtime/vendor/mbedtls):
+    // in the same archive, whole in `pat`, so the JIT's code and the
+    // interpreter's FFI resolve its functions. The flags and the source
+    // list are codegen's (src/codegen/mod.rs, MBEDTLS_SRC_DIRS,
+    // mbedtls_flags), which compiles the same into a program's archive.
+    objs.extend(tls_objects(&out));
     let _ = std::fs::remove_file(&lib);
     let mut ar = Command::new("ar");
     ar.arg("rcs").arg(&lib);
@@ -67,6 +73,13 @@ fn main() {
         println!("cargo:rustc-link-arg-bin=pat=-lm");
     }
     println!("cargo:rustc-link-arg-bin=pat=-lpthread");
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
+        // std.net's TLS reads macOS's trust store
+        println!("cargo:rustc-link-arg-bin=pat=-framework");
+        println!("cargo:rustc-link-arg-bin=pat=Security");
+        println!("cargo:rustc-link-arg-bin=pat=-framework");
+        println!("cargo:rustc-link-arg-bin=pat=CoreFoundation");
+    }
     for f in &extra {
         if f.starts_with("-fsanitize") || f.starts_with("-fno-sanitize") {
             println!("cargo:rustc-link-arg-bin=pat={}", f);
@@ -175,6 +188,54 @@ fn main() {
         }
     }
     println!("cargo:rustc-env=PAT_BUILD_COMMIT={}", commit);
+}
+
+/// mbedTLS's sources (the directories src/codegen/mod.rs's
+/// MBEDTLS_SRC_DIRS names) and runtime/c/tls.c compiled for `pat`, in
+/// parallel: their objects.
+fn tls_objects(out: &std::path::Path) -> Vec<PathBuf> {
+    const SRC_DIRS: &[&str] = &["library", "tf-psa-crypto/core", "tf-psa-crypto/drivers/builtin/src", "tf-psa-crypto/dispatch", "tf-psa-crypto/extras", "tf-psa-crypto/platform", "tf-psa-crypto/utilities"];
+    const INCLUDE_DIRS: &[&str] = &[
+        "include",
+        "library",
+        "tf-psa-crypto/include",
+        "tf-psa-crypto/drivers/builtin/include",
+        "tf-psa-crypto/core",
+        "tf-psa-crypto/drivers/builtin/src",
+        "tf-psa-crypto/dispatch",
+        "tf-psa-crypto/extras",
+        "tf-psa-crypto/platform",
+        "tf-psa-crypto/utilities",
+    ];
+    let base = PathBuf::from("runtime/vendor/mbedtls");
+    println!("cargo:rerun-if-changed={}", base.display());
+    println!("cargo:rerun-if-changed=runtime/c/tls.c");
+    println!("cargo:rerun-if-changed=runtime/c/pat_tls_config.h");
+    let mut srcs = Vec::new();
+    for d in SRC_DIRS {
+        let mut v: Vec<PathBuf> = std::fs::read_dir(base.join(d)).expect("runtime/vendor/mbedtls").flatten().map(|e| e.path()).filter(|p| p.extension().map_or(false, |x| x == "c")).collect();
+        v.sort();
+        srcs.extend(v);
+    }
+    srcs.push(PathBuf::from("runtime/c/tls.c"));
+    let mut flags: Vec<String> = vec!["-O2".into(), "-fPIC".into(), "-pthread".into()];
+    flags.extend(INCLUDE_DIRS.iter().map(|d| format!("-I{}", base.join(d).display())));
+    flags.push("-Iruntime/c".into());
+    flags.push("-DMBEDTLS_USER_CONFIG_FILE=\"pat_tls_config.h\"".into());
+    flags.push("-DTF_PSA_CRYPTO_USER_CONFIG_FILE=\"pat_tls_config.h\"".into());
+    let mut objs = Vec::new();
+    let mut jobs = Vec::new();
+    for (i, src) in srcs.iter().enumerate() {
+        let obj = out.join(format!("pat_tls{}.o", i));
+        let child = Command::new("cc").args(&flags).arg("-c").arg(src).arg("-o").arg(&obj).spawn().expect("cannot run cc to build mbedTLS");
+        jobs.push((src.clone(), child));
+        objs.push(obj);
+    }
+    for (src, mut child) in jobs {
+        let status = child.wait().expect("cc");
+        assert!(status.success(), "compiling {} failed", src.display());
+    }
+    objs
 }
 
 /// The .c files under a directory, at any depth.

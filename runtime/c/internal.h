@@ -1027,6 +1027,8 @@ int64_t pat_df_topk(char k, int64_t kw, int64_t kk, int64_t desc);
 int64_t pat_df_reverse(int64_t iw);
 int64_t pat_sock_prepare(int64_t fd);
 int64_t pat_sock_wait(int64_t fd, int64_t write);
+int64_t pat_sock_wait_for(int64_t fd, int64_t write, double seconds);
+int64_t pat_sock_connect_for(const char *host, int64_t port, double seconds);
 void *pat_spawn_async(void *tramp, Slot *args, int64_t nargs, const char *site);
 int64_t *pat_stdin_cell(void);
 int64_t pat_utf8_valid(const uint8_t *p, int64_t n);

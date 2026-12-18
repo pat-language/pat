@@ -485,8 +485,8 @@ Every std module, decided:
 |---|---|---|
 | std.process | `start_process`, `run_process`, `interrupt_process` and every method of `Process`: process. `env_var`: env-read. `set_env`, `unset_env`: env-write | `ProcessOutput`, `getuid`, `pipe`, `fdopen`, `close_fd`: none (descriptors this process holds; passing one to a child is `start_process`'s) |
 | std.pty | `start_pty`: pty and process; every method of `Pty`: pty | |
-| std.net | `connect`, `listen`, `connect_unix`, `listen_unix`, every method of `Conn` and `Listener`: net | |
-| std.http | `http_get`: net | |
+| std.net | `connect`, `listen`, `connect_unix`, `listen_unix`, `tls_connect`, every method of `Conn`, `Listener`, `TlsConn` and `TlsListener`: net. `tls_listen`: net and fs-read (its certificate and key) | the CA files a TLS client reads to verify a server: part of net |
+| std.http | `http_get`, `http_request`: net | `HttpResponse`'s methods: none |
 | std.fs | `open` with no mode or a mode that only reads (`"r"`, `"rb"`), `read_file`, `read_bytes`, `read_head`, `exists`, `list_dir`, `is_dir`, `is_file`, `is_link`, `stat`, `lstat`, `file_size`, `mtime`, `realpath`, `getcwd`, `file_mode`: fs-read. `open` with a mode holding `w`, `a`, `x` or `+`, or a mode that is not a literal; `write_file`, `write_bytes`, `remove`, `mkdir`, `makedirs`, `rename`, `chmod`: fs-write | `File`'s methods: none (`open` had it; a `Process`'s pipes are `File`s too) |
 | std.csv | `read_csv`, `csv_reader`: fs-read. `write_csv`: fs-write | `csv_split`, `csv_join`: none |
 | std.gzip (std.gz) | `gz_open`: by its mode, as `open` | `GzFile`'s methods: none |

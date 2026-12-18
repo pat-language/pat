@@ -603,6 +603,23 @@ v0.1.0 and v0.3.0:
   all inputs; read_df on one thread is about 2 times slower than
   pandas' C engine.
 
+- **v0.7.10** (unreleased).
+  - *TLS and HTTPS*: std.net's `tls_connect(host, port, ca_file)` and
+    `tls_listen(host, port, cert_file, key_file)`, `TlsConn` with
+    `Conn`'s reads and writes, over the event loop in every mode but
+    wasm: Mbed TLS 4.1.2 (LTS, TLS 1.3 and 1.2) vendored in
+    runtime/vendor/mbedtls and linked statically into the programs
+    that use it. Certificates are verified against the system's CAs
+    (macOS's trust store; the bundle file of Debian, RHEL, FreeBSD, or
+    `SSL_CERT_FILE`) plus an optional private CA, and the host name
+    against the certificate's; there is no switch to turn it off.
+  - *std.http*: `http_request(method, url, headers, body, body_bytes,
+    timeout, max_redirects, ca_file)` → `HttpResponse` (status,
+    headers, body, text()), an HTTP/1.1 client in pat over http and
+    https: Content-Length, chunked and to-the-end bodies, bounded
+    redirects, a timeout on each wait. `http_get` takes https too and
+    follows redirects.
+
 - **v0.7.9** (2026-12-15, tag `v0.7.9`): ECDSA P-256.
   - *std.crypto*: ECDSA verification over P-256 with SHA-256 (ES256,
     the signatures of WebAuthn passkeys): `p256_verify(public, msg,

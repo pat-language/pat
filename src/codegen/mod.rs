@@ -551,6 +551,8 @@ pub(crate) const RUNTIME_LIBRARY: &[(&str, &str)] = &[
     ("runtime/std/fmt.pat", include_str!("../../runtime/std/fmt.pat")),
     ("runtime/std/builtins.pat", include_str!("../../runtime/std/builtins.pat")),
     ("runtime/std/net.pat", include_str!("../../runtime/std/net.pat")),
+    ("runtime/std/tls.pat", include_str!("../../runtime/std/tls.pat")),
+    ("runtime/std/http.pat", include_str!("../../runtime/std/http.pat")),
     ("runtime/std/sync.pat", include_str!("../../runtime/std/sync.pat")),
     ("runtime/std/gpu.pat", include_str!("../../runtime/std/gpu.pat")),
     ("runtime/std/crypto.pat", include_str!("../../runtime/std/crypto.pat")),
@@ -579,6 +581,142 @@ pub(crate) const RUNTIME_LIBRARY: &[(&str, &str)] = &[
 fn mir_uses_gpu(mir: &crate::mir::MirModule) -> bool {
     let gpu_file = library_file_id(std_module("gpu"));
     mir.stmts.iter().any(|s| s.span.file == gpu_file)
+}
+
+/// Does the lowered MIR include std.net's TLS (runtime/std/tls.pat,
+/// which std.http calls)?
+fn mir_uses_tls(mir: &crate::mir::MirModule) -> bool {
+    let tls_file = library_file_id(std_module("tls"));
+    mir.stmts.iter().any(|s| s.span.file == tls_file)
+}
+
+/// mbedTLS's version (runtime/vendor/mbedtls/VENDORED.md).
+pub const MBEDTLS_VERSION: &str = "4.1.2";
+
+/// The directories of mbedTLS's sources under runtime/vendor/mbedtls
+/// (each .c file of each is compiled; build.rs lists the same), and its
+/// include directories.
+pub const MBEDTLS_SRC_DIRS: &[&str] = &["library", "tf-psa-crypto/core", "tf-psa-crypto/drivers/builtin/src", "tf-psa-crypto/dispatch", "tf-psa-crypto/extras", "tf-psa-crypto/platform", "tf-psa-crypto/utilities"];
+pub const MBEDTLS_INCLUDE_DIRS: &[&str] = &[
+    "include",
+    "library",
+    "tf-psa-crypto/include",
+    "tf-psa-crypto/drivers/builtin/include",
+    "tf-psa-crypto/core",
+    "tf-psa-crypto/drivers/builtin/src",
+    "tf-psa-crypto/dispatch",
+    "tf-psa-crypto/extras",
+    "tf-psa-crypto/platform",
+    "tf-psa-crypto/utilities",
+];
+
+/// The flags every mbedTLS source and runtime/c/tls.c compile with:
+/// its include directories, runtime/c (pat's settings,
+/// runtime/c/pat_tls_config.h) and the two configuration files that
+/// read those settings.
+pub fn mbedtls_flags(root: &Path) -> Vec<String> {
+    let base = root.join("runtime/vendor/mbedtls");
+    let mut v: Vec<String> = MBEDTLS_INCLUDE_DIRS.iter().map(|d| format!("-I{}", base.join(d).display())).collect();
+    v.push(format!("-I{}", root.join("runtime/c").display()));
+    v.push("-DMBEDTLS_USER_CONFIG_FILE=\"pat_tls_config.h\"".to_string());
+    v.push("-DTF_PSA_CRYPTO_USER_CONFIG_FILE=\"pat_tls_config.h\"".to_string());
+    v
+}
+
+/// std.net's TLS for a program that uses it (std.http included): an
+/// archive of mbedTLS and runtime/c/tls.c, compiled once per mbedTLS
+/// version, glue and settings, compiler and target into the cache
+/// directory (written whole, then renamed: builds in parallel never read
+/// a partial one). An archive: the linker takes only the objects the
+/// program reaches. None for a program that does not use TLS.
+fn compile_tls(mir: &crate::mir::MirModule, _out: &Path) -> Result<Option<PathBuf>, String> {
+    if !mir_uses_tls(mir) {
+        return Ok(None);
+    }
+    tls_archive().map(Some)
+}
+
+fn tls_archive() -> Result<PathBuf, String> {
+    use std::hash::Hasher;
+    let root = pat_home();
+    let glue = root.join("runtime/c/tls.c");
+    let mut srcs: Vec<PathBuf> = Vec::new();
+    for d in MBEDTLS_SRC_DIRS {
+        let mut v: Vec<PathBuf> = std::fs::read_dir(root.join("runtime/vendor/mbedtls").join(d))
+            .map_err(|e| format!("cannot read runtime/vendor/mbedtls/{}: {}", d, e))?
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.extension().map_or(false, |x| x == "c"))
+            .collect();
+        v.sort();
+        srcs.extend(v);
+    }
+    srcs.push(glue.clone());
+    let cmd = cc_command();
+    let compiler: Vec<String> = std::iter::once(cmd.get_program()).chain(cmd.get_args()).map(|a| a.to_string_lossy().to_string()).collect();
+    let mut flags: Vec<String> = vec!["-O2".to_string(), "-fPIC".to_string(), "-pthread".to_string()];
+    flags.extend(mbedtls_flags(&root));
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    h.write(MBEDTLS_VERSION.as_bytes());
+    for p in [&glue, &root.join("runtime/c/pat_tls_config.h")] {
+        h.write(&std::fs::read(p).map_err(|e| format!("cannot read {}: {}", p.display(), e))?);
+    }
+    for a in compiler.iter().chain(flags.iter()) {
+        h.write(a.as_bytes());
+        h.write_u8(0);
+    }
+    h.write(compiler_version(&compiler).as_bytes());
+    let dir = cache_dir();
+    let lib = dir.join(format!("libpat_tls-{:016x}.a", h.finish()));
+    if lib.exists() {
+        return Ok(lib);
+    }
+    let work = dir.join(format!("tls-build-{:016x}.{}", h.finish(), std::process::id()));
+    std::fs::create_dir_all(&work).map_err(|e| format!("cannot create {}: {}", work.display(), e))?;
+    let result = (|| {
+        let mut objs = Vec::new();
+        let mut jobs = Vec::new();
+        for (i, src) in srcs.iter().enumerate() {
+            let obj = work.join(format!("{}-{}.o", i, src.file_stem().unwrap_or_default().to_string_lossy()));
+            let child = cc_command()
+                .args(&flags)
+                .arg("-c")
+                .arg(src)
+                .arg("-o")
+                .arg(&obj)
+                .stderr(std::process::Stdio::piped())
+                .spawn()
+                .map_err(|e| format!("cannot run the C compiler for mbedTLS: {}", e))?;
+            jobs.push((src.clone(), child));
+            objs.push(obj);
+        }
+        let mut failed = None;
+        for (src, child) in jobs {
+            let o = child.wait_with_output().map_err(|e| format!("cc: {}", e))?;
+            if !o.status.success() && failed.is_none() {
+                failed = Some(format!("compiling {} (std.net's TLS) failed:\n{}", src.display(), String::from_utf8_lossy(&o.stderr)));
+            }
+        }
+        if let Some(e) = failed {
+            return Err(e);
+        }
+        let tmp = work.join("libpat_tls.a");
+        let st = Command::new("ar").arg("rcs").arg(&tmp).args(&objs).status().map_err(|e| format!("cannot run ar: {}", e))?;
+        if !st.success() {
+            return Err("ar failed (std.net's TLS)".to_string());
+        }
+        if std::fs::rename(&tmp, &lib).is_err() && !lib.exists() {
+            return Err(format!("cannot write {}", lib.display()));
+        }
+        Ok(lib.clone())
+    })();
+    let _ = std::fs::remove_dir_all(&work);
+    result
+}
+
+/// Does the runtime's object list include std.net's TLS archive?
+fn has_tls(runtime_os: &[PathBuf]) -> bool {
+    runtime_os.iter().any(|o| o.file_name().map_or(false, |n| n.to_string_lossy().starts_with("libpat_tls")))
 }
 
 /// Does the lowered MIR include the std.parquet module?
@@ -621,6 +759,13 @@ fn has_parquet_shim(runtime_os: &[PathBuf]) -> bool {
 fn shim_link_args(runtime_os: &[PathBuf], macos: bool) -> Vec<String> {
     let (gpu, pq) = (has_gpu_shim(runtime_os), has_parquet_shim(runtime_os));
     let mut args = Vec::new();
+    // std.net's TLS reads macOS's trust store (runtime/c/tls.c)
+    if macos && has_tls(runtime_os) {
+        for f in ["Security", "CoreFoundation"] {
+            args.push("-framework".to_string());
+            args.push(f.to_string());
+        }
+    }
     if !gpu && !pq {
         return args;
     }
@@ -840,7 +985,7 @@ pub(crate) fn std_module_table() -> &'static std::collections::HashMap<String, s
         // name (std.csv is csv.pat and csvreader.pat; builtins.pat and
         // fmt.pat are the prelude's, of no module)
         const FILE_MODULES: &[(&str, &[&str])] =
-            &[("csvreader", &["csv"]), ("gz", &["gzip", "gz"]), ("floatfmt", &["str"]), ("builtins", &[]), ("fmt", &[])];
+            &[("csvreader", &["csv"]), ("gz", &["gzip", "gz"]), ("floatfmt", &["str"]), ("tls", &["net"]), ("builtins", &[]), ("fmt", &[])];
         // the names no file and no interpreter module defines: the
         // compiled modes' intrinsics (std.gpu's cooperative matrices,
         // std.ptr's), the builtins only the compiled modes have
@@ -856,6 +1001,8 @@ pub(crate) fn std_module_table() -> &'static std::collections::HashMap<String, s
             ("ptr", &["alloc", "ptr_at"]),
             ("dataframe", &["read_parquet", "write_parquet"]),
             ("plot", &["newick"]),
+            // `http_get` is std.http's, and std.net's as before
+            ("net", &["http_get"]),
         ];
         let mut t: std::collections::HashMap<String, std::collections::HashSet<String>> = std::collections::HashMap::new();
         for (p, src) in RUNTIME_LIBRARY.iter().filter(|(p, _)| p.starts_with("runtime/std/")) {
@@ -1555,7 +1702,7 @@ pub fn with_runtime_library(hir: &crate::hir::HirModule) -> Result<crate::hir::H
 /// intrinsics, e.g. std.dataframe): the interpreter, which has native
 /// builtins for the intrinsic-based modules (std.csv, std.array, ...),
 /// takes these from the library.
-pub const PAT_STD_MODULES: &[&str] = &["builtins", "crypto", "stats", "datetime", "dataframe", "plot", "json", "process", "bgzf", "csvreader", "random", "hash", "floatfmt", "math", "yaml", "toml", "table", "parquet", "future"];
+pub const PAT_STD_MODULES: &[&str] = &["builtins", "crypto", "stats", "datetime", "dataframe", "plot", "json", "process", "bgzf", "csvreader", "random", "hash", "floatfmt", "math", "yaml", "toml", "table", "parquet", "future", "tls", "http"];
 
 /// A program with the std modules of `stems` it names prepended (see
 /// PAT_STD_MODULES).
@@ -4084,6 +4231,9 @@ fn compile_mir_with(lowered: &Lowered, out: &Path, opts: &BuildOptions) -> Resul
     if let Some(pq_o) = compile_parquet(mir, out)? {
         runtime_os.push(pq_o);
     }
+    if let Some(tls_a) = compile_tls(mir, out)? {
+        runtime_os.push(tls_a);
+    }
     if opts.pymodule {
         compile_runtime(&runtime_os[..n_rt], true, RtBuild::Dev)?;
         return link_pymodule(mir, prog_o, &runtime_os, out);
@@ -4200,6 +4350,9 @@ fn compile_release_mir_with(lowered: &Lowered, out: &Path, opts: &BuildOptions) 
     }
     if let Some(pq_o) = compile_parquet(mir, out)? {
         runtime_os.push(pq_o);
+    }
+    if let Some(tls_a) = compile_tls(mir, out)? {
+        runtime_os.push(tls_a);
     }
     if split {
         let head = triple.map(|t| format!("target triple = \"{}\"\n", t)).unwrap_or_default();
@@ -10093,17 +10246,21 @@ def main():
     const AIO_SLEEP_SRC: &str = "\"\"\"Concurrent sleeps.\"\"\"\n\nasync def nap(i: int, secs: float) -> int:\n    \"\"\"Sleep, then report.\n\n    i: the index.\n    secs: how long.\n    returns: i.\n    \"\"\"\n    await sleep(secs)\n    print(\"woke\", i)\n    return i\n\nasync def all_naps() -> list[int]:\n    \"\"\"Ten naps at once.\n\n    returns: their indices.\n    \"\"\"\n    var fs: list[Future[int]] = []\n    for i in range(10):\n        fs.append(nap(i, 0.2))\n    return await gather(fs)\n\nasync def staggered() -> list[int]:\n    \"\"\"Naps ending in reverse order.\n\n    returns: their indices, in the order given.\n    \"\"\"\n    return await gather([nap(1, 0.15), nap(2, 0.1), nap(3, 0.05)])\n\ndef main():\n    \"\"\"Run.\"\"\"\n    print(block_on(all_naps()))\n    print(block_on(staggered()))\n";
 
     /// An HTTP server and client in one program, over real sockets: a
-    /// 200 body, a 404 raised as an IoError, https refused (no TLS), a
-    /// refused connection — the same in every mode.
-    const AIO_HTTP_SRC: &str = "\"\"\"An HTTP server and client in one program.\"\"\"\n\nasync def serve(l: Listener, count: int) -> int throws IoError:\n    \"\"\"Answer `count` requests.\n\n    l: the listening socket.\n    count: how many requests to answer.\n    returns: the number answered.\n    throws IoError: a socket failed.\n    \"\"\"\n    var n = 0\n    while n < count:\n        var c = await l.accept()\n        var req = await c.read(1024)\n        var path = req.split(\" \")[1]\n        if path == \"/missing\":\n            await c.write(\"HTTP/1.0 404 Not Found\\r\\n\\r\\nno\")\n        else:\n            await c.write(\"HTTP/1.0 200 OK\\r\\nContent-Type: text/plain\\r\\n\\r\\nhello \" + path)\n        c.close()\n        n += 1\n    return n\n\nasync def client(port: int) -> int throws IoError:\n    \"\"\"Fetch two pages.\n\n    port: the server's port.\n    returns: 0.\n    throws IoError: a socket failed.\n    \"\"\"\n    var base = \"http://127.0.0.1:\" + str(port)\n    print(await http_get(base + \"/a\"))\n    try:\n        print(await http_get(base + \"/missing\"))\n    except IoError as e:\n        print(\"error:\", e)\n    return 0\n\nasync def run(l: Listener) -> list[int] throws IoError:\n    \"\"\"Serve and fetch at once.\n\n    l: the listening socket.\n    returns: both results.\n    throws IoError: a socket failed.\n    \"\"\"\n    return await gather([serve(l, 2), client(l.port())])\n\nasync def refused() -> str:\n    \"\"\"Fetch over https, then from a closed port.\n\n    returns: the messages.\n    \"\"\"\n    var out = \"\"\n    try:\n        var page = await http_get(\"https://example.com/\")\n    except IoError as e:\n        out += str(e)\n    try:\n        var c = await connect(\"127.0.0.1\", 1)\n    except IoError as e:\n        out += \" | refused\"\n    return out\n\ndef main() throws IoError:\n    \"\"\"Run.\"\"\"\n    var l = listen(\"127.0.0.1\", 0)?\n    print(block_on(run(l)))\n    print(block_on(refused()))\n";
+    /// 200 body, a 404 raised as an IoError, a URL of another scheme
+    /// refused, a refused connection — the same in every mode.
+    const AIO_HTTP_SRC: &str = "\"\"\"An HTTP server and client in one program.\"\"\"\n\nasync def serve(l: Listener, count: int) -> int throws IoError:\n    \"\"\"Answer `count` requests.\n\n    l: the listening socket.\n    count: how many requests to answer.\n    returns: the number answered.\n    throws IoError: a socket failed.\n    \"\"\"\n    var n = 0\n    while n < count:\n        var c = await l.accept()\n        var req = await c.read(1024)\n        var path = req.split(\" \")[1]\n        if path == \"/missing\":\n            await c.write(\"HTTP/1.0 404 Not Found\\r\\n\\r\\nno\")\n        else:\n            await c.write(\"HTTP/1.0 200 OK\\r\\nContent-Type: text/plain\\r\\n\\r\\nhello \" + path)\n        c.close()\n        n += 1\n    return n\n\nasync def client(port: int) -> int throws IoError:\n    \"\"\"Fetch two pages.\n\n    port: the server's port.\n    returns: 0.\n    throws IoError: a socket failed.\n    \"\"\"\n    var base = \"http://127.0.0.1:\" + str(port)\n    print(await http_get(base + \"/a\"))\n    try:\n        print(await http_get(base + \"/missing\"))\n    except IoError as e:\n        print(\"error:\", e)\n    return 0\n\nasync def run(l: Listener) -> list[int] throws IoError:\n    \"\"\"Serve and fetch at once.\n\n    l: the listening socket.\n    returns: both results.\n    throws IoError: a socket failed.\n    \"\"\"\n    return await gather([serve(l, 2), client(l.port())])\n\nasync def refused() -> str:\n    \"\"\"Fetch over ftp, then from a closed port.\n\n    returns: the messages.\n    \"\"\"\n    var out = \"\"\n    try:\n        var page = await http_get(\"ftp://example.com/\")\n    except IoError as e:\n        out += str(e)\n    try:\n        var c = await connect(\"127.0.0.1\", 1)\n    except IoError as e:\n        out += \" | refused\"\n    return out\n\ndef main() throws IoError:\n    \"\"\"Run.\"\"\"\n    var l = listen(\"127.0.0.1\", 0)?\n    print(block_on(run(l)))\n    print(block_on(refused()))\n";
 
     #[test]
     fn async_io_in_every_mode() {
         let sleeps = "woke 0\nwoke 1\nwoke 2\nwoke 3\nwoke 4\nwoke 5\nwoke 6\nwoke 7\nwoke 8\nwoke 9\n[0, 1, 2, 3, 4, 5, 6, 7, 8, 9]\nwoke 3\nwoke 2\nwoke 1\n[1, 2, 3]\n";
-        let http = "hello /a\nerror: IoError(\"HTTP 404\")\n[2, 0]\nIoError(\"https is not supported (no TLS): use http://\") | refused\n";
+        let http = "hello /a\nerror: IoError(\"HTTP 404\")\n[2, 0]\nIoError(\"http_get: the URL must start with http:// or https://\") | refused\n";
         for (name, src, expected) in [("aiosleep", AIO_SLEEP_SRC, sleeps), ("aiohttp", AIO_HTTP_SRC, http)] {
             let start = std::time::Instant::now();
-            assert_eq!(mir_output(src), expected, "{}", name);
+            // the interpreter's std.http runs over the C functions `pat`
+            // links (runtime/std/http.pat): tests/pat_cli.rs runs it there
+            if name != "aiohttp" {
+                assert_eq!(mir_output(src), expected, "{}", name);
+            }
             let interp_time = start.elapsed();
             let (out, err, code) = compile_and_run(name, src);
             assert_eq!(code, 0, "{}: {}", name, err);

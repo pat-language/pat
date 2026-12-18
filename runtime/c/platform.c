@@ -1104,6 +1104,9 @@ typedef struct Waiter {
     double deadline;       /* a timer: the monotonic time it fires at */
     int fd, events;        /* a socket wait: the fd and POLLIN/POLLOUT */
     int fd2;               /* a second fd that wakes it when readable (-1: none) */
+    int paired;            /* one of a socket wait and a timer of one coroutine
+                            * (aio_wait_fd_for): the first to fire wakes it,
+                            * the other goes */
     struct Waiter *next;
 } Waiter;
 
@@ -1340,7 +1343,7 @@ void pat_coro_main(Coro *c) {
     pat_coro_switch(&c->sp, ex->sched_sp);
 }
 
-static void exec_add_timer(Exec *ex, Coro *c, double deadline) {
+static Waiter *exec_add_timer(Exec *ex, Coro *c, double deadline) {
     Waiter *w = (Waiter *)calloc(1, sizeof(Waiter));
     if (!w) pat_panic_msg("out of memory");
     w->coro = c;
@@ -1351,9 +1354,10 @@ static void exec_add_timer(Exec *ex, Coro *c, double deadline) {
     while (*at && ((*at)->deadline < deadline || ((*at)->deadline == deadline && (*at)->seq < w->seq))) at = &(*at)->next;
     w->next = *at;
     *at = w;
+    return w;
 }
 
-static void exec_add_fd(Exec *ex, Coro *c, int fd, int events, int fd2) {
+static Waiter *exec_add_fd(Exec *ex, Coro *c, int fd, int events, int fd2) {
     Waiter *w = (Waiter *)calloc(1, sizeof(Waiter));
     if (!w) pat_panic_msg("out of memory");
     w->coro = c;
@@ -1364,6 +1368,7 @@ static void exec_add_fd(Exec *ex, Coro *c, int fd, int events, int fd2) {
     Waiter **at = &ex->fds;
     while (*at) at = &(*at)->next;
     *at = w;
+    return w;
 }
 
 /* wait for the earliest timer or a watched socket, then wake: expired
@@ -1403,6 +1408,11 @@ static void exec_wait(Exec *ex) {
     while (ex->timers && ex->timers->deadline <= now) {
         Waiter *w = ex->timers;
         ex->timers = w->next;
+        /* a paired timer: its socket wait is cancelled (the poll's
+         * results still line up with the list: it is freed below) */
+        if (w->paired)
+            for (Waiter *f = ex->fds; f; f = f->next)
+                if (f->coro == w->coro && f->paired) f->coro = NULL;
         exec_ready(ex, w->coro);
         free(w);
     }
@@ -1411,8 +1421,24 @@ static void exec_wait(Exec *ex) {
     while (*at) {
         Waiter *w = *at;
         int n = w->fd2 >= 0 ? 2 : 1;
-        if (r > 0 && (pfds[i].revents || (n == 2 && pfds[i + 1].revents))) {
+        if (!w->coro) {
             *at = w->next;
+            free(w);
+        } else if (r > 0 && (pfds[i].revents || (n == 2 && pfds[i + 1].revents))) {
+            *at = w->next;
+            /* a paired socket wait: its timer goes */
+            if (w->paired) {
+                Waiter **t = &ex->timers;
+                while (*t) {
+                    if ((*t)->coro == w->coro && (*t)->paired) {
+                        Waiter *gone = *t;
+                        *t = gone->next;
+                        free(gone);
+                    } else {
+                        t = &(*t)->next;
+                    }
+                }
+            }
             exec_ready(ex, w->coro);
             free(w);
         } else {
@@ -1869,6 +1895,37 @@ static void aio_wait_fd2(int fd, int events, int fd2) {
 
 static void aio_wait_fd(int fd, int events) { aio_wait_fd2(fd, events, -1); }
 
+#ifndef __wasi__
+/* wait until a socket is ready or `seconds` have passed (no limit when
+ * negative): 1 when it is ready, 0 when the time ran out. In an
+ * executor, the coroutine waits on both (paired waiters: the first to
+ * fire wakes it and removes the other); outside one, poll. */
+static int aio_wait_fd_for(int fd, int events, double seconds) {
+    if (seconds < 0) {
+        aio_wait_fd(fd, events);
+        return 1;
+    }
+    double deadline = mono_now() + seconds;
+    Exec *ex = t_exec;
+    for (;;) {
+        struct pollfd p = { fd, (short)events, 0 };
+        double left = deadline - mono_now();
+        if (!(ex && ex->current)) {
+            int ms = left <= 0 ? 0 : (int)(left * 1000.0) + 1;
+            int r = poll(&p, 1, ms);
+            if (r > 0) return 1;
+            if (r < 0 && errno == EINTR) continue;
+            return 0;
+        }
+        if (poll(&p, 1, 0) > 0) return 1;
+        if (left <= 0) return 0;
+        exec_add_fd(ex, ex->current, fd, events, -1)->paired = 1;
+        exec_add_timer(ex, ex->current, deadline)->paired = 1;
+        coro_suspend();
+    }
+}
+#endif
+
 /* wait for a pool task without blocking the event loop: check it every
  * millisecond (outside an executor: join it) */
 static void *aio_task_outcome(TaskData *t) {
@@ -2100,9 +2157,27 @@ int64_t pat_sock_wait(int64_t fd, int64_t write) {
     return 0;
 }
 
+/* wait until a socket can be read (write 0) or written (1), for at
+ * most `seconds` (no limit when negative), suspending the running
+ * coroutine: 0 when it is ready, 1 when the time ran out. The caller
+ * tried the operation first (std.net's TLS: mbedTLS said what it
+ * waits for), so errno is not read. */
+int64_t pat_sock_wait_for(int64_t fd, int64_t write, double seconds) {
+    return aio_wait_fd_for((int)fd, write ? POLLOUT : POLLIN, seconds) ? 0 : 1;
+}
+
+static int64_t sock_open(const char *host, int64_t port, int64_t listener, double seconds);
+
 /* a non-blocking socket to host:port: connected (waiting for the
  * connection), or bound and listening; -errno when that fails */
-int64_t pat_sock_open(const char *host, int64_t port, int64_t listener) {
+int64_t pat_sock_open(const char *host, int64_t port, int64_t listener) { return sock_open(host, port, listener, -1); }
+
+/* a non-blocking socket connected to host:port, each address given at
+ * most `seconds` to accept the connection (no limit when negative):
+ * the descriptor, or -errno (ETIMEDOUT when the time ran out) */
+int64_t pat_sock_connect_for(const char *host, int64_t port, double seconds) { return sock_open(host, port, 0, seconds); }
+
+static int64_t sock_open(const char *host, int64_t port, int64_t listener, double seconds) {
     char ports[32];
     snprintf(ports, sizeof ports, "%lld", (long long)port);
     struct addrinfo hints, *res = NULL;
@@ -2133,7 +2208,12 @@ int64_t pat_sock_open(const char *host, int64_t port, int64_t listener) {
             pat_sock_prepare(fd);
             if (connect(fd, a->ai_addr, a->ai_addrlen) == 0) break;
             if (errno == EINPROGRESS) {
-                aio_wait_fd(fd, POLLOUT);
+                if (!aio_wait_fd_for(fd, POLLOUT, seconds)) {
+                    err = ETIMEDOUT;
+                    close(fd);
+                    fd = -1;
+                    continue;
+                }
                 int so = 0;
                 socklen_t len = sizeof so;
                 getsockopt(fd, SOL_SOCKET, SO_ERROR, &so, &len);

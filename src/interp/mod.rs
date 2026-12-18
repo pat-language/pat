@@ -1485,6 +1485,7 @@ impl Interp {
             ("__event_clear", aio::bi_event_clear),
             ("__event_is_set", aio::bi_event_is_set),
             ("__event_wait", aio::bi_event_wait),
+            ("__sock_wait_for", aio::bi_sock_wait_for),
         ] {
             def(n, Value::Builtin(n.into(), f));
         }
@@ -1522,7 +1523,6 @@ impl Interp {
         def("sleep", Value::Builtin("sleep".into(), aio::bi_sleep));
         def("gather", Value::Builtin("gather".into(), aio::bi_gather));
         def("spawn_local", Value::Builtin("spawn_local".into(), aio::bi_spawn_local));
-        def("http_get", Value::Builtin("http_get".into(), aio::bi_http_get));
         def("connect", Value::Builtin("connect".into(), aio::bi_connect));
         def("listen", Value::Builtin("listen".into(), aio::bi_listen));
         def("connect_unix", Value::Builtin("connect_unix".into(), aio::bi_connect_unix));
@@ -1628,8 +1628,6 @@ impl Interp {
         std_future.insert("gather".to_string(), Value::Builtin("gather".into(), aio::bi_gather));
         std_future.insert("spawn_local".to_string(), Value::Builtin("spawn_local".into(), aio::bi_spawn_local));
         std_future.insert("yield_now".to_string(), Value::Builtin("yield_now".into(), builtins::bi_yield_now));
-        let mut std_http = HashMap::new();
-        std_http.insert("http_get".to_string(), Value::Builtin("http_get".into(), aio::bi_http_get));
         let mut std_net = HashMap::new();
         std_net.insert("connect".to_string(), Value::Builtin("connect".into(), aio::bi_connect));
         std_net.insert("listen".to_string(), Value::Builtin("listen".into(), aio::bi_listen));
@@ -1672,7 +1670,6 @@ impl Interp {
             ("std.fs", std_fs),
             ("std.task", std_task),
             ("std.future", std_future),
-            ("std.http", std_http),
             ("std.net", std_net),
             ("std.python", std_python),
             ("std.sync", std_sync),

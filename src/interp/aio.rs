@@ -103,7 +103,6 @@ pub enum AioFuture {
     /// up to n bytes, as a str or (true) as a list[uint8]
     Read(Rc<NativeVal>, i64, bool),
     Write(Rc<NativeVal>, Vec<u8>),
-    HttpGet(String),
 }
 
 /// A socket: a listener, a connection (TCP or Unix domain), or closed.
@@ -460,7 +459,6 @@ impl Interp {
                 }
                 Ok(Value::None)
             }
-            AioFuture::HttpGet(url) => self.aio_http_get(url),
         }
     }
 
@@ -504,59 +502,6 @@ impl Interp {
                 Err(e) => return Err(io_error(&format!("read: {}", e))),
             }
         }
-    }
-
-    /// An HTTP/1.0 GET of an http:// URL: the body of a 2xx response,
-    /// an IoError otherwise (https: no TLS).
-    fn aio_http_get(&mut self, url: &str) -> InterpResult<Value> {
-        if url.starts_with("https://") {
-            return Err(io_error("https is not supported (no TLS): use http://"));
-        }
-        let Some(rest) = url.strip_prefix("http://") else {
-            return Err(io_error("http_get: the URL must start with http://"));
-        };
-        let (hostport, path) = match rest.find('/') {
-            Some(i) => (&rest[..i], &rest[i..]),
-            None => (rest, "/"),
-        };
-        if hostport.is_empty() {
-            return Err(io_error("http_get: bad host in URL"));
-        }
-        let (host, port) = match hostport.rfind(':') {
-            Some(i) => (&hostport[..i], hostport[i + 1..].parse::<i64>().unwrap_or(0)),
-            None => (hostport, 80),
-        };
-        let mut s = tcp_connect(host, port)?;
-        let req = format!("GET {} HTTP/1.0\r\nHost: {}\r\nConnection: close\r\n\r\n", path, host);
-        let mut buf = req.as_bytes();
-        while !buf.is_empty() {
-            match std::io::Write::write(&mut s, buf) {
-                Ok(w) => buf = &buf[w..],
-                Err(e) if retry(&e) => self.aio_wait_socket(),
-                Err(e) => return Err(io_error(&format!("write: {}", e))),
-            }
-        }
-        let mut resp = Vec::new();
-        let mut chunk = [0u8; 4096];
-        loop {
-            match std::io::Read::read(&mut s, &mut chunk) {
-                Ok(0) => break,
-                Ok(k) => resp.extend_from_slice(&chunk[..k]),
-                Err(e) if retry(&e) => self.aio_wait_socket(),
-                Err(e) => return Err(io_error(&format!("read: {}", e))),
-            }
-        }
-        let text = String::from_utf8_lossy(&resp).into_owned();
-        let status = text
-            .strip_prefix("HTTP/")
-            .and_then(|r| r.split_whitespace().nth(1))
-            .and_then(|c| c.parse::<i64>().ok());
-        let Some(status) = status else { return Err(io_error("http_get: not an HTTP response")) };
-        if !(200..=299).contains(&status) {
-            return Err(io_error(&format!("HTTP {}", status)));
-        }
-        let body = text.find("\r\n\r\n").map(|i| &text[i + 4..]).unwrap_or("");
-        Ok(Value::Str(Rc::new(body.to_string())))
     }
 }
 
@@ -696,11 +641,18 @@ fn listen_unix_mode(path: &str, mode: i64) -> std::io::Result<std::os::unix::net
     result
 }
 
-/// `http_get(url) -> Future[str]`
-pub(crate) fn bi_http_get(_interp: &mut Interp, args: Vec<Value>) -> InterpResult<Value> {
-    match one_arg(args, "http_get")? {
-        Value::Str(u) => Ok(aio_value(AioFuture::HttpGet(u.to_string()))),
-        other => Err(type_error(format!("http_get() expects a str, got {}", type_name(&other)))),
+/// `__sock_wait_for(fd, write, seconds) -> int` (std.net's TLS,
+/// runtime/std/tls.pat): the running coroutine waits its turn among the
+/// socket waiters (they retry, as this executor's sockets do), then 0;
+/// the caller tries again, and keeps its own deadline. Outside an
+/// executor, a millisecond's pause.
+pub(crate) fn bi_sock_wait_for(interp: &mut Interp, args: Vec<Value>) -> InterpResult<Value> {
+    match args.as_slice() {
+        [Value::Int(_), Value::Int(_), Value::Float(_)] => {
+            interp.aio_wait_socket();
+            Ok(Value::Int(0))
+        }
+        _ => Err(type_error("__sock_wait_for(fd: int, write: int, seconds: float)".to_string())),
     }
 }
 

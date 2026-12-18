@@ -10,6 +10,7 @@ asks for it.
 | Path | Project | Licence |
 | --- | --- | --- |
 | `runtime/vendor/core-math/` | CORE-MATH, correctly rounded math functions (<https://core-math.gitlabpages.inria.fr/>) | MIT (`LICENSE`) |
+| `runtime/vendor/mbedtls/` | Mbed TLS 4.1.2 with TF-PSA-Crypto, TLS and X.509 (<https://www.trustedfirmware.org/projects/mbed-tls/>), for std.net's TLS and std.http | Apache-2.0 OR GPL-2.0-or-later, used under Apache-2.0 (`LICENSE`, `tf-psa-crypto/LICENSE`) |
 | `runtime/vendor/mimalloc/` | mimalloc 2.1.7 (<https://github.com/microsoft/mimalloc>) | MIT (`LICENSE`) |
 | `runtime/vendor/ryu/` | Ryu, shortest float-to-decimal (<https://github.com/ulfjack/ryu>) | Apache-2.0 or BSL-1.0, at your option (`LICENSE-Apache2`, `LICENSE-Boost`) |
 | `runtime/vendor/zlib/` | zlib 1.3.1 (<https://zlib.net/>), wasm target only | zlib licence (`LICENSE`) |
@@ -33,6 +34,7 @@ Authors, under the SIL Open Font License 1.1
 | `tests/data/ed25519/wycheproof.pat` | Wycheproof's Ed25519 cases (`testvectors_v1/ed25519_test.json`, <https://github.com/C2SP/wycheproof>), converted to a pat list | Apache-2.0 (`LICENSE-APACHE`) |
 | `tests/data/ed25519/rfc8032.pat` | RFC 8032's Ed25519 test vectors (section 7.1) | IETF Trust; code components under the Revised BSD License |
 | `tests/data/p256/wycheproof_der.pat`, `tests/data/p256/wycheproof_p1363.pat` | Wycheproof's ECDSA P-256 SHA-256 cases (`testvectors_v1/ecdsa_secp256r1_sha256_test.json` and `ecdsa_secp256r1_sha256_p1363_test.json`, <https://github.com/C2SP/wycheproof> at commit `cb2308fa39a7451e03405ef4796d62dc9924d82d`), converted to pat lists | Apache-2.0 (`LICENSE-APACHE`) |
+| `tests/data/tls/` | a test CA and certificates made for pat's TLS tests with OpenSSL (valid until 2126; their private keys are test data, not secrets) | as pat |
 | `tests/data/p256/vectors.pat` | RFC 6979's ECDSA P-256 vectors (appendix A.2.5, SHA-256), and NIST CAVP's FIPS 186-4 ECDSA SigVer cases for P-256 with SHA-256 (`186-4ecdsatestvectors.zip`, `SigVer.rsp`) | RFC: IETF Trust, code components under the Revised BSD License; CAVP: a work of the US government, public domain |
 
 ## Benchmarks

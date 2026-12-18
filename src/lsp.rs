@@ -670,7 +670,7 @@ const KEYWORDS: &[&str] = &[
 
 const PRELUDE: &[&str] = &[
     "print", "eprint", "flush", "stdin", "len", "range", "list", "dict", "set", "str", "int", "float", "char", "bool", "type",
-    "Some", "None", "Ok", "Err", "block_on", "gather", "spawn_local", "sleep", "spawn_blocking", "par_map", "set_threads", "yield_now", "http_get",
+    "Some", "None", "Ok", "Err", "block_on", "gather", "spawn_local", "sleep", "spawn_blocking", "par_map", "set_threads", "yield_now", "http_get", "http_request", "tls_connect", "tls_listen",
     "connect", "listen", "connect_unix", "listen_unix", "open", "read_file", "read_bytes", "write_file", "write_bytes", "exists", "remove", "mkdir", "makedirs", "rename", "list_dir", "is_dir", "is_file", "is_link", "stat", "lstat", "file_size", "mtime", "read_head", "realpath", "getcwd", "file_mode", "chmod", "argv", "getopt", "perf_counter", "exit", "format", "ndarray", "simd",
     "abs", "min", "max", "sum", "round", "sorted", "any", "all", "enumerate", "zip",
 ];

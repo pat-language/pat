@@ -71,7 +71,8 @@ every public function.
 | std.gzip, std.bgzf | `gz_open`: gzip read and written; BGZF and tabix region queries | `gzip`, `pysam` |
 | std.process | child processes on pipes, the environment | `subprocess`, `os.environ` |
 | std.pty | a program on a pseudo-terminal | `pty`, `pexpect` |
-| std.net | TCP and Unix sockets, `http_get` | `socket`, `urllib` |
+| std.net | TCP and Unix sockets; TLS clients and servers (`tls_connect`, `tls_listen`) | `socket`, `ssl` |
+| std.http | HTTP/1.1 client over http and https: `http_request` (any method, headers, body, redirects, timeout), `http_get` | `urllib`, `requests` |
 | std.sync, std.task | `Arc`, `Mutex`, `RwLock`, `Channel`, `Atomic`; the thread pool: `spawn`, `par_map` | `threading`, `queue`, `concurrent.futures` |
 | std.future | `async def`, `await`, `block_on`, `gather`, `Event` | `asyncio` |
 | std.crypto | SHA-2, BLAKE2b, HMAC, Ed25519, ECDSA P-256 verification, Argon2, base64, OS randomness | `hashlib`, `hmac`, `base64`, `secrets` |

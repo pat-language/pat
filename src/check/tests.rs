@@ -974,7 +974,11 @@ fn unary_operator_errors() {
 /// where they are awaited; `gather` takes futures of one type.
 #[test]
 fn async_io_signatures() {
-    let err = check_src("async def f() -> str:\n    return await http_get(\"http://x/\")\n").unwrap_err();
+    // std.http's http_get is written in pat (runtime/std/http.pat):
+    // checked with the library, as a program is
+    let hir = hir::lower(&parser::parse(lexer::lex("async def f() -> str:\n    return await http_get(\"http://x/\")\n").unwrap()).unwrap()).unwrap();
+    let hir = crate::codegen::with_pat_std_modules(&hir, crate::codegen::PAT_STD_MODULES).unwrap();
+    let err = check(&hir).unwrap_err().message;
     assert!(err.contains("can raise `IoError`"), "{}", err);
     assert!(check_src("async def f() -> str throws IoError:\n    var c = await connect(\"h\", 1)\n    await c.write(\"x\")\n    return await c.read(10)\n").is_ok());
     let err = check_src("async def a() -> int:\n    return 1\n\nasync def b() -> str:\n    return \"s\"\n\nasync def f() -> int:\n    var r = await gather([a(), b()])\n    return 0\n").unwrap_err();

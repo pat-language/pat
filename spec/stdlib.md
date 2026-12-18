@@ -1309,7 +1309,7 @@ The functions over native arrays (spec/types.md, *Native arrays*):
   blocking the event loop. A panic in a future ends the program (or the
   task running the event loop) at once.
 
-## std.net — TCP and Unix domain sockets over the event loop
+## std.net — TCP and Unix domain sockets, and TLS, over the event loop
 
 - `listen(host: str, port: int) -> Result[Listener, IoError]` — bound and
   listening; port 0 picks a free port
@@ -1348,11 +1348,128 @@ The functions over native arrays (spec/types.md, *Native arrays*):
   `accept: the listener is closed`), [a fault](types.md#what-try-catches),
   as a closed file's read does.
 
+### TLS
+
+Every mode but wasm. mbedTLS 4.1 (runtime/vendor/mbedtls), linked
+statically into a program that uses it, over the same non-blocking
+sockets and event loop as `connect`; the interpreter calls the same C
+functions, which `pat` links.
+
+- `tls_connect(host: str, port: int, ca_file: str = "") ->
+  Future[TlsConn]` — a TLS 1.3 or 1.2 connection. The server's name
+  goes out as SNI; its certificate chain is verified against the
+  system's CAs, plus those of `ca_file` (a PEM file: a private CA, a
+  server behind a VPN), and its name against `host` (a DNS name, or an
+  IP address the certificate names). Verification is always on: there
+  is no switch to turn it off.
+  - The system's CAs: the file `SSL_CERT_FILE` names when it is set;
+    else on macOS the system's trust store (the roots Apple ships,
+    through the Security framework; `/etc/ssl/cert.pem` when it cannot
+    be read: that file is a snapshot that lacks roots public sites use);
+    else the first file that exists of `/etc/ssl/certs/ca-certificates.crt`
+    (Debian, Ubuntu), `/etc/pki/tls/certs/ca-bundle.crt` (RHEL,
+    AlmaLinux), `/etc/ssl/cert.pem` (FreeBSD, OpenBSD),
+    `/usr/local/share/certs/ca-root-nss.crt` (FreeBSD's port),
+    `/etc/ssl/ca-bundle.pem` (openSUSE). None: `IoError("tls
+    host:port: no CA bundle found: set SSL_CERT_FILE to one")`. A
+    certificate added to a keychain by hand is not read: name its file
+    in `ca_file`. The CAs are read once per process for each
+    (bundle, `ca_file`) pair.
+  - A failed verification is an IoError naming why: `tls
+    example.org:443: certificate verify failed: The certificate Common
+    Name (CN) does not match with the expected CN` (a wrong name, which
+    mbedTLS words so for the subject alternative names too), `...: The
+    certificate is not correctly signed by the trusted CA` (an unknown
+    CA), `...: The certificate validity has expired`. A connection
+    refused is std.net's (`connect host:port: Connection refused (os
+    error 61)`).
+- `TlsConn` — `read(n) -> Future[str]`, `read_bytes(n) ->
+  Future[list[uint8]]`, `write(s) -> Future[none]`, `write_bytes(b) ->
+  Future[none]`, `close()`: as `Conn`'s. The end of the stream is `""`
+  (`[]`) whether or not the peer sent TLS's close_notify (many servers
+  do not: a protocol above knows where its data ends, as HTTP's
+  Content-Length does). `close()` sends close_notify as far as the
+  socket takes it without waiting, then closes; dropping the last
+  holder closes too. `set_timeout(seconds: float)` limits each later
+  read's and write's wait for the socket (`IoError("read: timed out")`,
+  `"write: timed out"`); none by default.
+- `tls_listen(host: str, port: int, cert_file: str, key_file: str) ->
+  Result[TlsListener, IoError]` — a listening socket whose connections
+  speak TLS with one certificate (PEM chain, the server's first, and its
+  PEM private key; a key that is not the certificate's is an IoError).
+  Clients are not asked for a certificate. `TlsListener.accept() ->
+  Future[TlsConn]` completes once the client's handshake is done (a
+  client that fails it raises the IoError there: a server loop catches
+  it), `port() -> int`, `close()`. For tests and small services; a
+  public service sits behind a server made for it (nginx).
+
+Each name of this section is also importable from std.net (`from
+std.net import tls_connect`).
+
 ## std.http — HTTP client
 
-- `http_get(url: str) -> Future[str]` — an HTTP/1.0 GET of an `http://`
-  URL: the body of a 2xx response; otherwise an `IoError` (`HTTP 404`).
-  `https://` is an `IoError` (no TLS).
+Every mode but wasm: an HTTP/1.1 client written in pat
+(runtime/std/http.pat) over std.net's connections, TLS for `https://`,
+plain TCP for `http://`. One request per connection (`Connection:
+close`).
+
+- `http_request(method: str, url: str, headers: dict[str, str] = {},
+  body: str = "", body_bytes: list[uint8] = [], timeout: float = 30.0,
+  max_redirects: int = 5, ca_file: str = "") -> Future[HttpResponse]` —
+  a request and its response, of any status (a 404 is a response, not
+  an error).
+  - `method`: GET, POST, PUT, DELETE, HEAD, PATCH or any other token.
+  - `url`: `http://host[:port]/path?query` or `https://...`; an IPv6
+    address in brackets. A fragment is not sent. Credentials in the URL
+    (`user:pass@`) are an IoError: send an `Authorization` header
+    (`"Basic " + b64encode(...)`, `"Bearer " + token`).
+  - `headers`: fields to send; each replaces the default of its name
+    (case ignored): `Host`, `User-Agent: pat`, `Accept: */*`,
+    `Content-Length` (sent when there is a body, or for POST, PUT and
+    PATCH), `Connection: close`. A name that is not a token, or a value
+    holding a line break, is an IoError.
+  - The body is `body`'s UTF-8 bytes followed by `body_bytes`: give one
+    of them. A JSON body: `body = json_dumps(v)`, `headers =
+    {"Content-Type": "application/json"}`.
+  - `timeout`: the longest wait, in seconds, at any one point —
+    connecting to each address, the TLS handshake, each read, each
+    write (negative: no limit). It is not a limit on the whole
+    exchange: a large body arriving steadily is not cut off.
+    `IoError("read: timed out")`, `"tls host:port: handshake timed
+    out"`, `"connect host:port: Operation timed out (os error 60)"`.
+    Resolving the host name (`getaddrinfo`) blocks the thread and has
+    the system's own limits.
+  - Redirects: a 301, 302, 303, 307 or 308 with a `Location` is
+    followed, at most `max_redirects` times (more: `IoError("http: more
+    than 5 redirects")`; 0: the redirect is the response). A 303, and a
+    301 or 302 answering a POST, is followed by a GET without the body
+    (and without its `Content-Type`); a 307 or 308 repeats the request.
+    `Authorization` is not sent to another host than the first.
+  - The response's body is framed by `Transfer-Encoding: chunked`, else
+    `Content-Length`, else the end of the connection; none for HEAD,
+    1xx, 204 and 304. A connection that ends inside a framed body is an
+    IoError (`http: the connection closed in the response's body`).
+    Interim 1xx responses (but 101) are passed over.
+  - `ca_file`: as `tls_connect`'s.
+  - Compressed bodies: no `Accept-Encoding` is sent, so a server sends
+    the body as it is; a body that is gzip (a `.gz` file, or
+    `Content-Encoding: gzip` because the caller asked for it) comes as
+    those bytes: write it to a file with `write_bytes` and read it with
+    std.gzip's `gz_open`.
+- `HttpResponse` — `status: int`, `reason: str`, `headers: dict[str,
+  str]` (names in lower case; a field sent more than once has its values
+  joined by `", "`), `body: list[uint8]`, `url: str` (the URL that
+  answered, after the redirects); `text() -> str` (the body as UTF-8,
+  each ill-formed sequence replaced by U+FFFD), `header(name: str) ->
+  Option[str]` (case ignored), `ok() -> bool` (a 2xx status).
+- `http_get(url: str) -> Future[str]` — a GET of an `http://` or
+  `https://` URL with `http_request`'s defaults (redirects followed,
+  30 s timeout): the body of a 2xx response as text; otherwise an
+  `IoError` (`HTTP 404`). Another scheme: `IoError("http_get: the URL
+  must start with http:// or https://")`. Also importable from std.net.
+- Not there yet: keep-alive and connection reuse, HTTP/2, proxies,
+  cookies, client certificates, decompression, streaming a body as it
+  arrives.
 
 ## std.process — child processes and the environment
 

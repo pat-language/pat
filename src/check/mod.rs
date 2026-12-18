@@ -863,6 +863,9 @@ impl Checker {
         def("__event_clear", Type::Function(vec![ev()], Box::new(Type::None)));
         def("__event_is_set", Type::Function(vec![ev()], Box::new(Type::Bool)));
         def("__event_wait", Type::Function(vec![ev()], Box::new(Type::None)));
+        // std.net's TLS (runtime/std/tls.pat) waits for its socket: the
+        // interpreter's builtin, std.net's function in the compiled modes
+        def("__sock_wait_for", Type::Function(vec![Type::Int, Type::Int, Type::Float], Box::new(Type::Int)));
         // null() -> ptr[T]  (std.ptr)
         def("null", Type::Function(vec![], Box::new(Type::Ptr(Box::new(Type::Any)))));
         // range(N) / range(lo, hi) / range(lo, hi, step) -> range (lazy)
@@ -1084,21 +1087,6 @@ impl Checker {
                 ret: Type::TypeParam("T".into()),
                 throws: vec![],
                 is_async: false, returns_ref: false,
-            },
-        );
-        // http_get(url: str) -> Future[str]  (std.http stub: an
-        // async builtin — the call yields a Future, `await` drives it)
-        self.functions.insert(
-            "http_get".to_string(),
-            FuncSig {
-                value_params: vec![],
-                type_params: vec![],
-                bounds: HashMap::new(),
-                params: vec![Type::Str],
-                param_quals: vec![ParamQual::Shared],
-                ret: Type::Str,
-                throws: vec![Type::Error("IoError".into())],
-                is_async: true, returns_ref: false,
             },
         );
         // std.net: connect(host, port) -> Future[Conn] (an IoError when

@@ -250,7 +250,6 @@ fn library_fn(name: &str, nargs: usize) -> Option<&'static str> {
         ("gz_open", 2) => "__gz_open",
         ("connect", 2) => "__net_connect",
         ("listen", 2) => "__net_listen",
-        ("http_get", 1) => "__net_http_get",
         ("getopt", 2) => "__args_getopt",
         _ => return None,
     })

@@ -1,8 +1,9 @@
-# names: connect listen connect_unix listen_unix http_get Conn Listener
+# names: connect listen connect_unix listen_unix Conn Listener
 # calls: fs fmt
-"""std.net and std.http in Pat (typed MIR, milestone 17) for the compiled
-modes (the interpreter keeps its own, the reference): TCP over the async
-executor. A socket is non-blocking; an operation that would block waits
+"""std.net in Pat (typed MIR, milestone 17) for the compiled modes (the
+interpreter keeps its own, the reference; TLS and std.http, the same
+modules in every mode, are runtime/std/tls.pat and http.pat): TCP over
+the async executor. A socket is non-blocking; an operation that would block waits
 for it through `pat_sock_wait`, which suspends the running coroutine
 (see runtime.c's executor). The C platform layer keeps what differs
 between C libraries: resolving and opening a socket (`getaddrinfo`, the
@@ -16,6 +17,7 @@ extern "C":
     fn __c_pat_sock_open_unix(path: str, listener: int) -> int
     fn __c_pat_sock_prepare(fd: int) -> int
     fn __c_pat_sock_wait(fd: int, write: int) -> int
+    fn __c_pat_sock_wait_for(fd: int, write: int, seconds: float) -> int
     fn __c_accept(fd: int32, addr: ptr[uint8], len: ptr[uint8]) -> int32
     fn __c_recv(fd: int32, buf: ptr[uint8], n: int, flags: int32) -> int
     fn __c_send(fd: int32, buf: ptr[uint8], n: int, flags: int32) -> int
@@ -190,6 +192,20 @@ def __net_prepare(fd: int) -> int:
     """
     unsafe:
         return __c_pat_sock_prepare(fd)
+
+def __sock_wait_for(fd: int, write: int, seconds: float) -> int:
+    """Wait until a socket can be read (write 0) or written (1), for at
+    most `seconds` (no limit when negative), suspending the running
+    future (std.net's TLS, runtime/std/tls.pat; the interpreter has a
+    builtin of this name).
+
+    fd: the descriptor.
+    write: 1 to wait for room to write.
+    seconds: the limit.
+    returns: 0 when it is ready, 1 when the time ran out.
+    """
+    unsafe:
+        return __c_pat_sock_wait_for(fd, write, seconds)
 
 def __net_error(what: str, e: int) -> IoError:
     """An IoError worded like the interpreter's.
@@ -377,134 +393,6 @@ async def __net_write(fd: int, flags: int, s: str) -> none throws IoError:
     var e = __net_send(fd, flags, __str_text(s), __str_bytes(s))
     if e != 0:
         raise __net_error("write", e)
-
-def __net_find(t: ptr[uint8], n: int, start: int, sub: str) -> int:
-    """The first byte position at or after `start` where `sub` occurs.
-
-    t: the bytes.
-    n: how many.
-    start: where to start.
-    sub: the text to find.
-    returns: the position, or -1.
-    """
-    var m = __str_bytes(sub)
-    var u = __str_text(sub)
-    var i = start
-    unsafe:
-        while i + m <= n:
-            if __str_same(t.offset(i), u, m):
-                return i
-            i += 1
-    return -1
-
-def __net_int(t: ptr[uint8], n: int) -> int:
-    """A run of bytes as a decimal integer (a sign, then digits).
-
-    t: the bytes.
-    n: how many.
-    returns: the value, or -1 when it is not one.
-    """
-    var i = 0
-    var neg = false
-    unsafe:
-        if n > 0 and (int(t[0]) == 45 or int(t[0]) == 43):
-            neg = int(t[0]) == 45
-            i = 1
-        if i == n:
-            return -1
-        var v = 0
-        while i < n:
-            var d = int(t[i]) - 48
-            if d < 0 or d > 9:
-                return -1
-            v = v * 10 + d
-            i += 1
-        return -v if neg else v
-
-async def __net_http_get(url: str) -> str throws IoError:
-    """`http_get(url)`: an HTTP/1.0 GET of an http:// URL.
-
-    url: the URL.
-    returns: the body of a 2xx response.
-    throws IoError: https, a bad URL, a socket error, not HTTP, or a
-        status outside 2xx.
-    """
-    if url.starts_with("https://"):
-        raise IoError("https is not supported (no TLS): use http://")
-    if not url.starts_with("http://"):
-        raise IoError("http_get: the URL must start with http://")
-    unsafe:
-        var t = __str_text(url)
-        var n = __str_bytes(url)
-        var slash = __net_find(t, n, 7, "/")
-        var end = n if slash < 0 else slash
-        if end == 7:
-            raise IoError("http_get: bad host in URL")
-        var colon = -1
-        for i in range(7, end):
-            if int(t[i]) == 58:
-                colon = i
-        var host = __str_make(t.offset(7), (end if colon < 0 else colon) - 7)
-        var port = 80
-        if colon >= 0:
-            port = __net_int(t.offset(colon + 1), end - colon - 1)
-            if port < 0:
-                port = 0
-        var path = "/" if slash < 0 else __str_make(t.offset(slash), n - slash)
-        var fd = __net_open(host, port, 0)
-        if fd < 0:
-            raise __net_error(f"connect {host}:{port}", -fd)
-        var flags = __net_prepare(fd)
-        var req = f"GET {path} HTTP/1.0\r\nHost: {host}\r\nConnection: close\r\n\r\n"
-        var e = __net_send(fd, flags, __str_text(req), __str_bytes(req))
-        if e != 0:
-            __net_close(fd)
-            raise __net_error("write", e)
-        var cap = 8192
-        var len = 0
-        var buf: ptr[uint8] = alloc(cap)
-        while true:
-            if len + 4096 > cap:
-                var bigger: ptr[uint8] = alloc(cap * 2)
-                __c_memcpy(bigger, buf, len)
-                buf.free()
-                buf = bigger
-                cap *= 2
-            var r = __c_recv(int32(fd), buf.offset(len), 4096, int32(0))
-            if r > 0:
-                len += r
-            elif r == 0:
-                break
-            else:
-                var w = __c_pat_sock_wait(fd, 0)
-                if w != 0:
-                    __net_close(fd)
-                    buf.free()
-                    raise __net_error("read", w)
-        __net_close(fd)
-        # the status: "HTTP/<version> <status> ..."
-        var status = -1
-        if len >= 5 and __str_same(buf, __str_text("HTTP/"), 5):
-            var i = 5
-            while i < len and int(buf[i]) > 32:
-                i += 1
-            while i < len and int(buf[i]) <= 32:
-                i += 1
-            var j = i
-            while j < len and int(buf[j]) > 32:
-                j += 1
-            if j > i:
-                status = __net_int(buf.offset(i), j - i)
-        if status < 0:
-            buf.free()
-            raise IoError("http_get: not an HTTP response")
-        if status < 200 or status > 299:
-            buf.free()
-            raise IoError(f"HTTP {status}")
-        var at = __net_find(buf, len, 0, "\r\n\r\n")
-        var body = "" if at < 0 else __str_make_lossy(buf.offset(at + 4), len - at - 4)
-        buf.free()
-        return body
 
 async def __net_write_bytes(fd: int, flags: int, b: list[uint8]) -> none throws IoError:
     """All of a list of bytes to a socket.
