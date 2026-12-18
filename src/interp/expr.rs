@@ -964,6 +964,7 @@ impl Interp {
             Value::FloatN(_, f) => Ok(Value::Float(f)),
             Value::IntN(k, b) => Ok(Value::Float(k.value(b) as f64)),
             Value::Int(i) => Ok(Value::Float(i as f64)),
+            Value::Bool(b) => Ok(Value::Float(b as i64 as f64)),
             Value::Str(s) => s
                 .parse::<f64>()
                 .map(Value::Float)

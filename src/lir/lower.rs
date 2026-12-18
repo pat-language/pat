@@ -3279,6 +3279,11 @@ impl<M: Module> Codegen<M> {
     /// from the int's exact value).
     fn fix_of(&mut self, builder: &mut FunctionBuilder, v: Value, from: Repr, k: crate::num::Num) -> Result<Option<Value>, String> {
         use crate::num::Num;
+        // a bool is 0 or 1: zero-extended, in every integer kind's range
+        if from == Repr::Bool {
+            let w = builder.ins().uextend(types::I64, v);
+            return if k.is_int() { Ok(Some(w)) } else { self.fix_of(builder, w, Repr::Int, k) };
+        }
         if k.is_int() && (from == Repr::Int || matches!(from, Repr::Fix(f) if f.is_int())) {
             return Ok(Some(self.fix_int_from(builder, v, from, k)?));
         }
@@ -11347,5 +11352,5 @@ pub(crate) fn fix_float_bounds(k: crate::num::Num) -> (f64, f64) {
 /// Does `fix_of` convert from this representation to a kind? (A
 /// number to any kind.)
 pub(crate) fn fix_native(from: Repr, _k: crate::num::Num) -> bool {
-    matches!(from, Repr::Int | Repr::Float | Repr::Fix(_))
+    matches!(from, Repr::Int | Repr::Float | Repr::Fix(_) | Repr::Bool)
 }

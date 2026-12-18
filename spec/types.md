@@ -537,7 +537,9 @@ def mul[R: int, K: int, C: int](a: Matrix[R, K], b: Matrix[K, C]) -> Matrix[R, C
   `int(float("nan"))`, `uint8(-1.0)`; `uint8(-0.5)` is 0); a float type rounds to nearest,
   ties to even, once, from the exact value of the operand (`float32` of
   the `uint64` 2^63 + 2^39 + 1 is 2^63 + 2^40, though its `float` is
-  2^63 + 2^39, the middle of two float32 values).
+  2^63 + 2^39, the middle of two float32 values). A bool converts to
+  every number type as 0 or 1 (`uint64(a < b)`, `float(flag)`), a
+  zero-extension in compiled code.
 - **Arithmetic panics on overflow** at every width: `+`, `-`, `*`, `**`,
   unary `-`, `/` and `//` of the smallest value by -1. Unary `-` is not
   defined on the unsigned types.

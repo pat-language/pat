@@ -11145,3 +11145,20 @@ def main():
     }
     assert_eq!(out, "200 true", "{}", String::from_utf8_lossy(&st.stderr));
 }
+
+/// A bool converted to a number kind (tests/data/num/bool_convert.pat):
+/// 0 or 1 in every mode, a zero-extension in the compiled ones (it went
+/// through the runtime's boxed conversion).
+#[test]
+fn bool_to_number_kinds_in_every_mode() {
+    let dir = std::env::temp_dir().join(format!("pat_cli_bool_convert_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::copy(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/num/bool_convert.pat"), dir.join("t.pat")).unwrap();
+    let want = "429 10 5 334 334 500.0 334.0\n1 0 1 1.0 0.0\n";
+    for (mode, mut c) in every_mode_commands(&dir, "t.pat") {
+        let out = c.output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&out.stdout), want, "{}: {}", mode, String::from_utf8_lossy(&out.stderr));
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
