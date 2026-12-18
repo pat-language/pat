@@ -7550,6 +7550,36 @@ fn zip_reader_in_every_mode() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// `json_loads` (tests/data/json/loads.pat) on the cases of
+/// tests/data/json/cases.txt in every mode and on wasm: escapes and
+/// surrogate pairs, ints at the 64-bit bounds and beyond, floats, nesting
+/// at the depth limit and past it, and Python's error messages with their
+/// positions — the values and the messages of expected.txt.
+#[test]
+fn json_loads_cases_in_every_mode() {
+    let dir = std::env::temp_dir().join(format!("pat_cli_json_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/json");
+    for f in ["loads.pat", "cases.txt"] {
+        std::fs::copy(data.join(f), dir.join(f)).unwrap();
+    }
+    let want = std::fs::read_to_string(data.join("expected.txt")).unwrap();
+    let mut runs = every_mode_commands(&dir, "loads.pat");
+    let wasm = Command::new("wasmtime").arg("--version").output().is_ok_and(|o| o.status.success())
+        && Command::new(env!("CARGO_BIN_EXE_patc")).args(["loads.pat", "-o", "loads.wasm", "--target", "wasm"]).current_dir(&dir).output().unwrap().status.success();
+    if wasm {
+        let mut c = Command::new("wasmtime");
+        c.args(["run", "--dir=.", "loads.wasm"]).current_dir(&dir);
+        runs.push(("wasm".to_string(), c));
+    }
+    for (mode, mut c) in runs {
+        let out = c.arg("cases.txt").output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&out.stdout), want, "{}: {}", mode, String::from_utf8_lossy(&out.stderr));
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// `flush()`: a line printed to a pipe arrives while the program still
 /// runs (it then waits a minute, and is killed once the line is read).
 #[test]

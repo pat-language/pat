@@ -20,6 +20,9 @@ reads as U+FFFD (a pat string holds only scalar values). Pure pat: the
 same results in the interpreter and every compiled mode.
 """
 
+extern "C":
+    fn __c_memcpy(dst: ptr[uint8], src: ptr[uint8], n: int) -> ptr[uint8]
+
 enum Json:
     """A JSON value.
 
@@ -150,7 +153,7 @@ def json_loads(text: str) -> Json throws ValueError:
     throws ValueError: the text is not JSON (Python's message, with its
         line, column and character position).
     """
-    var p = JsonReader(text, 0, 0)
+    var p = JsonReader(text, 0, 0, text.text_ptr(), text.byte_len())
     p.skip_ws()
     var v = p.value()
     p.skip_ws()
@@ -168,16 +171,119 @@ def len_bytes(s: str) -> int:
 
 JSON_MAX_DEPTH = 512
 
+class __JsonBuf:
+    """A growing byte buffer a string with escapes is gathered in.
+
+    addr: the bytes' address (0: none yet).
+    len: how many it holds.
+    cap: its room.
+    """
+    addr: int
+    len: int
+    cap: int
+
+    def room(var self, k: int):
+        """Room for k more bytes.
+
+        k: the bytes to come.
+        """
+        if self.len + k <= self.cap:
+            return
+        var cap = self.cap * 2
+        if cap < self.len + k:
+            cap = self.len + k
+        if cap < 64:
+            cap = 64
+        unsafe:
+            if self.addr == 0:
+                var p: ptr[uint8] = alloc(cap)
+                self.addr = p.addr()
+            else:
+                var p: ptr[uint8] = ptr_at(self.addr)
+                self.addr = p.resize(cap).addr()
+        self.cap = cap
+
+    def put(var self, src: ptr[uint8], k: int):
+        """Append bytes.
+
+        src: the bytes.
+        k: how many.
+        """
+        if k <= 0:
+            return
+        self.room(k)
+        unsafe:
+            var p: ptr[uint8] = ptr_at(self.addr)
+            __c_memcpy(p.offset(self.len), src, k)
+        self.len += k
+
+    def byte(var self, b: int):
+        """Append one byte.
+
+        b: the byte.
+        """
+        self.room(1)
+        unsafe:
+            var p: ptr[uint8] = ptr_at(self.addr)
+            p[self.len] = uint8(b)
+        self.len += 1
+
+    def char(var self, u: int):
+        """Append a character's UTF-8 bytes.
+
+        u: its code point (a scalar value).
+        """
+        if u < 128:
+            self.byte(u)
+        elif u < 2048:
+            self.byte(192 + u / 64)
+            self.byte(128 + u % 64)
+        elif u < 65536:
+            self.byte(224 + u / 4096)
+            self.byte(128 + u / 64 % 64)
+            self.byte(128 + u % 64)
+        else:
+            self.byte(240 + u / 262144)
+            self.byte(128 + u / 4096 % 64)
+            self.byte(128 + u / 64 % 64)
+            self.byte(128 + u % 64)
+
+    def text(self) -> str:
+        """The bytes as a string (UTF-8: runs of the text and whole
+        characters).
+
+        returns: it.
+        """
+        if self.len == 0:
+            return ""
+        unsafe:
+            var p: ptr[uint8] = ptr_at(self.addr)
+            return p.to_str(self.len)
+
+    def release(var self):
+        """Free the bytes."""
+        unsafe:
+            if self.addr != 0:
+                var p: ptr[uint8] = ptr_at(self.addr)
+                p.free()
+        self.addr = 0
+        self.len = 0
+        self.cap = 0
+
 class JsonReader:
     """A recursive-descent reader over the bytes of the text.
 
     text: the text.
     pos: the byte offset of the next byte.
     depth: the arrays and objects open at the cursor.
+    p: the text's bytes (`text_ptr`), read in place.
+    n: their count.
     """
     text: str
     pos: int
     depth: int
+    p: ptr[uint8]
+    n: int
 
     def at(self, i: int) -> int:
         """The byte at an offset, -1 past the end.
@@ -185,9 +291,10 @@ class JsonReader:
         i: the offset.
         returns: it.
         """
-        if i >= self.text.byte_len():
+        if i >= self.n:
             return -1
-        return int(self.text.byte(i))
+        unsafe:
+            return int(self.p[i])
 
     def fail(self, msg: str, at: int) throws ValueError:
         """Raise Python's error: the message, then the line and column
@@ -213,11 +320,15 @@ class JsonReader:
 
     def skip_ws(var self):
         """Skip JSON whitespace (space, tab, newline, carriage return)."""
-        while true:
-            var b = self.at(self.pos)
-            if b != 32 and b != 9 and b != 10 and b != 13:
-                return
-            self.pos += 1
+        var i = self.pos
+        var n = self.n
+        unsafe:
+            while i < n:
+                var b = int(self.p[i])
+                if b != 32 and b != 9 and b != 10 and b != 13:
+                    break
+                i += 1
+        self.pos = i
 
     def word(var self, w: str) -> bool:
         """Consume a literal word if it is next.
@@ -254,14 +365,11 @@ class JsonReader:
                 raise ValueError(
                     f"maximum recursion depth exceeded while decoding a JSON {kind} from a unicode string",
                 )
+            # the depth goes back down where each returns
             self.depth += 1
-            var v = JsonNull
             if b == 123:
-                v = self.object()
-            else:
-                v = self.array()
-            self.depth -= 1
-            return v
+                return self.object()
+            return self.array()
         if b == 45 or (b >= 48 and b <= 57):
             return self.number()
         if self.word("null"):
@@ -284,13 +392,14 @@ class JsonReader:
 
         returns: how many.
         """
-        var n = 0
-        while true:
-            var b = self.at(self.pos)
-            if b < 48 or b > 57:
-                return n
-            self.pos += 1
-            n += 1
+        var i = self.pos
+        var n = self.n
+        unsafe:
+            while i < n and self.p[i] >= uint8(48) and self.p[i] <= uint8(57):
+                i += 1
+        var k = i - self.pos
+        self.pos = i
+        return k
 
     def number(var self) -> Json throws ValueError:
         """Read a number: `-?(0|[1-9][0-9]*)(.[0-9]+)?([eE][+-]?[0-9]+)?`,
@@ -329,9 +438,24 @@ class JsonReader:
                 self.pos = back
             else:
                 is_float = true
+        unsafe:
+            if is_float:
+                return JsonFloat(self.p.parse_float(start, self.pos).unwrap_or(0.0))
+            # an int of at most 18 digits: its value as it is read
+            var i = start
+            var neg = false
+            if self.p[i] == uint8(45):
+                neg = true
+                i += 1
+            if self.pos - i <= 18:
+                var v = 0
+                while i < self.pos:
+                    v = v * 10 + (int(self.p[i]) - 48)
+                    i += 1
+                if neg:
+                    v = -v
+                return JsonInt(v)
         var t = self.text.byte_slice(start, self.pos)
-        if is_float:
-            return JsonFloat(t.parse_float().unwrap_or(0.0))
         match t.parse_int():
             case Some(n):
                 return JsonInt(n)
@@ -366,50 +490,85 @@ class JsonReader:
         return v
 
     def string(var self) -> str throws ValueError:
-        """Read a string at its opening quote: the runs between escapes
-        copied as they are.
+        """Read a string at its opening quote. One without escapes is one
+        copy of its bytes; with escapes, the runs between them and the
+        escaped characters are gathered in one buffer.
 
         returns: it.
         throws ValueError: unterminated, a control character, or a bad
             escape.
         """
         var open = self.pos
-        self.pos += 1
-        var parts: list[str] = []
-        var run = self.pos
+        var n = self.n
+        var i = open + 1
+        unsafe:
+            while i < n:
+                var c = self.p[i]
+                if c == uint8(34) or c == uint8(92) or c < uint8(32):
+                    break
+                i += 1
+            if i < n and self.p[i] == uint8(34):
+                self.pos = i + 1
+                return self.p.offset(open + 1).to_str(i - open - 1)
+        self.pos = i
+        var buf = __JsonBuf(0, 0, 0)
+        try:
+            var s = self.escaped(open, buf)
+            buf.release()
+            return s
+        except ValueError as e:
+            buf.release()
+            raise e
+
+    def escaped(var self, open: int, buf: var __JsonBuf) -> str throws ValueError:
+        """The rest of a string from its first escape or bad byte (the
+        cursor there), gathered in a buffer.
+
+        open: the offset of its opening quote.
+        buf: the buffer (empty).
+        returns: the string.
+        throws ValueError: unterminated, a control character, or a bad
+            escape.
+        """
+        var n = self.n
+        var run = open + 1
+        var i = self.pos
         while true:
-            var b = self.at(self.pos)
-            if b < 0:
+            unsafe:
+                while i < n:
+                    var c = self.p[i]
+                    if c == uint8(34) or c == uint8(92) or c < uint8(32):
+                        break
+                    i += 1
+            if i >= n:
                 self.fail("Unterminated string starting at", open)
-            if b == 34:
-                parts.append(self.text.byte_slice(run, self.pos))
-                self.pos += 1
-                return "".join(parts)
+            var b = self.at(i)
             if b < 32:
-                self.fail("Invalid control character at", self.pos)
-            if b != 92:
-                self.pos += 1
-                continue
-            parts.append(self.text.byte_slice(run, self.pos))
-            var esc = self.pos
-            var e = self.at(self.pos + 1)
-            self.pos += 2
+                self.fail("Invalid control character at", i)
+            unsafe:
+                buf.put(self.p.offset(run), i - run)
+            if b == 34:
+                self.pos = i + 1
+                return buf.text()
+            var esc = i
+            var e = self.at(i + 1)
+            self.pos = i + 2
             if e == 34:
-                parts.append("\"")
+                buf.byte(34)
             elif e == 92:
-                parts.append("\\")
+                buf.byte(92)
             elif e == 47:
-                parts.append("/")
+                buf.byte(47)
             elif e == 98:
-                parts.append(str(char(8)))
+                buf.byte(8)
             elif e == 102:
-                parts.append(str(char(12)))
+                buf.byte(12)
             elif e == 110:
-                parts.append("\n")
+                buf.byte(10)
             elif e == 114:
-                parts.append("\r")
+                buf.byte(13)
             elif e == 116:
-                parts.append("\t")
+                buf.byte(9)
             elif e == 117:
                 var u = self.hex4(esc)
                 if (
@@ -428,10 +587,11 @@ class JsonReader:
                         self.pos = back
                 if u >= 55296 and u <= 57343:
                     u = 65533
-                parts.append(str(char(u)))
+                buf.char(u)
             else:
                 self.fail("Invalid \\escape", esc)
-            run = self.pos
+            i = self.pos
+            run = i
 
     def array(var self) -> Json throws ValueError:
         """Read an array at its `[`.
@@ -444,6 +604,7 @@ class JsonReader:
         self.skip_ws()
         if self.at(self.pos) == 93:
             self.pos += 1
+            self.depth -= 1
             return JsonArray(out)
         while true:
             self.skip_ws()
@@ -452,6 +613,7 @@ class JsonReader:
             var b = self.at(self.pos)
             if b == 93:
                 self.pos += 1
+                self.depth -= 1
                 return JsonArray(out)
             if b != 44:
                 self.fail("Expecting ',' delimiter", self.pos)
@@ -472,6 +634,7 @@ class JsonReader:
         self.skip_ws()
         if self.at(self.pos) == 125:
             self.pos += 1
+            self.depth -= 1
             return JsonObject(out)
         while true:
             self.skip_ws()
@@ -488,6 +651,7 @@ class JsonReader:
             var b = self.at(self.pos)
             if b == 125:
                 self.pos += 1
+                self.depth -= 1
                 return JsonObject(out)
             if b != 44:
                 self.fail("Expecting ',' delimiter", self.pos)

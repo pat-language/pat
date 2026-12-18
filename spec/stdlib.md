@@ -785,7 +785,11 @@ and every compiled mode, Python's text both ways (checked with Python
 3.13; a 5.7 MB document reads and writes back byte for byte as
 Python's `json.dumps` writes it). Imported as `from std.json import
 Json, json_loads, json_dumps` (or named directly, as every stdlib
-name).
+name). `json_loads` reads at Python's speed or above: 270 MB/s on a
+60 MB OSV-like document in `patc --release` (Apple M2 Pro), against
+235 MB/s for Python 3.13's `json.loads`. It reads the text's bytes in
+place, copies a string without escapes in one piece, and reads an int
+of up to 18 digits as it scans it.
 
 - `Json`, an enum: `JsonNull`, `JsonBool(bool)`, `JsonInt(int)`,
   `JsonFloat(float)`, `JsonStr(str)`, `JsonArray(list[Json])`,

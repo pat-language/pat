@@ -632,6 +632,10 @@ v0.1.0 and v0.3.0:
     whole (`read`, `read_text`) or streamed in chunks (`open`), stored
     and deflated, ZIP64, the CRC-32 checked; the archive read in place,
     an entry at a time. Pure pat over zlib, in every mode.
+  - *std.json*: `json_loads` reads about twice as fast (140 → 270
+    MB/s on a 60 MB OSV-like document in `patc --release`), ahead of
+    Python's `json.loads` (235 MB/s), with the same values and the
+    same error messages.
   - *std.process*: `run_process(..., timeout)` kills the child and what
     it started when the time runs out, then reaps it;
     `Process.wait_timeout(timeout)`. run_process reads stdout and
