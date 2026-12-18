@@ -833,12 +833,8 @@ def __zip_bytes(p: ptr[uint8], n: int) -> list[uint8]:
     n: their count.
     returns: the list.
     """
-    var out: list[uint8] = []
-    out.reserve(n)
     unsafe:
-        for i in range(n):
-            out.append(p[i])
-    return out
+        return p.to_bytes(n)
 
 def __zip_u16(p: ptr[uint8], at: int) -> int:
     """A little-endian 16-bit number.

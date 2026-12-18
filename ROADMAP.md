@@ -670,6 +670,10 @@ v0.1.0 and v0.3.0:
     in move row: fig.attach(a)`).
   - *std.ptr*: `p.to_bytes(n)` on a `ptr[uint8]`, a new `list[uint8]`
     of its first n bytes copied at once, in every mode and on wasm.
+    std.zip's, std.gzip's `gunzip` and TlsConn's byte reads use it:
+    reading a 29 MB archive of OSV-like JSON (177 MB inflated) entry by
+    entry takes 0.10 s with `patc --release` (0.44 s before; Python's
+    zipfile 0.11 s).
   - *std.dataframe*: a NaN cell is missing, as in pandas: `sum`,
     `mean`, `count`, `min` and `max` skip it, grouped or not, and
     `describe` leaves it out. `write_df` writes tabs to a `.tsv` (or

@@ -474,8 +474,7 @@ async def __tls_read_list(c: TlsConn, n: int) -> list[uint8] throws IoError:
         var buf: ptr[uint8] = alloc(size)
         try:
             var r = __tls_read(c, buf, size, __tls_deadline(c.__timeout))
-            for i in range(r):
-                out.append(buf[i])
+            out = buf.to_bytes(r)
         except IoError as e:
             buf.free()
             raise e

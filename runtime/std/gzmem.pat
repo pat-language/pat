@@ -34,8 +34,7 @@ def __gz_bytes_out(addr: int, n: int) -> list[uint8]:
         return out
     unsafe:
         var p: ptr[uint8] = ptr_at(addr)
-        for i in range(n):
-            out.append(p[i])
+        out = p.to_bytes(n)
         __c_free(p)
     return out
 
