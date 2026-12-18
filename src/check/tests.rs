@@ -2457,3 +2457,12 @@ fn unfixed_type_arguments() {
         assert!(err.contains(want), "{}\n{}", src, err);
     }
 }
+
+/// Python's names of str methods pat names otherwise get a hint.
+#[test]
+fn python_str_method_names_hint_pat_ones() {
+    for (py, pat) in [("strip", "trim"), ("lstrip", "trim_start"), ("rstrip", "trim_end"), ("startswith", "starts_with"), ("endswith", "ends_with")] {
+        let err = check_src(&format!("def main():\n    print(\"a \".{}())\n", py)).unwrap_err();
+        assert!(err.contains(&format!("has no attribute or method `{}`", py)) && err.contains(&format!("Python's `{}` is pat's `{}`", py, pat)), "{}", err);
+    }
+}

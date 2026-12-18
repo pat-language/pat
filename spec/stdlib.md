@@ -433,7 +433,9 @@ sqrt` is allowed and redundant); a program's own definition of the name
   — without the leading and trailing blanks, the leading ones, the
   trailing ones; a blank is a space, a tab, a newline or a carriage
   return (Python's `strip()`, `lstrip()`, `rstrip()` also remove the
-  other Unicode whitespace, `\f` and `\v` among them; these keep them)
+  other Unicode whitespace, `\f` and `\v` among them; these keep them).
+  Python's names (`strip`, `lstrip`, `rstrip`, `startswith`,
+  `endswith`) are compile errors whose help names pat's method
 - `lower(self) -> str`, `upper(self) -> str` — the ASCII letters in the
   other case, every other character as it is. Python's `lower()` also
   maps letters beyond ASCII (`"É".lower()` is `"é"`); here `"É"` stays

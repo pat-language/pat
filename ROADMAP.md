@@ -656,6 +656,9 @@ v0.1.0 and v0.3.0:
     `float(flag)` gives 1.0 or 0.0 as the compiled modes do.
     A line read from a `File` or a `GzFile` ends at `\n` or `\r\n`,
     both removed (the `\r` of a CRLF file stayed on every line).
+    `s.rstrip()` and Python's other names of str methods pat names
+    otherwise (`strip`, `lstrip`, `startswith`, `endswith`) get a
+    help naming pat's method (`trim_end`).
 
   **Behaviour changes.** std.fs's IoError texts changed: `cannot read
   x` is now `read x: <reason> (os error N)`, and likewise for the other

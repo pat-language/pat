@@ -2395,6 +2395,23 @@ impl Checker {
                 ));
             }
         }
+        // Python's name of a str method pat names otherwise
+        if matches!(vt, Type::Str) {
+            let pat = match name {
+                "strip" => Some("trim"),
+                "lstrip" => Some("trim_start"),
+                "rstrip" => Some("trim_end"),
+                "startswith" => Some("starts_with"),
+                "endswith" => Some("ends_with"),
+                _ => None,
+            };
+            if let Some(p) = pat {
+                return Err(self.err(
+                    format!("`str` has no attribute or method `{}`\n  help: Python's `{}` is pat's `{}`", name, name, p),
+                    span,
+                ));
+            }
+        }
         Err(self.err(format!("`{}` has no attribute or method `{}`", self.fmt(&vt), name), span))
     }
 
