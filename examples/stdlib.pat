@@ -99,7 +99,8 @@ def io_fs() throws IoError:
     try:
         remove(path)?
     except IoError as e:
-        print(e.message())
+        # the reason without its number: WASI numbers errors its own way
+        print(e.message().split(" (os error")[0])
     eprint("done")
 
 def main() throws IoError:
