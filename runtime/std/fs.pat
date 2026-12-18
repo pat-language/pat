@@ -143,6 +143,22 @@ class File:
             var buf: ptr[uint8] = ptr_at(d[1])
             return Some(__str_make_lossy(buf.offset(d[6]), n))
 
+    def __next_raw(var self) -> Option[str]:
+        """The next line with its line end (`\n`, `\r\n`, none at the end
+        of the file) kept, None at the end: std.csv's reader keeps a
+        quoted field's line ends as they are.
+
+        returns: the line.
+        """
+        unsafe:
+            var d: ptr[int] = ptr_at(self.__d)
+            if d[0] == 0:
+                panic("RuntimeError: file is closed")
+            if __next_line(d) < 0:
+                return None
+            var buf: ptr[uint8] = ptr_at(d[1])
+            return Some(__str_make_lossy(buf.offset(d[6]), d[3] - d[6]))
+
     def fileno(self) -> int:
         """The file's descriptor, as Python's `f.fileno()`: for `poll`
         or a child's `pass_fds`. The File still owns it: closing the File

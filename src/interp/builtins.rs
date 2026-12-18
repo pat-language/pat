@@ -2342,6 +2342,19 @@ pub(crate) fn m_file_next(_i: &mut Interp, recv: Value, _args: Vec<Value>) -> In
     })
 }
 
+/// `f.__next_raw()` — the next line with its line end kept (std.csv's
+/// reader: a quoted field's `\r\n` stays), None at the end
+pub(crate) fn m_file_next_raw(_i: &mut Interp, recv: Value, _args: Vec<Value>) -> InterpResult<Value> {
+    with_file(&recv, |f| {
+        let mut line = Vec::new();
+        match f.read_until(b'\n', &mut line) {
+            Ok(0) => Ok(enum_val("Option", "None", vec![])),
+            Ok(_) => Ok(enum_val("Option", "Some", vec![Value::Str(Rc::new(text_of(&line)))])),
+            Err(e) => Err(Signal::Panic(exception("RuntimeError", &e.to_string()))),
+        }
+    })
+}
+
 pub(crate) fn m_file_write(_i: &mut Interp, recv: Value, args: Vec<Value>) -> InterpResult<Value> {
     use std::io::Write;
     let s = one_arg(args, "write")?;

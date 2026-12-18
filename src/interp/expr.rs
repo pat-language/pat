@@ -241,6 +241,7 @@ impl Interp {
                 NativeVal::File(_) => match name {
                     "read_line" => native(m_file_read_line),
                     "next" => native(m_file_next),
+                    "__next_raw" => native(m_file_next_raw),
                     "read" => native(m_file_read),
                     "lines" => native(m_file_lines),
                     "write" => native(m_file_write),

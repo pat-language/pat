@@ -27,21 +27,23 @@ class CsvReader:
 
         returns: the fields.
         """
-        # the record's lines, line ends kept, and whether a quote is open
-        # at the end of the last: each line is scanned once
+        # the record's lines, line ends kept (a quoted field's `\r\n`
+        # stays one), and whether a quote is open at the end of the last:
+        # each line is scanned once
         var parts: list[str] = []
         var open = false
         while true:
-            match self.__f.next():
+            match self.__f.__next_raw():
                 case Some(l):
                     self.__read += 1
                     if len(parts) == 0:
-                        if l == "" or l == "\r":
+                        if l == "\n" or l == "\r\n" or l == "\r":
                             continue
                         self.line = self.__read
                     # the record's text as read_csv parses it, line ends kept
                     parts.append(l)
-                    parts.append("\n")
+                    if not l.ends_with("\n"):
+                        parts.append("\n")
                     open = __csvr_open(l, self.__sep, open)
                     if not open:
                         return Some(csv_split("".join(parts), self.__sep))
@@ -58,7 +60,7 @@ def __csvr_open(line: str, sep: char, open: bool) -> bool:
     belongs to it): a field that starts with `"` runs to the quote that
     is not doubled.
 
-    line: the line, without its line end.
+    line: the line (a line end in it is neither a quote nor a separator).
     sep: the separator.
     open: whether the line starts inside a quoted field.
     returns: whether a quote is left open.
