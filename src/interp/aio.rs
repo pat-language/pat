@@ -362,7 +362,7 @@ impl Interp {
     /// One coroutine per future, run concurrently; the results in the
     /// futures' order, or the first error (in that order) once all are
     /// done.
-    fn aio_gather(&mut self, futs: Vec<Value>) -> InterpResult<Value> {
+    pub(crate) fn aio_gather(&mut self, futs: Vec<Value>) -> InterpResult<Value> {
         let results: Vec<InterpResult<Value>> = if self.in_coroutine() {
             let me = self.exec_mut().current.unwrap();
             let kids: Vec<usize> = futs.into_iter().map(|f| self.coro_new(f, Some(me))).collect();
@@ -814,7 +814,11 @@ pub(crate) fn bi_spawn_local(interp: &mut Interp, args: Vec<Value>) -> InterpRes
 /// `gather(futures) -> Future[list[T]]`
 pub(crate) fn bi_gather(_interp: &mut Interp, args: Vec<Value>) -> InterpResult<Value> {
     match one_arg(args, "gather")? {
-        Value::List(l) => Ok(aio_value(AioFuture::Gather(l.borrow().clone()))),
+        // the list's last holder hands its futures over
+        Value::List(l) => Ok(aio_value(AioFuture::Gather(match Rc::try_unwrap(l) {
+            Ok(cell) => cell.into_inner(),
+            Err(l) => l.borrow().clone(),
+        }))),
         other => Err(type_error(format!("gather() expects a list of futures, got {}", type_name(&other)))),
     }
 }

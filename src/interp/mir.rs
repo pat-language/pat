@@ -94,7 +94,7 @@ impl Interp {
         };
         // a future is driven to completion here
         let v = match v {
-            Value::MirFuture(f) => match self.call_mir_function(&f.func, f.args.clone()) {
+            Value::MirFuture(f) => match self.drive_mir_future(f) {
                 Ok(v) => v,
                 Err(e @ (Signal::Raise(_) | Signal::Panic(_))) => return Ok(self.new_task(Err(e), site)),
                 Err(other) => return Err(other),

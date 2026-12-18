@@ -960,6 +960,11 @@ pat has two concurrency models, deliberately:
   operations (`sleep`, sockets) suspend. Futures are stackful coroutines:
   each future running concurrently under `gather` has its own stack
   (mapped lazily); an `await` in sequence costs nothing extra.
+- A future holds its call's arguments until it is driven. An `own`
+  parameter of an `async def` then belongs to the call, as a plain
+  function's does: it is dropped once, when the call ends (a return, a
+  raise or a panic). A future let go without being driven drops its
+  arguments with it.
 - Futures are for I/O concurrency (many connections on few threads), not
   for CPU parallelism.
 

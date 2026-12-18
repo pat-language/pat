@@ -972,6 +972,17 @@ impl Interp {
         }
     }
 
+    /// Run a MIR future's function. The last holder of the future hands
+    /// its arguments over (an `own` parameter is then the only holder
+    /// of its value, dropped at the end of the call, as in the compiled
+    /// modes); a future still held elsewhere lends copies.
+    pub(crate) fn drive_mir_future(&mut self, f: Rc<MirFutureVal>) -> InterpResult<Value> {
+        match Rc::try_unwrap(f) {
+            Ok(fv) => self.call_mir_function(&fv.func, fv.args),
+            Err(f) => self.call_mir_function(&f.func, f.args.clone()),
+        }
+    }
+
     /// `await` / `block_on`: a future runs inline inside an executor, as
     /// the root of a new one otherwise; a task gives its outcome.
     pub(crate) fn await_value(&mut self, v: Value) -> InterpResult<Value> {
@@ -984,7 +995,13 @@ impl Interp {
             return self.exec_block_on(v);
         }
         match v {
-            Value::MirFuture(f) => self.call_mir_function(&f.func, f.args.clone()),
+            Value::MirFuture(f) => self.drive_mir_future(f),
+            // the last holder of a gather hands its futures over (each
+            // one's `own` arguments are then its call's)
+            Value::Native(n) if matches!(n.as_ref(), NativeVal::Future(super::aio::AioFuture::Gather(_))) && Rc::strong_count(&n) == 1 => {
+                let Ok(NativeVal::Future(super::aio::AioFuture::Gather(futs))) = Rc::try_unwrap(n) else { unreachable!() };
+                self.aio_gather(futs)
+            }
             Value::Native(n) if matches!(n.as_ref(), NativeVal::Future(_)) => {
                 let NativeVal::Future(f) = n.as_ref() else { unreachable!() };
                 self.await_aio(f)

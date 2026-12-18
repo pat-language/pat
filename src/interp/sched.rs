@@ -382,7 +382,7 @@ impl Interp {
         };
         // a future is driven to completion inside the task
         match v {
-            Value::MirFuture(f) => self.call_mir_function(&f.func, f.args.clone()),
+            Value::MirFuture(f) => self.drive_mir_future(f),
             other => Ok(other),
         }
     }

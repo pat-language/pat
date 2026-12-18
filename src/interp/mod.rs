@@ -1798,6 +1798,14 @@ impl Interp {
                     }
                 }
             }
+            // a future never driven: its arguments let go with it
+            Value::MirFuture(f) => {
+                if let Ok(f) = Rc::try_unwrap(f) {
+                    for x in f.args.into_iter().filter(|x| !matches!(x, Value::Ptr(_))) {
+                        self.run_drop(x);
+                    }
+                }
+            }
             Value::Native(n) => {
                 if Rc::strong_count(&n) > 1 {
                     return;

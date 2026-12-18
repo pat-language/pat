@@ -326,6 +326,7 @@ fn build_program<M: Module>(
         drop_types: DropTypes::default(),
         frozen_params: HashSet::new(),
         fn_tramps: HashMap::new(),
+        tramp_hands_over: false,
         own_params: HashMap::new(),
         fn_directs: HashMap::new(),
         globals: std::collections::HashSet::new(),
@@ -1271,6 +1272,10 @@ struct Codegen<M: Module> {
     /// lifted lambda / function-value name → trampoline FuncId
     /// (generated once per function)
     fn_tramps: HashMap<String, FuncId>,
+    /// The trampoline being built is a future's (`{name}__ft`): it takes
+    /// the future's reference to each `own` argument (the slot cleared),
+    /// which the call then consumes.
+    tramp_hands_over: bool,
     /// lifted lambda / function-value name → its typed entry and ABI key
     /// (none when its ABI has no Result layout)
     fn_directs: HashMap<String, Option<(FuncId, i64)>>,
@@ -2501,7 +2506,7 @@ impl<M: Module> Codegen<M> {
         // an async call returns a Future (not executed): the
         // function's trampoline + its arguments
         if self.func_async.contains(name) {
-            let tramp_addr = self.fn_tramp_addr(builder, name)?;
+            let tramp_addr = self.future_tramp_addr(builder, name)?;
             let (arr, n, temps) = self.lower_args_array(builder, args, vars)?;
             let fut = self.call_rt1(builder, self.rt.future_new, &[tramp_addr, arr, n])?;
             self.release_all(builder, &temps)?;
@@ -5522,7 +5527,8 @@ impl<M: Module> Codegen<M> {
         // try functions, generator bodies — called through the runtime's
         // trampolines, which do not hand references over) and the
         // dispatched methods and operator impls keep the callee-retains
-        // convention
+        // convention. An async function's future hands each `own`
+        // argument over through its trampoline (`future_tramp_addr`)
         let transfer = !is_library_fn(&f.name)
             && !is_library_fn(clif_name)
             && !clif_name.starts_with("__")
@@ -6026,6 +6032,7 @@ impl<M: Module> Codegen<M> {
             call_args.push(v);
         }
         let var_params = self.var_params.get(&lambda_fid.as_u32()).cloned().unwrap_or_default();
+        let own_params = self.own_params.get(&lambda_fid.as_u32()).cloned().unwrap_or_default();
         let mut backs = Vec::new();
         for i in 0..n_total.saturating_sub(n_captures) {
             let v = builder
@@ -6033,6 +6040,12 @@ impl<M: Module> Codegen<M> {
                 .load(types::I64, MemFlagsData::new(), args_ptr, (i * 8) as i32);
             let repr = abi.0.get(n_captures + i).copied().unwrap_or(Repr::Boxed);
             let is_var = var_params.get(n_captures + i).copied().unwrap_or(false);
+            if self.tramp_hands_over && own_params.get(n_captures + i).copied().unwrap_or(false) && repr == Repr::Boxed {
+                // the call takes the future's reference: the future no
+                // longer holds the value (its drop is the callee's)
+                let zero = builder.ins().iconst(types::I64, 0);
+                builder.ins().store(MemFlagsData::new(), zero, args_ptr, (i * 8) as i32);
+            }
             let v = self.tramp_param(&mut builder, v, repr, is_var, i, &mut aggs, &mut backs)?;
             call_args.push(v);
         }
@@ -8351,6 +8364,30 @@ impl<M: Module> Codegen<M> {
     /// The address of a top-level function's trampoline
     /// (`name__t(caps, args, nargs) -> Result`), created on first use.
     /// Used for function values, async calls (Futures) and `spawn`.
+    /// The address of an async function's future trampoline
+    /// (`{name}__ft`): `fn_tramp_addr`'s, but an `own` argument is taken
+    /// from the future (which keeps the others) and dropped by the call.
+    fn future_tramp_addr(&mut self, builder: &mut FunctionBuilder, name: &str) -> Result<Value, String> {
+        let key = format!("{}__ft", name);
+        let tid = match self.fn_tramps.get(&key) {
+            Some(tid) => *tid,
+            None => {
+                let fid = *self.funcs.get(name).ok_or_else(|| format!("Cranelift backend: function `{}` not found", name))?;
+                let n_total = *self.func_param_counts.get(name).ok_or_else(|| format!("Cranelift backend: function `{}` not found", name))?;
+                let wraps_ok = !self.func_throws.get(name).copied().unwrap_or(false);
+                let abi = self.func_sigs.get(name).cloned().unwrap_or((vec![Repr::Boxed; n_total], Repr::Boxed));
+                self.tramp_hands_over = true;
+                let tid = self.lower_lambda_trampoline(&key, fid, 0, n_total, wraps_ok, &abi);
+                self.tramp_hands_over = false;
+                let tid = tid?;
+                self.fn_tramps.insert(key, tid);
+                tid
+            }
+        };
+        let func_ref = self.module.declare_func_in_func(tid, builder.func);
+        Ok(builder.ins().func_addr(self.pointer_type, func_ref))
+    }
+
     fn fn_tramp_addr(&mut self, builder: &mut FunctionBuilder, name: &str) -> Result<Value, String> {
         let fid = self
             .funcs

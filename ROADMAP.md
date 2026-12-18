@@ -630,6 +630,11 @@ v0.1.0 and v0.3.0:
     `Process.wait_timeout(timeout)`. run_process reads stdout and
     stderr together: a child writing much to stderr no longer waits.
 
+  - *Fixes*: an `own` parameter of an `async def` is dropped once, at
+    the end of the call, in every mode (the interpreter never dropped
+    it; the compiled modes released it twice, and the await read a
+    freed value).
+
   **Behaviour changes.** std.fs's IoError texts changed: `cannot read
   x` is now `read x: <reason> (os error N)`, and likewise for the other
   operations (spec/stdlib.md, std.fs). `open` of a directory is an

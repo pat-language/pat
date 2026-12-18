@@ -10840,6 +10840,42 @@ fn a_drop_method_other_than_the_destructor_in_every_mode() {
     runs_in_every_mode("drop_method", &src, "made 1\nu 2\nend\ndrop 1\n");
 }
 
+/// tests/data/borrowing/async_own.pat: an `own` parameter of an `async
+/// def` is dropped once, at the end of the call, in every mode (fixed
+/// bugs: the interpreter never dropped it; the compiled modes released
+/// it twice, the future's reference and the call's, and the await then
+/// read a freed box: ``TypeError: `?` on non-Result value``). A panic
+/// inside drops it before the panic's message.
+#[test]
+fn an_own_parameter_of_an_async_def_in_every_mode() {
+    let src = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/borrowing/async_own.pat")).unwrap();
+    let want = "drop 1\n2\ndrop 2\n-1\nlate\ndrop 3\n3\ndrop 4\n5\ndrop 5\n5\ndrop 6\ncaught ValueError(\"no 6\")\ndrop 8\ndrop 7\n[9, 9]\nnot driven\ndrop 9\n0\ndrop 11\n12\n";
+    runs_in_every_mode("async_own", &src, want);
+    // wasm, when the WASI toolchain is there
+    if Command::new("wasmtime").arg("--version").output().is_ok_and(|o| o.status.success()) {
+        let dir = std::env::temp_dir().join(format!("pat_cli_async_own_wasm_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("a.pat"), &src).unwrap();
+        let st = Command::new(env!("CARGO_BIN_EXE_patc")).args(["a.pat", "-o", "a.wasm", "--target", "wasm"]).current_dir(&dir).output().unwrap();
+        let err = String::from_utf8_lossy(&st.stderr).to_string();
+        if st.status.success() {
+            let run = Command::new("wasmtime").args(["run", "a.wasm"]).current_dir(&dir).output().unwrap();
+            assert_eq!(String::from_utf8_lossy(&run.stdout), want, "wasm");
+        } else {
+            assert!(err.contains("needs a WASI sysroot") || err.contains("needs wasm-ld"), "{}", err);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    let panics = src.replace("if len(argv()) > 1 and argv()[1] == \"panic\":", "if true:");
+    for (mode, ok, out, err) in in_every_mode("async_own_panic", &panics) {
+        if mode == "check" {
+            continue;
+        }
+        assert!(!ok && out.ends_with("12\ndrop 12\n") && err.contains("panic: boom 12"), "{}: {}{}", mode, out, err);
+    }
+}
+
 /// A `drop` whose only parameter is its receiver, taken as `self` or
 /// `var self`, is a compile error at its `def` in every mode: it reads as
 /// a destructor and would not be one (the destructor is `drop(own
