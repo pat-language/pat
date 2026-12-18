@@ -2015,7 +2015,11 @@ for row in move grid:
   figure pixel, 2.0), `.savefig(path) throws IoError, ValueError`,
   `.svg() -> str throws ValueError` (the SVG text `savefig` writes).
   `savefig` raises `ValueError` when no axes is attached, or more than
-  the grid has cells.
+  the grid has cells. A grid's cells are drawn in place
+  (`grid[0][0].bar(...)`) and attached by the loop above, `for row in
+  move grid: for a in move row: fig.attach(a)`, which moves each cell
+  out of the grid moved whole (an element is not moved out by index,
+  `move grid[i][j]`).
 - Text: the SVG holds it as written (the viewer's Helvetica or Arial
   draws it); the PNG draws it with the embedded Arimo outlines (metric-
   compatible), which cover ASCII, Latin-1 (French, German, Spanish,

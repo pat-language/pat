@@ -661,6 +661,9 @@ v0.1.0 and v0.3.0:
     help naming pat's method (`trim_end`).
     An `own` parameter may be changed by the callee, as `own self`
     may: `def draw(ax: own Axes) -> Axes: ax.bar(...)` is accepted.
+    `Figure.subplots`'s docstring and spec/stdlib.md show how a grid's
+    cells are drawn in place and attached (`for row in move grid: for a
+    in move row: fig.attach(a)`).
 
   **Behaviour changes.** std.fs's IoError texts changed: `cannot read
   x` is now `read x: <reason> (os error N)`, and likewise for the other

@@ -3109,7 +3109,16 @@ class Figure:
         return Axes()
 
     def subplots(var self, rows: int, cols: int) -> list[list[Axes]]:
-        """A fresh rows x cols grid of axes; attach each cell before savefig.
+        """A fresh rows x cols grid of axes, row-major. Draw on each cell
+        in place (`grid[0][0].bar(...)`), then move every cell into the
+        figure, in reading order, before savefig:
+
+            for row in move grid:
+                for a in move row:
+                    fig.attach(a)
+
+        A cell is not moved out by index (`move grid[i][j]`): the loop
+        over the grid moved whole takes each.
 
         rows, cols: the grid.
         returns: the axes, row-major.
