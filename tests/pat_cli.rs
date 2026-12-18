@@ -11334,3 +11334,23 @@ fn tls_accept_silent_client_in_every_mode() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// `peer_addr()` and `local_addr()` of both ends of a TCP connection and
+/// of a TLS one (tests/data/tls/addrs.pat): each side's peer is the
+/// other's local address. Every mode std.net's TLS supports.
+#[test]
+fn socket_addresses_in_every_mode() {
+    let dir = std::env::temp_dir().join(format!("pat_cli_addrs_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/tls");
+    for f in ["addrs.pat", "ca.pem", "server.pem", "server.key"] {
+        std::fs::copy(data.join(f), dir.join(f)).unwrap();
+    }
+    let want = "client peer 127.0.0.1 PORT\nclient local 127.0.0.1 other\nserver peer 127.0.0.1 other\nserver local 127.0.0.1 PORT\nsame port true\nhi\ntls client peer 127.0.0.1 PORT\ntls server local 127.0.0.1 PORT\ntls same port true\n";
+    for (mode, mut c) in every_mode_commands(&dir, "addrs.pat") {
+        let out = c.output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&out.stdout), want, "{}: {}", mode, String::from_utf8_lossy(&out.stderr));
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

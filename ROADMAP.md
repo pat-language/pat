@@ -617,6 +617,9 @@ v0.1.0 and v0.3.0:
     cross-builds (`--target x86_64-linux`): mbedTLS's archive is made
     with the target's `llvm-ar` (macOS's `ar` left the ELF objects out,
     and the link missed `pat_tls_client`).
+  - *Socket addresses*: `Conn.peer_addr()` and `local_addr() ->
+    Result[(str, int), IoError]` (and TlsConn's): the numeric host and
+    the port of each end (a Unix domain socket's path and 0).
   - *TLS accept*: `TlsListener.accept()` completes with the connection
     made, its handshake run by its first read or write (within
     `set_timeout`): a client that stays silent no longer holds every

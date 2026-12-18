@@ -292,7 +292,7 @@ impl Interp {
                     let ok = if s.borrow().is_listener() {
                         matches!(name, "accept" | "port" | "close")
                     } else {
-                        matches!(name, "read" | "write" | "read_bytes" | "write_bytes" | "peer_uid" | "close")
+                        matches!(name, "read" | "write" | "read_bytes" | "write_bytes" | "peer_uid" | "peer_addr" | "local_addr" | "close")
                     };
                     if ok { super::aio::m_sock(name).map(BoundKind::Native) } else { None }
                 }

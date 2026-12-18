@@ -691,6 +691,8 @@ pub(crate) fn m_sock(name: &str) -> Option<NativeMethod> {
         "close" => m_sock_close,
         "port" => m_sock_port,
         "peer_uid" => m_sock_peer_uid,
+        "peer_addr" => m_sock_peer_addr,
+        "local_addr" => m_sock_local_addr,
         _ => return None,
     })
 }
@@ -763,6 +765,33 @@ fn m_sock_peer_uid(_i: &mut Interp, recv: Value, _args: Vec<Value>) -> InterpRes
     match peer_uid(fd) {
         Ok(uid) => Ok(enum_val("Result", "Ok", vec![Value::Int(uid as i64)])),
         Err(e) => Ok(enum_val("Result", "Err", vec![exception("IoError", &format!("peer_uid: {}", e))])),
+    }
+}
+
+/// `Conn.peer_addr() -> Result[(str, int), IoError]`: the other end's
+/// numeric host and port (a Unix domain socket's path and 0).
+fn m_sock_peer_addr(_i: &mut Interp, recv: Value, _args: Vec<Value>) -> InterpResult<Value> {
+    sock_addr(&recv, true)
+}
+
+/// `Conn.local_addr() -> Result[(str, int), IoError]`: this end's.
+fn m_sock_local_addr(_i: &mut Interp, recv: Value, _args: Vec<Value>) -> InterpResult<Value> {
+    sock_addr(&recv, false)
+}
+
+fn sock_addr(recv: &Value, peer: bool) -> InterpResult<Value> {
+    let what = if peer { "peer_addr" } else { "local_addr" };
+    let rc = sock_rc(recv);
+    let NativeVal::Socket(s) = rc.as_ref() else { unreachable!() };
+    let r: std::io::Result<(String, i64)> = match &*s.borrow() {
+        Sock::Conn(c) => (if peer { c.peer_addr() } else { c.local_addr() }).map(|a| (a.ip().to_string(), a.port() as i64)),
+        Sock::UnixConn(c) => (if peer { c.peer_addr() } else { c.local_addr() })
+            .map(|a| (a.as_pathname().map(|p| p.to_string_lossy().to_string()).unwrap_or_default(), 0)),
+        _ => return Err(closed(&format!("{}: the connection is closed", what))),
+    };
+    match r {
+        Ok((h, p)) => Ok(enum_val("Result", "Ok", vec![Value::Tuple(Rc::new(vec![Value::Str(h.into()), Value::Int(p)]))])),
+        Err(e) => Ok(enum_val("Result", "Err", vec![exception("IoError", &format!("{}: {}", what, e))])),
     }
 }
 

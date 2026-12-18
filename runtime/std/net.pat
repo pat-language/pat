@@ -27,6 +27,8 @@ extern "C":
     fn __c_pat_sock_is_unix(fd: int) -> int
     fn __c_pat_sock_listen_unix_mode(path: str, mode: int) -> int
     fn __c_pat_sock_peer_uid(fd: int) -> int
+    fn __c_pat_sock_addr(fd: int, peer: int, buf: ptr[uint8]) -> int
+    fn __c_strlen(s: ptr[uint8]) -> int
 
 class Conn:
     """A connected socket (TCP or Unix domain).
@@ -93,6 +95,26 @@ class Conn:
         if r == 0:
             return Err(IoError("peer_uid: not a Unix domain socket"))
         return Err(__net_error("peer_uid", -r))
+
+    def peer_addr(self) -> Result[(str, int), IoError]:
+        """The address of the other end: its host as a numeric IP
+        address (or a Unix domain socket's path) and its port (0 for a
+        Unix domain socket).
+
+        returns: (host, port), or an IoError.
+        """
+        if self.__fd < 0:
+            panic("RuntimeError: peer_addr: the connection is closed")
+        return __net_addr(self.__fd, 1, "peer_addr")
+
+    def local_addr(self) -> Result[(str, int), IoError]:
+        """The address of this end, as `peer_addr` gives the other's.
+
+        returns: (host, port), or an IoError.
+        """
+        if self.__fd < 0:
+            panic("RuntimeError: local_addr: the connection is closed")
+        return __net_addr(self.__fd, 0, "local_addr")
 
     def close(var self):
         """Close the socket (a later operation panics with RuntimeError)."""
@@ -192,6 +214,23 @@ def __net_prepare(fd: int) -> int:
     """
     unsafe:
         return __c_pat_sock_prepare(fd)
+
+def __net_addr(fd: int, peer: int, what: str) -> Result[(str, int), IoError]:
+    """A socket's address (`Conn.peer_addr`, `local_addr`).
+
+    fd: the descriptor.
+    peer: 1 for the other end's, 0 for its own.
+    what: the operation, for the error.
+    returns: (host, port), or an IoError.
+    """
+    unsafe:
+        var buf: ptr[uint8] = alloc(128)
+        var r = __c_pat_sock_addr(fd, peer, buf)
+        var host = __str_make_lossy(buf, __c_strlen(buf))
+        buf.free()
+        if r < 0:
+            return Err(__net_error(what, -r))
+        return Ok((host, r))
 
 def __net_take_fd(c: own Conn) -> int:
     """A connection's descriptor, taken from it (`tls_upgrade`): the Conn

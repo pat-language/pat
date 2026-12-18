@@ -192,6 +192,7 @@ const C_FNS: &[(&str, &[Cap])] = &[
     ("pat_sock_wait_for", &[Net]),
     ("pat_sock_connect_for", &[Net]),
     ("pat_sock_accept", &[Net]),
+    ("pat_sock_addr", &[Net]),
     ("pat_tls_client", &[Net]),
     ("pat_tls_plain", &[Net]),
     ("pat_tls_server", &[Net]),

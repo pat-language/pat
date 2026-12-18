@@ -39,6 +39,7 @@ extern "C":
     fn __c_pat_sock_open(host: str, port: int, listener: int) -> int
     fn __c_pat_sock_accept(fd: int) -> int
     fn __c_pat_sock_prepare(fd: int) -> int
+    fn __c_pat_sock_addr(fd: int, peer: int, buf: ptr[uint8]) -> int
     fn __c_pat_sock_port(fd: int) -> int
     fn __c_close(fd: int32) -> int32
     fn __c_strerror(e: int32) -> ptr[uint8]
@@ -100,6 +101,20 @@ class TlsConn:
         seconds: the limit.
         """
         self.__timeout = seconds
+
+    def peer_addr(self) -> Result[(str, int), IoError]:
+        """The address of the other end, as `Conn.peer_addr` gives it.
+
+        returns: (host, port), or an IoError.
+        """
+        return __tls_addr(self.__h, 1, "peer_addr")
+
+    def local_addr(self) -> Result[(str, int), IoError]:
+        """The address of this end, as `Conn.local_addr` gives it.
+
+        returns: (host, port), or an IoError.
+        """
+        return __tls_addr(self.__h, 0, "local_addr")
 
     def close(var self):
         """Close the connection: the TLS close_notify alert (as far as
@@ -179,6 +194,25 @@ def __tls_text(p: ptr[uint8]) -> str:
     """
     unsafe:
         return __str_make_lossy(p, __c_strlen(p))
+
+def __tls_addr(h: int, peer: int, what: str) -> Result[(str, int), IoError]:
+    """A connection's address (`TlsConn.peer_addr`, `local_addr`).
+
+    h: the connection's handle.
+    peer: 1 for the other end's, 0 for its own.
+    what: the operation, for the error.
+    returns: (host, port), or an IoError.
+    """
+    if h == 0:
+        panic(f"RuntimeError: {what}: the connection is closed")
+    unsafe:
+        var buf: ptr[uint8] = alloc(128)
+        var r = __c_pat_sock_addr(__c_pat_tls_fd(h), peer, buf)
+        var host = __tls_text(buf)
+        buf.free()
+        if r < 0:
+            return Err(__tls_os_error(what, -r))
+        return Ok((host, r))
 
 def __tls_os_error(what: str, e: int) -> IoError:
     """An IoError worded as std.net's.

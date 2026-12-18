@@ -2348,6 +2348,32 @@ int64_t pat_sock_peer_uid(int64_t fd) {
 #endif
 }
 
+/* a connected socket's address (peer 1: the other end's, 0: its own):
+ * the host as text into `buf` (at least 128 bytes: a numeric IPv4 or
+ * IPv6 address, a Unix domain socket's path, "" for an unnamed one) and
+ * the port as the result (0 for a Unix domain socket), or -errno */
+int64_t pat_sock_addr(int64_t fd, int64_t peer, uint8_t *buf) {
+    struct sockaddr_storage a;
+    socklen_t len = sizeof a;
+    memset(&a, 0, sizeof a);
+    buf[0] = 0;
+    int r = peer ? getpeername((int)fd, (struct sockaddr *)&a, &len) : getsockname((int)fd, (struct sockaddr *)&a, &len);
+    if (r < 0) return -errno;
+    if (a.ss_family == AF_UNIX) {
+        struct sockaddr_un *u = (struct sockaddr_un *)&a;
+        size_t off = offsetof(struct sockaddr_un, sun_path);
+        size_t n = len > off ? strnlen(u->sun_path, len - off) : 0;
+        if (n > 127) n = 127;
+        memcpy(buf, u->sun_path, n);
+        buf[n] = 0;
+        return 0;
+    }
+    char serv[16];
+    int e = getnameinfo((struct sockaddr *)&a, len, (char *)buf, 128, serv, sizeof serv, NI_NUMERICHOST | NI_NUMERICSERV);
+    if (e != 0) return -EINVAL;
+    return atoll(serv);
+}
+
 /* std.process's getuid(): the real user id of this process */
 int64_t pat_getuid(void) { return (int64_t)getuid(); }
 

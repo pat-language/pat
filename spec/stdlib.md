@@ -1449,6 +1449,10 @@ The functions over native arrays (spec/types.md, *Native arrays*):
   it when the connection was made (`getpeereid` on macOS and the BSDs,
   `SO_PEERCRED` on Linux): a server tells which local user connected.
   On a TCP connection, `IoError("peer_uid: not a Unix domain socket")`
+- `Conn.peer_addr() -> Result[(str, int), IoError]` — the other end's
+  address: its host as a numeric IP address (`"127.0.0.1"`, `"::1"`)
+  and its port; for a Unix domain socket, its path (`""` for a client's
+  unnamed one) and 0. `Conn.local_addr()` — this end's, the same way.
 - `Conn.read_bytes(n: int) -> Future[list[uint8]]` — up to `n` bytes as
   they are (`[]` at end of stream); `Conn.write_bytes(b: list[uint8]) ->
   Future[none]` — all of `b`. For data that is not UTF-8 text (`read`
@@ -1504,7 +1508,8 @@ functions, which `pat` links.
   the `Conn`; the `Conn` is the `TlsConn`'s from the call on.
 - `TlsConn` — `read(n) -> Future[str]`, `read_bytes(n) ->
   Future[list[uint8]]`, `write(s) -> Future[none]`, `write_bytes(b) ->
-  Future[none]`, `close()`: as `Conn`'s. The end of the stream is `""`
+  Future[none]`, `peer_addr()`, `local_addr()`, `close()`: as `Conn`'s.
+  The end of the stream is `""`
   (`[]`) whether or not the peer sent TLS's close_notify (many servers
   do not: a protocol above knows where its data ends, as HTTP's
   Content-Length does). `close()` sends close_notify as far as the
