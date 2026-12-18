@@ -11312,3 +11312,25 @@ fn tls_upgrade_starttls_in_every_mode() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A TLS listener with a silent client (tests/data/tls/silent_accept.pat):
+/// accept completes without the handshake, which the connection's first
+/// read runs within its timeout in its own future; the next client is
+/// served meanwhile (fixed bug: accept ran the handshake, and the silent
+/// client held every later accept). Every mode std.net's TLS supports.
+#[test]
+fn tls_accept_silent_client_in_every_mode() {
+    let dir = std::env::temp_dir().join(format!("pat_cli_silent_accept_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/tls");
+    for f in ["silent_accept.pat", "ca.pem", "server.pem", "server.key"] {
+        std::fs::copy(data.join(f), dir.join(f)).unwrap();
+    }
+    let want = "HELLO\n[IoError(\"tls accept: handshake timed out\"), served hello]\n";
+    for (mode, mut c) in every_mode_commands(&dir, "silent_accept.pat") {
+        let out = c.output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&out.stdout), want, "{}: {}", mode, String::from_utf8_lossy(&out.stderr));
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -617,6 +617,10 @@ v0.1.0 and v0.3.0:
     cross-builds (`--target x86_64-linux`): mbedTLS's archive is made
     with the target's `llvm-ar` (macOS's `ar` left the ELF objects out,
     and the link missed `pat_tls_client`).
+  - *TLS accept*: `TlsListener.accept()` completes with the connection
+    made, its handshake run by its first read or write (within
+    `set_timeout`): a client that stays silent no longer holds every
+    later accept.
   - *STARTTLS*: `tls_upgrade(conn, host, ca_file)` switches a `Conn`
     to TLS on its own socket after a clear-text exchange (SMTP on port
     587), verified as `tls_connect` is.

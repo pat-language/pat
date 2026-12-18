@@ -131,11 +131,14 @@ class TlsListener:
     __cfg: int
 
     def accept(self) -> Future[TlsConn] throws IoError:
-        """The next connection, once its TLS handshake is done.
+        """The next connection. Its TLS handshake runs with its first
+        read or write (within that operation's timeout), in the future
+        that uses it: a client that stays silent holds only itself, and
+        a failed handshake raises its IoError there (`tls accept: ...`).
 
         returns: the future TlsConn.
         throws IoError: never at the call (the future raises it: accept
-            failed, or the client's handshake did).
+            failed).
         """
         return __tls_accept(self)
 
@@ -429,11 +432,22 @@ async def __tls_accept(l: TlsListener) -> TlsConn throws IoError:
         if h == 0:
             __c_close(int32(fd))
             raise IoError(f"tls accept: {__tls_text(__c_pat_tls_last_error())}")
-    var c = TlsConn(h)
-    var e = __tls_handshake(h, -1.0)
+    # the handshake runs with the connection's first read or write, in
+    # the future that uses it: a client that stays silent holds only its
+    # own connection, not the listener's next accept
+    return TlsConn(h)
+
+def __tls_finish(c: TlsConn, deadline: float) throws IoError:
+    """Finish an accepted connection's handshake (nothing once it is
+    done: a client's is done at tls_connect).
+
+    c: the connection.
+    deadline: a perf_counter() time to give up at (negative: none).
+    throws IoError: the client's handshake failed, or timed out.
+    """
+    var e = __tls_handshake(c.__h, deadline)
     if e != "":
         raise IoError(f"tls accept: {e}")
-    return c
 
 def __tls_read(c: TlsConn, buf: ptr[uint8], n: int, deadline: float) -> int throws IoError:
     """Read up to `n` bytes of a connection into a buffer.
@@ -447,6 +461,7 @@ def __tls_read(c: TlsConn, buf: ptr[uint8], n: int, deadline: float) -> int thro
     """
     if c.__h == 0:
         panic("RuntimeError: read: the connection is closed")
+    __tls_finish(c, deadline)
     while true:
         var r = 0
         unsafe:
@@ -471,6 +486,7 @@ def __tls_write(c: TlsConn, buf: ptr[uint8], n: int, deadline: float) throws IoE
     """
     if c.__h == 0:
         panic("RuntimeError: write: the connection is closed")
+    __tls_finish(c, deadline)
     var done = 0
     while done < n:
         var r = 0

@@ -1517,9 +1517,13 @@ functions, which `pat` links.
   speak TLS with one certificate (PEM chain, the server's first, and its
   PEM private key; a key that is not the certificate's is an IoError).
   Clients are not asked for a certificate. `TlsListener.accept() ->
-  Future[TlsConn]` completes once the client's handshake is done (a
-  client that fails it raises the IoError there: a server loop catches
-  it), `port() -> int`, `close()`. For tests and small services; a
+  Future[TlsConn]` completes with the connection made; its handshake
+  runs with its first read or write, within that operation's timeout
+  (`set_timeout`), in the future that uses it. A server hands each
+  connection to its own future (`spawn_local`): a client that stays
+  silent holds only that one, and one that fails the handshake raises
+  its IoError there (`tls accept: handshake timed out`). `port() ->
+  int`, `close()`. For tests and small services; a
   public service sits behind a server made for it (nginx).
 
 Each name of this section is also importable from std.net (`from
