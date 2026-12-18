@@ -109,6 +109,7 @@ pub const STD_FNS: &[(&str, &str, &[Cap])] = &[
     ("fs", "makedirs", &[FsWrite]),
     ("fs", "rename", &[FsWrite]),
     ("fs", "chmod", &[FsWrite]),
+    ("fs", "remove_tree", &[FsWrite]),
     ("csv", "read_csv", &[FsRead]),
     ("csv", "csv_reader", &[FsRead]),
     ("csv", "write_csv", &[FsWrite]),

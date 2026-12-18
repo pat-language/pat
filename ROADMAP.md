@@ -623,6 +623,8 @@ v0.1.0 and v0.3.0:
     `glob(pattern, recursive)`, Python's `glob.glob`, sorted. A failed
     operation's IoError carries the system's reason, in every mode:
     `read /etc/shadow: Permission denied (os error 13)`.
+    `remove_tree(path)`, Python's `shutil.rmtree`, removing links
+    without following them.
   - *std.gzip*: `gzip(b, level)` and `gunzip(b)` on bytes in memory,
     Python's `gzip.compress` bytes, multi-member data read.
   - *std.process*: `run_process(..., timeout)` kills the child and what

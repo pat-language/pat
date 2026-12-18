@@ -1,14 +1,19 @@
-# names: readlink glob
+# names: readlink glob remove_tree
 # calls: fs
-"""std.fs's `readlink` and `glob`: the same pat in the interpreter and
-every compiled mode, `readlink` over the C runtime (`pat_fs_readlink`),
-`glob` over std.fs's `list_dir`, `is_dir`, `is_link` and `lstat`."""
+"""std.fs's `readlink`, `glob` and `remove_tree`: the same pat in the
+interpreter and every compiled mode, `readlink` and `remove_tree` over
+the C runtime (`pat_fs_readlink`; `pat_fs_lstat`, `pat_fs_list`,
+`pat_fs_remove`), `glob` over std.fs's `list_dir`, `is_dir`, `is_link`
+and `lstat`."""
 
 extern "C":
     fn __c_pat_fs_readlink(path: str, out: ptr[int]) -> int
     fn __c_strerror(e: int32) -> ptr[uint8]
     fn __c_strlen(s: ptr[uint8]) -> int
     fn __c_free(p: ptr[uint8])
+    fn __c_pat_fs_lstat(path: str, out: ptr[int]) -> int
+    fn __c_pat_fs_list(path: str, out: ptr[int]) -> int
+    fn __c_pat_fs_remove(path: str) -> int
 
 def readlink(path: str) -> Result[str, IoError]:
     """A symbolic link's target as stored (Python's `os.readlink`), not
@@ -32,6 +37,109 @@ def readlink(path: str) -> Result[str, IoError]:
         var target = __str_make_lossy(p, n)
         __c_free(p)
         return Ok(target)
+
+def remove_tree(path: str) -> Result[none, IoError]:
+    """Remove a directory and everything in it (Python's
+    `shutil.rmtree`). A symbolic link is removed, never followed: its
+    target and what it holds are left, the tree's links and `path`
+    itself when it is one.
+
+    path: the directory (or a link).
+    returns: Ok, or the IoError of the first removal that failed:
+        `remove_tree <the path that failed>: <reason> (os error N)`; a
+        file that is not a directory is `Not a directory (os error
+        20)`. What was removed before stays removed.
+    """
+    var kind = __rt_kind(path)
+    if kind < 0:
+        return Err(__rt_error(path, -kind))
+    if kind == 4:
+        return __rt_remove(path)
+    # a file that is not a directory: its listing fails with the
+    # system's ENOTDIR
+    return __rt_remove_dir(path)
+
+def __rt_error(path: str, e: int) -> IoError:
+    """remove_tree's IoError.
+
+    path: the path that failed.
+    e: the errno (5, EIO, when not positive).
+    returns: `remove_tree path: <strerror> (os error e)`.
+    """
+    var code = e if e > 0 else 5
+    unsafe:
+        var m = __c_strerror(int32(code))
+        var reason = __str_make_lossy(m, __c_strlen(m))
+        return IoError(f"remove_tree {path}: {reason} (os error {code})")
+
+def __rt_kind(path: str) -> int:
+    """What a path is, a link not followed.
+
+    path: the path.
+    returns: 1 a file, 2 a directory, 3 another kind, 4 a link, or minus
+        the errno.
+    """
+    unsafe:
+        var out: ptr[int] = alloc(3)
+        var e = __c_pat_fs_lstat(path, out)
+        var kind = out[0]
+        out.free()
+        if e != 0:
+            return -e if e > 0 else -5
+        return kind
+
+def __rt_remove(path: str) -> Result[none, IoError]:
+    """Remove a file, a link or an empty directory.
+
+    path: the path.
+    returns: Ok, or the IoError.
+    """
+    unsafe:
+        var e = __c_pat_fs_remove(path)
+        if e != 0:
+            return Err(__rt_error(path, e))
+    return Ok(none)
+
+def __rt_remove_dir(path: str) -> Result[none, IoError]:
+    """Remove a directory (not a link) and what it holds, depth first.
+
+    path: the directory.
+    returns: Ok, or the first IoError.
+    """
+    var names: list[str] = []
+    unsafe:
+        var out: ptr[int] = alloc(1)
+        var n = __c_pat_fs_list(path, out)
+        var addr = out[0]
+        out.free()
+        if n < 0:
+            return Err(__rt_error(path, -n))
+        var buf: ptr[uint8] = ptr_at(addr)
+        var start = 0
+        for i in range(n):
+            if buf[i] == uint8(0):
+                names.append(__str_make_lossy(buf.offset(start), i - start))
+                start = i + 1
+        __c_free(buf)
+    var sep = "" if path.ends_with("/") else "/"
+    for name in names:
+        var child = f"{path}{sep}{name}"
+        var kind = __rt_kind(child)
+        if kind < 0:
+            return Err(__rt_error(child, -kind))
+        if kind == 2:
+            match __rt_remove_dir(child):
+                case Err(e):
+                    return Err(e)
+                case Ok(_):
+                    pass
+        else:
+            match __rt_remove(child):
+                case Err(e):
+                    return Err(e)
+                case Ok(_):
+                    pass
+    return __rt_remove(path)
 
 def glob(pattern: str, recursive: bool = false) -> list[str]:
     """The paths a pattern matches, as Python's `glob.glob` finds them,

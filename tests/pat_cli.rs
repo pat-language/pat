@@ -7455,6 +7455,59 @@ fn every_mode_commands(dir: &Path, file: &str) -> Vec<(String, Command)> {
     out
 }
 
+/// std.fs's `remove_tree` (tests/data/fs/remove_tree.pat) in every mode
+/// and on wasm: a tree removed with its files, its subdirectories and its
+/// links, never what a link points to (a link given is removed itself);
+/// a missing path, a file, and a directory it may not write give
+/// `remove_tree <path>: <reason> (os error N)`, naming the path that
+/// failed.
+#[test]
+fn remove_tree_in_every_mode() {
+    use std::os::unix::fs::{symlink, PermissionsExt};
+    let dir = std::env::temp_dir().join(format!("pat_cli_remove_tree_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::copy(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/fs/remove_tree.pat"), dir.join("rt.pat")).unwrap();
+    let make = |d: &Path| {
+        for sub in ["t/a/b", "keep/inner", "ro/sub"] {
+            std::fs::create_dir_all(d.join(sub)).unwrap();
+        }
+        std::fs::write(d.join("t/a/b/f.txt"), "x").unwrap();
+        std::fs::write(d.join("t/g.txt"), "y").unwrap();
+        std::fs::write(d.join("keep/inner/k.txt"), "k").unwrap();
+        std::fs::write(d.join("ro/sub/f"), "z").unwrap();
+        symlink("../keep", d.join("t/link")).unwrap();
+        symlink("keep", d.join("toplink")).unwrap();
+        std::fs::set_permissions(d.join("ro/sub"), std::fs::Permissions::from_mode(0o555)).unwrap();
+    };
+    let want = "ok\nfalse true\nok\nfalse true\nIoError(\"remove_tree missing: No such file or directory (os error 2)\")\nIoError(\"remove_tree keep/inner/k.txt: Not a directory (os error 20)\")\nIoError(\"remove_tree ro/sub/f: Permission denied (os error 13)\")\ntrue\nok\nfalse\nok\n[]\n";
+    // the program's path absolute: each run's directory is the tree's
+    let file = dir.join("rt.pat").to_string_lossy().into_owned();
+    let mut runs = every_mode_commands(&dir, &file);
+    let wasm_ok = Command::new("wasmtime").arg("--version").output().is_ok_and(|o| o.status.success())
+        && Command::new(env!("CARGO_BIN_EXE_patc")).args(["rt.pat", "-o", "rt.wasm", "--target", "wasm"]).current_dir(&dir).output().unwrap().status.success();
+    if wasm_ok {
+        let mut c = Command::new("wasmtime");
+        c.args(["run", "--dir=."]).arg(dir.join("rt.wasm"));
+        runs.push(("wasm".to_string(), c));
+    }
+    for (mode, mut c) in runs {
+        let work = dir.join("work");
+        make(&work);
+        let out = c.current_dir(&work).output().unwrap();
+        let got = String::from_utf8_lossy(&out.stdout);
+        if mode == "wasm" {
+            // WASI's errno numbers and permissions differ: the removals
+            // only
+            assert!(got.starts_with("ok\nfalse true\nok\nfalse true\n"), "{}: {}{}", mode, got, String::from_utf8_lossy(&out.stderr));
+        } else {
+            assert_eq!(got, want, "{}: {}", mode, String::from_utf8_lossy(&out.stderr));
+        }
+        let _ = std::fs::remove_dir_all(&work);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// `flush()`: a line printed to a pipe arrives while the program still
 /// runs (it then waits a minute, and is killed once the line is read).
 #[test]

@@ -677,7 +677,8 @@ denied (os error 13)`. The operations: `open`, `read` (`read_file`,
 `read_bytes`, `read_head`), `write` (`write_file`, `write_bytes`, a
 `File`'s `write`, without a path), `remove`, `mkdir`, `makedirs`,
 `rename a to b`, `list` (`list_dir`), `stat` (`stat`, `file_size`,
-`mtime`, `file_mode`), `lstat`, `realpath`, `chmod`, `readlink`. The
+`mtime`, `file_mode`), `lstat`, `realpath`, `chmod`, `readlink`,
+`remove_tree` (with the path that failed, inside the tree). The
 number is the system's (WASI's own on wasm).
 
 - `File`: `open(path: str, mode: str = "r") -> Result[File, IoError]`
@@ -714,6 +715,14 @@ number is the system's (WASI's own on wasm).
   a file's bytes, as they are (Python's `open(path, "wb").write(data)`)
 - `exists(path: str) -> bool`
 - `remove(path: str) -> Result[none, IoError]`
+- `remove_tree(path: str) -> Result[none, IoError]` — a directory and
+  everything in it, depth first (Python's `shutil.rmtree`). A symbolic
+  link is removed itself, never followed: a link inside the tree goes
+  and what it points to stays; a `path` that is a link is removed as a
+  link. The first removal that fails ends it with its `IoError`
+  (`remove_tree ro/sub/f: Permission denied (os error 13)`), what was
+  removed before staying removed; a file that is no directory is
+  `Not a directory`
 - `mkdir(path: str) -> Result[none, IoError]` — a new directory; its
   parent exists and the path does not
 - `makedirs(path: str) -> Result[none, IoError]` — the directory and

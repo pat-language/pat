@@ -55,7 +55,7 @@ every public function.
 | Module | For | Python equivalent |
 |---|---|---|
 | std.args | `argv()`, `getopt` (glibc-style options) | `sys.argv`, `getopt` |
-| std.fs | `open`, `read_file`, `write_file`, `list_dir`, `exists`, `mkdir`, `rename`, `remove` | `open`, `os`, `pathlib` |
+| std.fs | `open`, `read_file`, `write_file`, `list_dir`, `exists`, `mkdir`, `rename`, `remove`, `remove_tree` | `open`, `os`, `pathlib` |
 | std.csv, std.csvreader | `read_csv`, `write_csv`, `csv_reader` (streaming): records as `list[str]` | `csv` |
 | std.json, std.yaml, std.toml | a `Json` value from and to text (`json_loads`, `yaml_loads`, `toml_loads`) | `json`, PyYAML, `tomllib` |
 | std.re | `regex(pattern)`: POSIX extended regular expressions | `re` |
