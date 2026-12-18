@@ -3843,6 +3843,13 @@ impl Lowerer<'_> {
                     let owned = !me.is_ref_call(&v) && !is_place(&v);
                     me.declare(&tmp, owned);
                     out.push(mir_stmt(MirStmtKind::Let { mutable: false, name: tmp.clone(), value: v }, a.span));
+                    // an owned value (a temporary, a moved name) goes to
+                    // the task, whose call takes it (an `own` parameter
+                    // drops it at the call's end), not left to the
+                    // spawner's scope
+                    if owned {
+                        return Ok(HirExpr { kind: HirExprKind::Move { name: tmp }, span: a.span });
+                    }
                     Ok(name_expr(&tmp, a.span))
                 };
                 let mut new_args = Vec::new();

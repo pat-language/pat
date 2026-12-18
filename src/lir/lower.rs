@@ -8448,19 +8448,31 @@ impl<M: Module> Codegen<M> {
         }
         self.spawn_counter += 1;
         let name = format!("__spawn{}", self.spawn_counter);
+        // a value the spawn moves (`spawn g(move c)`, a temporary
+        // argument) goes to the task: an `own` parameter of the lifted
+        // function, handed over by its trampoline, which its call takes
+        let mut moved: HashSet<String> = HashSet::new();
+        expr.walk(&mut |x| {
+            if let MirExprKind::Move { name } = &x.kind {
+                moved.insert(name.clone());
+            }
+        });
+        let owns: Vec<bool> = reads.iter().map(|n| moved.contains(n) && vars.contains_key(n)).collect();
         let lifted = MirFunc {
             name: name.clone(),
             type_params: vec![],
             params: reads
                 .iter()
-                .map(|n| crate::ast::Param {
-                    kind: ParamKind::Normal {
-                        name: n.clone(),
-                        ty: Some(crate::ast::TypeExpr::Ref(Box::new(crate::ast::TypeExpr::Name(
-                            "any".to_string(),
-                        )))),
-                        default: None,
-                    },
+                .zip(&owns)
+                .map(|(n, own)| {
+                    let any = Box::new(crate::ast::TypeExpr::Name("any".to_string()));
+                    crate::ast::Param {
+                        kind: ParamKind::Normal {
+                            name: n.clone(),
+                            ty: Some(if *own { crate::ast::TypeExpr::Own(any) } else { crate::ast::TypeExpr::Ref(any) }),
+                            default: None,
+                        },
+                    }
                 })
                 .collect(),
             ret: None,
@@ -8479,18 +8491,27 @@ impl<M: Module> Codegen<M> {
         let saved_indirect = std::mem::take(&mut self.indirect);
         let saved_crr = self.current_returns_result;
         let fid = self.declare_function_named(&lifted, &name, true, &abi)?;
+        let hands_over = owns.iter().any(|o| *o);
+        if hands_over {
+            self.own_params.insert(fid.as_u32(), owns.clone());
+        }
         self.define_function_named(&lifted, &name, fid, true, false, &abi)?;
         self.indirect = saved_indirect;
         self.current_returns_result = saved_crr;
         self.func_param_counts.insert(name.clone(), reads.len());
         self.func_throws.insert(name.clone(), true);
         self.func_sigs.insert(name.clone(), abi);
-        let tramp_addr = self.fn_tramp_addr(builder, &name)?;
+        let tramp_addr = if hands_over { self.future_tramp_addr(builder, &name)? } else { self.fn_tramp_addr(builder, &name)? };
         // the captured values (by value, boxed) are the task's argument
-        // array
+        // array; a moved one leaves the spawner's scope
         let captured: Vec<crate::mir::MirExpr> = reads
             .iter()
-            .map(|n| crate::mir::MirExpr { ty: None, kind: MirExprKind::Name(n.clone()), span })
+            .zip(&owns)
+            .map(|(n, own)| crate::mir::MirExpr {
+                ty: None,
+                kind: if *own { MirExprKind::Move { name: n.clone() } } else { MirExprKind::Name(n.clone()) },
+                span,
+            })
             .collect();
         let (arr, n, temps) = self.lower_args_array(builder, &captured, vars)?;
         // the spawn's place, for the panic of a handle dropped unended

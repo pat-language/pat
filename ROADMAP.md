@@ -661,6 +661,10 @@ v0.1.0 and v0.3.0:
     help naming pat's method (`trim_end`).
     An `own` parameter may be changed by the callee, as `own self`
     may: `def draw(ax: own Axes) -> Axes: ax.bar(...)` is accepted.
+    A value `spawn g(C(1))` or `spawn g(move c)` moves into its task is
+    dropped once, when the task's call ends (an `own` parameter's at
+    the end of `g`), in every mode; it was dropped with the spawner's
+    scope, after the join.
     `Figure.subplots`'s docstring and spec/stdlib.md show how a grid's
     cells are drawn in place and attached (`for row in move grid: for a
     in move row: fig.attach(a)`).

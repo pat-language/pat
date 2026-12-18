@@ -11224,3 +11224,16 @@ g\tx\na\t1.0\na\t\na\t3.0\nb\t\nb\t\nc\t5.0\n\nn\n3\n1 rows x 1 cols\n";
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// tests/data/borrowing/spawn_own.pat: a value a `spawn` moves into its
+/// task (a temporary argument, `move c`) is the task's, as an async
+/// def's `own` parameter is: an `own` parameter drops it at the end of
+/// the call, a borrowing one when the task's call ends, once, in every
+/// mode (fixed bug: it was dropped with the spawner's scope, after the
+/// join). A value the spawn only borrows stays the spawner's.
+#[test]
+fn spawn_moves_its_arguments_in_every_mode() {
+    let src = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/borrowing/spawn_own.pat")).unwrap();
+    let want = "take 1\ndrop 1\njoined 2\ntake 2\ndrop 2\njoined 3\nlook 3\ndrop 3\njoined 3\ndrop 4\ncaught ValueError(\"no 4\")\ndrop 5\njoined 5\nlook 6\njoined 6\nhandles go\ndrop 6\n";
+    runs_in_every_mode("spawn_own", &src, want);
+}

@@ -1282,6 +1282,10 @@ The functions over native arrays (spec/types.md, *Native arrays*):
 
 - `spawn(f) -> Task[T]` — `f` must be `Send`; runs on the thread pool, in
   parallel with other tasks (no GIL). Pool size defaults to the CPU count.
+  `spawn g(a, b)` evaluates the arguments at the spawn; a value it
+  moves (a temporary such as `C(1)`, `move c`) is the task's: an `own`
+  parameter of `g` drops it once, when the call ends (as an async def's
+  does), another parameter when the task's call ends.
 - `Task[T].join() -> T` — block the current task until the result is ready;
   **re-raises the task's exception if it failed** (catch with `try/except`)
 - `Task[T]` implements `Future[T]` — `await task` waits for the result
