@@ -3665,8 +3665,9 @@ fn borrowing_in_four_modes(tag: &str, file: &str) -> Vec<(&'static str, String)>
 /// tests/data/borrowing/arcs.pat: the value an `Arc` or an `Rc` holds
 /// is dropped when its last handle lets go — at a scope's end, at
 /// `del`, with the second of two handles, with the last guard of a
-/// lock whose box is gone, with the list, the class, the task or the
-/// channel holding the handle. Every mode prints the same text (the
+/// lock whose box is gone, with the list, the class, the task (when
+/// its call ends, before the join returns) or the channel holding the
+/// handle. Every mode prints the same text (the
 /// interpreter dropped none of them).
 #[test]
 fn arc_holders_drop_in_every_mode() {
@@ -3676,7 +3677,7 @@ fn arc_holders_drop_in_every_mode() {
         "rc_cloned: after del rc", "  drop 4", "rc_cloned: after del other",
         "locked: key 5", "locked: after del arc, guard live", "  drop 5", "locked: after del guard",
         "  drop 6", "in_list: after del", "  drop 7", "in_field: after del", "  drop 8", "moved_in: after del",
-        "task_holds: after del arc", "task_holds: joined 9", "task_holds: end", "  drop 9",
+        "task_holds: after del arc", "  drop 9", "task_holds: joined 9", "task_holds: end",
         "chan_holds: after del arc", "  drop 10", "chan_holds: after del c", "main: end", "",
     ]
     .join("\n");
@@ -3695,9 +3696,11 @@ fn arc_holders_drop_in_every_mode() {
 /// parameter, `x = y`, a field, a `case` binding, a lambda's capture),
 /// a move on one path only, a loop that binds the name again, a raise
 /// in the callee (propagated, caught), a move in a `try` body (the
-/// compiled modes lift it into a function), a spawned call, a
-/// generator, a module-level binding (the module keeps it). The four
-/// modes print the same text, the expected one.
+/// compiled modes lift it into a function), a generator, a
+/// module-level binding (the module keeps it). A local given to a
+/// spawned call goes to the task: it drops when the task's call ends,
+/// before the join returns. The four modes print the same text, the
+/// expected one.
 #[test]
 fn moved_locals_drop_with_their_new_owner_in_every_mode() {
     let want = [
@@ -3715,7 +3718,7 @@ fn moved_locals_drop_with_their_new_owner_in_every_mode() {
         "propagates: caught", "  in take_raise 24", "  drop 24", "raised_in_callee: caught", "raised_in_callee: end", "moved_in_try: moved 51",
         "  drop 51", "moved_in_try: end", "  consume 26", "  drop 26", "own_self: after consume", "match_move_self: opened 27",
         "  drop 27", "match_move_self: after del", "lambda_capture: call 28", "  in take1 28", "lambda_capture: after take1", "  drop 28",
-        "spawn_own: joined 29", "spawn_own: after join", "  drop 29", "spawn_own_move: joined 30", "spawn_own_move: after join", "  drop 30",
+        "  drop 29", "spawn_own: joined 29", "spawn_own: after join", "  drop 30", "spawn_own_move: joined 30", "spawn_own_move: after join",
         "generator_own: key 31", "generator_own: key 32", "  drop 31", "  drop 32", "generator_own: after loop", "generator_body: box 70",
         "  drop 70", "generator_body: box 71", "  drop 71", "generator_body: after loop", "moved_to_name: read 52", "moved_to_name: after del z",
         "  drop 52", "  drop 33", "returned: after del", "  drop 34", "  drop 35", "list_literal: after del",

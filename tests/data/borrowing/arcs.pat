@@ -79,21 +79,25 @@ def moved_in():
     del arc
     print("moved_in: after del")
 
-def hold(a: own Arc[Item]) -> int:
-    """A task that holds an Arc handle.
+def hold(a: own Arc[Item], go: Channel[int]) -> int:
+    """A task that holds an Arc handle until told to go.
 
     a: the handle.
+    go: the signal, sent once the spawner's handle is gone.
     returns: the key.
     """
+    go.recv()
     return a.key
 
 def task_holds():
-    """The last handle is a task's: it goes with the task."""
+    """The last handle is a task's: it goes when the task's call ends."""
     var arc = Arc(Item(9))
     var mine = arc.clone()
-    var t = spawn hold(move mine)
+    var go: Channel[int] = Channel(1)
+    var t = spawn hold(move mine, go)
     del arc
     print("task_holds: after del arc")
+    go.send(1)
     print("task_holds: joined", t.join())
     print("task_holds: end")
 

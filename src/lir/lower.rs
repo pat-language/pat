@@ -8458,6 +8458,28 @@ impl<M: Module> Codegen<M> {
             }
         });
         let owns: Vec<bool> = reads.iter().map(|n| moved.contains(n) && vars.contains_key(n)).collect();
+        // a moved value the spawned call only borrows stays in the lifted
+        // function's own parameter for the call (registered in its panic
+        // frame, dropped when the task's call ends or unwinds), not in a
+        // temporary of the call, which a panic in the callee would skip;
+        // an `own` parameter of a known callee takes it
+        let mut body = body;
+        if let Some(MirStmt { kind: MirStmtKind::Return { value: Some(e) }, .. }) = body.stmts.first_mut() {
+            if let MirExprKind::Call { func, args, .. } = &mut e.kind {
+                let callee_owns = match &func.kind {
+                    MirExprKind::Name(g) => self.funcs.get(g).and_then(|fid| self.own_params.get(&fid.as_u32())).cloned().unwrap_or_default(),
+                    _ => vec![],
+                };
+                for (i, a) in args.iter_mut().enumerate() {
+                    if let MirExprKind::Move { name: n } = &a.kind {
+                        let owned_capture = reads.iter().zip(&owns).any(|(r, o)| *o && r == n);
+                        if owned_capture && !callee_owns.get(i).copied().unwrap_or(false) {
+                            a.kind = MirExprKind::Name(n.clone());
+                        }
+                    }
+                }
+            }
+        }
         let lifted = MirFunc {
             name: name.clone(),
             type_params: vec![],
