@@ -1551,6 +1551,29 @@ impl Checker {
                         span,
                     ));
                 }
+                // a prelude builtin takes its arguments by position, each
+                // one but an optional last
+                if let HirExprKind::Name(n) = &func.kind {
+                    if let Some(ps) = self.prelude_builtin_params(n) {
+                        let shown = format!(
+                            "{}({})",
+                            n,
+                            ps.iter().map(|p| p.strip_suffix('=').map_or(p.to_string(), |q| format!("{}=…", q))).collect::<Vec<_>>().join(", ")
+                        );
+                        if let Some((k, v)) = keywords.first() {
+                            return Err(self.err(
+                                format!("`{}` takes its arguments by position, not as `{}=`: {}", n, k, shown),
+                                v.span,
+                            ));
+                        }
+                        let missing: Vec<String> =
+                            ps.iter().skip(args.len()).filter(|p| !p.ends_with('=')).map(|p| format!("`{}`", p)).collect();
+                        if !missing.is_empty() {
+                            let s = if missing.len() == 1 { "" } else { "s" };
+                            return Err(self.err(format!("missing argument{} {} to `{}`: {}", s, missing.join(", "), n, shown), span));
+                        }
+                    }
+                }
                 // a builtin collection's or str's method has no default:
                 // each parameter takes an argument
                 if let HirExprKind::Attr { value, name } = &func.kind {
@@ -1786,6 +1809,19 @@ impl Checker {
             }
             _ => false,
         }
+    }
+
+    /// The parameters of a call by name of a prelude builtin
+    /// (`format`, `listen_unix`): a name no local, no function of the
+    /// program's own and no default table holds.
+    fn prelude_builtin_params(&self, n: &str) -> Option<&'static [&'static str]> {
+        let shadowed = self.scopes.iter().skip(1).any(|s| s.contains_key(n))
+            || self.param_names.contains_key(n)
+            || self.param_defaults.contains_key(n);
+        if shadowed {
+            return None;
+        }
+        crate::stdlib::builtin_params(n)
     }
 
     fn is_function_value(&self, func: &HirExpr) -> bool {

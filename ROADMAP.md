@@ -647,6 +647,9 @@ v0.1.0 and v0.3.0:
     freed value). The interpreter writes what `eprint` writes at
     once, and stdout line by line on a terminal, as the compiled
     modes do: a program killed has shown its stderr.
+    A prelude builtin called with too few arguments (`format(x)`) or
+    with a keyword argument (`listen_unix(path, mode = 0o600)`) is a
+    checker error naming its parameters.
 
   **Behaviour changes.** std.fs's IoError texts changed: `cannot read
   x` is now `read x: <reason> (os error N)`, and likewise for the other

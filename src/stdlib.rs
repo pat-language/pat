@@ -111,6 +111,93 @@ pub fn sig_type(sig: &str) -> TypeExpr {
     crate::parser::parse_type_text(sig).unwrap_or_else(|e| panic!("stdlib table signature `{}`: {}", sig, e.message))
 }
 
+/// The parameters of the prelude's builtins, by name: the checker names
+/// them when a call leaves one out or passes one by keyword (a builtin
+/// takes its arguments by position). A name ending in `=` is optional.
+/// std.math's functions take `x` (`y`, `z`).
+pub const BUILTIN_PARAMS: &[(&str, &[&str])] = &[
+    ("read_line", &[]),
+    ("stdin", &[]),
+    ("flush", &[]),
+    ("set_threads", &["n"]),
+    ("yield_now", &[]),
+    ("exists", &["path"]),
+    ("remove", &["path"]),
+    ("mkdir", &["path"]),
+    ("makedirs", &["path"]),
+    ("rename", &["src", "dst"]),
+    ("list_dir", &["path"]),
+    ("is_dir", &["path"]),
+    ("is_file", &["path"]),
+    ("is_link", &["path"]),
+    ("stat", &["path"]),
+    ("lstat", &["path"]),
+    ("file_size", &["path"]),
+    ("mtime", &["path"]),
+    ("read_head", &["path", "n"]),
+    ("realpath", &["path"]),
+    ("getcwd", &[]),
+    ("write_bytes", &["path", "data"]),
+    ("file_mode", &["path"]),
+    ("chmod", &["path", "mode"]),
+    ("len", &["x"]),
+    ("py_run", &["code"]),
+    ("py_eval", &["expr"]),
+    ("argv", &[]),
+    ("getopt", &["args", "valued"]),
+    ("format", &["x", "spec"]),
+    ("exit", &["code"]),
+    ("perf_counter", &[]),
+    ("open", &["path", "mode="]),
+    ("read_file", &["path"]),
+    ("read_bytes", &["path"]),
+    ("write_file", &["path", "contents"]),
+    ("par_map", &["xs", "f"]),
+    ("matmul", &["a", "b"]),
+    ("inv", &["a"]),
+    ("eigh", &["a"]),
+    ("save_npy", &["path", "a"]),
+    ("load_npy", &["path"]),
+    ("map_npy", &["path"]),
+    ("py_set_array", &["name", "a"]),
+    ("py_eval_array", &["expr"]),
+    ("alloc", &["n"]),
+    ("ptr_at", &["a"]),
+    ("float_from_bits", &["u"]),
+    ("type_desc", &["x"]),
+    ("block_on", &["fut"]),
+    ("connect", &["host", "port"]),
+    ("listen", &["host", "port"]),
+    ("connect_unix", &["path"]),
+    ("listen_unix", &["path", "mode="]),
+    ("sleep", &["seconds"]),
+    ("spawn_local", &["fut"]),
+    ("gather", &["futures"]),
+    ("csv_split", &["line", "sep"]),
+    ("csv_join", &["fields", "sep"]),
+    ("read_csv", &["path", "sep"]),
+    ("write_csv", &["path", "rows", "sep"]),
+    ("regex", &["pattern"]),
+    ("gz_open", &["path", "mode"]),
+    ("time_ns", &[]),
+    ("local_utc_offset", &["t"]),
+];
+
+/// A prelude builtin's parameters (`BUILTIN_PARAMS`, std.math's).
+pub fn builtin_params(name: &str) -> Option<&'static [&'static str]> {
+    use crate::num::{MATH1, MATH2, MATH3, MATH_PRED};
+    if MATH1.contains(&name) || MATH_PRED.contains(&name) {
+        return Some(&["x"]);
+    }
+    if MATH2.contains(&name) {
+        return Some(if name == "atan2" { &["y", "x"] } else { &["x", "y"] });
+    }
+    if MATH3.contains(&name) {
+        return Some(&["x", "y", "z"]);
+    }
+    BUILTIN_PARAMS.iter().find(|(n, _)| *n == name).map(|(_, ps)| *ps)
+}
+
 /// The parameter count of a table signature.
 pub fn arity(sig: &str) -> usize {
     match sig_type(sig) {

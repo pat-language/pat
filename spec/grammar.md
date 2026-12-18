@@ -561,6 +561,11 @@ name, or both (positional first): `connect("a")`, `connect("a", 80)`,
   parameter left out (`missing argument `port` to `connect``); a
   function value (a parameter of type `fn(...)`, a lambda bound to a
   name) takes all its parameters, by position.
+- A builtin of the prelude (`format`, `open`, `listen_unix`, std.math's
+  functions) takes its arguments by position, each one but an optional
+  last: a call leaving one out or naming one is a compile error that
+  shows the builtin's parameters (`missing argument `spec` to `format`:
+  format(x, spec)`).
 - A method named without its call (`b.shape`) is a function value: it
   goes where a function type is expected (`apply(b.shape)` for
   `f: fn() -> list[int]`, `var g = b.shape`). It holds its receiver:

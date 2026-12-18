@@ -2193,7 +2193,15 @@ fn calls_missing_arguments_are_refused() {
     assert_eq!(err, "2:12: missing argument: `h` takes 2 arguments, got 1");
     // a prelude builtin takes each of its arguments
     let err = check_src("def main():\n    print(read_csv(\"x.csv\"))\n").unwrap_err();
-    assert_eq!(err, "2:11: missing argument: `read_csv` takes 2 arguments, got 1");
+    assert_eq!(err, "2:11: missing argument `sep` to `read_csv`: read_csv(path, sep)");
+    let err = check_src("def main():\n    print(format(3))\n").unwrap_err();
+    assert_eq!(err, "2:11: missing argument `spec` to `format`: format(x, spec)");
+    // an optional last argument may be left out, not passed by keyword
+    check_src("def main():\n    print(listen_unix(\"s\"))\n").unwrap();
+    let err = check_src("def main():\n    print(listen_unix(\"s\", mode = 384))\n").unwrap_err();
+    assert_eq!(err, "2:35: `listen_unix` takes its arguments by position, not as `mode=`: listen_unix(path, mode=…)");
+    // a function of the program's own of a builtin's name keeps its own
+    check_src("def format(x: int) -> str:\n    return \"\"\n\n\ndef main():\n    print(format(3))\n").unwrap();
 }
 
 /// A float's encoding: `to_bits()` gives the unsigned type of its width,
