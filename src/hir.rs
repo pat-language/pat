@@ -753,8 +753,9 @@ pub fn lower_with_imports_shadowed(
             }
         }
     }
+    let hidden = hidden_names(module, ctx);
     let mut shadowed = std::collections::HashSet::new();
-    if !l.names.is_empty() || !l.dotted.is_empty() || !l.module_aliases.is_empty() || !imported_aliases.is_empty() {
+    if !l.names.is_empty() || !l.dotted.is_empty() || !l.module_aliases.is_empty() || !imported_aliases.is_empty() || !hidden.is_empty() {
         let mut r = Renamer {
             names: &l.names,
             dotted: &l.dotted,
@@ -762,14 +763,63 @@ pub fn lower_with_imports_shadowed(
             variants: ctx.variants,
             scopes: Vec::new(),
             shadowed: std::cell::RefCell::new(std::collections::HashSet::new()),
+            hidden: &hidden,
+            unseen: None,
         };
         r.stmts(&mut stmts);
+        if let Some((n, k, span)) = r.unseen {
+            let from = if k.is_empty() { "the program's entry module".to_string() } else { format!("`{}`", k) };
+            let help = if k.is_empty() { String::new() } else { format!(" (`from {} import {}`)", k, n) };
+            return Err(HirError {
+                message: format!("`{}` is not defined in this module: it is defined in {}, which this module must import itself{}", n, from, help),
+                span: Some(span),
+            });
+        }
         shadowed = r.shadowed.into_inner();
     }
     let mut out = HirModule { doc: module.doc.clone(), stmts };
     let known = variant_names(&out);
     resolve_patterns(&mut out, &known);
     Ok((out, shadowed))
+}
+
+/// The module-level names of the program's other modules that a module
+/// cannot see, each with its module's key: a module sees its own
+/// definitions, the prelude, std and what it imports itself (a name
+/// another module imports is not passed on). A builtin's or std's name,
+/// an enum variant and a generated name (`k__wgsl`) are left out.
+fn hidden_names(module: &Module, ctx: &ImportContext) -> std::collections::HashMap<String, String> {
+    let mut out = std::collections::HashMap::new();
+    if ctx.exports.len() < 2 {
+        return out;
+    }
+    let mut seen = crate::modules::exports_of(module);
+    for s in &module.stmts {
+        if let StmtKind::ImportFrom { names, .. } = &s.kind {
+            seen.extend(names.iter().map(|n| n.alias.clone().unwrap_or_else(|| n.name.clone())));
+        }
+    }
+    let mut builtin = crate::check::Checker::prelude_names();
+    builtin.extend(crate::codegen::std_module_names());
+    for (key, names) in ctx.exports {
+        if key == &ctx.module_key {
+            continue;
+        }
+        for n in names {
+            let linked = ctx.linked.get(key).and_then(|m| m.get(n)).map_or(n.as_str(), |t| t.as_str());
+            if seen.contains(n)
+                || n == "main"
+                || n.contains("__")
+                || builtin.contains(n)
+                || BUILTINS.contains(&n.as_str())
+                || ctx.variants.contains(linked)
+            {
+                continue;
+            }
+            out.insert(n.clone(), key.clone());
+        }
+    }
+    out
 }
 
 /// The mark of a std module's name reached through its alias (`m.f`
@@ -2087,6 +2137,11 @@ struct Renamer<'a> {
     scopes: Vec<std::collections::HashSet<String>>,
     /// the `m.x` targets a local of the same name captures
     shadowed: std::cell::RefCell<std::collections::HashSet<String>>,
+    /// the module-level names of the other modules this module neither
+    /// defines nor imports, each with its module's key
+    hidden: &'a std::collections::HashMap<String, String>,
+    /// the first use of a hidden name: the name, its module, the place
+    unseen: Option<(String, String, Span)>,
 }
 
 impl Renamer<'_> {
@@ -2423,7 +2478,14 @@ impl Renamer<'_> {
             | HirExprKind::Bool(_)
             | HirExprKind::None
             | HirExprKind::ClosureNew { .. } => {}
-            HirExprKind::Name(n) | HirExprKind::Move { name: n } => self.value(n),
+            HirExprKind::Name(n) | HirExprKind::Move { name: n } => {
+                if self.unseen.is_none() && !self.local(n) {
+                    if let Some(k) = self.hidden.get(n.as_str()) {
+                        self.unseen = Some((n.clone(), k.clone(), e.span));
+                    }
+                }
+                self.value(n)
+            }
             HirExprKind::List(xs) | HirExprKind::Tuple(xs) | HirExprKind::Set(xs) => self.exprs(xs),
             HirExprKind::Dict(entries) => {
                 for (k, v) in entries {

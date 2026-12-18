@@ -632,6 +632,27 @@ mod tests {
     }
 
     #[test]
+    fn a_module_sees_only_what_it_imports() {
+        let d = fresh_dir("transitive");
+        write(&d, "b.pat", "\"\"\"B.\"\"\"\n\ndef helper() -> int:\n    \"\"\"H.\"\"\"\n    return 1\n");
+        let a = "\"\"\"A.\"\"\"\n\nfrom b import helper\n\ndef f() -> int:\n    \"\"\"F.\"\"\"\n    return helper() + 1\n\ndef g() -> int:\n    \"\"\"G.\"\"\"\n    return 2\n";
+        write(&d, "a.pat", a);
+        // a name `a` imports is not passed on to its importer
+        write(&d, "main.pat", "\"\"\"Entry.\"\"\"\n\nfrom a import f\n\ndef main():\n    \"\"\"Run.\"\"\"\n    print(f() + helper())\n");
+        let err = link(&load_program(&d.join("main.pat")).unwrap()).unwrap_err();
+        assert_eq!(err.line, 7, "{}", err.message);
+        assert!(err.message.contains("`helper` is not defined in this module: it is defined in `b`"), "{}", err.message);
+        assert!(err.message.contains("`from b import helper`"), "{}", err.message);
+        // nor is a definition of `a` the entry does not import
+        write(&d, "main.pat", "\"\"\"Entry.\"\"\"\n\nfrom a import f\n\ndef main():\n    \"\"\"Run.\"\"\"\n    print(f() + g())\n");
+        let err = link(&load_program(&d.join("main.pat")).unwrap()).unwrap_err();
+        assert!(err.message.contains("`g` is not defined in this module"), "{}", err.message);
+        // imported, or a local of the same name: linked
+        write(&d, "main.pat", "\"\"\"Entry.\"\"\"\n\nfrom a import f, g\nimport b\n\ndef main():\n    \"\"\"Run.\"\"\"\n    var helper = 3\n    print(f() + g() + b.helper() + helper)\n");
+        link(&load_program(&d.join("main.pat")).unwrap()).unwrap();
+    }
+
+    #[test]
     fn cycles_and_unknown_names_are_errors() {
         let d = fresh_dir("cycle");
         write(&d, "a.pat", "\"\"\"A.\"\"\"\n\nimport b\n");

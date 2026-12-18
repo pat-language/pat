@@ -21,6 +21,12 @@ from modules.shapes.circle import Circle, area as circle_area
   imported as `mylib.index` by the program and as `index` by its
   sibling is one module, loaded and initialized once, its names the
   same through either path.
+- A module sees its own definitions, the builtins, std and the names it
+  imports itself. A name another module defines or imports is not
+  passed on to that module's importers: using it is a compile error at
+  the use, naming the module to import it from (`` `helper` is not
+  defined in this module: it is defined in `b`, which this module must
+  import itself (`from b import helper`) ``), as Python's NameError.
 - `from a.b import x [as y], z` binds the names directly. A long list
   goes in parentheses, over as many lines as it needs, with an optional
   trailing comma (Python's form):

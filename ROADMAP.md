@@ -658,7 +658,10 @@ v0.1.0 and v0.3.0:
   **Behaviour changes.** std.fs's IoError texts changed: `cannot read
   x` is now `read x: <reason> (os error N)`, and likewise for the other
   operations (spec/stdlib.md, std.fs). `open` of a directory is an
-  IoError in every mode.
+  IoError in every mode. A module sees only its own definitions, the
+  builtins, std and what it imports itself: a name of another module
+  that it does not import (one its import imports, say) is a compile
+  error naming the import to add (spec/modules.md).
 
 - **v0.7.9** (2026-12-15, tag `v0.7.9`): ECDSA P-256.
   - *std.crypto*: ECDSA verification over P-256 with SHA-256 (ES256,
