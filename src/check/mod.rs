@@ -866,6 +866,9 @@ impl Checker {
         // std.net's TLS (runtime/std/tls.pat) waits for its socket: the
         // interpreter's builtin, std.net's function in the compiled modes
         def("__sock_wait_for", Type::Function(vec![Type::Int, Type::Int, Type::Float], Box::new(Type::Int)));
+        // a Conn's descriptor taken from it (tls_upgrade): the
+        // interpreter's builtin, std.net's function in the compiled modes
+        def("__net_take_fd", Type::Function(vec![Type::Class("Conn".into(), vec![])], Box::new(Type::Int)));
         // null() -> ptr[T]  (std.ptr)
         def("null", Type::Function(vec![], Box::new(Type::Ptr(Box::new(Type::Any)))));
         // range(N) / range(lo, hi) / range(lo, hi, step) -> range (lazy)

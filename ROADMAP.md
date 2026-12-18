@@ -613,6 +613,9 @@ v0.1.0 and v0.3.0:
     (macOS's trust store; the bundle file of Debian, RHEL, FreeBSD, or
     `SSL_CERT_FILE`) plus an optional private CA, and the host name
     against the certificate's; there is no switch to turn it off.
+  - *STARTTLS*: `tls_upgrade(conn, host, ca_file)` switches a `Conn`
+    to TLS on its own socket after a clear-text exchange (SMTP on port
+    587), verified as `tls_connect` is.
   - *std.http*: `http_request(method, url, headers, body, body_bytes,
     timeout, max_redirects, ca_file)` → `HttpResponse` (status,
     headers, body, text()), an HTTP/1.1 client in pat over http and

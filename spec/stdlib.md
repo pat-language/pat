@@ -1496,6 +1496,12 @@ functions, which `pat` links.
     CA), `...: The certificate validity has expired`. A connection
     refused is std.net's (`connect host:port: Connection refused (os
     error 61)`).
+- `tls_upgrade(conn: own Conn, host: str, ca_file: str = "") ->
+  Future[TlsConn]` — STARTTLS: the connection switched to TLS on its
+  own socket (SMTP on port 587, IMAP, POP3), its handshake and
+  verification `tls_connect`'s. The clear-text exchange before it (the
+  greeting, `STARTTLS`, the server's go-ahead) is the caller's, over
+  the `Conn`; the `Conn` is the `TlsConn`'s from the call on.
 - `TlsConn` — `read(n) -> Future[str]`, `read_bytes(n) ->
   Future[list[uint8]]`, `write(s) -> Future[none]`, `write_bytes(b) ->
   Future[none]`, `close()`: as `Conn`'s. The end of the stream is `""`

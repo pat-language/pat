@@ -11262,3 +11262,40 @@ fn ptr_to_bytes_in_every_mode() {
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
+
+/// STARTTLS (tests/data/tls/starttls.pat): a connection greeted in
+/// clear by a local server (tests/data/tls/starttls_server.py, Python's
+/// ssl on the server side) is switched to TLS on its own socket by
+/// `tls_upgrade`, then carries a line both ways; a wrong host name fails
+/// the certificate's check. Every mode std.net's TLS supports. Skipped
+/// without python3.
+#[test]
+fn tls_upgrade_starttls_in_every_mode() {
+    use std::io::BufRead;
+    if !Command::new("python3").arg("--version").output().is_ok_and(|o| o.status.success()) {
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("pat_cli_starttls_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/tls");
+    for f in ["starttls.pat", "starttls_server.py", "ca.pem", "server.pem", "server.key"] {
+        std::fs::copy(data.join(f), dir.join(f)).unwrap();
+    }
+    let want = "220 ready\n220 go ahead\nHELLO OVER TLS\n220 ready\n220 go ahead\nIoError(\"tls wrong.example: certificate verify failed: The certificate Common Name (CN) does not match with the expected CN\")\n";
+    for (mode, mut c) in every_mode_commands(&dir, "starttls.pat") {
+        let mut server = Command::new("python3")
+            .args(["-I", "starttls_server.py", "2"])
+            .current_dir(&dir)
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut port = String::new();
+        std::io::BufReader::new(server.stdout.take().unwrap()).read_line(&mut port).unwrap();
+        let out = c.arg(port.trim()).output().unwrap();
+        let _ = server.kill();
+        let _ = server.wait();
+        assert_eq!(String::from_utf8_lossy(&out.stdout), want, "{}: {}", mode, String::from_utf8_lossy(&out.stderr));
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

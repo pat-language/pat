@@ -193,6 +193,17 @@ def __net_prepare(fd: int) -> int:
     unsafe:
         return __c_pat_sock_prepare(fd)
 
+def __net_take_fd(c: own Conn) -> int:
+    """A connection's descriptor, taken from it (`tls_upgrade`): the Conn
+    no longer closes it (the interpreter has a builtin of this name).
+
+    c: the connection.
+    returns: the descriptor (-1 when the connection is closed).
+    """
+    var fd = c.__fd
+    c.__fd = -1
+    return fd
+
 def __sock_wait_for(fd: int, write: int, seconds: float) -> int:
     """Wait until a socket can be read (write 0) or written (1), for at
     most `seconds` (no limit when negative), suspending the running

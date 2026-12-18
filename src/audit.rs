@@ -81,6 +81,7 @@ pub const STD_FNS: &[(&str, &str, &[Cap])] = &[
     ("net", "connect_unix", &[Net]),
     ("net", "listen_unix", &[Net]),
     ("net", "tls_connect", &[Net]),
+    ("net", "tls_upgrade", &[Net]),
     ("net", "tls_listen", &[Net, FsRead]),
     ("http", "http_get", &[Net]),
     ("http", "http_request", &[Net]),

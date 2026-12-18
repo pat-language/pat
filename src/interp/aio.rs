@@ -656,6 +656,30 @@ pub(crate) fn bi_sock_wait_for(interp: &mut Interp, args: Vec<Value>) -> InterpR
     }
 }
 
+/// `__net_take_fd(c) -> int` (std.net's `tls_upgrade`): the
+/// connection's descriptor, which the Conn no longer holds (it is
+/// closed for the program); -1 for a closed one.
+pub(crate) fn bi_net_take_fd(_interp: &mut Interp, args: Vec<Value>) -> InterpResult<Value> {
+    use std::os::fd::IntoRawFd;
+    match one_arg(args, "__net_take_fd")? {
+        Value::Native(n) => {
+            let NativeVal::Socket(s) = n.as_ref() else {
+                return Err(type_error("__net_take_fd(c: Conn)".to_string()));
+            };
+            let old = std::mem::replace(&mut *s.borrow_mut(), Sock::Closed(false));
+            Ok(Value::Int(match old {
+                Sock::Conn(c) => c.into_raw_fd() as i64,
+                Sock::UnixConn(c) => c.into_raw_fd() as i64,
+                other => {
+                    *s.borrow_mut() = other;
+                    -1
+                }
+            }))
+        }
+        _ => Err(type_error("__net_take_fd(c: Conn)".to_string())),
+    }
+}
+
 /// The methods of a Conn / Listener: the async ones return futures.
 pub(crate) fn m_sock(name: &str) -> Option<NativeMethod> {
     Some(match name {
