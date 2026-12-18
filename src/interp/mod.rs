@@ -1515,6 +1515,7 @@ impl Interp {
             ("__event_wait", aio::bi_event_wait),
             ("__sock_wait_for", aio::bi_sock_wait_for),
             ("__net_take_fd", aio::bi_net_take_fd),
+            ("__embed_bytes", builtins::bi_embed_bytes),
         ] {
             def(n, Value::Builtin(n.into(), f));
         }

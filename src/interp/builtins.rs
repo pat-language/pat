@@ -567,6 +567,15 @@ pub(crate) fn bi_getopt(_i: &mut Interp, args: Vec<Value>) -> InterpResult<Value
     ])))
 }
 
+/// `__embed_bytes(hex)`: `embed_bytes("path")` as lowered (src/hir.rs),
+/// the file's bytes from their hexadecimal text.
+pub(crate) fn bi_embed_bytes(_interp: &mut Interp, args: Vec<Value>) -> InterpResult<Value> {
+    let Some(Value::Str(s)) = args.first() else { return Err(type_error("__embed_bytes(hex: str)".to_string())) };
+    let digit = |c: u8| if c >= b'a' { c - b'a' + 10 } else { c - b'0' };
+    let items: Vec<Value> = s.as_bytes().chunks_exact(2).map(|p| Value::IntN(crate::num::Num::U8, (digit(p[0]) * 16 + digit(p[1])) as i64)).collect();
+    Ok(Value::List(Rc::new(RefCell::new(items))))
+}
+
 /// `__zero()`: a match expression's value until its arm sets it (src/hir.rs).
 pub(crate) fn bi_zero(_interp: &mut Interp, _args: Vec<Value>) -> InterpResult<Value> {
     Ok(Value::None)

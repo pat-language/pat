@@ -865,6 +865,9 @@ impl Checker {
         def("__event_wait", Type::Function(vec![ev()], Box::new(Type::None)));
         // std.net's TLS (runtime/std/tls.pat) waits for its socket: the
         // interpreter's builtin, std.net's function in the compiled modes
+        // `embed_bytes("path")` as lowered: the file's bytes in
+        // hexadecimal (runtime/core/str.pat; the interpreter's builtin)
+        def("__embed_bytes", Type::Function(vec![Type::Str], Box::new(Type::List(Box::new(Type::Num(crate::num::Num::U8))))));
         def("__sock_wait_for", Type::Function(vec![Type::Int, Type::Int, Type::Float], Box::new(Type::Int)));
         // a Conn's descriptor taken from it (tls_upgrade): the
         // interpreter's builtin, std.net's function in the compiled modes

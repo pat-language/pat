@@ -28,6 +28,12 @@ pub fn set_file_names(names: Vec<String>) {
     }
 }
 
+/// The path of a source file of the program being linked, by its spans'
+/// `file` index (None for a program without one).
+pub fn file_name(file: usize) -> Option<String> {
+    FILE_NAMES.read().ok().and_then(|n| n.get(file).cloned())
+}
+
 /// A span's place as a run-time message names it: `path:line` (a file
 /// of the runtime library as `<pat runtime/...>`), or `line N` when the
 /// source has no path (a program compiled from a string).

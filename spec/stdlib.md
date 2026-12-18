@@ -146,6 +146,15 @@ allowed but redundant (it aliases the prelude name).
   dict or an ndarray also comes back quiet in the compiled modes, whose
   packed storage converts it (the interpreter keeps it signaling); a
   quiet NaN's payload is kept there too.
+- `embed_str("path") -> str`, `embed_bytes("path") -> list[uint8]` — a
+  file's contents, read when the program is compiled (when it is loaded,
+  for the interpreter) and carried by the program: a logo, a page, a
+  default configuration in a single executable. The path is a string
+  literal, relative to the directory of the source file that calls (a
+  module's own); `embed_str` takes UTF-8 text. A missing file, a path
+  that is not a literal, or `embed_str` of bytes that are not UTF-8 is
+  a compile error. A module's own definition of the name keeps its
+  meaning there.
 
 ## Conventions across the library
 

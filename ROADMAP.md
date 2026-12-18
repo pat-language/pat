@@ -617,6 +617,10 @@ v0.1.0 and v0.3.0:
     cross-builds (`--target x86_64-linux`): mbedTLS's archive is made
     with the target's `llvm-ar` (macOS's `ar` left the ELF objects out,
     and the link missed `pat_tls_client`).
+  - *Embedded files*: `embed_str("path")` and `embed_bytes("path")`
+    give a file's contents read at compile time, the path relative to
+    the calling source file: a single executable carries its logo or
+    page, in every mode and on wasm.
   - *Downloads to a file*: `http_request(..., to_file = path)` writes
     the response's body to the file as it arrives: a 1 GB download
     peaks at 6 MB instead of 2 GB.

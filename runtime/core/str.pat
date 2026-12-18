@@ -149,6 +149,30 @@ def __bytes_make(t: ptr[uint8], n: int) -> list[uint8]:
         d[1] = n
     return out
 
+def __embed_bytes(hex: str) -> list[uint8]:
+    """`embed_bytes("path")` as the compiler lowers it: the file's bytes,
+    from their hexadecimal text (two lower-case digits a byte).
+
+    hex: the digits.
+    returns: the bytes.
+    """
+    var n = hex.byte_len() // 2
+    var out: list[uint8] = __list_new()
+    if n <= 0:
+        return out
+    __list_reserve(out, n)
+    unsafe:
+        var d = __list_data(out)
+        var items: ptr[uint8] = ptr_at(d[0])
+        for i in range(n):
+            var hi = int(hex.byte(2 * i))
+            var lo = int(hex.byte(2 * i + 1))
+            hi = hi - 87 if hi >= 97 else hi - 48
+            lo = lo - 87 if lo >= 97 else lo - 48
+            items[i] = uint8(hi * 16 + lo)
+        d[1] = n
+    return out
+
 def __str_make_lossy(t: ptr[uint8], bytes: int) -> str:
     """A new string of bytes from outside the program (a file, a
     stream, a socket, a terminal, a process; copied): UTF-8, each

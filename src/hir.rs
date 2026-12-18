@@ -850,8 +850,44 @@ fn shadowing_names(module: &Module) -> std::collections::HashSet<String> {
             }
         }
     }
-    out.retain(|n| BUILTINS.contains(&n.as_str()));
+    out.retain(|n| BUILTINS.contains(&n.as_str()) || EMBEDS.contains(&n.as_str()));
     out
+}
+
+/// The calls replaced by a file's contents as the program is lowered
+/// (a definition of the name in the module keeps its own).
+const EMBEDS: &[&str] = &["embed_str", "embed_bytes"];
+
+/// `embed_str("path")` / `embed_bytes("path")`: the file, its path
+/// relative to the directory of the source file calling (the current
+/// directory for a program without a path), read now: a string literal
+/// of its text, or `__embed_bytes` of its bytes in hexadecimal.
+fn embed_call(name: &str, args: &[Expr], keywords: &[(String, Expr)], span: Span) -> Result<HirExprKind, HirError> {
+    let at = |message: String| HirError { message, span: Some(span) };
+    let rel = match (args, keywords) {
+        ([Expr { kind: ExprKind::Str { value, fstring: false, .. }, .. }], []) => value.clone(),
+        _ => return Err(at(format!("`{}` takes one string literal, the file's path: the file is read when the program is compiled", name))),
+    };
+    let mut path = std::path::PathBuf::from(&rel);
+    if path.is_relative() {
+        if let Some(dir) = crate::modules::file_name(span.file).and_then(|f| std::path::Path::new(&f).parent().map(|d| d.to_path_buf())) {
+            path = dir.join(&rel);
+        }
+    }
+    let data = std::fs::read(&path).map_err(|e| at(format!("`{}`: cannot read {}: {}", name, path.display(), e)))?;
+    if name == "embed_str" {
+        let text = String::from_utf8(data).map_err(|_| at(format!("`embed_str`: {} is not UTF-8 text (`embed_bytes` takes any bytes)", path.display())))?;
+        return Ok(HirExprKind::Str(text));
+    }
+    let mut hex = String::with_capacity(data.len() * 2);
+    for b in &data {
+        hex.push_str(&format!("{:02x}", b));
+    }
+    Ok(HirExprKind::Call {
+        func: Box::new(node(HirExprKind::Name("__embed_bytes".to_string()), span)),
+        args: vec![node(HirExprKind::Str(hex), span)],
+        keywords: vec![],
+    })
 }
 
 struct Lowerer {
@@ -1741,6 +1777,12 @@ impl Lowerer {
                     args: vec![HirExpr { kind: empty, span: end }],
                     keywords: vec![],
                 }
+            }
+            ExprKind::Call { func, args, keywords }
+                if matches!(&func.kind, ExprKind::Name(n) if EMBEDS.contains(&n.as_str()) && !self.shadow.contains(n)) =>
+            {
+                let ExprKind::Name(n) = &func.kind else { unreachable!() };
+                embed_call(n, args, keywords, expr.span)?
             }
             ExprKind::Call { func, args, keywords }
                 if matches!(&func.kind, ExprKind::Name(n) if BUILTINS.contains(&n.as_str()) && !self.shadow.contains(n)) =>
