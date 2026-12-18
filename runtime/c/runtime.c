@@ -7906,7 +7906,15 @@ int64_t pat_df_agg_groups(int64_t aw, int64_t bw, int64_t ng, int64_t packed, in
     for (int64_t g = glo; g < ghi; g++) {
         int64_t o0 = B->items[g].i, o1 = B->items[g + 1].i;
         int64_t j = g - glo;
-        if (op == AGG_COUNT) { O->items[j].i = o1 - o0; continue; }
+        if (op == AGG_COUNT) {
+            /* a float column counts its non-NaN cells (pandas' count) */
+            int64_t c = o1 - o0;
+            if (ak == 'f')
+                for (int64_t t = o0; t < o1; t++)
+                    if (isnan(df_slot_f(A->items[B->items[ng + 1 + t].i]))) c--;
+            O->items[j].i = c;
+            continue;
+        }
         if (ak == 'b') {
             Obj *acc = (Obj *)A->items[B->items[ng + 1 + o0].i].p;
             for (int64_t t = o0 + 1; t < o1; t++) {
@@ -7919,15 +7927,20 @@ int64_t pat_df_agg_groups(int64_t aw, int64_t bw, int64_t ng, int64_t packed, in
             continue;
         }
         if (ak == 'f') {
-            double acc = 0.0;
-            if (op == AGG_MIN || op == AGG_MAX) acc = df_slot_f(A->items[B->items[ng + 1 + o0].i]);
+            /* NaN cells are skipped (pandas): the sum of none is 0, the
+             * mean, min and max of none NaN */
+            double acc = (op == AGG_SUM) ? 0.0 : NAN;
+            int64_t k = 0;
             for (int64_t t = o0; t < o1; t++) {
                 double x = df_slot_f(A->items[B->items[ng + 1 + t].i]);
+                if (isnan(x)) continue;
+                if (k == 0 && op != AGG_SUM) acc = (op == AGG_MEAN) ? 0.0 : x;
+                k++;
                 if (op == AGG_SUM || op == AGG_MEAN) acc += x;
                 else if (op == AGG_MIN) { if (x < acc) acc = x; }
                 else { if (x > acc) acc = x; }
             }
-            if (op == AGG_MEAN && o1 > o0) acc /= (double)(o1 - o0);
+            if (op == AGG_MEAN && k > 0) acc /= (double)k;
             double *d = (double *)&O->items[j].i;
             *d = acc;
             continue;

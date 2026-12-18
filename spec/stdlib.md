@@ -1802,7 +1802,10 @@ Expressions are `DfExpr` trees: `column("name")`, arithmetic operators
 (`+ - * / % & |`, both sides `DfExpr`), comparisons as methods
 (`.eq .ne .lt .le .gt .ge`, taking a `DfExpr`), literals via `lit_i` /
 `lit_f` / `lit_s` / `lit_b`, aggregations as methods (`.sum()`, `.mean()`,
-`.count()`, `.min()`, `.max()`) named with `.alias("...")`.
+`.count()`, `.min()`, `.max()`) named with `.alias("...")`. A NaN
+cell is missing, as in pandas: the aggregations skip it (the sum of no
+value is 0, the mean, min and max NaN; `count` counts the others), and
+`describe` leaves it out.
 
 - `read_df(path: str, only: list[str] = [], sep: str = ",", na_values:
   list[str] = default_na_values(), header: bool = true) -> DataFrame
@@ -1884,7 +1887,10 @@ Expressions are `DfExpr` trees: `column("name")`, arithmetic operators
   - `IoError`: the file cannot be read, or a str cell or a header name
     is not UTF-8. `ValueError`: as above, and a name of `only` that is
     not a column
-- `write_df(df: DataFrame, path: str) -> none throws IoError`
+- `write_df(df: DataFrame, path: str) -> none throws IoError` — a
+  header row, then the rows, tab-separated when the path ends in `.tsv`
+  or `.tab` and comma-separated otherwise; a NaN cell is an empty field
+  (pandas' `to_csv`), which read_df reads back as NaN
 - `DataFrame.height: int`, `.names: list[str]`, `.cols: list[Column]`,
   `.schema() -> list[str]`, `.column(name) -> Option[Column]` (`None`
   for a missing name: `df.column("x").unwrap()`, or `match`)

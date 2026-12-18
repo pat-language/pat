@@ -1149,7 +1149,7 @@ class DataFrame:
     def describe(self, cols: list[str], by: str = "") -> DataFrame throws ValueError:
         """Per column (and per group of `by`): n, mean, sd, min, q1,
         median, q3, max (R's summary, rstatix's get_summary_stats; type 7
-        quantiles).
+        quantiles), NaN cells left out (n counts the others).
 
         cols: the numeric columns.
         by: a grouping column ("": none).
@@ -1174,11 +1174,16 @@ class DataFrame:
             for g in lv:
                 var xs: list[float] = []
                 for i in range(v.len()):
-                    if by == "" or groups[i] == g:
+                    # a NaN cell is left out (R's na.rm, rstatix)
+                    if (by == "" or groups[i] == g) and not isnan(v[i]):
                         xs.append(v[i])
                 gcol.append(g)
                 ccol.append(name)
                 stats[0].append(float(xs.len()))
+                if xs.len() == 0:
+                    for k in range(1, 8):
+                        stats[k].append(nan)
+                    continue
                 stats[1].append(mean(xs))
                 stats[2].append(sd(xs))
                 stats[3].append(quantile(xs, 0.0))
@@ -2573,7 +2578,10 @@ def dfc_col_from_box(kind: str, ow: int) -> Column:
     return Column("bool", [], [], [], xb)
 
 def write_df(df: DataFrame, path: str) -> none throws IoError:
-    """Write the frame as a CSV file with a header row.
+    """Write the frame as a CSV file with a header row: separated by
+    tabs when the path ends in `.tsv` or `.tab`, by commas otherwise; a
+    NaN cell as an empty field (pandas' `to_csv`, which read_df reads
+    back as NaN).
 
     df: the frame.
     path: the file.
@@ -2591,9 +2599,15 @@ def write_df(df: DataFrame, path: str) -> none throws IoError:
     for r in range(df.height):
         var row: list[str] = []
         for i in range(vcs.len()):
-            row.append(vcs[i].cell(r))
+            if vcs[i].kind == "float" and isnan(vcs[i].flts[r]):
+                row.append("")
+            else:
+                row.append(vcs[i].cell(r))
         rows.append(row)
-    write_csv(path, rows, ',')?
+    var sep = ','
+    if path.ends_with(".tsv") or path.ends_with(".tab"):
+        sep = '\t'
+    write_csv(path, rows, sep)?
 
 # ----- evaluation -----
 
@@ -4289,9 +4303,41 @@ def __agg_col(arg: Column, op: str, groups: list[list[int]]) -> Column throws Va
     if op == "count":
         var out: list[int] = []
         for g in range(ng):
-            out.append(groups[g].len())
+            var n = groups[g].len()
+            if arg.kind == "float":
+                for r in groups[g]:
+                    if isnan(arg.flts[r]):
+                        n -= 1
+            out.append(n)
         return Column("int", out, [], [], [])
-    if arg.kind == "int" or arg.kind == "float":
+    if arg.kind == "float":
+        # NaN cells are skipped (pandas): the sum of none is 0, the mean,
+        # min and max of none NaN
+        var flts: list[float] = []
+        for g in range(ng):
+            var acc = 0.0
+            var k = 0
+            for r in groups[g]:
+                var x = arg.flts[r]
+                if isnan(x):
+                    continue
+                if op == "sum" or op == "mean":
+                    acc += x
+                elif k == 0:
+                    acc = x
+                elif op == "min":
+                    if x < acc:
+                        acc = x
+                elif x > acc:
+                    acc = x
+                k += 1
+            if op == "mean":
+                acc = acc / float(k) if k > 0 else nan
+            elif op != "sum" and k == 0:
+                acc = nan
+            flts.append(acc)
+        return Column("float", [], flts, [], [])
+    if arg.kind == "int":
         var xs = __as_floats(arg)
         var want_int = arg.kind == "int" and op == "sum"
         if op == "sum" or op == "mean":

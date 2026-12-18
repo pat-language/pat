@@ -11202,3 +11202,25 @@ fn own_parameter_mutated_in_every_mode() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// NaN cells in std.dataframe (tests/data/dataframe/nan_cells.pat), as
+/// pandas treats them: sum, mean, count, min and max skip them, grouped
+/// or not (the sum of none is 0, the others NaN); describe leaves them
+/// out; write_df writes them as empty fields, tab-separated for a .tsv
+/// path, and read_df reads them back as NaN. The same in every mode.
+#[test]
+fn dataframe_nan_cells_in_every_mode() {
+    let dir = std::env::temp_dir().join(format!("pat_cli_df_nan_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::copy(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/dataframe/nan_cells.pat"), dir.join("t.pat")).unwrap();
+    let want = "sum  mean  n  min  max\n9.0  3.0   3  1.0  5.0\n1 rows x 5 cols\n\
+g  sum  mean  n  min  max\na  4.0  2.0   2  1.0  3.0\nb  0.0  nan   0  nan  nan\nc  5.0  5.0   1  5.0  5.0\n3 rows x 6 cols\n\
+column  n    mean  sd   min  q1   median  q3   max\nx       3.0  3.0   2.0  1.0  2.0  3.0     4.0  5.0\n1 rows x 9 cols\n\
+g\tx\na\t1.0\na\t\na\t3.0\nb\t\nb\t\nc\t5.0\n\nn\n3\n1 rows x 1 cols\n";
+    for (mode, mut c) in every_mode_commands(&dir, "t.pat") {
+        let out = c.output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&out.stdout), want, "{}: {}", mode, String::from_utf8_lossy(&out.stderr));
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
