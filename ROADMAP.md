@@ -654,6 +654,8 @@ v0.1.0 and v0.3.0:
     zero-extension in the compiled modes, no runtime call: a loop of
     such conversions runs 10 times faster; the interpreter's
     `float(flag)` gives 1.0 or 0.0 as the compiled modes do.
+    A line read from a `File` or a `GzFile` ends at `\n` or `\r\n`,
+    both removed (the `\r` of a CRLF file stayed on every line).
 
   **Behaviour changes.** std.fs's IoError texts changed: `cannot read
   x` is now `read x: <reason> (os error N)`, and likewise for the other

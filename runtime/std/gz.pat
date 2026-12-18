@@ -246,7 +246,8 @@ def __gz_line(d: ptr[int]) -> int:
         return n
 
 def __gz_scan(d: ptr[int]) -> int:
-    """The next line in the read buffer, its newline removed: found with
+    """The next line in the read buffer, its newline (`\n` or `\r\n`)
+    removed: found with
     `memchr`, the buffer filled by `gzread` as needed (a plain file's
     bytes as they are, a compressed one's inflated), as File's.
 
@@ -263,6 +264,9 @@ def __gz_scan(d: ptr[int]) -> int:
                 var at = nl.addr() - buf.addr()
                 d[9] = d[7]
                 d[7] = at + 1
+                # a CRLF line ends at its `\r` too
+                if at > d[9] and buf[at - 1] == uint8(13):
+                    return at - 1 - d[9]
                 return at - d[9]
             # what is scanned stays scanned once the buffer moves
             scanned = d[8] - d[7]

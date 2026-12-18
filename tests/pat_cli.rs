@@ -11162,3 +11162,25 @@ fn bool_to_number_kinds_in_every_mode() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A CRLF file's lines (tests/data/fs/crlf_lines.pat): `\r\n` and `\n`
+/// both end a line and are removed, by File's `lines`, `read_line` and
+/// iteration and by std.gzip's, in every mode; a lone `\r` is a byte of
+/// the line.
+#[test]
+fn crlf_lines_in_every_mode() {
+    let dir = std::env::temp_dir().join(format!("pat_cli_crlf_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::copy(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/fs/crlf_lines.pat"), dir.join("t.pat")).unwrap();
+    std::fs::write(dir.join("crlf.txt"), "a\tb\t\r\nc\r\n\r\nlone\rcr\nunix\nlast\r").unwrap();
+    assert!(Command::new("gzip").args(["-k", "crlf.txt"]).current_dir(&dir).status().unwrap().success());
+    let lines = "[a\tb\t]\n[c]\n[]\n[lone<CR>cr]\n[unix]\n[last<CR>]\n";
+    let joined = "a\tb\t|c||lone<CR>cr|unix|last<CR>\n";
+    let want = format!("{}a\tb\t\n{}{}{}", joined, &lines[lines.find("[c]").unwrap()..], joined, lines);
+    for (mode, mut c) in every_mode_commands(&dir, "t.pat") {
+        let out = c.output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&out.stdout), want, "{}: {}", mode, String::from_utf8_lossy(&out.stderr));
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

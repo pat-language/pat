@@ -7803,7 +7803,8 @@ def main() throws IoError:
 
     #[test]
     fn gz_lines_from_a_buffer() {
-        let want = "300000 7 7\n4 300000 last\n300009\n4 300009 300009\n5 4 end\n300014\n0 []\n1 [1]\n1 [1]\n2 [2, 1]\n";
+        // (300013: the long line's \r\n ends it, \r included)
+        let want = "300000 7 7\n4 300000 last\n300009\n4 300009 300009\n5 4 end\n300013\n0 []\n1 [1]\n1 [1]\n2 [2, 1]\n";
         assert_eq!(typed_interp_output(GZ_LINES_SRC), want);
         let (out, _, code) = compile_and_run("gzlines", GZ_LINES_SRC);
         assert_eq!((out.as_str(), code), (want, 0));

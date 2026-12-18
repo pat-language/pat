@@ -692,6 +692,9 @@ number is the system's (WASI's own on wasm).
     file — so the program always sees its own writes
   - closed on drop (RAII)
   - `read(var self) -> Result[str, IoError]` — the rest of the file
+  - a line ends at `\n` or `\r\n`, and `lines`, `next`, `read_line`
+    (and `GzFile`'s) remove either, as Python's text mode does; a lone
+    `\r` is a byte of the line
   - `lines(var self) -> Result[list[str], IoError]` — the remaining lines
     (without trailing newlines)
   - `next(var self) -> Option[str]` — the next line without its

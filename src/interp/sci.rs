@@ -688,7 +688,7 @@ impl Gz {
         }
     }
 
-    /// The next line (without its newline); None at the end. A NUL in
+    /// The next line (without its newline, `\n` or `\r\n`); None at the end. A NUL in
     /// the text is a byte of the line: gzgets ends what it read with a
     /// NUL and stops after a newline, so with the buffer filled with
     /// newlines beforehand its last NUL is the end of the bytes read.
@@ -705,6 +705,10 @@ impl Gz {
             let b = &chunk[..chunk.iter().rposition(|&c| c == 0).unwrap_or(0)];
             if b.last() == Some(&b'\n') {
                 out.extend_from_slice(&b[..b.len() - 1]);
+                // a CRLF line ends at its `\r` too
+                if out.last() == Some(&b'\r') {
+                    out.pop();
+                }
                 return Some(out);
             }
             out.extend_from_slice(b);

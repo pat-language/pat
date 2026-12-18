@@ -2301,8 +2301,9 @@ pub(crate) fn text_of(b: &[u8]) -> String {
 }
 
 /// A line read with its newline, as text without it.
+/// A line's text without its newline, `\n` or `\r\n`.
 fn text_line(b: &[u8]) -> String {
-    text_of(b.strip_suffix(b"\n").unwrap_or(b))
+    text_of(b.strip_suffix(b"\r\n").or_else(|| b.strip_suffix(b"\n")).unwrap_or(b))
 }
 
 pub(crate) fn m_file_read_line(_i: &mut Interp, recv: Value, _args: Vec<Value>) -> InterpResult<Value> {

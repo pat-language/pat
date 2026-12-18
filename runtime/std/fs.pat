@@ -245,8 +245,8 @@ def __fill(d: ptr[int]) -> int:
         return got
 
 def __next_line(d: ptr[int]) -> int:
-    """The next line of a reader, its newline removed: it starts at the
-    buffer's byte d[6].
+    """The next line of a reader, its newline (`\n` or `\r\n`) removed:
+    it starts at the buffer's byte d[6].
 
     d: the reader's words.
     returns: the line's length in bytes, -1 at the end of the file.
@@ -260,6 +260,9 @@ def __next_line(d: ptr[int]) -> int:
                 var at = nl.addr() - buf.addr()
                 d[6] = d[3]
                 d[3] = at + 1
+                # a CRLF line ends at its `\r` too
+                if at > d[6] and buf[at - 1] == uint8(13):
+                    return at - 1 - d[6]
                 return at - d[6]
             # what is scanned stays scanned once the buffer moves
             scanned = d[4] - d[3]
