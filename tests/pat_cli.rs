@@ -11354,3 +11354,48 @@ fn socket_addresses_in_every_mode() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// `http_request(..., to_file = ...)` (tests/data/tls/download.pat,
+/// against tests/data/tls/download_server.py): bodies framed by
+/// Content-Length and chunked written to the file with `body` empty, a
+/// followed redirect's target, a redirect returned as the response, a
+/// 404, and a file that cannot be created. Every mode std.http
+/// supports. Skipped without python3.
+#[test]
+fn http_download_to_file_in_every_mode() {
+    use std::io::BufRead;
+    if !Command::new("python3").arg("--version").output().is_ok_and(|o| o.status.success()) {
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("pat_cli_download_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/tls");
+    for f in ["download.pat", "download_server.py"] {
+        std::fs::copy(data.join(f), dir.join(f)).unwrap();
+    }
+    let mut server = Command::new("python3")
+        .args(["-I", "download_server.py"])
+        .current_dir(&dir)
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut port = String::new();
+    std::io::BufReader::new(server.stdout.take().unwrap()).read_line(&mut port).unwrap();
+    let want = "/big/3000000 200 0 3000000 0 [45, 46, 47]\n/chunked/3000000 200 0 3000000 0 [45, 46, 47]\n/redir 200 0 1000 0 [244, 245, 246]\n/redir 302 0 5 109 [118, 101, 100]\n/missing 404 0 2 110 []\nIoError(\"http: no/such/dir/out.bin: No such file or directory (os error 2)\")\n";
+    let mut failed = None;
+    for (mode, mut c) in every_mode_commands(&dir, "download.pat") {
+        let out = c.arg(port.trim()).output().unwrap();
+        let got = String::from_utf8_lossy(&out.stdout).to_string();
+        if got != want {
+            failed = Some(format!("{}: {}\n{}", mode, got, String::from_utf8_lossy(&out.stderr)));
+            break;
+        }
+    }
+    let _ = server.kill();
+    let _ = server.wait();
+    let _ = std::fs::remove_dir_all(&dir);
+    if let Some(f) = failed {
+        panic!("{}", f);
+    }
+}

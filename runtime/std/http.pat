@@ -1,5 +1,5 @@
 # names: http_request http_get HttpResponse
-# calls: tls crypto fmt
+# calls: tls crypto fmt fs
 """std.http: an HTTP/1.1 client, in every mode but wasm, over std.net's
 connections (runtime/std/tls.pat): TLS for https://, plain TCP for
 http://. One request per connection (`Connection: close`); a response's
@@ -7,6 +7,12 @@ body is read whole, framed by Content-Length, chunked transfer coding,
 or the end of the connection. Redirects are followed up to a bound.
 Written in pat over the C functions of runtime/c/tls.c, the same module
 in the interpreter and the compiled modes."""
+
+extern "C":
+    fn __c_fopen(path: str, mode: str) -> ptr[uint8]
+    fn __c_fwrite(buf: ptr[uint8], size: int, n: int, f: ptr[uint8]) -> int
+    fn __c_pat_fclose(f: ptr[uint8]) -> int32
+    fn __c_pat_errno() -> int
 
 class HttpResponse:
     """A response (`http_request`).
@@ -17,7 +23,7 @@ class HttpResponse:
         more than once has its values joined by ", ".
     body: the body's bytes, as the server sent them (a gzip body stays
         compressed: no Accept-Encoding is sent unless the caller sends
-        one).
+        one); empty when `http_request` wrote it to `to_file`.
     url: the URL that answered (the last of the redirects).
     """
     status: int
@@ -313,12 +319,31 @@ class __HttpIn:
                 raise IoError("http: the connection closed in the response's head")
         return ""
 
-    def take(var self, n: int, out: var list[uint8]) throws IoError:
-        """Append the next `n` bytes to a list.
+    def give(var self, k: int, out: var list[uint8], f: ptr[uint8]) throws IoError:
+        """Hand on the next `k` bytes of the buffer: to a file, else to a
+        list.
+
+        k: how many (at most those buffered).
+        out: the list.
+        f: the file (null: the list).
+        throws IoError: the file's write failed.
+        """
+        unsafe:
+            if not f.is_null():
+                if __c_fwrite(self.buf.offset(self.start), 1, k, f) != k:
+                    raise __tls_os_error("http: write", __c_pat_errno())
+            else:
+                for i in range(k):
+                    out.append(self.buf[self.start + i])
+        self.start += k
+
+    def take(var self, n: int, out: var list[uint8], f: ptr[uint8]) throws IoError:
+        """Hand on the next `n` bytes (`give`).
 
         n: how many.
         out: the list.
-        throws IoError: the connection ended first.
+        f: the file (null: the list).
+        throws IoError: the connection ended first, or a write failed.
         """
         var left = n
         while left > 0:
@@ -327,23 +352,18 @@ class __HttpIn:
             var k = self.end - self.start
             if k > left:
                 k = left
-            unsafe:
-                for i in range(k):
-                    out.append(self.buf[self.start + i])
-            self.start += k
+            self.give(k, out, f)
             left -= k
 
-    def rest(var self, out: var list[uint8]) throws IoError:
-        """Append every byte up to the connection's end to a list.
+    def rest(var self, out: var list[uint8], f: ptr[uint8]) throws IoError:
+        """Hand on every byte up to the connection's end (`give`).
 
         out: the list.
-        throws IoError: a read failed.
+        f: the file (null: the list).
+        throws IoError: a read or a write failed.
         """
         while true:
-            unsafe:
-                for i in range(self.start, self.end):
-                    out.append(self.buf[i])
-            self.start = self.end
+            self.give(self.end - self.start, out, f)
             if not self.fill():
                 return
 
@@ -388,6 +408,7 @@ def __http_exchange(
     body: list[uint8],
     timeout: float,
     ca_file: str,
+    to_file: str,
 ) -> HttpResponse throws IoError:
     """One request and its response, on a connection of its own.
 
@@ -397,8 +418,11 @@ def __http_exchange(
     body: the body ([] and a method that sends none: no Content-Length).
     timeout: the longest wait at any one point (negative: no limit).
     ca_file: a PEM file of CAs trusted besides the system's ("": none).
+    to_file: the file the body is written to as it arrives ("": none);
+        a redirect's body (a 3xx with a Location) stays in the response.
     returns: the response (any status).
-    throws IoError: the URL, the connection, or the response.
+    throws IoError: the URL, the connection, the response, or the
+        file.
     """
     var u = __http_url(url)
     var sends = len(body) > 0 or method == "POST" or method == "PUT" or method == "PATCH"
@@ -447,6 +471,51 @@ def __http_exchange(
         if status < 100 or status > 199 or status == 101:
             break
     var out: list[uint8] = []
+    var f: ptr[uint8] = null()
+    if to_file != "" and not (__http_moved(status) and fields.contains("location")):
+        unsafe:
+            f = __c_fopen(to_file, "wb")
+            if f.is_null():
+                raise __tls_os_error(f"http: {to_file}", __c_pat_errno())
+    try:
+        __http_body(inp, method, status, fields, out, f)
+    except IoError as e:
+        if not f.is_null():
+            unsafe:
+                __c_pat_fclose(f)
+        raise e
+    if not f.is_null():
+        unsafe:
+            if int(__c_pat_fclose(f)) != 0:
+                raise __tls_os_error(f"http: {to_file}", __c_pat_errno())
+    return HttpResponse(status, reason, move fields, move out, url)
+
+def __http_moved(status: int) -> bool:
+    """Is the status a redirect that `http_request` follows?
+
+    status: the status code.
+    returns: true for 301, 302, 303, 307 and 308.
+    """
+    return status == 301 or status == 302 or status == 303 or status == 307 or status == 308
+
+def __http_body(
+    inp: var __HttpIn,
+    method: str,
+    status: int,
+    fields: dict[str, str],
+    out: var list[uint8],
+    f: ptr[uint8],
+) throws IoError:
+    """Read a response's body, as its head frames it.
+
+    inp: the response, past its head.
+    method: the request's method.
+    status: the status code.
+    fields: the header fields.
+    out: the list the body goes to (when `f` is null).
+    f: the file the body goes to (null: `out`).
+    throws IoError: the body is ill-framed, or a read or write failed.
+    """
     var bodyless = (
         method == "HEAD"
         or status == 204
@@ -463,7 +532,7 @@ def __http_exchange(
                     while inp.line() != "":
                         pass
                     break
-                inp.take(size, out)
+                inp.take(size, out, f)
                 if inp.line() != "":
                     raise IoError("http: bad chunk end")
         else:
@@ -474,12 +543,11 @@ def __http_exchange(
                         case Some(n):
                             if n < 0:
                                 raise IoError(f"http: bad Content-Length: {cl}")
-                            inp.take(n, out)
+                            inp.take(n, out, f)
                         case None:
                             raise IoError(f"http: bad Content-Length: {cl}")
                 case None:
-                    inp.rest(out)
-    return HttpResponse(status, reason, move fields, move out, url)
+                    inp.rest(out, f)
 
 async def http_request(
     method: str,
@@ -490,6 +558,7 @@ async def http_request(
     timeout: float = 30.0,
     max_redirects: int = 5,
     ca_file: str = "",
+    to_file: str = "",
 ) -> HttpResponse throws IoError:
     """An HTTP/1.1 request to an http:// or https:// URL, and its
     response, of any status. Redirects (301, 302, 303, 307, 308) are
@@ -512,6 +581,10 @@ async def http_request(
         the response).
     ca_file: a PEM file of CAs to trust besides the system's, for
         https ("": none).
+    to_file: a file the response's body is written to as it arrives,
+        whatever its status (created, or emptied first), leaving `body`
+        empty: a download of any size in little memory ("": the body is
+        read into `body`).
     returns: the response.
     throws IoError: a bad URL or header, a connection, TLS or HTTP
         failure, a timeout, or more than `max_redirects` redirects.
@@ -527,19 +600,18 @@ async def http_request(
     var first_host = __http_url(url).authority.lower()
     var hops = 0
     while true:
-        var r = __http_exchange(m, target, hdrs, all, timeout, ca_file)
-        var moved = (
-            r.status == 301
-            or r.status == 302
-            or r.status == 303
-            or r.status == 307
-            or r.status == 308
-        )
+        var r = __http_exchange(m, target, hdrs, all, timeout, ca_file, to_file)
+        var moved = __http_moved(r.status)
         match r.header("location"):
             case Some(loc):
                 if not moved or hops >= max_redirects:
                     if moved and max_redirects > 0:
                         raise IoError(f"http: more than {max_redirects} redirects")
+                    if moved and to_file != "":
+                        # a redirect returned as the response: its body
+                        # was kept, and goes to the file now
+                        write_bytes(to_file, r.body)?
+                        r.body = []
                     return r
                 hops += 1
                 target = __http_join(target, loc)

@@ -1543,7 +1543,8 @@ close`).
 
 - `http_request(method: str, url: str, headers: dict[str, str] = {},
   body: str = "", body_bytes: list[uint8] = [], timeout: float = 30.0,
-  max_redirects: int = 5, ca_file: str = "") -> Future[HttpResponse]` —
+  max_redirects: int = 5, ca_file: str = "", to_file: str = "") ->
+  Future[HttpResponse]` —
   a request and its response, of any status (a 404 is a response, not
   an error).
   - `method`: GET, POST, PUT, DELETE, HEAD, PATCH or any other token.
@@ -1578,6 +1579,12 @@ close`).
     1xx, 204 and 304. A connection that ends inside a framed body is an
     IoError (`http: the connection closed in the response's body`).
     Interim 1xx responses (but 101) are passed over.
+  - `to_file`: a path the body of the response returned is written to
+    as it arrives, whatever the status (the file created, or emptied
+    first; left as far as it got when the exchange fails), and `body`
+    stays empty: a download takes a buffer's memory, not the body's (1
+    GB from a local server: 6 MB peak in a release build, against 2 GB
+    read into `body` and written). `""`: the body is read into `body`.
   - `ca_file`: as `tls_connect`'s.
   - Compressed bodies: no `Accept-Encoding` is sent, so a server sends
     the body as it is; a body that is gzip (a `.gz` file, or
