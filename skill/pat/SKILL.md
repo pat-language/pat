@@ -69,6 +69,7 @@ every public function.
 | std.table | a large delimited file's lines read in parallel byte ranges | — |
 | std.plot | `Figure`, `Axes`: line, scatter, hist, bar, box, heatmap, ... to SVG or PNG: read `plot.md` | `matplotlib`, `seaborn`, ggplot2 |
 | std.gzip, std.bgzf | `gz_open`: gzip read and written; BGZF and tabix region queries | `gzip`, `pysam` |
+| std.zip | `zip_open`: zip archives read entry by entry, streamed | `zipfile` |
 | std.process | child processes on pipes, the environment | `subprocess`, `os.environ` |
 | std.pty | a program on a pseudo-terminal | `pty`, `pexpect` |
 | std.net | TCP and Unix sockets; TLS clients and servers (`tls_connect`, `tls_listen`) | `socket`, `ssl` |

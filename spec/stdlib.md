@@ -1179,6 +1179,56 @@ Each block's CRC is checked.
   - `names: list[str]` — the sequence names, in the index's order
   - `reader: BgzfReader` — the data file
 
+## std.zip
+
+Zip archives read in place (Python's `zipfile.ZipFile` for reading), in
+every mode, wasm too: the central directory is read at `zip_open`, an
+entry's bytes when they are asked for, with `pread`, so an archive larger
+than memory is read one entry at a time and an entry larger than memory
+a chunk at a time. Stored and deflated entries (zlib's raw inflate);
+ZIP64 sizes, offsets and entry counts. Each entry's size and CRC-32 are
+checked when its last byte is read. Pure pat over the C runtime's
+`pat_zip_*` (runtime/std/zip.pat).
+
+- `zip_open(path: str) -> Result[ZipReader, IoError]` — `IoError("zip_open
+  x: not a zip file")` for a file without an end of central directory
+  (a truncated archive among them), the system's reason when it cannot
+  be opened
+- `ZipEntry` (Python's `ZipInfo`): `name` (a path with `/`; a
+  directory's ends with `/`; UTF-8 when the entry's flag says so, code
+  page 437 otherwise, as Python decodes it), `size`, `compressed_size`,
+  `method` (0 stored, 8 deflated), `date_time` (year, month, day, hour,
+  minute, second: the archive's local time, Python's `date_time`),
+  `crc`; `is_dir(self) -> bool`
+- `ZipReader` (closed on drop); reading takes `self`, so entries are read
+  while the list of them is walked:
+  - `entries(self) -> list[ZipEntry]` — in the archive's order
+    (`infolist`); `names(self) -> list[str]` (`namelist`); `get(self,
+    name) -> Option[ZipEntry]` (the last entry of that name, as
+    `getinfo`)
+  - `read(self, name: str) -> Result[list[uint8], IoError]` — an entry's
+    bytes (`ZipFile.read`); `read_entry(self, entry)` the same by entry
+  - `read_text(self, name: str) -> Result[str, IoError]` — an entry's
+    bytes as UTF-8 text, made in one copy (`read(name).decode()`): the
+    fast way to a JSON or text entry
+  - `open(self, name: str) -> Result[ZipEntryReader, IoError]` — the
+    entry as a stream (`ZipFile.open`), which opens the archive again
+    and may outlive the reader; `open_entry(self, entry)` the same by
+    entry
+  - `close(var self)`
+- `ZipEntryReader` (closed on drop): `read(var self, n: int = 65536) ->
+  Result[list[uint8], IoError]` — the next bytes, at most `n`; `[]` at
+  the end, once the size and CRC-32 were checked; `close(var self)`
+- An entry's errors name it and the archive: `zip read x in a.zip:
+  bad CRC-32`, `... no such entry`, `... compression method 12 is not
+  supported (stored and deflated are)`, `... encrypted entries are not
+  supported`, `... corrupt deflate data`, `... not UTF-8 text`.
+
+Reading every entry of a 27 MB archive of 2,000 deflated JSON-lines
+entries (177 MB inflated) as text takes 0.13 s in `patc --release`,
+where Python's `zipfile` takes 0.18 s (Apple M2 Pro); as bytes, 0.6 s
+(each byte appended to the list).
+
 ## std.array
 
 The functions over native arrays (spec/types.md, *Native arrays*):

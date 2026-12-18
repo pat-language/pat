@@ -5042,3 +5042,80 @@ int64_t pat_gz_deflate(const uint8_t *src, int64_t n, int64_t level, int64_t *ou
     out[0] = (int64_t)(intptr_t)buf;
     return (int64_t)len;
 }
+
+/* ---------- std.zip: an archive read in place ---------- */
+
+/* Open a zip archive for reading: the descriptor, its size in out[0];
+   or minus the errno (a directory: EISDIR). */
+int64_t pat_zip_open(const char *path, int64_t *out) {
+    int fd;
+    do fd = open(path, O_RDONLY | O_CLOEXEC);
+    while (fd < 0 && errno == EINTR);
+    if (fd < 0) return -(errno ? errno : EIO);
+    struct stat st;
+    if (fstat(fd, &st) != 0) {
+        int e = errno ? errno : EIO;
+        close(fd);
+        return -e;
+    }
+    if (S_ISDIR(st.st_mode)) {
+        close(fd);
+        return -EISDIR;
+    }
+    out[0] = (int64_t)st.st_size;
+    return fd;
+}
+
+void pat_zip_close(int64_t fd) {
+    if (fd >= 0) close((int)fd);
+}
+
+/* n bytes at byte `at` of the descriptor (fewer at its end): their count,
+   or minus the errno. */
+int64_t pat_zip_pread(int64_t fd, uint8_t *buf, int64_t n, int64_t at) {
+    int64_t r = pat_pread_full(fd, buf, n, at);
+    return r < 0 ? -(errno ? errno : EIO) : r;
+}
+
+/* A raw deflate stream's inflater (zlib, no header): its address. */
+int64_t pat_zip_inflate_new(void) {
+    z_stream *z = (z_stream *)calloc(1, sizeof(z_stream));
+    if (!z || inflateInit2(z, -15) != Z_OK) pat_panic_msg("out of memory");
+    return (int64_t)(intptr_t)z;
+}
+
+/* Inflate from the n bytes at src into the cap bytes at dst: io[0] gets
+   the bytes taken, io[1] the bytes made. 1 at the stream's end, 0 when
+   it goes on (more input or more room), -1 when the data is corrupt. */
+int64_t pat_zip_inflate(int64_t h, const uint8_t *src, int64_t n, uint8_t *dst, int64_t cap, int64_t *io) {
+    z_stream *z = (z_stream *)(intptr_t)h;
+    uInt in = (uInt)(n > 0x40000000 ? 0x40000000 : n), room = (uInt)(cap > 0x40000000 ? 0x40000000 : cap);
+    z->next_in = (Bytef *)src;
+    z->avail_in = in;
+    z->next_out = dst;
+    z->avail_out = room;
+    int r = inflate(z, Z_NO_FLUSH);
+    io[0] = (int64_t)(in - z->avail_in);
+    io[1] = (int64_t)(room - z->avail_out);
+    if (r == Z_STREAM_END) return 1;
+    return r == Z_OK || r == Z_BUF_ERROR ? 0 : -1;
+}
+
+void pat_zip_inflate_free(int64_t h) {
+    z_stream *z = (z_stream *)(intptr_t)h;
+    if (!z) return;
+    inflateEnd(z);
+    free(z);
+}
+
+/* The CRC-32 of n bytes, continued from crc (0 to start). */
+int64_t pat_zip_crc32(int64_t crc, const uint8_t *p, int64_t n) {
+    uLong c = (uLong)crc;
+    while (n > 0) {
+        uInt k = (uInt)(n > 0x40000000 ? 0x40000000 : n);
+        c = crc32(c, p, k);
+        p += k;
+        n -= k;
+    }
+    return (int64_t)c;
+}

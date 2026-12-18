@@ -7508,6 +7508,48 @@ fn remove_tree_in_every_mode() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// std.zip (tests/data/zip/read.pat) on archives Python's zipfile writes
+/// (tests/data/zip/make.py): stored, deflated, an empty entry, a
+/// directory, UTF-8 and code page 437 names, ZIP64 fields and end
+/// records, each entry read whole and in chunks; a bad CRC-32, an
+/// unsupported method, a truncated archive, a file that is no archive,
+/// a missing one. The same output in every mode (and on wasm, but for
+/// WASI's errno number), as Python reads the archives. Skipped without
+/// python3.
+#[test]
+fn zip_reader_in_every_mode() {
+    if Command::new("python3").arg("--version").output().map(|o| !o.status.success()).unwrap_or(true) {
+        eprintln!("no python3: skipped");
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("pat_cli_zip_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/zip");
+    std::fs::copy(data.join("read.pat"), dir.join("read.pat")).unwrap();
+    let made = Command::new("python3").arg("-I").arg(data.join("make.py")).current_dir(&dir).output().unwrap();
+    assert!(made.status.success(), "{}", String::from_utf8_lossy(&made.stderr));
+    let want = std::fs::read_to_string(dir.join("expected.txt")).unwrap();
+    let mut runs = every_mode_commands(&dir, "read.pat");
+    let wasm = Command::new("wasmtime").arg("--version").output().is_ok_and(|o| o.status.success())
+        && Command::new(env!("CARGO_BIN_EXE_patc")).args(["read.pat", "-o", "read.wasm", "--target", "wasm"]).current_dir(&dir).output().unwrap().status.success();
+    if wasm {
+        let mut c = Command::new("wasmtime");
+        c.args(["run", "--dir=.", "read.wasm"]).current_dir(&dir);
+        runs.push(("wasm".to_string(), c));
+    }
+    for (mode, mut c) in runs {
+        let out = c.output().unwrap();
+        let mut got = String::from_utf8_lossy(&out.stdout).into_owned();
+        if mode == "wasm" {
+            // WASI's ENOENT
+            got = got.replace("(os error 44)", "(os error 2)");
+        }
+        assert_eq!(got, want, "{}: {}", mode, String::from_utf8_lossy(&out.stderr));
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// `flush()`: a line printed to a pipe arrives while the program still
 /// runs (it then waits a minute, and is killed once the line is read).
 #[test]
@@ -10826,7 +10868,7 @@ fn globals_named_like_runtime_locals_in_every_mode() {
         ("csv", "csv_reader"), ("dataframe", "DataFrame"), ("datetime", "make_date"), ("fs", "read_file"), ("fs", "glob"),
         ("gzip", "gz_open"), ("gzip", "gunzip"), ("hash", "fnv1a64"), ("json", "json_loads"), ("math", "normal_cdf"), ("net", "connect"),
         ("plot", "Figure"), ("process", "run_process"), ("random", "pcg32"), ("re", "regex"), ("stats", "mean"),
-        ("sync", "Arc"), ("table", "line_reader"), ("yaml", "yaml_loads"),
+        ("sync", "Arc"), ("table", "line_reader"), ("yaml", "yaml_loads"), ("zip", "zip_open"),
     ];
     let program = |imports: &[(&str, &str)]| {
         let mut src = String::from("\"\"\"Globals named like the runtime library's locals.\"\"\"\n\n");

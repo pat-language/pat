@@ -627,6 +627,11 @@ v0.1.0 and v0.3.0:
     without following them.
   - *std.gzip*: `gzip(b, level)` and `gunzip(b)` on bytes in memory,
     Python's `gzip.compress` bytes, multi-member data read.
+  - *std.zip*: `zip_open(path)` → `ZipReader`: the entries
+    (`ZipEntry`: name, sizes, method, date_time, CRC), an entry read
+    whole (`read`, `read_text`) or streamed in chunks (`open`), stored
+    and deflated, ZIP64, the CRC-32 checked; the archive read in place,
+    an entry at a time. Pure pat over zlib, in every mode.
   - *std.process*: `run_process(..., timeout)` kills the child and what
     it started when the time runs out, then reaps it;
     `Process.wait_timeout(timeout)`. run_process reads stdout and
