@@ -227,6 +227,7 @@ impl Interp {
                 "data" => native(m_ptr_data),
                 "set_data" => native(m_ptr_set_data),
                 "to_str" => native(m_ptr_to_str),
+                "to_bytes" => native(m_ptr_to_bytes),
                 "parse_float" => native(m_ptr_parse_float),
                 _ => None,
             },

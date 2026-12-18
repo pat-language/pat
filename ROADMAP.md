@@ -668,6 +668,8 @@ v0.1.0 and v0.3.0:
     `Figure.subplots`'s docstring and spec/stdlib.md show how a grid's
     cells are drawn in place and attached (`for row in move grid: for a
     in move row: fig.attach(a)`).
+  - *std.ptr*: `p.to_bytes(n)` on a `ptr[uint8]`, a new `list[uint8]`
+    of its first n bytes copied at once, in every mode and on wasm.
   - *std.dataframe*: a NaN cell is missing, as in pandas: `sum`,
     `mean`, `count`, `min` and `max` skip it, grouped or not, and
     `describe` leaves it out. `write_df` writes tabs to a `.tsv` (or

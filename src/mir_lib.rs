@@ -2445,6 +2445,12 @@ impl Rewriter<'_> {
                 let MirExprKind::Attr { value, .. } = &func.kind else { unreachable!() };
                 self.call_named("__str_make".to_string(), vec![(**value).clone(), args[0].clone()], Some(Type::Str), span)
             }
+            // `p.to_bytes(n)` of a ptr[uint8]: a list of its first n bytes
+            // (runtime/core/str.pat)
+            MirExprKind::Call { func, args, keywords } if keywords.is_empty() && args.len() == 1 && matches!(&func.kind, MirExprKind::Attr { value, name } if name == "to_bytes" && matches!(value.ty.as_ref().map(crate::codegen::strip_qual), Some(Type::Ptr(_)))) => {
+                let MirExprKind::Attr { value, .. } = &func.kind else { unreachable!() };
+                self.call_named("__bytes_make".to_string(), vec![(**value).clone(), args[0].clone()], e.ty.clone(), span)
+            }
             // `p.parse_float(i, j)` of a ptr[uint8]: the float its bytes i
             // to j spell (runtime/core/str.pat)
             MirExprKind::Call { func, args, keywords } if keywords.is_empty() && args.len() == 2 && matches!(&func.kind, MirExprKind::Attr { value, name } if name == "parse_float" && matches!(value.ty.as_ref().map(crate::codegen::strip_qual), Some(Type::Ptr(_)))) => {

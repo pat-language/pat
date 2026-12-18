@@ -244,6 +244,12 @@ impl Interp {
                 let s = std::str::from_utf8(bytes).map_err(|_| Signal::Panic(exception("RuntimeError", "ptr.to_str: the bytes are not UTF-8")))?;
                 Ok(Value::Str(Rc::new(s.to_string())))
             }
+            "to_bytes" => {
+                let n = int_arg()?.max(0) as usize;
+                let bytes: &[u8] = if n == 0 { &[] } else { unsafe { std::slice::from_raw_parts(p.addr as *const u8, n) } };
+                let items: Vec<Value> = bytes.iter().map(|&b| Value::IntN(crate::num::Num::U8, b as i64)).collect();
+                Ok(Value::List(Rc::new(std::cell::RefCell::new(items))))
+            }
             "free" => {
                 unsafe { free(p.addr as *mut u8) };
                 Ok(Value::None)

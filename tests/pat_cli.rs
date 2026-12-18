@@ -11237,3 +11237,28 @@ fn spawn_moves_its_arguments_in_every_mode() {
     let want = "take 1\ndrop 1\njoined 2\ntake 2\ndrop 2\njoined 3\nlook 3\ndrop 3\njoined 3\ndrop 4\ncaught ValueError(\"no 4\")\ndrop 5\njoined 5\nlook 6\njoined 6\nhandles go\ndrop 6\n";
     runs_in_every_mode("spawn_own", &src, want);
 }
+
+/// `p.to_bytes(n)` of a `ptr[uint8]` (tests/data/ptr/to_bytes.pat): a
+/// new `list[uint8]` of the first n bytes, copied at once, which grows
+/// as any list; none for n <= 0. The same in every mode and on wasm.
+#[test]
+fn ptr_to_bytes_in_every_mode() {
+    let src = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/ptr/to_bytes.pat")).unwrap();
+    let want = "300 0 250 0 48\n301 7\n[5, 6, 7]\n[] []\n32558\n";
+    runs_in_every_mode("to_bytes", &src, want);
+    if Command::new("wasmtime").arg("--version").output().is_ok_and(|o| o.status.success()) {
+        let dir = std::env::temp_dir().join(format!("pat_cli_to_bytes_wasm_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("a.pat"), &src).unwrap();
+        let st = Command::new(env!("CARGO_BIN_EXE_patc")).args(["a.pat", "-o", "a.wasm", "--target", "wasm"]).current_dir(&dir).output().unwrap();
+        let err = String::from_utf8_lossy(&st.stderr).to_string();
+        if st.status.success() {
+            let run = Command::new("wasmtime").args(["run", "a.wasm"]).current_dir(&dir).output().unwrap();
+            assert_eq!(String::from_utf8_lossy(&run.stdout), want, "wasm");
+        } else {
+            assert!(err.contains("needs a WASI sysroot") || err.contains("needs wasm-ld"), "{}", err);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

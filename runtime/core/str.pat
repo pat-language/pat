@@ -131,6 +131,24 @@ def __str_make(t: ptr[uint8], bytes: int) -> str:
         o[4] = __utf8_count(text, bytes)
         return __from_addr(o.addr())
 
+def __bytes_make(t: ptr[uint8], n: int) -> list[uint8]:
+    """`p.to_bytes(n)`: a new list of a run of bytes (copied at once).
+
+    t: the bytes.
+    n: how many (none when not positive).
+    returns: the list.
+    """
+    var out: list[uint8] = __list_new()
+    if n <= 0:
+        return out
+    __list_reserve(out, n)
+    unsafe:
+        var d = __list_data(out)
+        var items: ptr[uint8] = ptr_at(d[0])
+        __c_memcpy(items, t, n)
+        d[1] = n
+    return out
+
 def __str_make_lossy(t: ptr[uint8], bytes: int) -> str:
     """A new string of bytes from outside the program (a file, a
     stream, a socket, a terminal, a process; copied): UTF-8, each

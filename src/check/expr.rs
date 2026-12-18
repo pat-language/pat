@@ -2298,7 +2298,7 @@ impl Checker {
         // builtin methods
         if let Some(sig) = crate::check::sigs::builtin_method_n(&vt, name, self.method_arity) {
             // std.ptr's memory operations: only inside `unsafe`
-            if matches!(vt, Type::Ptr(_)) && matches!(name, "resize" | "free" | "offset" | "prefetch" | "addr" | "take" | "to_str" | "parse_float" | "meta" | "data" | "set_data") && self.in_unsafe == 0 {
+            if matches!(vt, Type::Ptr(_)) && matches!(name, "resize" | "free" | "offset" | "prefetch" | "addr" | "take" | "to_str" | "to_bytes" | "parse_float" | "meta" | "data" | "set_data") && self.in_unsafe == 0 {
                 return Err(self.err(format!("`{}` works on raw memory: call it inside an `unsafe` block", name), span));
             }
             let sig = sig.clone();

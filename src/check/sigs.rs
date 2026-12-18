@@ -375,6 +375,9 @@ pub(crate) fn builtin_method_n(vt: &Type, name: &str, arity: Option<usize>) -> O
             "prefetch" => Some(sig(vec![Type::Int], Type::None)),
             "addr" => Some(sig(vec![], Type::Int)),
             "to_str" if matches!(vt, Type::Ptr(t) if **t == Type::Num(crate::num::Num::U8)) => Some(sig(vec![Type::Int], Type::Str)),
+            "to_bytes" if matches!(vt, Type::Ptr(t) if **t == Type::Num(crate::num::Num::U8)) => {
+                Some(sig(vec![Type::Int], Type::List(Box::new(Type::Num(crate::num::Num::U8)))))
+            }
             "parse_float" if matches!(vt, Type::Ptr(t) if **t == Type::Num(crate::num::Num::U8)) => {
                 Some(sig(vec![Type::Int, Type::Int], Type::Option(Box::new(Type::Float))))
             }

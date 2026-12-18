@@ -1768,6 +1768,8 @@ resize and SIGINT when ^C is typed.
   - `p.to_str(n: int) -> str` on a `ptr[uint8]` — a new string of the
     first `n` bytes, copied; they are UTF-8 (the interpreter checks;
     otherwise undefined behaviour)
+  - `p.to_bytes(n: int) -> list[uint8]` on a `ptr[uint8]` — a new list
+    of the first `n` bytes, copied at once (`[]` when `n <= 0`)
   - `p.parse_float(i: int, j: int) -> Option[float]` on a `ptr[uint8]` —
     the float the bytes `i` to `j` spell, all of them, with no string
     made (a field of a table read in place): `[+-]`, digits with at most
