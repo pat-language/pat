@@ -10876,6 +10876,49 @@ fn an_own_parameter_of_an_async_def_in_every_mode() {
     }
 }
 
+/// What `eprint` writes reaches stderr at once in the interpreter, as
+/// in the compiled modes and Python, after the stdout written before it:
+/// a program killed while it hangs has shown both (fixed bug: the
+/// interpreter kept all its output until the program ended). The
+/// stdout of each mode is read from a pipe.
+#[test]
+fn eprint_reaches_stderr_before_a_kill_in_every_mode() {
+    use std::io::{BufRead, Read};
+    let dir = std::env::temp_dir().join(format!("pat_cli_eprint_kill_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("k.pat"), "\"\"\"Write, then hang.\"\"\"\n\ndef main():\n    \"\"\"Hang.\"\"\"\n    print(\"out 1\")\n    eprint(\"err 1\")\n    print(\"out 2\")\n    eprint(\"err 2\")\n    var i = 0\n    while true:\n        i += 1\n").unwrap();
+    let st = Command::new(env!("CARGO_BIN_EXE_patc")).args(["k.pat", "-o", "k"]).current_dir(&dir).output().unwrap();
+    assert!(st.status.success(), "{}", String::from_utf8_lossy(&st.stderr));
+    let runs: [(&str, Command); 3] = [
+        ("interp", { let mut c = Command::new(env!("CARGO_BIN_EXE_pat")); c.args(["run", "--interp", "k.pat"]); c }),
+        ("jit", { let mut c = Command::new(env!("CARGO_BIN_EXE_pat")); c.args(["run", "k.pat"]); c }),
+        ("patc", Command::new(dir.join("k"))),
+    ];
+    for (mode, mut cmd) in runs {
+        let mut child = cmd.current_dir(&dir).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn().unwrap();
+        let pid = child.id();
+        // a watchdog: a run whose stderr never comes is killed
+        let watchdog = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_secs(120));
+            let _ = Command::new("kill").args(["-9", &pid.to_string()]).status();
+        });
+        let mut err = std::io::BufReader::new(child.stderr.take().unwrap());
+        let mut lines = String::new();
+        for _ in 0..2 {
+            err.read_line(&mut lines).unwrap();
+        }
+        child.kill().unwrap();
+        let mut out = String::new();
+        child.stdout.take().unwrap().read_to_string(&mut out).unwrap();
+        let _ = child.wait();
+        drop(watchdog);
+        assert_eq!(lines, "err 1\nerr 2\n", "{}", mode);
+        assert_eq!(out, "out 1\nout 2\n", "{}", mode);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A `drop` whose only parameter is its receiver, taken as `self` or
 /// `var self`, is a compile error at its `def` in every mode: it reads as
 /// a destructor and would not be one (the destructor is `drop(own

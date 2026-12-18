@@ -633,7 +633,9 @@ v0.1.0 and v0.3.0:
   - *Fixes*: an `own` parameter of an `async def` is dropped once, at
     the end of the call, in every mode (the interpreter never dropped
     it; the compiled modes released it twice, and the await read a
-    freed value).
+    freed value). The interpreter writes what `eprint` writes at
+    once, and stdout line by line on a terminal, as the compiled
+    modes do: a program killed has shown its stderr.
 
   **Behaviour changes.** std.fs's IoError texts changed: `cannot read
   x` is now `read x: <reason> (os error N)`, and likewise for the other

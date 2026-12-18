@@ -1096,6 +1096,13 @@ pub struct Interp {
     /// stderr lines (`eprint`) with the stdout offset at which each was
     /// emitted, so `emit_output` replays both streams in program order
     pub(crate) err: RefCell<Vec<(usize, String)>>,
+    /// The program's output goes to the process's streams as it is
+    /// written (`pat run --interp`; `set_live`): stderr at once, stdout
+    /// line by line on a terminal, in blocks otherwise. Off, both are
+    /// kept until `emit_output` (tests, the REPL, notebooks).
+    live: bool,
+    /// Under `live`: stdout is a terminal.
+    out_tty: bool,
     /// Script arguments returned by `argv()` — process args minus the
     /// binary name by default; `pat run <file> [args...]` replaces them
     /// with the args after the file.
@@ -1149,6 +1156,8 @@ impl Interp {
             modules: HashMap::new(),
             out: RefCell::new(String::new()),
             err: RefCell::new(Vec::new()),
+            live: false,
+            out_tty: false,
             argv: std::env::args().skip(1).collect(),
             tasks: Vec::new(),
             live_guards: Vec::new(),
@@ -1163,6 +1172,25 @@ impl Interp {
         };
         interp.install_prelude();
         interp
+    }
+
+    /// Write the program's output to the process's streams as it goes,
+    /// as the compiled programs and Python do: what `eprint` writes at
+    /// once (after the stdout written before it), stdout at each line
+    /// on a terminal and in blocks of 64 KiB otherwise (the rest at
+    /// exit). A program killed has shown its stderr.
+    pub fn set_live(&mut self) {
+        use std::io::IsTerminal;
+        self.live = true;
+        self.out_tty = std::io::stdout().is_terminal();
+    }
+
+    /// After a write to the buffers: under `live`, what is due goes out
+    /// (`now`: everything, after an `eprint` line or before a read).
+    pub(crate) fn output_written(&mut self, now: bool) {
+        if self.live && (now || self.out_tty || self.out.borrow().len() >= 1 << 16) {
+            self.emit_output();
+        }
     }
 
     /// Set the arguments returned by `argv()` (used by `pat run`).

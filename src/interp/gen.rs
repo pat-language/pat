@@ -186,6 +186,7 @@ impl Interp {
                 let line = format!("generator closed with an error: {}\n", self.signal_message(&sig));
                 let at = self.out.borrow().len();
                 self.err.borrow_mut().push((at, line));
+                self.output_written(true);
             }
             Err(sig @ Signal::Panic(_)) => {
                 let line = format!("{}\n", self.signal_message(&sig));

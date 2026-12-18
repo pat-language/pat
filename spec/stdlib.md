@@ -294,13 +294,17 @@ sqrt` is allowed and redundant); a program's own definition of the name
   print writes one whole line (build the text first, or write it through
   a `File`)
 - `eprint(args...)` — like `print`, to stderr (stdout is flushed first,
-  so the two streams interleave in program order)
+  so the two streams interleave in program order). Standard error is
+  unbuffered in every mode, the interpreter's included: each line is
+  written when `eprint` returns, and a program killed afterwards has
+  shown it
 - `flush()` — what `print` wrote reaches standard output now (Python's
-  `sys.stdout.flush()`). Written to a pipe or a file, standard output
-  is buffered: a program that prints a line and then waits (a server
-  announcing it is ready, one answering a request on its stdin) flushes
-  after printing. `eprint`, `read_line` and the program's end flush it
-  too
+  `sys.stdout.flush()`). Standard output is line-buffered on a terminal
+  and buffered in blocks written to a pipe or a file, in every mode: a
+  program that prints a line and then waits (a server announcing it is
+  ready, one answering a request on its stdin) flushes after printing.
+  `eprint`, `read_line` and the program's end flush it too; a program
+  killed loses the block not yet written, as in Python
 - `read_line() -> Result[str, IoError]` — read one line from stdin
   (without the newline; the empty string at end of input)
 - `stdin() -> File` — standard input as a [`File`](#stdfs) (Python's

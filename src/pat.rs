@@ -1298,6 +1298,7 @@ fn run_file(path: Option<&String>, script_args: &[String], interp_mode: bool, en
     }
     let mut interp = Interp::new();
     interp.set_argv(script_args.to_vec());
+    interp.set_live();
     // interpret the lowered MIR (explicit ownership ops, statically
     // computed drop lists) — every construct lowers
     // the checker's types reach the interpreter through the literals

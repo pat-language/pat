@@ -12,11 +12,13 @@ pub(crate) fn bi_print(interp: &mut Interp, args: Vec<Value>) -> InterpResult<Va
     let line = parts.join(" ");
     interp.out.borrow_mut().push_str(&line);
     interp.out.borrow_mut().push('\n');
+    interp.output_written(false);
     Ok(Value::None)
 }
 
 /// `eprint(...)`: like print, to stderr — recorded with the stdout
-/// offset so `emit_output` replays the two streams in program order.
+/// offset so `emit_output` replays the two streams in program order
+/// (under `pat run --interp`, written at once).
 pub(crate) fn bi_eprint(interp: &mut Interp, args: Vec<Value>) -> InterpResult<Value> {
     let mut parts = Vec::new();
     for a in &args {
@@ -25,6 +27,7 @@ pub(crate) fn bi_eprint(interp: &mut Interp, args: Vec<Value>) -> InterpResult<V
     let line = parts.join(" ");
     let at = interp.out.borrow().len();
     interp.err.borrow_mut().push((at, format!("{}\n", line)));
+    interp.output_written(true);
     Ok(Value::None)
 }
 
@@ -37,8 +40,10 @@ pub(crate) fn bi_flush(interp: &mut Interp, _args: Vec<Value>) -> InterpResult<V
 
 /// `read_line() -> Result[str, IoError]`: one line from stdin (without
 /// the newline); the empty string at EOF.
-pub(crate) fn bi_read_line(_interp: &mut Interp, _args: Vec<Value>) -> InterpResult<Value> {
+pub(crate) fn bi_read_line(interp: &mut Interp, _args: Vec<Value>) -> InterpResult<Value> {
     use std::io::BufRead;
+    // what was printed (a prompt) reaches stdout first
+    interp.output_written(true);
     let mut line = Vec::new();
     match std::io::stdin().lock().read_until(b'\n', &mut line) {
         Ok(_) => Ok(enum_val("Result", "Ok", vec![Value::Str(Rc::new(text_line(&line)))])),
