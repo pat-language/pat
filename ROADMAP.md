@@ -659,6 +659,8 @@ v0.1.0 and v0.3.0:
     `s.rstrip()` and Python's other names of str methods pat names
     otherwise (`strip`, `lstrip`, `startswith`, `endswith`) get a
     help naming pat's method (`trim_end`).
+    An `own` parameter may be changed by the callee, as `own self`
+    may: `def draw(ax: own Axes) -> Axes: ax.bar(...)` is accepted.
 
   **Behaviour changes.** std.fs's IoError texts changed: `cannot read
   x` is now `read x: <reason> (os error N)`, and likewise for the other

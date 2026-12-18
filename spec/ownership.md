@@ -234,7 +234,10 @@ Compile errors (each with a span and a suggested fix):
 - A value given to an `own` parameter or receiver (`own self`) is the
   callee's, `move` written or not: it is dropped when the callee's body
   ends, during its unwinding too, unless the callee hands it on (stores
-  it, returns it, passes it to another `own` parameter).
+  it, returns it, passes it to another `own` parameter). The callee
+  may change it as an owned `var` local: call its mutating methods
+  (`ax.bar(...)` on `ax: own Axes`), assign its fields, assign it a new
+  value (the old one is dropped then).
 - A call borrows the place each argument names, for the call's
   duration: a binding, or a path of fields of one (`s.a`, `s.a.x`). Two
   fields of one binding are two places: `mv(s.a, s.b)` with both

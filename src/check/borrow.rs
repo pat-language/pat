@@ -257,6 +257,12 @@ fn place_name(root: &str, path: &[String]) -> String {
 /// parameter is passed by copy, so the binding owns its value
 /// (spec/ownership.md §4) — except in a function returning `ref T`,
 /// whose result may borrow any parameter but `own`.
+/// An `own` parameter is the callee's value, as `own self` is: its
+/// mutating methods and assignments are allowed.
+fn own_param(ty: &Option<TypeExpr>) -> bool {
+    matches!(ty, Some(TypeExpr::Own(_)))
+}
+
 fn param_borrow(c: &Checker, p: &Param, returns_ref: bool) -> BorrowKind {
     match &p.kind {
         ParamKind::Normal { ty, .. } => match ty {
@@ -900,7 +906,7 @@ pub fn check_body(c: &Checker, body: &[HirStmt], params: &[Param], returns_ref: 
         .filter_map(|p| match &p.kind {
             ParamKind::Normal { name, ty, .. } => Some((
                 name.clone(),
-                Binding { mutable: false, borrow: param_borrow(c, p, returns_ref), moved: false, origin: Origin::Param(ty.clone()) },
+                Binding { mutable: own_param(ty), borrow: param_borrow(c, p, returns_ref), moved: false, origin: Origin::Param(ty.clone()) },
             )),
             _ => None,
         })
@@ -939,7 +945,7 @@ pub fn check_method_body(c: &Checker, body: &[HirStmt], params: &[Param], return
             ParamKind::SelfMut => Binding { mutable: true, borrow: BorrowKind::Mut, moved: false, origin: Origin::SelfParam },
             ParamKind::SelfOwn => Binding { mutable: true, borrow: BorrowKind::Owned, moved: false, origin: Origin::SelfParam },
             ParamKind::Normal { name, ty, .. } => {
-                initial.push((name.clone(), Binding { mutable: false, borrow: param_borrow(c, p, returns_ref), moved: false, origin: Origin::Param(ty.clone()) }));
+                initial.push((name.clone(), Binding { mutable: own_param(ty), borrow: param_borrow(c, p, returns_ref), moved: false, origin: Origin::Param(ty.clone()) }));
                 continue;
             }
         };

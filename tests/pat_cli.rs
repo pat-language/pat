@@ -11184,3 +11184,21 @@ fn crlf_lines_in_every_mode() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// An `own` parameter is the callee's value
+/// (tests/data/borrowing/own_mutate.pat): its mutating methods run (a
+/// class's, a list's, std.plot's `Axes.bar`), and it may be assigned; each
+/// value is dropped once, the same in every mode.
+#[test]
+fn own_parameter_mutated_in_every_mode() {
+    let dir = std::env::temp_dir().join(format!("pat_cli_own_mutate_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::copy(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/borrowing/own_mutate.pat"), dir.join("t.pat")).unwrap();
+    let want = "3\ndrop 15\ndrop 100\n100\n[7, 8, 2]\ndrawn\ndrop 3\n";
+    for (mode, mut c) in every_mode_commands(&dir, "t.pat") {
+        let out = c.output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&out.stdout), want, "{}: {}", mode, String::from_utf8_lossy(&out.stderr));
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
