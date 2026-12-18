@@ -4162,9 +4162,11 @@ static void cloexec_all_but(const int64_t *keep, int64_t nkeep) {
  * child gets the `nkeep` descriptors of `keep` under the same numbers,
  * and no other besides its standard streams (POSIX_SPAWN_CLOEXEC_DEFAULT
  * on macOS; elsewhere every other descriptor is marked close-on-exec
- * first). 0, or the errno. The program then ignores SIGPIPE: a write to
- * a child that ended is an error, not the end of the program. */
-int64_t pat_proc_spawn_fds(const char *args, const char *cwd, const char *env, const int64_t *keep, int64_t nkeep, int64_t *out) {
+ * first). With `group`, the child leads a process group of its own
+ * (its pid), which pat_proc_communicate kills whole. 0, or the errno.
+ * The program then ignores SIGPIPE: a write to a child that ended is an
+ * error, not the end of the program. */
+static int64_t proc_spawn(const char *args, const char *cwd, const char *env, const int64_t *keep, int64_t nkeep, int64_t *out, int group) {
     signal(SIGPIPE, SIG_IGN);
     size_t n = 1;
     for (const char *p = args; *p; p++)
@@ -4209,14 +4211,17 @@ int64_t pat_proc_spawn_fds(const char *args, const char *cwd, const char *env, c
 #if defined(__APPLE__)
     /* every descriptor closed in the child but the dup2 targets and the
      * inherited ones */
-    posix_spawnattr_setflags(&attr, POSIX_SPAWN_CLOEXEC_DEFAULT);
+    posix_spawnattr_setflags(&attr, POSIX_SPAWN_CLOEXEC_DEFAULT | (group ? POSIX_SPAWN_SETPGROUP : 0));
     for (int64_t k = 0; k < nkeep; k++) posix_spawn_file_actions_addinherit_np(&fa, (int)keep[k]);
 #else
+    if (group) posix_spawnattr_setflags(&attr, POSIX_SPAWN_SETPGROUP);
     /* a descriptor duplicated onto itself loses its close-on-exec flag
      * in the child (POSIX.1-2024; glibc since 2.29, musl) */
     for (int64_t k = 0; k < nkeep; k++) posix_spawn_file_actions_adddup2(&fa, (int)keep[k], (int)keep[k]);
     cloexec_all_but(keep, nkeep);
 #endif
+    /* process group 0: the child's own pid */
+    if (group) posix_spawnattr_setpgroup(&attr, 0);
     /* the _np name: macOS 26 deprecates it for posix_spawn_file_actions_addchdir,
      * which older macOS and glibc lack */
 #if defined(__clang__)
@@ -4255,6 +4260,17 @@ int64_t pat_proc_spawn_fds(const char *args, const char *cwd, const char *env, c
     return 0;
 }
 
+/* proc_spawn's child, in this process's group. */
+int64_t pat_proc_spawn_fds(const char *args, const char *cwd, const char *env, const int64_t *keep, int64_t nkeep, int64_t *out) {
+    return proc_spawn(args, cwd, env, keep, nkeep, out, 0);
+}
+
+/* The same, the child leading a process group of its own (run_process
+ * with a time limit: its kill reaches what the child started). */
+int64_t pat_proc_spawn_group(const char *args, const char *cwd, const char *env, const int64_t *keep, int64_t nkeep, int64_t *out) {
+    return proc_spawn(args, cwd, env, keep, nkeep, out, 1);
+}
+
 /* pat_proc_spawn_fds passing no descriptor: the signature programs that
  * declare the runtime's spawn themselves were written against. */
 int64_t pat_proc_spawn(const char *args, const char *cwd, const char *env, int64_t *out) {
@@ -4291,6 +4307,164 @@ int64_t pat_proc_poll(int64_t pid) {
 int64_t pat_proc_kill(int64_t pid) { return kill((pid_t)pid, SIGKILL); }
 /* SIGINT: a `pat kernel` child stops the cell it runs (pat_jit_repl) */
 int64_t pat_proc_interrupt(int64_t pid) { return kill((pid_t)pid, SIGINT); }
+
+/* Milliseconds of the monotonic clock. */
+static int64_t proc_mono_ms(void) {
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (int64_t)t.tv_sec * 1000 + t.tv_nsec / 1000000;
+}
+
+/* Sleep a few milliseconds (a wait's poll interval). */
+static void proc_nap(int64_t ms) {
+    struct timespec t = {(time_t)(ms / 1000), (long)(ms % 1000) * 1000000L};
+    while (nanosleep(&t, &t) < 0 && errno == EINTR) {
+    }
+}
+
+/* Wait for a child at most `ms` milliseconds: its exit status (128 + the
+ * signal that ended it), -2 when it still runs then, or -1. */
+int64_t pat_proc_wait_for(int64_t pid, int64_t ms) {
+    int64_t deadline = proc_mono_ms() + (ms > 0 ? ms : 0);
+    int64_t nap = 1;
+    for (;;) {
+        int64_t st = pat_proc_poll(pid);
+        if (st != -2) return st;
+        int64_t left = deadline - proc_mono_ms();
+        if (left <= 0) return -2;
+        proc_nap(nap < left ? nap : left);
+        if (nap < 20) nap *= 2;
+    }
+}
+
+/* A growing byte buffer (malloc'd). */
+typedef struct {
+    char *p;
+    size_t n, cap;
+} ProcBuf;
+
+static void proc_buf_add(ProcBuf *b, const char *s, size_t k) {
+    if (b->n + k > b->cap) {
+        size_t cap = b->cap ? b->cap : 4096;
+        while (b->n + k > cap) cap *= 2;
+        b->p = (char *)realloc(b->p, cap);
+        if (!b->p) pat_panic_msg("out of memory");
+        b->cap = cap;
+    }
+    memcpy(b->p + b->n, s, k);
+    b->n += k;
+}
+
+/* End a child (its process group when it leads one) and reap it. */
+static void proc_kill_reap(int64_t pid, int group) {
+    if (group) kill(-(pid_t)pid, SIGKILL);
+    kill((pid_t)pid, SIGKILL);
+    pat_proc_wait(pid);
+}
+
+/* run_process's exchange with a child started on pipes: io[0], io[1] and
+ * io[2] the descriptors of its stdin, stdout and stderr (all three closed
+ * here), io[3] and io[4] the address and length of its input, io[5] the
+ * time limit in milliseconds (0: none), io[6] 1 when the child leads its
+ * own process group. The input is written and both outputs read as they
+ * come (a child writing much to either never waits on the other), then
+ * the child is waited for. out[0] its exit status (128 + a signal's
+ * number), out[1] and out[2] its stdout (malloc'd) and length, out[3]
+ * and out[4] its stderr. A child that stops reading its input has the
+ * rest dropped (Python's communicate). 0; -1 when the time limit
+ * expired: the child (its group) is killed with SIGKILL and reaped, and
+ * nothing is returned; or the errno of a failed poll (the child killed
+ * too). */
+int64_t pat_proc_communicate(int64_t pid, const int64_t *io, int64_t *out) {
+    int fds[3] = {(int)io[0], (int)io[1], (int)io[2]};
+    const char *in = (const char *)(intptr_t)io[3];
+    size_t inlen = (size_t)io[4], inpos = 0;
+    int64_t deadline = io[5] > 0 ? proc_mono_ms() + io[5] : 0;
+    int group = io[6] != 0;
+    ProcBuf bufs[3] = {{0}, {0}, {0}};
+    if (inlen == 0) {
+        close(fds[0]);
+        fds[0] = -1;
+    } else {
+        fcntl(fds[0], F_SETFL, fcntl(fds[0], F_GETFL) | O_NONBLOCK);
+    }
+    int timed_out = 0, err = 0;
+    char chunk[65536];
+    while (fds[0] >= 0 || fds[1] >= 0 || fds[2] >= 0) {
+        struct pollfd p[3];
+        int which[3];
+        nfds_t n = 0;
+        for (int i = 0; i < 3; i++) {
+            if (fds[i] < 0) continue;
+            p[n].fd = fds[i];
+            p[n].events = i == 0 ? POLLOUT : POLLIN;
+            p[n].revents = 0;
+            which[n++] = i;
+        }
+        int wait = -1;
+        if (deadline) {
+            int64_t left = deadline - proc_mono_ms();
+            if (left <= 0) {
+                timed_out = 1;
+                break;
+            }
+            wait = left > 1000000 ? 1000000 : (int)left;
+        }
+        int r = poll(p, n, wait);
+        if (r < 0) {
+            if (errno == EINTR) continue;
+            err = errno;
+            break;
+        }
+        for (nfds_t k = 0; k < n; k++) {
+            int i = which[k];
+            if (!p[k].revents) continue;
+            if (i == 0) {
+                size_t want = inlen - inpos < sizeof chunk ? inlen - inpos : sizeof chunk;
+                ssize_t w = (p[k].revents & POLLOUT) ? write(fds[0], in + inpos, want) : -1;
+                if (w > 0) inpos += (size_t)w;
+                if (inpos == inlen || (w < 0 && errno != EAGAIN && errno != EINTR) || (p[k].revents & (POLLERR | POLLHUP | POLLNVAL))) {
+                    close(fds[0]);
+                    fds[0] = -1;
+                }
+            } else {
+                ssize_t got = read(fds[i], chunk, sizeof chunk);
+                if (got > 0) {
+                    proc_buf_add(&bufs[i], chunk, (size_t)got);
+                } else if (got == 0 || (errno != EAGAIN && errno != EINTR)) {
+                    close(fds[i]);
+                    fds[i] = -1;
+                }
+            }
+        }
+    }
+    for (int i = 0; i < 3; i++)
+        if (fds[i] >= 0) close(fds[i]);
+    int64_t status = -1;
+    if (!timed_out && !err) {
+        if (deadline) {
+            int64_t left = deadline - proc_mono_ms();
+            status = left > 0 ? pat_proc_wait_for(pid, left) : pat_proc_poll(pid);
+            if (status == -2) timed_out = 1;
+        } else {
+            status = pat_proc_wait(pid);
+        }
+    }
+    if (timed_out || err) {
+        proc_kill_reap(pid, group);
+        free(bufs[1].p);
+        free(bufs[2].p);
+        out[0] = -1;
+        out[1] = out[2] = out[3] = out[4] = 0;
+        return timed_out ? -1 : err;
+    }
+    out[0] = status;
+    out[1] = (int64_t)(intptr_t)bufs[1].p;
+    out[2] = (int64_t)bufs[1].n;
+    out[3] = (int64_t)(intptr_t)bufs[2].p;
+    out[4] = (int64_t)bufs[2].n;
+    return 0;
+}
 
 /* ----- std.pty: a program on a pseudo-terminal ----- */
 #include <sys/ioctl.h>
@@ -4654,6 +4828,58 @@ int64_t pat_fs_list(const char *path, int64_t *out) {
     return (int64_t)n;
 }
 
+/* fopen: the stream's address, or minus the errno (std.fs words its
+ * IoError with the system's reason); a directory is EISDIR. */
+int64_t pat_fs_fopen(const char *path, const char *mode) {
+    FILE *f = fopen(path, mode);
+    if (!f) return -(errno ? errno : EIO);
+    /* a directory opens for reading, but is not a file (Python's open) */
+    struct stat st;
+    if (fstat(fileno(f), &st) == 0 && S_ISDIR(st.st_mode)) {
+        fclose(f);
+        return -EISDIR;
+    }
+    return (int64_t)(intptr_t)f;
+}
+
+/* remove (a file, or an empty directory): 0, or the errno. */
+int64_t pat_fs_remove(const char *path) { return remove(path) == 0 ? 0 : (errno ? errno : EIO); }
+
+/* rename: 0, or the errno. */
+int64_t pat_fs_rename(const char *src, const char *dst) { return rename(src, dst) == 0 ? 0 : (errno ? errno : EIO); }
+
+/* pat_fs_realpath's path as an address, or minus the errno. */
+int64_t pat_fs_resolve(const char *path) {
+    char *p = realpath(path, NULL);
+    if (!p) return -(errno ? errno : EIO);
+    return (int64_t)(intptr_t)p;
+}
+
+/* The errno a failed stdio call left (fwrite, fclose). */
+int64_t pat_errno(void) { return errno ? errno : EIO; }
+
+/* A symbolic link's target as stored (readlink), its bytes in a malloc'd
+ * buffer whose address goes to out[0]. Their count, or minus the errno. */
+int64_t pat_fs_readlink(const char *path, int64_t *out) {
+    size_t cap = 256;
+    for (;;) {
+        char *buf = (char *)malloc(cap);
+        if (!buf) pat_panic_msg("out of memory");
+        ssize_t n = readlink(path, buf, cap);
+        if (n < 0) {
+            int e = errno ? errno : EIO;
+            free(buf);
+            return -e;
+        }
+        if ((size_t)n < cap) {
+            out[0] = (int64_t)(intptr_t)buf;
+            return (int64_t)n;
+        }
+        free(buf);
+        cap *= 2;
+    }
+}
+
 /* ---------- std.table: a file's bytes at an offset ---------- */
 
 /* Read n bytes of descriptor fd at byte `at` into buf with pread, again
@@ -4726,4 +4952,93 @@ int64_t pat_bgzf_block(int64_t fd, int64_t at, uint8_t *out, uint8_t *scratch, i
     if (r != Z_STREAM_END || n != isize || crc32(0L, out, (uInt)n) != crc) return -2;
     *csize = (int64_t)bsize;
     return (int64_t)n;
+}
+
+/* ---------- std.gzip: gzip in memory ---------- */
+
+/* Inflate the gzip members of n bytes one after the other (zero bytes
+   between and after them skipped, as Python's gzip.decompress), each
+   one's CRC32 and length checked, into a malloc'd buffer whose address
+   goes to out[0] (none for an empty result). Returns its length; -1 when
+   the bytes do not start a gzip member, -2 when they end inside one, -3
+   when a member is corrupt. */
+int64_t pat_gz_inflate(const uint8_t *src, int64_t n, int64_t *out) {
+    out[0] = 0;
+    size_t cap = n > 0 ? (size_t)n * 3 + 64 : 64, len = 0, at = 0;
+    uint8_t *buf = NULL;
+    z_stream z;
+    memset(&z, 0, sizeof z);
+    if (inflateInit2(&z, 16 + 15) != Z_OK) pat_panic_msg("out of memory");
+    int64_t rc = 0;
+    while (at < (size_t)n) {
+        if (src[at] == 0) {
+            at++;
+            continue;
+        }
+        if ((size_t)n - at < 2 || src[at] != 0x1f || src[at + 1] != 0x8b) {
+            rc = -1;
+            break;
+        }
+        inflateReset(&z);
+        z.next_in = (Bytef *)(src + at);
+        z.avail_in = 0;
+        size_t left = (size_t)n - at;
+        int r = Z_OK;
+        while (r != Z_STREAM_END) {
+            if (z.avail_in == 0) {
+                if (left == 0) break;
+                uInt k = left > 0x40000000u ? 0x40000000u : (uInt)left;
+                z.avail_in = k;
+                left -= k;
+            }
+            if (len == cap || !buf) {
+                if (buf) cap *= 2;
+                buf = (uint8_t *)realloc(buf, cap);
+                if (!buf) pat_panic_msg("out of memory");
+            }
+            z.next_out = buf + len;
+            z.avail_out = (uInt)(cap - len > 0x40000000u ? 0x40000000u : cap - len);
+            uInt before = z.avail_out;
+            r = inflate(&z, Z_NO_FLUSH);
+            len += before - z.avail_out;
+            if (r != Z_OK && r != Z_STREAM_END && r != Z_BUF_ERROR) break;
+        }
+        if (r != Z_STREAM_END) {
+            rc = (r == Z_OK || r == Z_BUF_ERROR) ? -2 : -3;
+            break;
+        }
+        at = (size_t)((const uint8_t *)z.next_in - src);
+    }
+    inflateEnd(&z);
+    if (rc < 0) {
+        free(buf);
+        return rc;
+    }
+    out[0] = (int64_t)(intptr_t)buf;
+    return (int64_t)len;
+}
+
+/* Compress n bytes into one gzip member (no file name, modification
+   time 0, OS byte 255: Python's gzip.compress) at a zlib level (0 to 9), into a malloc'd buffer whose address
+   goes to out[0]. Returns its length. */
+int64_t pat_gz_deflate(const uint8_t *src, int64_t n, int64_t level, int64_t *out) {
+    z_stream z;
+    memset(&z, 0, sizeof z);
+    if (deflateInit2(&z, (int)level, Z_DEFLATED, 16 + 15, 8, Z_DEFAULT_STRATEGY) != Z_OK) pat_panic_msg("out of memory");
+    size_t cap = (size_t)deflateBound(&z, (uLong)n) + 64;
+    uint8_t *buf = (uint8_t *)malloc(cap);
+    if (!buf) pat_panic_msg("out of memory");
+    z.next_in = (Bytef *)src;
+    z.avail_in = (uInt)n;
+    z.next_out = buf;
+    z.avail_out = (uInt)cap;
+    int r = deflate(&z, Z_FINISH);
+    size_t len = z.total_out;
+    deflateEnd(&z);
+    if (r != Z_STREAM_END) pat_panic_msg("gzip: deflate failed");
+    /* the OS byte: 255 (unknown), as Python's gzip.compress writes it,
+       not zlib's own system's: the same bytes on every system */
+    buf[9] = 255;
+    out[0] = (int64_t)(intptr_t)buf;
+    return (int64_t)len;
 }

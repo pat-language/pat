@@ -13,6 +13,10 @@ single-use secret that the programs it starts in turn do not get."""
 
 extern "C":
     fn __c_pat_proc_spawn_fds(args: str, cwd: str, env: str, keep: ptr[int], nkeep: int, out: ptr[int]) -> int
+    fn __c_pat_proc_spawn_group(args: str, cwd: str, env: str, keep: ptr[int], nkeep: int, out: ptr[int]) -> int
+    fn __c_pat_proc_communicate(pid: int, io: ptr[int], out: ptr[int]) -> int
+    fn __c_pat_proc_wait_for(pid: int, ms: int) -> int
+    fn __c_free(p: ptr[uint8])
     fn __c_pat_proc_wait(pid: int) -> int
     fn __c_pat_proc_poll(pid: int) -> int
     fn __c_pat_proc_kill(pid: int) -> int
@@ -77,6 +81,24 @@ class Process:
                 self.status = __c_pat_proc_wait(self.pid)
         return self.status
 
+    def wait_timeout(var self, timeout: float) -> Option[int]:
+        """Wait for it to end (its input closed first), at most `timeout`
+        seconds (Python's `Popen.wait(timeout)`); it is not killed when
+        the time runs out (`kill`, then `wait`).
+
+        timeout: the seconds.
+        returns: its exit status (128 + the signal that ended it), or
+            None when it still runs.
+        """
+        self.stdin.close()
+        if self.status == -2:
+            unsafe:
+                var st = __c_pat_proc_wait_for(self.pid, __proc_ms(timeout))
+                if st == -2:
+                    return None
+                self.status = st
+        return Some(self.status)
+
     def poll(var self) -> Option[int]:
         """Whether it ended, without waiting (Python's `Popen.poll`). A
         child that writes much must have its output read meanwhile (in a
@@ -138,6 +160,60 @@ def __os_error(what: str, rc: int) -> IoError:
         var text = __str_make(m, __c_strlen(m))
         return IoError(f"{what}: {text} (os error {rc})")
 
+def __proc_ms(timeout: float) -> int:
+    """A time limit in whole milliseconds, rounded up.
+
+    timeout: the seconds (0 or less: none).
+    returns: the milliseconds (0: none).
+    """
+    if timeout <= 0.0:
+        return 0
+    var ms = int(timeout * 1000.0)
+    if float(ms) < timeout * 1000.0:
+        ms += 1
+    return ms
+
+def __proc_spawn(
+    argv: list[str],
+    cwd: str,
+    env: dict[str, str],
+    pass_fds: list[int],
+    group: bool,
+) -> Result[list[int], IoError]:
+    """Start a program on three pipes (`start_process`, `run_process`).
+
+    argv: the program and its arguments.
+    cwd: its working directory ("": this one).
+    env: variables set for it.
+    pass_fds: descriptors it gets open.
+    group: it leads a process group of its own.
+    returns: its pid and the descriptors of its stdin, stdout and
+        stderr, or an IoError.
+    """
+    if len(argv) == 0:
+        return Err(IoError("start_process: no program"))
+    for fd in pass_fds:
+        if fd < 3:
+            return Err(IoError(f"start {argv[0]}: pass_fds holds {fd}, a standard stream"))
+    var joined = "\x1f".join(argv)
+    unsafe:
+        var out: ptr[int] = alloc(4)
+        var keep: ptr[int] = alloc(len(pass_fds) + 1)
+        for i in range(len(pass_fds)):
+            keep[i] = pass_fds[i]
+        var rc = 0
+        if group:
+            rc = __c_pat_proc_spawn_group(joined, cwd, __env_text(env), keep, len(pass_fds), out)
+        else:
+            rc = __c_pat_proc_spawn_fds(joined, cwd, __env_text(env), keep, len(pass_fds), out)
+        keep.free()
+        if rc != 0:
+            out.free()
+            return Err(__os_error(f"start {argv[0]}", rc))
+        var r = [out[0], out[1], out[2], out[3]]
+        out.free()
+        return Ok(r)
+
 def start_process(
     argv: list[str],
     cwd: str = "",
@@ -159,30 +235,34 @@ def start_process(
         9)` for a descriptor of pass_fds that is not open; a descriptor
         under 3, a standard stream, is refused).
     """
-    if len(argv) == 0:
-        return Err(IoError("start_process: no program"))
-    for fd in pass_fds:
-        if fd < 3:
-            return Err(IoError(f"start {argv[0]}: pass_fds holds {fd}, a standard stream"))
-    var joined = "\x1f".join(argv)
+    match __proc_spawn(argv, cwd, env, pass_fds, false):
+        case Err(e):
+            return Err(e)
+        case Ok(w):
+            unsafe:
+                return Ok(
+                    Process(
+                        __file_of(__c_fdopen(int32(w[1]), "w")),
+                        __file_of(__c_fdopen(int32(w[2]), "r")),
+                        __file_of(__c_fdopen(int32(w[3]), "r")),
+                        w[0],
+                    ),
+                )
+
+def __proc_text(addr: int, n: int) -> str:
+    """A child's output pat_proc_communicate gathered, its buffer freed.
+
+    addr: the buffer's address (0 for none).
+    n: its length.
+    returns: the text (ill-formed UTF-8 replaced).
+    """
+    if addr == 0:
+        return ""
     unsafe:
-        var out: ptr[int] = alloc(4)
-        var keep: ptr[int] = alloc(len(pass_fds) + 1)
-        for i in range(len(pass_fds)):
-            keep[i] = pass_fds[i]
-        var rc = __c_pat_proc_spawn_fds(joined, cwd, __env_text(env), keep, len(pass_fds), out)
-        keep.free()
-        if rc != 0:
-            out.free()
-            return Err(__os_error(f"start {argv[0]}", rc))
-        var p = Process(
-            __file_of(__c_fdopen(int32(out[1]), "w")),
-            __file_of(__c_fdopen(int32(out[2]), "r")),
-            __file_of(__c_fdopen(int32(out[3]), "r")),
-            out[0],
-        )
-        out.free()
-        return Ok(p)
+        var p: ptr[uint8] = ptr_at(addr)
+        var t = __str_make_lossy(p, n)
+        __c_free(p)
+        return t
 
 def run_process(
     argv: list[str],
@@ -190,48 +270,55 @@ def run_process(
     cwd: str = "",
     env: dict[str, str] = {},
     pass_fds: list[int] = [],
+    timeout: float = 0.0,
 ) -> Result[ProcessOutput, IoError]:
     """Run a program to its end: `input` on its stdin, its stdout and
-    stderr read (the stdout first: a child writing much to its stderr
-    before it ends its stdout waits on the pipe).
+    stderr read as they come (Python's `subprocess.run` with
+    `capture_output`).
 
     argv: the program and its arguments.
-    input: its standard input.
+    input: its standard input (what it leaves unread is dropped).
     cwd: its working directory ("": this one).
     env: variables set for it, over this process's environment.
     pass_fds: descriptors the child gets open, under the same numbers
         (as `start_process`).
-    returns: its status and outputs, or an IoError.
+    timeout: the seconds it may run (0: no limit). The child then leads
+        a process group of its own, killed whole (SIGKILL) when the time
+        runs out: what it started ends with it.
+    returns: its status and outputs, or an IoError (`run x: timed out
+        after 2.5 s`; the child is reaped, its pipes closed).
     """
-    match start_process(argv, cwd, env, pass_fds):
+    var ms = __proc_ms(timeout)
+    match __proc_spawn(argv, cwd, env, pass_fds, ms > 0):
         case Err(e):
             return Err(e)
-        case Ok(p):
-            if input != "":
-                match p.stdin.write(input):
-                    case Err(e):
-                        p.kill()
-                        p.wait()
-                        return Err(e)
-                    case Ok(_):
-                        pass
-            p.stdin.close()
-            var out = ""
-            match p.stdout.read():
-                case Ok(s):
-                    out = s
-                case Err(e):
-                    p.kill()
-                    p.wait()
-                    return Err(e)
-            var err = ""
-            match p.stderr.read():
-                case Ok(s):
-                    err = s
-                case Err(_):
-                    pass
-            var status = p.wait()
-            return Ok(ProcessOutput(status, out, err))
+        case Ok(w):
+            var n = input.byte_len()
+            unsafe:
+                var text: ptr[uint8] = alloc(n + 1)
+                for i in range(n):
+                    text[i] = input.byte(i)
+                var io: ptr[int] = alloc(7)
+                io[0] = w[1]
+                io[1] = w[2]
+                io[2] = w[3]
+                io[3] = text.addr()
+                io[4] = n
+                io[5] = ms
+                io[6] = 1 if ms > 0 else 0
+                var out: ptr[int] = alloc(5)
+                var rc = __c_pat_proc_communicate(w[0], io, out)
+                text.free()
+                io.free()
+                var status = out[0]
+                var stdout = __proc_text(out[1], out[2])
+                var stderr = __proc_text(out[3], out[4])
+                out.free()
+                if rc == -1:
+                    return Err(IoError(f"run {argv[0]}: timed out after {timeout} s"))
+                if rc != 0:
+                    return Err(__os_error(f"run {argv[0]}", rc))
+                return Ok(ProcessOutput(status, stdout, stderr))
 
 def getuid() -> int:
     """This process's real user id (Python's `os.getuid`).

@@ -9554,7 +9554,7 @@ def main() throws IoError:
     all.push_str(&format!("5 é ok é\n10 bad {r}{r} bad {r}{r} end\n", r = rep));
     all.push_str(&want);
     all.push_str(&format!("[a, b{r}\nc, d] 1\n[e{r}, f] 2\n", r = rep));
-    all.push_str("IoError(\"cannot read bad.txt: not UTF-8 text (read_bytes reads its bytes)\")\n");
+    all.push_str("IoError(\"read bad.txt: not UTF-8 text (read_bytes reads its bytes)\")\n");
     all.push_str(&format!("a{r}{r}{r}{r}b{r}{r}{r}é 10 true\n", r = rep));
     for (mode, ok, out, err) in malformed_in_four_modes("utf8", &files, prog) {
         assert_eq!(out, all, "{}: {}", mode, err);
@@ -9935,6 +9935,156 @@ fn toml_cases_in_every_mode() {
     let want = include_str!("data/toml/cases.expected");
     prints_in_every_mode("toml_cases", src, want);
 }
+
+/// std.fs's IoErrors carry the operation, the path and the system's
+/// reason; `readlink` gives a link's target as stored; `glob` finds what
+/// Python's `sorted(glob.glob(p))` finds (`**` not entering a link);
+/// `gzip` writes Python's `gzip.compress` bytes and `gunzip` reads
+/// multi-member data; `run_process` with a time limit kills the child
+/// and what it started, and `wait_timeout` gives None while a child
+/// runs. The same output in every mode.
+#[test]
+fn fs_errors_readlink_glob_gzip_timeout_in_every_mode() {
+    let want = "read g/none: No such file or directory (os error 2)\n\
+read g/a: Is a directory (os error 21)\n\
+open g/a: Is a directory (os error 21)\n\
+open g/none/x: No such file or directory (os error 2)\n\
+write g/none/x: No such file or directory (os error 2)\n\
+remove g/none: No such file or directory (os error 2)\n\
+mkdir g/a: File exists (os error 17)\n\
+makedirs g/k.md/x: Not a directory (os error 20)\n\
+rename g/none to g/n2: No such file or directory (os error 2)\n\
+list g/k.md: Not a directory (os error 20)\n\
+stat g/none: No such file or directory (os error 2)\n\
+lstat g/none: No such file or directory (os error 2)\n\
+realpath g/none: No such file or directory (os error 2)\n\
+readlink g/k.md: Invalid argument (os error 22)\n\
+Ok(a) Ok(socket:[1])\n\
+[g/[x], g/a, g/c, g/k.md, g/la, g/odd]\n\
+[g/.h]\n\
+[g/a/x.txt, g/c/q.txt, g/la/x.txt]\n\
+[g/[x], g/c, g/la, g/odd]\n\
+[g/[x]]\n\
+[g/a/, g/c/, g/la/]\n\
+[g/k.md] [] [g/odd]\n\
+[g/, g/[x], g/a, g/a/b, g/a/b/y.txt, g/a/x.txt, g/c, g/c/q.txt, g/k.md, g/la, g/odd]\n\
+[g/a/b/y.txt, g/a/x.txt, g/c/q.txt, g/la/x.txt]\n\
+1f8b08000000000000ff4b4c4a4e494d4b4f1ca5 35 true 20\n\
+[104, 105, 33]\n\
+gunzip: not gzip data\n\
+gunzip: truncated gzip data\n\
+gunzip: corrupt gzip data\n\
+run sh: timed out after 0.5 s\n\
+true\n\
+0 200000 300000\n\
+None Some(137)\n";
+    runs_in_every_mode("fs_glob_gzip", FS_GLOB_GZIP, want);
+}
+
+const FS_GLOB_GZIP: &str = r#""""std.fs's errors, readlink and glob; std.gzip in memory; run_process's
+time limit."""
+
+from std.crypto import hexlify
+from std.process import run_process, start_process
+from std.time import perf_counter
+
+
+def show[T](r: Result[T, IoError]):
+    """Print an error's message.
+
+    r: the result.
+    """
+    match r:
+        case Ok(_):
+            print("ok")
+        case Err(e):
+            print(e.message())
+
+
+def files() throws IoError:
+    """The tree glob reads, and the errors.
+
+    throws IoError: a fixture not made.
+    """
+    makedirs("g/a/b")?
+    makedirs("g/.h")?
+    makedirs("g/c")?
+    for f in ["g/a/x.txt", "g/a/b/y.txt", "g/a/.z", "g/c/q.txt", "g/k.md", "g/[x]"]:
+        write_file(f, "")?
+    run_process(["ln", "-sfn", "a", "g/la"])?
+    run_process(["ln", "-sfn", "socket:[1]", "g/odd"])?
+    show(read_file("g/none"))
+    show(read_file("g/a"))
+    show(open("g/a"))
+    show(open("g/none/x", "w"))
+    show(write_file("g/none/x", "a"))
+    show(remove("g/none"))
+    show(mkdir("g/a"))
+    show(makedirs("g/k.md/x"))
+    show(rename("g/none", "g/n2"))
+    show(list_dir("g/k.md"))
+    show(stat("g/none"))
+    show(lstat("g/none"))
+    show(realpath("g/none"))
+    show(readlink("g/k.md"))
+    print(readlink("g/la"), readlink("g/odd"))
+    print(glob("g/*"))
+    print(glob("g/.*"))
+    print(glob("g/*/*.txt"))
+    print(glob("g/[!ak]*"))
+    print(glob("g/[[]x]"))
+    print(glob("g/*/"))
+    print(glob("g/k.md"), glob("g/nope"), glob("g/odd"))
+    print(glob("g/**", true))
+    print(glob("g/**/*.txt", true))
+
+
+def gz() throws IoError:
+    """gzip and gunzip.
+
+    throws IoError: data that does not decompress.
+    """
+    var data: list[uint8] = []
+    for i in range(1000):
+        data.append(uint8(i % 7 + 97))
+    var z = gzip(data)
+    print(hexlify(z[0:20]), len(z), gunzip(gzip(data, 9))? == data, len(gzip([])))
+    var two = gzip([uint8(104), uint8(105)])
+    two.extend(gzip([uint8(33)]))
+    two.append(uint8(0))
+    print(gunzip(two)?)
+    show(gunzip([uint8(1), uint8(2)]))
+    show(gunzip(z[0:len(z) - 3]))
+    var bad = z.clone()
+    bad[len(bad) - 6] = bad[len(bad) - 6] ^ uint8(255)
+    show(gunzip(bad))
+
+
+def processes() throws IoError:
+    """A time limit.
+
+    throws IoError: a child that does not start.
+    """
+    var t0 = perf_counter()
+    show(run_process(["sh", "-c", "sleep 30; echo never"], "", "", {}, [], 0.5))
+    print(perf_counter() - t0 < 10.0)
+    var big = run_process(["sh", "-c", "head -c 300000 /dev/zero | tr '\\0' e >&2; head -c 200000 /dev/zero | tr '\\0' o"], "", "", {}, [], 30.0)?
+    print(big.status, len(big.out), len(big.err))
+    var p = start_process(["sleep", "30"])?
+    var running = p.wait_timeout(0.1)
+    p.kill()
+    print(running, p.wait_timeout(10.0))
+
+
+def main() throws IoError:
+    """Each part.
+
+    throws IoError: a failure.
+    """
+    files()
+    gz()
+    processes()
+"#;
 
 /// std.process's `pipe()`, `pass_fds`, `fdopen` and `close_fd`: a parent
 /// passes a pipe's read end to a child and writes a line to the write
@@ -10620,8 +10770,8 @@ fn globals_named_like_runtime_locals_in_every_mode() {
     assert!(names.contains("y") && names.contains("x") && names.len() > 500, "{}", names.len());
     let imports = [
         ("args", "getopt"), ("array", "matmul"), ("bgzf", "bgzf_open"), ("crypto", "sha256"), ("csv", "csv_split"),
-        ("csv", "csv_reader"), ("dataframe", "DataFrame"), ("datetime", "make_date"), ("fs", "read_file"),
-        ("gzip", "gz_open"), ("hash", "fnv1a64"), ("json", "json_loads"), ("math", "normal_cdf"), ("net", "connect"),
+        ("csv", "csv_reader"), ("dataframe", "DataFrame"), ("datetime", "make_date"), ("fs", "read_file"), ("fs", "glob"),
+        ("gzip", "gz_open"), ("gzip", "gunzip"), ("hash", "fnv1a64"), ("json", "json_loads"), ("math", "normal_cdf"), ("net", "connect"),
         ("plot", "Figure"), ("process", "run_process"), ("random", "pcg32"), ("re", "regex"), ("stats", "mean"),
         ("sync", "Arc"), ("table", "line_reader"), ("yaml", "yaml_loads"),
     ];

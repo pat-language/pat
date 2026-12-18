@@ -662,14 +662,24 @@ well-formed sequence (Python's `errors="replace"`), in every mode: a
 `File`'s reads (`read_line`, `next`, `lines`, `read`; a process's
 output and standard input among them), std.gzip and std.bgzf (`Tabix.fetch`
 too), `csv_reader`, std.net, std.pty, `list_dir`'s names, `realpath`,
-`getcwd`, and std.process's `env_var`. A string's text is therefore always
+`getcwd`, `readlink`, and std.process's `env_var`. A string's text is therefore always
 well-formed UTF-8. `read_file` alone refuses such bytes with an
 `IoError`; `read_bytes` gives them as they are, and std.crypto's
 `decode_utf8_lossy` replaces them the same way.
 
+A failed operation's `IoError` names it, the path and the system's
+reason, as std.process words an errno: `read /etc/shadow: Permission
+denied (os error 13)`. The operations: `open`, `read` (`read_file`,
+`read_bytes`, `read_head`), `write` (`write_file`, `write_bytes`, a
+`File`'s `write`, without a path), `remove`, `mkdir`, `makedirs`,
+`rename a to b`, `list` (`list_dir`), `stat` (`stat`, `file_size`,
+`mtime`, `file_mode`), `lstat`, `realpath`, `chmod`, `readlink`. The
+number is the system's (WASI's own on wasm).
+
 - `File`: `open(path: str, mode: str = "r") -> Result[File, IoError]`
   — `"r"` reads, `"w"` writes (truncating), `"a"` appends; `open(path)`
-  reads, as Python's
+  reads, as Python's; a directory is `IoError("open d: Is a directory
+  (os error 21)")`
   - `read_line(var self) -> Result[str, IoError]`
   - `write(var self, s: str) -> Result[none, IoError]` — buffered: the
     text reaches the file when it is closed (or dropped, or the program
@@ -732,6 +742,23 @@ well-formed UTF-8. `read_file` alone refuses such bytes with an
   when it does not exist (Python's `os.path.realpath(path, strict=True)`)
 - `getcwd() -> str` — the current directory, absolute (Python's
   `os.getcwd`)
+- `readlink(path: str) -> Result[str, IoError]` — a symbolic link's
+  target as stored, not resolved (Python's `os.readlink`): a relative
+  target stays relative, and a target that is no path stays as it is
+  (`/proc/<pid>/fd/3` gives `socket:[21633]`); a path that is not a
+  link is `IoError("readlink x: Invalid argument (os error 22)")`
+- `glob(pattern: str, recursive: bool = false) -> list[str]` — the
+  paths a pattern matches (Python's `glob.glob`), sorted by bytes (as
+  `list_dir`; Python's order is the file system's). `*` matches any
+  characters of a name, `?` one, `[abc]` and `[a-z]` one of a set,
+  `[!abc]` one outside it; a `[` without its `]` is itself. A name
+  starting with a dot is matched only by a pattern component starting
+  with one. A pattern without wildcards gives itself when the path
+  exists (a dangling link included); a trailing `/` keeps directories.
+  With `recursive`, a `**` component matches any number of directories,
+  this one included, without entering symbolic links (Python's enters
+  them: a link to a parent loops). A directory that cannot be read
+  gives nothing
 - `file_mode(path: str) -> Result[int, IoError]` — the permission bits
   (`0o755`; Python's `os.stat(path).st_mode & 0o7777`); `chmod(path:
   str, mode: int) -> Result[none, IoError]` sets them (Python's
@@ -1087,6 +1114,16 @@ zlib 1.3.1 vendored in runtime/vendor/zlib).
   - `close(self)`
   - reading a file opened for writing (or the reverse), or a closed one,
     panics with a `RuntimeError` ([a fault](types.md#what-try-catches))
+- `gzip(b: list[uint8], level: int = 6) -> list[uint8]` — bytes
+  compressed into one gzip member, Python's `gzip.compress(b, level)`
+  byte for byte (modification time 0, OS byte 255); `level` from 0
+  (stored) to 9 (smallest), another panics
+- `gunzip(b: list[uint8]) -> Result[list[uint8], IoError]` — gzip data
+  decompressed (Python's `gzip.decompress`): each member of a
+  multi-member stream in turn, as `gz_open` reads a file, zero bytes
+  between and after members skipped, each member's CRC32 and length
+  checked; `IoError("gunzip: not gzip data")`, `"gunzip: truncated gzip
+  data"` or `"gunzip: corrupt gzip data"` otherwise
 
 ## std.bgzf
 
@@ -1498,15 +1535,26 @@ runtime's C functions).
   - `interrupt(self)` — SIGINT (`pat kernel` stops the cell it runs)
   - `wait(self) -> int` — its stdin closed, then its exit status (128 +
     the signal that ended it); a second `wait` returns it again
+  - `wait_timeout(self, timeout: float) -> Option[int]` — the same,
+    waiting at most `timeout` seconds (Python's `Popen.wait(timeout)`):
+    `None` when it still runs then. It is not killed: `kill`, then
+    `wait`
   - `poll(self) -> Option[int]` — its exit status once it ended, None
     while it runs, without waiting (Python's `Popen.poll`); a child that
     writes more than a pipe holds (64 KiB) waits until its output is
     read, so read it in a spawned task meanwhile
 - `run_process(argv: list[str], input: str = "", cwd: str = "", env:
-  dict[str, str] = {}, pass_fds: list[int] = []) ->
-  Result[ProcessOutput, IoError]` — run to the end: `input` on its
-  stdin, then its stdout and stderr read (`status`, `out`, `err`);
-  `pass_fds` as `start_process`'s
+  dict[str, str] = {}, pass_fds: list[int] = [], timeout: float = 0.0)
+  -> Result[ProcessOutput, IoError]` — run to the end: `input` on its
+  stdin, its stdout and stderr read as they come (`status`, `out`,
+  `err`; a child writing much to one never waits on the other, and the
+  input it leaves unread is dropped, as Python's `subprocess.run`);
+  `pass_fds` as `start_process`'s. With a `timeout` (seconds; 0, the
+  default, is no limit) the child leads a process group of its own; when
+  the time runs out the group is killed (SIGKILL), so what the child
+  started ends with it, the child is reaped, its pipes are closed, and
+  the result is `IoError("run x: timed out after 2.5 s")`. A child in
+  its own group does not get the terminal's Ctrl-C
 - Descriptors, to hand a child a secret that the programs it starts in
   turn do not get (a single-use ticket): the parent makes a pipe,
   passes its read end, closes its own copy and writes to the write end;

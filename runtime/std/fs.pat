@@ -13,6 +13,10 @@ a write, as Python). A read goes through the File's own buffer, filled
 by `read(2)` (what is there, never waiting for more: a pipe or a
 terminal reads a line as it comes); a line is found with `memchr` and
 copied once, into its string.
+
+A failed operation's IoError names it, the path and the system's
+reason, as std.process words an errno: `read /etc/shadow: Permission
+denied (os error 13)`.
 """
 
 extern "C":
@@ -42,6 +46,12 @@ extern "C":
     fn __c_pat_fs_lstat(path: str, out: ptr[int]) -> int
     fn __c_pat_fs_chmod(path: str, mode: int) -> int
     fn __c_free(p: ptr[uint8])
+    fn __c_pat_fs_fopen(path: str, mode: str) -> int
+    fn __c_pat_fs_remove(path: str) -> int
+    fn __c_pat_fs_rename(src: str, dst: str) -> int
+    fn __c_pat_fs_resolve(path: str) -> int
+    fn __c_pat_errno() -> int
+    fn __c_strerror(e: int32) -> ptr[uint8]
 
 class File:
     """An open file. Its words: the stdio stream (0 once closed), the
@@ -77,7 +87,10 @@ class File:
                 panic("RuntimeError: file is closed")
             var n = __str_bytes(s)
             if __c_fwrite(__str_text(s), 1, n, ptr_at(d[0])) != n:
-                return Err(IoError("write failed"))
+                var e = __c_pat_errno()
+                var m = __c_strerror(int32(e))
+                var reason = __str_make_lossy(m, __c_strlen(m))
+                return Err(IoError(f"write: {reason} (os error {e})"))
             return Ok(none)
 
     def read(self) -> Result[str, IoError]:
@@ -175,6 +188,20 @@ def __files_settle():
     """Flush every stream (see the module's docstring)."""
     unsafe:
         __c_pat_files_settle()
+
+def __fs_error(what: str, path: str, e: int) -> IoError:
+    """The IoError of a failed operation on a path.
+
+    what: the operation (`read`, `open`, ...).
+    path: the path.
+    e: the errno (5, EIO, when not positive).
+    returns: `what path: <strerror> (os error e)`.
+    """
+    var code = e if e > 0 else 5
+    unsafe:
+        var m = __c_strerror(int32(code))
+        var reason = __str_make_lossy(m, __c_strlen(m))
+        return IoError(f"{what} {path}: {reason} (os error {code})")
 
 def __read_words(fd: int) -> ptr[int]:
     """A reader's words (see `File`) over a file descriptor, with an
@@ -297,10 +324,10 @@ def __fs_open(path: str, mode: str) -> Result[File, IoError]:
         panic("TypeError: unknown open mode")
     __files_settle()
     unsafe:
-        var f = __c_fopen(path, mode)
-        if f.is_null():
-            return Err(IoError(f"cannot open {path}"))
-        return Ok(__file_of(f))
+        var r = __c_pat_fs_fopen(path, mode)
+        if r < 0:
+            return Err(__fs_error("open", path, -r))
+        return Ok(__file_of(ptr_at(r)))
 
 def __fs_open_read(path: str) -> Result[File, IoError]:
     """`open(path)`: `open(path, "r")`.
@@ -319,9 +346,10 @@ def __fs_read_file(path: str) -> Result[str, IoError]:
     """
     __files_settle()
     unsafe:
-        var f = __c_fopen(path, "r")
-        if f.is_null():
-            return Err(IoError(f"cannot read {path}"))
+        var r = __c_pat_fs_fopen(path, "r")
+        if r < 0:
+            return Err(__fs_error("read", path, -r))
+        var f: ptr[uint8] = ptr_at(r)
         var d = __read_words(int(__c_fileno(f)))
         while __fill(d) > 0:
             pass
@@ -331,7 +359,7 @@ def __fs_read_file(path: str) -> Result[str, IoError]:
         if __c_pat_utf8_valid(buf, n) == 0:
             buf.free()
             d.free()
-            return Err(IoError(f"cannot read {path}: not UTF-8 text (read_bytes reads its bytes)"))
+            return Err(IoError(f"read {path}: not UTF-8 text (read_bytes reads its bytes)"))
         var s = __str_make(buf, n)
         buf.free()
         d.free()
@@ -345,9 +373,10 @@ def __fs_read_bytes(path: str) -> Result[list[uint8], IoError]:
     """
     __files_settle()
     unsafe:
-        var f = __c_fopen(path, "r")
-        if f.is_null():
-            return Err(IoError(f"cannot read {path}"))
+        var r = __c_pat_fs_fopen(path, "r")
+        if r < 0:
+            return Err(__fs_error("read", path, -r))
+        var f: ptr[uint8] = ptr_at(r)
         var d = __read_words(int(__c_fileno(f)))
         while __fill(d) > 0:
             pass
@@ -371,9 +400,10 @@ def __fs_read_head(path: str, n: int) -> Result[list[uint8], IoError]:
     """
     __files_settle()
     unsafe:
-        var f = __c_fopen(path, "r")
-        if f.is_null():
-            return Err(IoError(f"cannot read {path}"))
+        var fr = __c_pat_fs_fopen(path, "r")
+        if fr < 0:
+            return Err(__fs_error("read", path, -fr))
+        var f: ptr[uint8] = ptr_at(fr)
         var fd = __c_fileno(f)
         var want = n if n > 0 else 0
         var buf: ptr[uint8] = alloc(want + 1)
@@ -400,11 +430,18 @@ def __fs_write_file(path: str, contents: str) -> Result[none, IoError]:
     """
     __files_settle()
     unsafe:
-        var f = __c_fopen(path, "w")
-        if f.is_null():
-            return Err(IoError(f"cannot write {path}"))
-        __c_fwrite(__str_text(contents), 1, __str_bytes(contents), f)
-        __c_pat_fclose(f)
+        var r = __c_pat_fs_fopen(path, "w")
+        if r < 0:
+            return Err(__fs_error("write", path, -r))
+        var f: ptr[uint8] = ptr_at(r)
+        var n = __str_bytes(contents)
+        var e = 0
+        if __c_fwrite(__str_text(contents), 1, n, f) != n:
+            e = __c_pat_errno()
+        if __c_pat_fclose(f) != int32(0) and e == 0:
+            e = __c_pat_errno()
+        if e != 0:
+            return Err(__fs_error("write", path, e))
         return Ok(none)
 
 def __fs_write_bytes(path: str, data: list[uint8]) -> Result[none, IoError]:
@@ -417,16 +454,21 @@ def __fs_write_bytes(path: str, data: list[uint8]) -> Result[none, IoError]:
     __files_settle()
     var n = len(data)
     unsafe:
-        var f = __c_fopen(path, "w")
-        if f.is_null():
-            return Err(IoError(f"cannot write {path}"))
+        var r = __c_pat_fs_fopen(path, "w")
+        if r < 0:
+            return Err(__fs_error("write", path, -r))
+        var f: ptr[uint8] = ptr_at(r)
         var buf: ptr[uint8] = alloc(n + 1)
         for i in range(n):
             buf[i] = data[i]
-        var w = __c_fwrite(buf, 1, n, f)
+        var e = 0
+        if __c_fwrite(buf, 1, n, f) != n:
+            e = __c_pat_errno()
         buf.free()
-        if __c_pat_fclose(f) != int32(0) or w != n:
-            return Err(IoError(f"cannot write {path}"))
+        if __c_pat_fclose(f) != int32(0) and e == 0:
+            e = __c_pat_errno()
+        if e != 0:
+            return Err(__fs_error("write", path, e))
         return Ok(none)
 
 def __fs_exists(path: str) -> bool:
@@ -447,8 +489,9 @@ def __fs_remove(path: str) -> Result[none, IoError]:
     """
     __files_settle()
     unsafe:
-        if __c_remove(path) != int32(0):
-            return Err(IoError(f"cannot remove {path}"))
+        var e = __c_pat_fs_remove(path)
+        if e != 0:
+            return Err(__fs_error("remove", path, e))
         return Ok(none)
 
 def __fs_mkdir(path: str) -> Result[none, IoError]:
@@ -460,8 +503,9 @@ def __fs_mkdir(path: str) -> Result[none, IoError]:
     """
     __files_settle()
     unsafe:
-        if __c_pat_fs_mkdir(path, 0) != 0:
-            return Err(IoError(f"cannot create directory {path}"))
+        var e = __c_pat_fs_mkdir(path, 0)
+        if e != 0:
+            return Err(__fs_error("mkdir", path, e))
         return Ok(none)
 
 def __fs_makedirs(path: str) -> Result[none, IoError]:
@@ -473,8 +517,9 @@ def __fs_makedirs(path: str) -> Result[none, IoError]:
     """
     __files_settle()
     unsafe:
-        if __c_pat_fs_mkdir(path, 1) != 0:
-            return Err(IoError(f"cannot create directory {path}"))
+        var e = __c_pat_fs_mkdir(path, 1)
+        if e != 0:
+            return Err(__fs_error("makedirs", path, e))
         return Ok(none)
 
 def __fs_rename(src: str, dst: str) -> Result[none, IoError]:
@@ -487,8 +532,9 @@ def __fs_rename(src: str, dst: str) -> Result[none, IoError]:
     """
     __files_settle()
     unsafe:
-        if __c_rename(src, dst) != int32(0):
-            return Err(IoError(f"cannot rename {src} to {dst}"))
+        var e = __c_pat_fs_rename(src, dst)
+        if e != 0:
+            return Err(__fs_error("rename", f"{src} to {dst}", e))
         return Ok(none)
 
 def __fs_stat(path: str, field: int) -> int:
@@ -549,7 +595,7 @@ def __fs_stat_of(path: str, follow: bool) -> Result[tuple[str, int, int], IoErro
             rc = __c_pat_fs_lstat(path, out)
         if rc != 0:
             out.free()
-            return Err(IoError(f"cannot stat {path}"))
+            return Err(__fs_error("stat" if follow else "lstat", path, rc))
         var r = (__fs_stat_kind(out[0]), out[1], out[2])
         out.free()
         return Ok(r)
@@ -594,10 +640,11 @@ def __fs_file_size(path: str) -> Result[int, IoError]:
     path: the file.
     returns: it, or an IoError.
     """
-    var n = __fs_stat(path, 1)
-    if n < 0:
-        return Err(IoError(f"cannot stat {path}"))
-    return Ok(n)
+    match __fs_stat_of(path, true):
+        case Ok(st):
+            return Ok(st[1])
+        case Err(e):
+            return Err(e)
 
 def __fs_mtime(path: str) -> Result[float, IoError]:
     """`mtime(path)`: the last modification time, in seconds since the
@@ -606,10 +653,11 @@ def __fs_mtime(path: str) -> Result[float, IoError]:
     path: the file.
     returns: it, or an IoError.
     """
-    var t = __fs_stat(path, 2)
-    if t < 0:
-        return Err(IoError(f"cannot stat {path}"))
-    return Ok(float(t) / 1000000000.0)
+    match __fs_stat_of(path, true):
+        case Ok(st):
+            return Ok(float(st[2]) / 1000000000.0)
+        case Err(e):
+            return Err(e)
 
 def __fs_list_dir(path: str) -> Result[list[str], IoError]:
     """`list_dir(path)`: the names in a directory, `.` and `..` left
@@ -626,7 +674,7 @@ def __fs_list_dir(path: str) -> Result[list[str], IoError]:
         var buf: ptr[uint8] = ptr_at(out[0])
         out.free()
         if n < 0:
-            return Err(IoError(f"cannot list {path}"))
+            return Err(__fs_error("list", path, -n))
         var start = 0
         for i in range(n):
             if buf[i] == uint8(0):
@@ -694,10 +742,10 @@ def __fs_realpath(path: str) -> Result[str, IoError]:
     """
     __files_settle()
     unsafe:
-        var p = __c_pat_fs_realpath(path)
-        if p.is_null():
-            return Err(IoError(f"cannot resolve {path}"))
-        return Ok(__fs_c_text(p))
+        var r = __c_pat_fs_resolve(path)
+        if r < 0:
+            return Err(__fs_error("realpath", path, -r))
+        return Ok(__fs_c_text(ptr_at(r)))
 
 def __fs_getcwd() -> str:
     """`getcwd()`: the current directory.
@@ -721,7 +769,7 @@ def __fs_file_mode(path: str) -> Result[int, IoError]:
     unsafe:
         m = __c_pat_fs_mode(path)
     if m < 0:
-        return Err(IoError(f"cannot stat {path}"))
+        return Err(__fs_error("stat", path, -m))
     return Ok(m)
 
 def __fs_chmod(path: str, mode: int) -> Result[none, IoError]:
@@ -736,5 +784,5 @@ def __fs_chmod(path: str, mode: int) -> Result[none, IoError]:
     unsafe:
         e = __c_pat_fs_chmod(path, mode)
     if e != 0:
-        return Err(IoError(f"cannot chmod {path}"))
+        return Err(__fs_error("chmod", path, e))
     return Ok(none)

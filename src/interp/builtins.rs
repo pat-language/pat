@@ -42,7 +42,7 @@ pub(crate) fn bi_read_line(_interp: &mut Interp, _args: Vec<Value>) -> InterpRes
     let mut line = Vec::new();
     match std::io::stdin().lock().read_until(b'\n', &mut line) {
         Ok(_) => Ok(enum_val("Result", "Ok", vec![Value::Str(Rc::new(text_line(&line)))])),
-        Err(e) => Ok(enum_val("Result", "Err", vec![exception("IoError", &format!("cannot read stdin: {}", e))])),
+        Err(e) => Ok(enum_val("Result", "Err", vec![exception("IoError", &format!("read stdin: {}", e))])),
     }
 }
 
@@ -68,9 +68,14 @@ pub(crate) fn bi_remove(_interp: &mut Interp, args: Vec<Value>) -> InterpResult<
         Value::Str(s) => s.to_string(),
         other => return Err(type_error(format!("remove() path must be str, got {}", type_name(other)))),
     };
-    match std::fs::remove_file(&path) {
+    // C's remove: a file, or an empty directory (the compiled modes')
+    let removed = match std::fs::symlink_metadata(&path) {
+        Ok(m) if m.is_dir() => std::fs::remove_dir(&path),
+        _ => std::fs::remove_file(&path),
+    };
+    match removed {
         Ok(()) => Ok(enum_val("Result", "Ok", vec![Value::None])),
-        Err(_) => Ok(enum_val("Result", "Err", vec![exception("IoError", &format!("cannot remove {}", path))])),
+        Err(e) => Ok(enum_val("Result", "Err", vec![exception("IoError", &format!("remove {}: {}", path, e))])),
     }
 }
 
@@ -80,6 +85,12 @@ fn path_arg(v: &Value, f: &str) -> InterpResult<String> {
         Value::Str(s) => Ok(s.to_string()),
         other => Err(type_error(format!("{}() path must be str, got {}", f, type_name(other)))),
     }
+}
+
+/// The IoError text of a failed std.fs operation, as the compiled modes
+/// word it: `read /etc/shadow: Permission denied (os error 13)`.
+fn fs_err(what: &str, path: &str, e: std::io::Error) -> String {
+    format!("{} {}: {}", what, path, e)
 }
 
 /// Ok(v), or Err(IoError(msg)): a std.fs function's result.
@@ -92,12 +103,12 @@ fn io_result(r: Result<Value, String>) -> InterpResult<Value> {
 
 pub(crate) fn bi_mkdir(_interp: &mut Interp, args: Vec<Value>) -> InterpResult<Value> {
     let p = path_arg(&one_arg(args, "mkdir")?, "mkdir")?;
-    io_result(std::fs::create_dir(&p).map(|_| Value::None).map_err(|_| format!("cannot create directory {}", p)))
+    io_result(std::fs::create_dir(&p).map(|_| Value::None).map_err(|e| fs_err("mkdir", &p, e)))
 }
 
 pub(crate) fn bi_makedirs(_interp: &mut Interp, args: Vec<Value>) -> InterpResult<Value> {
     let p = path_arg(&one_arg(args, "makedirs")?, "makedirs")?;
-    io_result(std::fs::create_dir_all(&p).map(|_| Value::None).map_err(|_| format!("cannot create directory {}", p)))
+    io_result(std::fs::create_dir_all(&p).map(|_| Value::None).map_err(|e| fs_err("makedirs", &p, e)))
 }
 
 pub(crate) fn bi_rename(_interp: &mut Interp, args: Vec<Value>) -> InterpResult<Value> {
@@ -105,12 +116,12 @@ pub(crate) fn bi_rename(_interp: &mut Interp, args: Vec<Value>) -> InterpResult<
         return Err(type_error(format!("rename() takes 2 arguments, got {}", args.len())));
     }
     let (a, b) = (path_arg(&args[0], "rename")?, path_arg(&args[1], "rename")?);
-    io_result(std::fs::rename(&a, &b).map(|_| Value::None).map_err(|_| format!("cannot rename {} to {}", a, b)))
+    io_result(std::fs::rename(&a, &b).map(|_| Value::None).map_err(|e| fs_err("rename", &format!("{} to {}", a, b), e)))
 }
 
 pub(crate) fn bi_list_dir(_interp: &mut Interp, args: Vec<Value>) -> InterpResult<Value> {
     let p = path_arg(&one_arg(args, "list_dir")?, "list_dir")?;
-    let r = std::fs::read_dir(&p).map_err(|_| format!("cannot list {}", p)).map(|rd| {
+    let r = std::fs::read_dir(&p).map_err(|e| fs_err("list", &p, e)).map(|rd| {
         // sorted by bytes, as the compiled modes
         let mut names: Vec<Vec<u8>> = rd.filter_map(|e| e.ok()).map(|e| e.file_name().into_encoded_bytes()).collect();
         names.sort();
@@ -132,12 +143,12 @@ pub(crate) fn bi_is_file(_interp: &mut Interp, args: Vec<Value>) -> InterpResult
 
 pub(crate) fn bi_file_size(_interp: &mut Interp, args: Vec<Value>) -> InterpResult<Value> {
     let p = path_arg(&one_arg(args, "file_size")?, "file_size")?;
-    io_result(std::fs::metadata(&p).map(|m| Value::Int(m.len() as i64)).map_err(|_| format!("cannot stat {}", p)))
+    io_result(std::fs::metadata(&p).map(|m| Value::Int(m.len() as i64)).map_err(|e| fs_err("stat", &p, e)))
 }
 
 pub(crate) fn bi_mtime(_interp: &mut Interp, args: Vec<Value>) -> InterpResult<Value> {
     let p = path_arg(&one_arg(args, "mtime")?, "mtime")?;
-    let r = std::fs::metadata(&p).and_then(|m| m.modified()).map_err(|_| format!("cannot stat {}", p)).map(|t| {
+    let r = std::fs::metadata(&p).and_then(|m| m.modified()).map_err(|e| fs_err("stat", &p, e)).map(|t| {
         let d = t.duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
         // nanoseconds, then seconds: the compiled modes' value
         Value::Float((d.as_secs() as i64 * 1_000_000_000 + d.subsec_nanos() as i64) as f64 / 1e9)
@@ -251,7 +262,11 @@ pub(crate) fn bi_open(_interp: &mut Interp, args: Vec<Value>) -> InterpResult<Va
         Some(other) => return Err(type_error(format!("open() mode must be str, got {}", type_name(other)))),
     };
     let file = match mode.as_str() {
-        "r" => std::fs::File::open(&path),
+        // a directory is not a file (Python's open; the compiled modes')
+        "r" => std::fs::File::open(&path).and_then(|f| match f.metadata() {
+            Ok(m) if m.is_dir() => Err(std::io::Error::from_raw_os_error(21)), // EISDIR
+            _ => Ok(f),
+        }),
         "w" => std::fs::File::create(&path),
         "a" => std::fs::OpenOptions::new().append(true).create(true).open(&path),
         _ => return Err(type_error(format!("unknown open mode {:?}", mode))),
@@ -265,7 +280,7 @@ pub(crate) fn bi_open(_interp: &mut Interp, args: Vec<Value>) -> InterpResult<Va
         Err(e) => Ok(enum_val(
             "Result",
             "Err",
-            vec![exception("IoError", &format!("cannot open {}: {}", path, e))],
+            vec![exception("IoError", &fs_err("open", &path, e))],
         )),
     }
 }
@@ -279,9 +294,9 @@ pub(crate) fn bi_read_file(_interp: &mut Interp, args: Vec<Value>) -> InterpResu
     match std::fs::read(&path) {
         Ok(bytes) => match String::from_utf8(bytes) {
             Ok(s) => Ok(enum_val("Result", "Ok", vec![Value::Str(Rc::new(s))])),
-            Err(_) => io_err(format!("cannot read {}: not UTF-8 text (read_bytes reads its bytes)", path)),
+            Err(_) => io_err(format!("read {}: not UTF-8 text (read_bytes reads its bytes)", path)),
         },
-        Err(_) => io_err(format!("cannot read {}", path)),
+        Err(e) => io_err(fs_err("read", &path, e)),
     }
 }
 
@@ -296,7 +311,7 @@ pub(crate) fn bi_read_bytes(_interp: &mut Interp, args: Vec<Value>) -> InterpRes
             let items: Vec<Value> = bytes.into_iter().map(|b| Value::IntN(crate::num::Num::U8, b as i64)).collect();
             Ok(enum_val("Result", "Ok", vec![Value::List(Rc::new(RefCell::new(items)))]))
         }
-        Err(_) => Ok(enum_val("Result", "Err", vec![exception("IoError", &format!("cannot read {}", path))])),
+        Err(e) => Ok(enum_val("Result", "Err", vec![exception("IoError", &fs_err("read", &path, e))])),
     }
 }
 
@@ -317,37 +332,37 @@ pub(crate) fn bi_read_head(_interp: &mut Interp, args: Vec<Value>) -> InterpResu
             let items: Vec<Value> = bytes.into_iter().map(|b| Value::IntN(crate::num::Num::U8, b as i64)).collect();
             Ok(enum_val("Result", "Ok", vec![Value::List(Rc::new(RefCell::new(items)))]))
         }
-        Err(_) => Ok(enum_val("Result", "Err", vec![exception("IoError", &format!("cannot read {}", path))])),
+        Err(e) => Ok(enum_val("Result", "Err", vec![exception("IoError", &fs_err("read", &path, e))])),
     }
 }
 
 /// `realpath(path) -> Result[str, IoError]` (std.fs).
 pub(crate) fn bi_realpath(_interp: &mut Interp, args: Vec<Value>) -> InterpResult<Value> {
     let p = path_arg(&one_arg(args, "realpath")?, "realpath")?;
-    let r = std::fs::canonicalize(&p).map(|q| Value::Str(Rc::new(q.to_string_lossy().to_string()))).map_err(|_| format!("cannot resolve {}", p));
+    let r = std::fs::canonicalize(&p).map(|q| Value::Str(Rc::new(q.to_string_lossy().to_string()))).map_err(|e| fs_err("realpath", &p, e));
     io_result(r)
 }
 
 /// `stat(path)` / `lstat(path)` (std.fs): (kind, size, mtime in ns).
-fn stat_value(m: std::io::Result<std::fs::Metadata>, p: &str) -> InterpResult<Value> {
+fn stat_value(m: std::io::Result<std::fs::Metadata>, p: &str, what: &str) -> InterpResult<Value> {
     io_result(m.map(|m| {
         let t = m.file_type();
         let kind = if t.is_symlink() { "link" } else if t.is_file() { "file" } else if t.is_dir() { "dir" } else { "other" };
         let ns = m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_nanos() as i64).unwrap_or(0);
         Value::Tuple(Rc::new(vec![Value::Str(Rc::new(kind.to_string())), Value::Int(m.len() as i64), Value::Int(ns)]))
-    }).map_err(|_| format!("cannot stat {}", p)))
+    }).map_err(|e| fs_err(what, p, e)))
 }
 
 /// `stat(path) -> Result[tuple[str, int, int], IoError]` (std.fs).
 pub(crate) fn bi_stat(_interp: &mut Interp, args: Vec<Value>) -> InterpResult<Value> {
     let p = path_arg(&one_arg(args, "stat")?, "stat")?;
-    stat_value(std::fs::metadata(&p), &p)
+    stat_value(std::fs::metadata(&p), &p, "stat")
 }
 
 /// `lstat(path) -> Result[tuple[str, int, int], IoError]` (std.fs).
 pub(crate) fn bi_lstat(_interp: &mut Interp, args: Vec<Value>) -> InterpResult<Value> {
     let p = path_arg(&one_arg(args, "lstat")?, "lstat")?;
-    stat_value(std::fs::symlink_metadata(&p), &p)
+    stat_value(std::fs::symlink_metadata(&p), &p, "lstat")
 }
 
 /// `is_link(path) -> bool` (std.fs): a symbolic link, not followed.
@@ -365,14 +380,14 @@ pub(crate) fn bi_write_bytes(_interp: &mut Interp, args: Vec<Value>) -> InterpRe
         Value::IntN(_, b) | Value::Int(b) => *b as u8,
         _ => 0,
     }).collect();
-    io_result(std::fs::write(&path, bytes).map(|_| Value::None).map_err(|_| format!("cannot write {}", path)))
+    io_result(std::fs::write(&path, bytes).map(|_| Value::None).map_err(|e| fs_err("write", &path, e)))
 }
 
 /// `file_mode(path) -> Result[int, IoError]` (std.fs): the permission bits.
 pub(crate) fn bi_file_mode(_interp: &mut Interp, args: Vec<Value>) -> InterpResult<Value> {
     use std::os::unix::fs::PermissionsExt;
     let p = path_arg(&one_arg(args, "file_mode")?, "file_mode")?;
-    io_result(std::fs::metadata(&p).map(|m| Value::Int((m.permissions().mode() & 0o7777) as i64)).map_err(|_| format!("cannot stat {}", p)))
+    io_result(std::fs::metadata(&p).map(|m| Value::Int((m.permissions().mode() & 0o7777) as i64)).map_err(|e| fs_err("stat", &p, e)))
 }
 
 /// `chmod(path, mode) -> Result[none, IoError]` (std.fs).
@@ -381,7 +396,7 @@ pub(crate) fn bi_chmod(_interp: &mut Interp, args: Vec<Value>) -> InterpResult<V
     let [p, m] = <[Value; 2]>::try_from(args).map_err(|_| type_error("chmod() takes 2 arguments".to_string()))?;
     let path = path_arg(&p, "chmod")?;
     let Value::Int(m) = m else { return Err(type_error("chmod() mode must be int".to_string())) };
-    io_result(std::fs::set_permissions(&path, std::fs::Permissions::from_mode(m as u32)).map(|_| Value::None).map_err(|_| format!("cannot chmod {}", path)))
+    io_result(std::fs::set_permissions(&path, std::fs::Permissions::from_mode(m as u32)).map(|_| Value::None).map_err(|e| fs_err("chmod", &path, e)))
 }
 
 /// `getcwd() -> str` (std.fs).
@@ -409,7 +424,7 @@ pub(crate) fn bi_write_file(_interp: &mut Interp, args: Vec<Value>) -> InterpRes
         Err(e) => Ok(enum_val(
             "Result",
             "Err",
-            vec![exception("IoError", &format!("cannot write {}: {}", path, e))],
+            vec![exception("IoError", &fs_err("write", &path, e))],
         )),
     }
 }
@@ -2320,7 +2335,7 @@ pub(crate) fn m_file_write(_i: &mut Interp, recv: Value, args: Vec<Value>) -> In
         // spec: Result[none, IoError]
         match f.write_all(to_display(&s).as_bytes()) {
             Ok(()) => Ok(ok_val(Value::None)),
-            Err(e) => Ok(err_val(exception("IoError", &e.to_string()))),
+            Err(e) => Ok(err_val(exception("IoError", &format!("write: {}", e)))),
         }
     })
 }

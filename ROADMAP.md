@@ -619,6 +619,21 @@ v0.1.0 and v0.3.0:
     https: Content-Length, chunked and to-the-end bodies, bounded
     redirects, a timeout on each wait. `http_get` takes https too and
     follows redirects.
+  - *std.fs*: `readlink(path)`, a link's target as stored;
+    `glob(pattern, recursive)`, Python's `glob.glob`, sorted. A failed
+    operation's IoError carries the system's reason, in every mode:
+    `read /etc/shadow: Permission denied (os error 13)`.
+  - *std.gzip*: `gzip(b, level)` and `gunzip(b)` on bytes in memory,
+    Python's `gzip.compress` bytes, multi-member data read.
+  - *std.process*: `run_process(..., timeout)` kills the child and what
+    it started when the time runs out, then reaps it;
+    `Process.wait_timeout(timeout)`. run_process reads stdout and
+    stderr together: a child writing much to stderr no longer waits.
+
+  **Behaviour changes.** std.fs's IoError texts changed: `cannot read
+  x` is now `read x: <reason> (os error N)`, and likewise for the other
+  operations (spec/stdlib.md, std.fs). `open` of a directory is an
+  IoError in every mode.
 
 - **v0.7.9** (2026-12-15, tag `v0.7.9`): ECDSA P-256.
   - *std.crypto*: ECDSA verification over P-256 with SHA-256 (ES256,
