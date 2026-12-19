@@ -170,9 +170,10 @@ static ClientCfg *g_client_cfgs = NULL;
  * trust store, else the first that exists of Debian's and Ubuntu's,
  * RHEL's and AlmaLinux's, then the one FreeBSD, OpenBSD and macOS keep
  * at /etc/ssl/cert.pem, FreeBSD's port, and openSUSE's (on FreeBSD,
- * then the ports' OpenSSL's, OPNsense's); NULL when none does. macOS's /etc/ssl/cert.pem is a snapshot that lags behind its
- * trust store (it lacks roots that public sites use): there it is the
- * fallback, when the trust store cannot be read. */
+ * then the ports' OpenSSL's, OPNsense's); NULL when none does. macOS's
+ * /etc/ssl/cert.pem is a snapshot that lags behind its trust store (it
+ * lacks roots that public sites use): there it is the fallback, when
+ * the trust store cannot be read. */
 static const char KEYCHAIN[] = "<the system trust store>";
 static const char *system_bundle(void) {
     const char *env = getenv("SSL_CERT_FILE");
