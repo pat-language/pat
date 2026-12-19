@@ -5988,6 +5988,57 @@ fn cross_target_builds_a_linux_executable() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// `--target x86_64-freebsd`: with a FreeBSD sysroot (`tools/sysroot.sh
+/// --freebsd <release>`), both backends build a FreeBSD x86-64
+/// executable, a program on TLS included (its ELF header says FreeBSD,
+/// its note the sysroot's release). Running it needs a FreeBSD machine:
+/// TARGET=x86_64-freebsd tools/cross_sweep.sh. Skipped without a sysroot.
+#[test]
+fn cross_target_builds_a_freebsd_executable() {
+    let dir = std::env::temp_dir().join(format!("pat_cli_cross_freebsd_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("x.pat"),
+        "\"\"\"Cross.\"\"\"\n\ndef main():\n    \"\"\"Run.\"\"\"\n    var t = spawn sum([i * i for i in range(10)])\n    print(\"sum\", await t)\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("h.pat"),
+        "\"\"\"Cross TLS.\"\"\"\n\nfrom std.http import http_get\n\ndef main() throws IoError:\n    \"\"\"Run.\n\n    throws IoError: the fetch failed.\n    \"\"\"\n    print(len(block_on(http_get(\"https://example.org/\"))))\n",
+    )
+    .unwrap();
+    let patc = |args: &[&str]| Command::new(env!("CARGO_BIN_EXE_patc")).args(args).current_dir(&dir).output().unwrap();
+    let st = patc(&["x.pat", "-o", "xbin", "--target", "x86_64-freebsd"]);
+    let err = String::from_utf8_lossy(&st.stderr).to_string();
+    if !st.status.success() && err.contains("no sysroot") {
+        assert!(err.contains("tools/sysroot.sh --freebsd"), "{}", err);
+        eprintln!("no x86_64 FreeBSD sysroot: skipped ({})", err.trim());
+        let _ = std::fs::remove_dir_all(&dir);
+        return;
+    }
+    assert!(st.status.success(), "{}", err);
+    for (src, out, rel) in [("x.pat", "xrel", true), ("h.pat", "hbin", false), ("h.pat", "hrel", true)] {
+        let mut args = vec![src, "-o", out, "--target", "x86_64-unknown-freebsd"];
+        if rel {
+            args.push("--release");
+        }
+        let st = patc(&args);
+        assert!(st.status.success(), "{}: {}", out, String::from_utf8_lossy(&st.stderr));
+    }
+    for exe in ["xbin", "xrel", "hbin", "hrel"] {
+        let b = std::fs::read(dir.join(exe)).unwrap();
+        assert_eq!(&b[..4], b"\x7fELF", "{} is not ELF", exe);
+        // EI_OSABI: 9, FreeBSD; e_machine: 62, x86-64
+        assert_eq!(b[7], 9, "{} is not for FreeBSD", exe);
+        assert_eq!(u16::from_le_bytes([b[18], b[19]]), 62, "{} is not x86-64", exe);
+        // the ABI note names the sysroot's release (crt1.o's, and clang's
+        // triple carries the same)
+        assert!(b.windows(8).any(|w| w == b"FreeBSD\0"), "{} has no FreeBSD note", exe);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A global built by a comprehension, a local named like a type, a
 /// `tuple[...]` return, `int(c)` of a char, and a comparison whose error
 /// path cannot return: the same output in the interpreter, the JIT and

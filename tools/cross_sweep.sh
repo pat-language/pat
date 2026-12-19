@@ -6,13 +6,17 @@
 #
 #   tools/cross_sweep.sh linuxbox                # x86_64-linux
 #   TARGET=aarch64-linux tools/cross_sweep.sh <host>
+#   TARGET=x86_64-freebsd tools/cross_sweep.sh <host>
 #   PAT=... PATC=... tools/cross_sweep.sh <host>
+#   SSH="ssh -F <config>" tools/cross_sweep.sh <host>
 #
-# Needs the target's sysroot (tools/sysroot.sh). Exit status: 0 when
-# every example matches in both modes.
+# Needs the target's sysroot (tools/sysroot.sh). The loop there runs
+# under sh, whatever the login shell (csh for a FreeBSD or OPNsense
+# root). Exit status: 0 when every example matches in both modes.
 set -u
 host=${1:?usage: tools/cross_sweep.sh <ssh host>}
 TARGET=${TARGET:-x86_64-linux}
+SSH=${SSH:-ssh}
 cd "$(dirname "$0")/../examples" || exit 2
 S=${S:-$(mktemp -d)}
 PAT=${PAT:-../target/release/pat}
@@ -30,11 +34,11 @@ for f in *.pat; do n=${f%.pat}
 done
 rm -f cart.txt data.txt
 # run them all there, in a directory of their own
-remote=$(ssh "$host" mktemp -d)
-COPYFILE_DISABLE=1 tar --no-xattrs -C "$S/bin" -cf - . | ssh "$host" "tar -xf - -C $remote"
-ssh "$host" "cd $remote && for b in *.clif *.llvm; do [ -x \"\$b\" ] || continue; rm -f cart.txt data.txt; timeout 300 ./\$b > \$b.out 2>&1 < /dev/null; done; rm -f cart.txt data.txt"
-ssh "$host" "cd $remote && tar -cf - *.out" | tar -xf - -C "$S"
-ssh "$host" "rm -rf $remote"
+remote=$($SSH "$host" mktemp -d)
+COPYFILE_DISABLE=1 tar --no-xattrs -C "$S/bin" -cf - . | $SSH "$host" "tar -xf - -C $remote"
+$SSH "$host" "sh -c 'cd $remote && for b in *.clif *.llvm; do [ -x \"\$b\" ] || continue; rm -f cart.txt data.txt; timeout 300 ./\$b > \$b.out 2>&1 < /dev/null; done; rm -f cart.txt data.txt'"
+$SSH "$host" "cd $remote && tar -cf - *.out" | tar -xf - -C "$S"
+$SSH "$host" "rm -rf $remote"
 fail=0
 for n in "${names[@]}"; do
   r=()

@@ -617,6 +617,11 @@ v0.1.0 and v0.3.0:
     cross-builds (`--target x86_64-linux`): mbedTLS's archive is made
     with the target's `llvm-ar` (macOS's `ar` left the ELF objects out,
     and the link missed `pat_tls_client`).
+  - *FreeBSD target*: `--target x86_64-freebsd` builds FreeBSD/amd64
+    executables (OPNsense, pfSense) in both backends, against a
+    sysroot extracted from a release's base system (`tools/sysroot.sh
+    --freebsd 14.2`); std.net with TLS, std.http, std.process, std.fs,
+    std.crypto, the thread pool and the event loop run there.
   - *Embedded files*: `embed_str("path")` and `embed_bytes("path")`
     give a file's contents read at compile time, the path relative to
     the calling source file: a single executable carries its logo or

@@ -375,7 +375,7 @@ test failed. A file that does not load or check, or that defines a
 interpreter.
 
 `patc file.pat [-o out] [--release] [--no-overflow-checks] [--lib] [--pymodule] [--link name]
-[--target wasm|x86_64-linux|aarch64-linux]` compiles one entry (spec/ownership.md §9 for the
+[--target wasm|x86_64-linux|aarch64-linux|x86_64-freebsd]` compiles one entry (spec/ownership.md §9 for the
 library and Python outputs); `patfmt` formats files (spec/style.md); `pat-lsp` is the
 language server (used by the VS Code extension in `editors/vscode/`):
 diagnostics as the code is edited (edits arrive incrementally), hover,
@@ -775,7 +775,9 @@ it is an error.
 `patc file.pat --target x86_64-linux` and `pat build --target
 x86_64-linux` build an executable for another system: Linux on x86-64
 (`x86_64-linux`, or the triple `x86_64-unknown-linux-gnu`) or on ARM64
-(`aarch64-linux`), from macOS or from the other Linux. Both backends
+(`aarch64-linux`), from macOS or from the other Linux, or FreeBSD on
+x86-64 (`x86_64-freebsd`, the triple `x86_64-unknown-freebsd`; OPNsense
+and pfSense run it). Both backends
 cross-compile (Cranelift for a dev build, LLVM for `--release`, with
 link-time optimization). `pat build` puts the executable in
 `target/<triple>/release/` (or `debug/`), beside the host's.
@@ -790,6 +792,19 @@ from a Debian or Ubuntu machine of the target's kind (about 50 MB,
 through `dpkg -L`). The executable runs on that machine and on systems
 with a glibc at least as recent.
 
+FreeBSD's sysroot is a release's base system: `tools/sysroot.sh
+--freebsd 14.2` extracts `usr/include`, `usr/lib` and `lib` from that
+release's `base.txz` (download.freebsd.org) into
+`~/.pat/sysroots/x86_64-unknown-freebsd`, no FreeBSD machine needed.
+clang compiles for the sysroot's release (`x86_64-unknown-freebsd14.2`,
+read from its `sys/param.h`): the executable says it is for that
+release, and runs on it and on every later one, so build against the
+oldest release the program must run on. The C library's allocator is
+kept (jemalloc; mimalloc replaces glibc's only). A TLS client finds
+the system's CAs at `/etc/ssl/cert.pem`, else
+`/usr/local/share/certs/ca-root-nss.crt`, else
+`/usr/local/etc/ssl/cert.pem` (OPNsense's).
+
 A package's native library (pat.toml `[native]`) is built with `cargo
 build --target`, linked by the same clang against the same sysroot (and
 its crates' C code compiled by it); Rust's standard library for the
@@ -802,7 +817,9 @@ A cross build makes a program: `--lib` and `--pymodule` do not apply,
 and a program on `std.gpu` or `std.parquet` is refused (their shims
 are built for the host). `tools/cross_sweep.sh <ssh host>` compiles
 every example for the target in both modes, runs them on that machine
-and compares their outputs with the interpreter's here.
+and compares their outputs with the interpreter's here (`TARGET=x86_64-freebsd`
+for FreeBSD; `SSH="ssh -F <config>"` for a machine reached through a
+jump host; the loop there runs under `sh`, whatever root's shell).
 
 ## Build flags
 
@@ -945,7 +962,7 @@ interpreter's output.
 | `PAT_CFLAGS` | extra flags for the C compiler and linker when `patc` builds the runtime and links a program, added after the default flags (the last `-O` wins), e.g. `-fsanitize=address -g` |
 | `PAT_MEMSTATS` | when set, a compiled program prints its live value counts per kind at exit |
 | `PAT_WASI_SYSROOT` | the WASI sysroot for `--target wasm` (default: Homebrew's wasi-libc) |
-| `PAT_SYSROOT` | the sysroot of a cross target (default: `~/.pat/sysroots/<triple>`, made by `tools/sysroot.sh`) |
+| `PAT_SYSROOT` | the sysroot of a cross target (default: `~/.pat/sysroots/<triple>`, made by `tools/sysroot.sh`, `--freebsd <release>` for FreeBSD) |
 | `PAT_CROSS_CC` | the clang of a cross build (default: Homebrew's LLVM clang, else `clang`) |
 | `PAT_DEBUG_PTR` | when set, every `ptr[T]` dereference in a compiled program checks for a null pointer and panics (`RuntimeError: access through a null pointer`, as the interpreter always does) instead of faulting; off by default, cost when off is one predictable branch per deref |
 | `PAT_TIME` | when set, `pat run`, `patc` (dev builds) and the REPL print each compiler phase's time on stderr, `[time] <phase> <duration>`: load and parse, link and library (the runtime library appended), check, MIR (its statements, types, library instances and library rewrite), prune, LIR, Cranelift (IR building, inlining, compiling, finalizing; an object's emission), the runtime and link of a dev build. `PAT_TIME=funcs` also lists the functions compiled |

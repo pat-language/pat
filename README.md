@@ -152,11 +152,11 @@ numerics, pystone…).
 | `pat run [--interp] <file.pat> [args]` | run a program (JIT-compiled by default, `--interp` interprets) |
 | `pat` / `pat repl [--interp]` | interactive REPL |
 | `pat new <name>` | scaffold a project (`pat.toml`, `src/`, `tests/`) |
-| `pat build [--release] [--target x86_64-linux]` | compile the current project to `target/` (a cross target: `target/<triple>/`, spec/tooling.md) |
+| `pat build [--release] [--target x86_64-linux\|x86_64-freebsd]` | compile the current project to `target/` (a cross target: `target/<triple>/`, spec/tooling.md) |
 | `pat check` | type-check without running |
 | `pat test [--interp] [files]` | run the `test_*` functions |
 | `pat fmt` | format with `patfmt` |
-| `patc <file.pat> -o <out> [--release] [--lib] [--pymodule] [--link <name>] [--target wasm\|x86_64-linux\|aarch64-linux]` | compile a single file |
+| `patc <file.pat> -o <out> [--release] [--lib] [--pymodule] [--link <name>] [--target wasm\|x86_64-linux\|aarch64-linux\|x86_64-freebsd]` | compile a single file |
 
 ## Projects
 
