@@ -5396,7 +5396,8 @@ void *pat_contains(void *v, void *x) {
         return pat_str_contains(v, x);
     }
     if (o->tag == TAG_SET) return pat_box_bool(set_find((ListData *)o->u.l, x) >= 0);
-    if (o->tag == TAG_LIST) {
+    /* a tuple (one a generic searches): its fields, as a list's items */
+    if (o->tag == TAG_LIST || o->tag == TAG_TUPLE) {
         ListData *ld = (ListData *)o->u.l;
         for (int64_t i = 0; i < ld->len; i++) {
             int fresh;

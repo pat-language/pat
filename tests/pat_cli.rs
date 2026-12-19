@@ -9370,7 +9370,9 @@ fn an_in_evaluates_its_item_first_in_every_mode() {
 /// container's elements is false, but an int among floats (fixed bug: the
 /// compiled modes converted the item to the element type, so a dict or a
 /// 5 was found among `[true]`; the interpreter did not find 1 among
-/// `[1.0]`) (tests/data/values/in_other_type.pat).
+/// `[1.0]`); a tuple there is searched field by field (fixed bug: the
+/// compiled modes panicked, "argument of `in` is not a container")
+/// (tests/data/values/in_other_type.pat).
 #[test]
 fn an_in_of_an_item_of_another_type_in_every_mode() {
     let want = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/values/in_other_type.out")).unwrap();

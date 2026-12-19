@@ -661,6 +661,8 @@ impl Interp {
                 let found = match &r {
                     Value::List(x) => x.borrow().iter().any(|v| value_eq(v, &l)),
                     Value::Set(x) => x.borrow().iter().any(|v| value_eq(v, &l)),
+                    // a tuple a generic searches: its fields, as Python's
+                    Value::Tuple(x) => x.iter().any(|v| value_eq(v, &l)),
                     Value::Dict(x) => x.borrow().iter().any(|(k, _)| value_eq(k, &l)),
                     Value::Range(a, b, c) => matches!(l, Value::Int(x) if super::range_contains(*a, *b, *c, x)),
                     Value::Str(s) => match &l {

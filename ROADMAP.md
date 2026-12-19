@@ -718,7 +718,9 @@ v0.1.0 and v0.3.0:
     mode (a class's `contains` took `c` first everywhere, the list,
     set, dict and str searches in the compiled modes). In a generic, an
     item of another type than the container's elements is not found (a
-    dict is not among `[true]`), an int among floats is, in every mode.
+    dict is not among `[true]`), an int among floats is, and a tuple
+    is searched field by field (the compiled modes panicked), in every
+    mode.
   - *Escapes*: string, f-string and char literals read Python's
     escapes: `\a`, `\b`, `\v`, `\f`, octal `\ooo` (one to three digits)
     and `\UXXXXXXXX` join `\n`, `\t`, `\r`, `\\`, `\'`, `\"`, `\xhh`

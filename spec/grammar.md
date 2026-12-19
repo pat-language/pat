@@ -544,7 +544,9 @@ Notes:
 - `x in c` desugars to the `Contains` trait; `not in` is its negation.
   `x` is evaluated first, then `c`, as Python's. In a generic's
   instance, an `x` of another type than `c`'s elements is not found
-  (`has(d, [true])` of a dict `d` is false), except an int among floats.
+  (`has(d, [true])` of a dict `d` is false), except an int among floats,
+  and a tuple there is searched field by field, as Python's
+  (`has(1, (1, "a"))` is true).
   `c` is searched for `x`: a `str` for a substring `x: str` or a
   character `x: char`; a list, a set, a range, a tuple literal
   (`ch in (' ', '\t')`), a generator or an iterator for an element
