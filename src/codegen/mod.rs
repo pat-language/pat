@@ -4532,6 +4532,7 @@ mod tests {
             (Type::Dict(int(), int()), crate::mir::DICT_METHODS, "["),
             (Type::Set(int()), crate::mir::SET_METHODS, "["),
             (Type::Str, crate::mir::STR_METHODS, "("),
+            (Type::Char, crate::mir::CHAR_METHODS, "("),
         ];
         for (t, table, open) in tables {
             let head = match &t {
@@ -4539,6 +4540,7 @@ mod tests {
                 Type::Dict(_, _) => "dict",
                 Type::Set(_) => "set",
                 Type::Str => "str",
+                Type::Char => "char",
                 _ => unreachable!(),
             };
             let lsp = crate::check::sigs::method_names();

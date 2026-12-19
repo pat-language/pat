@@ -1862,6 +1862,61 @@ pub(crate) fn m_str_upper(_i: &mut Interp, recv: Value, _args: Vec<Value>) -> In
     }
 }
 
+/// The characters of a classification's receiver: a string's, or the
+/// one of a char.
+fn class_chars(recv: &Value) -> Vec<char> {
+    match recv {
+        Value::Str(s) => s.chars().collect(),
+        Value::Char(c) => vec![*c],
+        _ => unreachable!(),
+    }
+}
+
+/// `s.isdigit()` and the other classifications: not empty, every
+/// character in the ASCII class (std.str).
+fn all_class(recv: Value, class: fn(&char) -> bool) -> InterpResult<Value> {
+    let cs = class_chars(&recv);
+    Ok(Value::Bool(!cs.is_empty() && cs.iter().all(class)))
+}
+
+/// Python's whitespace of ASCII: `\t \n \v \f \r`, 0x1c to 0x1f, space.
+fn ascii_space(c: &char) -> bool {
+    matches!(*c as u32, 9..=13 | 28..=32)
+}
+
+pub(crate) fn m_str_isdigit(_i: &mut Interp, recv: Value, _args: Vec<Value>) -> InterpResult<Value> {
+    all_class(recv, char::is_ascii_digit)
+}
+
+pub(crate) fn m_str_isalpha(_i: &mut Interp, recv: Value, _args: Vec<Value>) -> InterpResult<Value> {
+    all_class(recv, char::is_ascii_alphabetic)
+}
+
+pub(crate) fn m_str_isalnum(_i: &mut Interp, recv: Value, _args: Vec<Value>) -> InterpResult<Value> {
+    all_class(recv, char::is_ascii_alphanumeric)
+}
+
+pub(crate) fn m_str_isspace(_i: &mut Interp, recv: Value, _args: Vec<Value>) -> InterpResult<Value> {
+    all_class(recv, ascii_space)
+}
+
+/// `s.isupper()` (`upper`), `s.islower()`: an ASCII letter of that
+/// case, none of the other.
+fn cased(recv: Value, upper: bool) -> InterpResult<Value> {
+    let cs = class_chars(&recv);
+    let (this, other): (fn(&char) -> bool, fn(&char) -> bool) =
+        if upper { (char::is_ascii_uppercase, char::is_ascii_lowercase) } else { (char::is_ascii_lowercase, char::is_ascii_uppercase) };
+    Ok(Value::Bool(cs.iter().any(this) && !cs.iter().any(other)))
+}
+
+pub(crate) fn m_str_isupper(_i: &mut Interp, recv: Value, _args: Vec<Value>) -> InterpResult<Value> {
+    cased(recv, true)
+}
+
+pub(crate) fn m_str_islower(_i: &mut Interp, recv: Value, _args: Vec<Value>) -> InterpResult<Value> {
+    cased(recv, false)
+}
+
 /// `s.replace(old, new)`: every occurrence, leftmost first.
 pub(crate) fn m_str_replace(_i: &mut Interp, recv: Value, args: Vec<Value>) -> InterpResult<Value> {
     match (recv, args.first(), args.get(1)) {

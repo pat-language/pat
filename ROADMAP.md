@@ -704,6 +704,17 @@ v0.1.0 and v0.3.0:
     `mean`, `count`, `min` and `max` skip it, grouped or not, and
     `describe` leaves it out. `write_df` writes tabs to a `.tsv` (or
     `.tab`) path and a NaN cell as an empty field.
+  - *str and char classifications*: `isdigit`, `isalpha`, `isalnum`,
+    `isspace`, `isupper`, `islower` (and `isdecimal`, `isnumeric`, as
+    `isdigit`) on a `str` and on a `char`, Python's on ASCII text, in
+    every mode (`for ch in s: if ch.isdigit(): ...`).
+  - *`in`*: `c in s` of a char and a str is true when s holds c, as
+    Python's (the interpreter answered false, the compiled modes
+    crashed). `x in (a, b)` searches the tuple literal's elements, `x
+    in c` calls `c.contains(x)` when c's class or enum has its own
+    `contains`, and `x in a` of an Arc or a guard searches its value,
+    in every mode (the interpreter answered false, the compiled modes
+    panicked).
 
   **Behaviour changes.** std.fs's IoError texts changed: `cannot read
   x` is now `read x: <reason> (os error N)`, and likewise for the other
@@ -711,7 +722,11 @@ v0.1.0 and v0.3.0:
   IoError in every mode. A module sees only its own definitions, the
   builtins, std and what it imports itself: a name of another module
   that it does not import (one its import imports, say) is a compile
-  error naming the import to add (spec/modules.md).
+  error naming the import to add (spec/modules.md). An `in` whose
+  operands do not match is a compile error at the operand at fault (`1
+  in "abc"`, `"a" in [1, 2]`, `'a' in ["a"]`, `x in 5`): it was false,
+  or a panic in the compiled modes; an int is looked for among floats
+  as a float (spec/grammar.md).
 
 - **v0.7.9** (2026-12-15, tag `v0.7.9`): ECDSA P-256.
   - *std.crypto*: ECDSA verification over P-256 with SHA-256 (ES256,

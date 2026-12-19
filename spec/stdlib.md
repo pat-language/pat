@@ -437,7 +437,9 @@ sqrt` is allowed and redundant); a program's own definition of the name
   `[w for w in s.split(" ") if w != ""]`
 - `join(self, parts: list[str]) -> str` — the parts in order, `self`
   between two (`", ".join(["a", "b"])` is `"a, b"`)
-- `contains(self, sub: str) -> bool`, `starts_with`, `ends_with`
+- `contains(self, sub: str) -> bool`, `starts_with`, `ends_with`;
+  `sub in s` is `s.contains(sub)`, and `c in s` of a `char` is true when
+  `s` holds the character (`ch in "0123456789"`)
 - `trim(self) -> str`, `trim_start(self) -> str`, `trim_end(self) -> str`
   — without the leading and trailing blanks, the leading ones, the
   trailing ones; a blank is a space, a tab, a newline or a carriage
@@ -449,6 +451,16 @@ sqrt` is allowed and redundant); a program's own definition of the name
   other case, every other character as it is. Python's `lower()` also
   maps letters beyond ASCII (`"É".lower()` is `"é"`); here `"É"` stays
   `"É"`, the same in every mode
+- `isdigit(self) -> bool`, `isalpha`, `isalnum`, `isspace`, `isupper`,
+  `islower` — Python's, of ASCII: true when the string is not empty and
+  every character is a digit `0`-`9`, an ASCII letter, either, ASCII
+  whitespace (space, `\t`, `\n`, `\r`, `\x0b`, `\x0c`, `\x1c` to
+  `\x1f`); `isupper` (`islower`): at least one ASCII letter, none of
+  them lower-case (upper-case). `isdecimal` and `isnumeric` are
+  `isdigit`. A character beyond ASCII is in no class, as `lower()`
+  leaves it: Python's methods are Unicode's (`"é".isalpha()` and
+  `"٣".isdigit()` are true there, false here; `"É".isupper()` is true
+  there, false here), the same in every mode
 - `replace(self, old: str, new: str) -> str` — every occurrence of
   `old`, leftmost first and not overlapping, as `new` (Python's: an
   empty `old` puts `new` before each character and at the end,
@@ -530,6 +542,11 @@ sqrt` is allowed and redundant); a program's own definition of the name
   `int` → `char` (code point)
 - `str(c)` converts a `char` to a 1-char `str`
 - `s[i]` on a `str` yields a `char`
+- `c in s` — whether the `str` `s` holds `c`
+- `isdigit(self) -> bool`, `isalpha`, `isalnum`, `isspace`, `isupper`,
+  `islower`, `isdecimal`, `isnumeric` — the `str` methods' (above) of
+  the one character, ASCII's: `'7'.isdigit()`, `'É'.isupper()` is false.
+  The other `str` methods are not a char's: `str(c).lower()`
 
 ## std.option — `Option[T] = Some(T) | None`
 

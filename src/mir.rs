@@ -739,6 +739,28 @@ pub const STR_METHODS: &[(&str, usize, &str, bool, &str)] = &[
     ("lower", 0, "__str_lower", false, "fn() -> str"),
     ("upper", 0, "__str_upper", false, "fn() -> str"),
     ("replace", 2, "__str_replace", false, "fn(str, str) -> str"),
+    ("isdigit", 0, "__str_isdigit", false, "fn() -> bool"),
+    ("isdecimal", 0, "__str_isdigit", false, "fn() -> bool"),
+    ("isnumeric", 0, "__str_isdigit", false, "fn() -> bool"),
+    ("isalpha", 0, "__str_isalpha", false, "fn() -> bool"),
+    ("isalnum", 0, "__str_isalnum", false, "fn() -> bool"),
+    ("isspace", 0, "__str_isspace", false, "fn() -> bool"),
+    ("isupper", 0, "__str_isupper", false, "fn() -> bool"),
+    ("islower", 0, "__str_islower", false, "fn() -> bool"),
+];
+
+/// A char's methods as the runtime library's operations
+/// (runtime/core/str.pat): the classifications of `str`'s, of one
+/// character.
+pub const CHAR_METHODS: &[(&str, usize, &str, bool, &str)] = &[
+    ("isdigit", 0, "__char_isdigit", false, "fn() -> bool"),
+    ("isdecimal", 0, "__char_isdigit", false, "fn() -> bool"),
+    ("isnumeric", 0, "__char_isdigit", false, "fn() -> bool"),
+    ("isalpha", 0, "__char_isalpha", false, "fn() -> bool"),
+    ("isalnum", 0, "__char_isalnum", false, "fn() -> bool"),
+    ("isspace", 0, "__char_isspace", false, "fn() -> bool"),
+    ("isupper", 0, "__char_isupper", false, "fn() -> bool"),
+    ("islower", 0, "__char_islower", false, "fn() -> bool"),
 ];
 
 /// The operation of a method call `x.name(args)` in a method table.
@@ -3925,14 +3947,21 @@ impl Lowerer<'_> {
             // a comparison of an instance with a `Compare` impl: its method
             HirExprKind::Compare { ops, operands } if ops.len() == 1 && operands.len() == 2 && self.types.and_then(|t| t.compare_method(expr.span)).is_some() => {
                 let name = self.types.and_then(|t| t.compare_method(expr.span)).unwrap().to_string();
+                // `x in c`: `c.contains(x)` (`not in`: its negation)
+                let contains = matches!(ops[0], crate::ast::CompOp::In | crate::ast::CompOp::NotIn);
+                let (recv, arg) = if contains { (&operands[1], &operands[0]) } else { (&operands[0], &operands[1]) };
                 let call = HirExpr {
                     kind: HirExprKind::Call {
-                        func: Box::new(HirExpr { kind: HirExprKind::Attr { value: Box::new(operands[0].clone()), name: name.into() }, span: operands[0].span }),
-                        args: vec![operands[1].clone()],
+                        func: Box::new(HirExpr { kind: HirExprKind::Attr { value: Box::new(recv.clone()), name: name.into() }, span: recv.span }),
+                        args: vec![arg.clone()],
                         keywords: vec![],
                     },
                     span: crate::ast::compare_call_span(expr.span),
                 };
+                if ops[0] == crate::ast::CompOp::NotIn {
+                    let not = HirExpr { kind: HirExprKind::Not(Box::new(call)), span: expr.span };
+                    return self.lower_expr(out, &not, hoist);
+                }
                 return self.lower_expr(out, &call, hoist);
             }
             HirExprKind::Compare { ops, operands } => {

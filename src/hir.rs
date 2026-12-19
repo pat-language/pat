@@ -1737,10 +1737,23 @@ impl Lowerer {
                 args: vec![self.lower_expr(lo)?, self.lower_expr(hi)?],
                 keywords: vec![],
             },
-            ExprKind::Compare { ops, operands } => HirExprKind::Compare {
-                ops: ops.clone(),
-                operands: self.lower_exprs(operands)?,
-            },
+            ExprKind::Compare { ops, operands } => {
+                let mut operands = self.lower_exprs(operands)?;
+                // `x in (a, b)`: the tuple literal's elements as a list's
+                // (one element type, searched in order)
+                for (i, op) in ops.iter().enumerate() {
+                    if matches!(op, CompOp::In | CompOp::NotIn) {
+                        if let Some(c) = operands.get_mut(i + 1) {
+                            if let HirExprKind::Tuple(xs) = &mut c.kind {
+                                if !xs.is_empty() {
+                                    c.kind = HirExprKind::List(std::mem::take(xs));
+                                }
+                            }
+                        }
+                    }
+                }
+                HirExprKind::Compare { ops: ops.clone(), operands }
+            }
             ExprKind::TryExpr { body, error, fallback } => HirExprKind::TryExpr {
                 body: Box::new(self.lower_expr(body)?),
                 error: error.clone(),

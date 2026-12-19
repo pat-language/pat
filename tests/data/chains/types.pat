@@ -116,5 +116,4 @@ def main():
     print(t1 < t2 < (2, "a"), t1 < t2 < t1, t1 <= t1 == t1)
     var d = {1: 2}
     print(d == d == d)
-    var bs = [true]
-    print(1 in [1, 2] in [[1, 2]], 1 in [1, 2] == [1, 2], 5 not in [1] in [[1]], 1 in d in bs)
+    print(1 in [1, 2] in [[1, 2]], 1 in [1, 2] == [1, 2], 5 not in [1] in [[1]], 1 in d in [d])

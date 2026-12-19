@@ -192,7 +192,7 @@ moves it). Indexing, slicing and `len` count characters; `s[i]` and
 | `s.split()` | `[w for w in s.split(" ") if w != ""]` (`split` always takes a separator string; no maxsplit) |
 | `s.split(",")` | `s.split(",")` (empty fields kept: `"a,,b"` gives 3 parts) |
 | `", ".join(xs)` | the same, `xs: list[str]`; join chars with `"".join([str(c) for c in cs])` |
-| `sub in s` | `sub in s` or `s.contains(sub)` |
+| `sub in s`, `c in s` | the same (`sub: str` or `c: char`), or `s.contains(sub)` |
 | `s.find(sub)` | `s.find(sub)`: a byte offset, `-1` if absent (equal to the index for ASCII) |
 | `s.lower()`, `s.upper()`, `s.replace(a, b)` | the same (ASCII letters only for case) |
 | `s[::-1]` | `s.reversed()` |
@@ -200,7 +200,7 @@ moves it). Indexing, slicing and `len` count characters; `s[i]` and
 | `int(s)` on bad text raises | `s.parse_int()` gives `Option[int]` (accepts blanks around, a sign); `int(s)` panics on bad text |
 | `float(s)` | `s.parse_float()` gives `Option[float]` |
 | `str(42)`, `str(c)` | the same; `f"{x}"` is usually shorter |
-| `c.isdigit()`, `c.isalpha()` | `c >= '0' and c <= '9'`, `(c >= 'a' and c <= 'z') or (c >= 'A' and c <= 'Z')` |
+| `c.isdigit()`, `s.isalpha()`, `isalnum`, `isspace`, `isupper`, `islower` | the same on a `str` and on a `char` (ASCII only: `"é".isalpha()` is false) |
 | `ord(c)`, `chr(n)` | `int(c)`, `char(n)` |
 | `list(s)` | `list(s)` gives `list[char]` |
 | `s.count(x)`, `s.index(x)`, `s.zfill(n)`, `s.ljust(n)` | none: a loop, `s.find(x)`, `f"{n:05d}"`, `f"{s:<10}"` |
@@ -721,7 +721,7 @@ when a dependency uses one.
 | ``integer `/` truncates: write `float(a) / b` `` | convert one operand: `float(a) / b` (or keep the int with `a // b`) |
 | `` `?` on non-Result value of type Option `` | `match`, `.unwrap_or(d)`, or `is_none()` then `raise` |
 | `raise can raise E but the function declares throws nothing` | add `throws E` to the function (and `throws E: ...` to its docstring), or wrap in `try` |
-| `` `str` has no attribute or method `strip` `` (or `startswith`, `isdigit`) | `trim`, `starts_with`, char comparisons |
+| `` `str` has no attribute or method `strip` `` (or `startswith`) | `trim`, `starts_with` |
 | `missing argument: split expects 1, got 0` | `[w for w in s.split(" ") if w != ""]` |
 | `type P does not satisfy the bound T: Clone` (in `sorted`) | put `@clone` on class `P` |
 | `` `type` has no attribute or method `Num` `` | write the variant bare: `Num(4)` |

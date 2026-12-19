@@ -123,6 +123,8 @@ pub fn deref_sync(m: &mut MirModule) {
             MirExprKind::Index { value, .. } | MirExprKind::Slice { value, .. } => see_through(value),
             MirExprKind::Attr { value, name } if !own_method(value, name) => see_through(value),
             MirExprKind::Call { func, args, keywords } if keywords.is_empty() && args.len() == 1 && matches!(&func.kind, MirExprKind::Name(n) if n == "len") => see_through(&mut args[0]),
+            // `x in g`: the value searched
+            MirExprKind::Compare { ops, operands } if ops.len() == 1 && operands.len() == 2 && matches!(ops[0], crate::ast::CompOp::In | crate::ast::CompOp::NotIn) => see_through(&mut operands[1]),
             _ => {}
         }
     }
@@ -2302,10 +2304,11 @@ impl Rewriter<'_> {
             }
             // `x in xs` of a list, `sub in s` of a string
             MirExprKind::Compare { ops, operands }
-                if ops.len() == 1 && operands.len() == 2 && matches!(ops[0], crate::ast::CompOp::In | crate::ast::CompOp::NotIn) && (list_elem(&operands[1]).is_some() || (is_str(&operands[0]) && is_str(&operands[1]))) =>
+                if ops.len() == 1 && operands.len() == 2 && matches!(ops[0], crate::ast::CompOp::In | crate::ast::CompOp::NotIn) && (list_elem(&operands[1]).is_some() || (is_str(&operands[1]) && (is_str(&operands[0]) || is_char(&operands[0])))) =>
             {
                 let has = match list_elem(&operands[1]) {
                     Some(t) => self.call("__list_has", &crate::mir::library_elem(&t), vec![operands[1].clone(), operands[0].clone()], Some(Type::Bool), span),
+                    None if is_char(&operands[0]) => self.call_named("__str_has_char".to_string(), vec![operands[1].clone(), operands[0].clone()], Some(Type::Bool), span),
                     None => self.call_named("__str_contains".to_string(), vec![operands[1].clone(), operands[0].clone()], Some(Type::Bool), span),
                 };
                 has.map(|h| if ops[0] == crate::ast::CompOp::NotIn { MirExpr { kind: MirExprKind::Not(Box::new(h)), ty: Some(Type::Bool), span } } else { h })
@@ -2461,6 +2464,15 @@ impl Rewriter<'_> {
             MirExprKind::Call { func, args, keywords } if keywords.is_empty() && matches!(&func.kind, MirExprKind::Attr { value, .. } if matches!(value.ty.as_ref().map(crate::codegen::strip_qual), Some(Type::Str))) => {
                 let MirExprKind::Attr { value, name } = &func.kind else { unreachable!() };
                 crate::mir::method_op(crate::mir::STR_METHODS, name, args.len()).and_then(|f| {
+                    let mut all = vec![(**value).clone()];
+                    all.extend(args.iter().cloned());
+                    self.call_named(f.to_string(), all, e.ty.clone(), span)
+                })
+            }
+            // a char's methods (runtime/core/str.pat)
+            MirExprKind::Call { func, args, keywords } if keywords.is_empty() && matches!(&func.kind, MirExprKind::Attr { value, .. } if matches!(value.ty.as_ref().map(crate::codegen::strip_qual), Some(Type::Char))) => {
+                let MirExprKind::Attr { value, name } = &func.kind else { unreachable!() };
+                crate::mir::method_op(crate::mir::CHAR_METHODS, name, args.len()).and_then(|f| {
                     let mut all = vec![(**value).clone()];
                     all.extend(args.iter().cloned());
                     self.call_named(f.to_string(), all, e.ty.clone(), span)

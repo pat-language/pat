@@ -380,6 +380,32 @@ def __str_contains(s: str, sub: str) -> bool:
             i += 1
         return false
 
+def __str_has_char(s: str, c: char) -> bool:
+    """`c in s` of a char: whether s holds the character.
+
+    s: the string.
+    c: the character.
+    returns: whether s holds it.
+    """
+    var k = int(c)
+    var n = __str_bytes(s)
+    var t = __str_text(s)
+    unsafe:
+        var i = 0
+        if k < 128:
+            # an ASCII byte is never part of a longer sequence
+            while i < n:
+                if int(t[i]) == k:
+                    return true
+                i += 1
+            return false
+        while i < n:
+            var d = __str_char_at(t, i)
+            if d == c:
+                return true
+            i += __utf8_width(d)
+        return false
+
 def __str_starts_with(s: str, prefix: str) -> bool:
     """`s.starts_with(prefix)`.
 
@@ -898,3 +924,166 @@ def __str_byte_slice(s: str, lo: int, hi: int) -> str:
         panic("IndexError: byte offset inside a character")
     unsafe:
         return __str_make(t.offset(a), b - a)
+
+def __ascii_class(k: int, cls: int) -> bool:
+    """Is a code point in an ASCII class: 0 a digit, 1 a letter, 2 a
+    letter or a digit, 3 whitespace (Python's on ASCII: tab, newline,
+    vertical tab, form feed, carriage return, 0x1c to 0x1f, space), 4 an
+    upper-case letter, 5 a lower-case one? A code point beyond ASCII is
+    in none.
+
+    k: the code point.
+    cls: the class.
+    returns: whether it is.
+    """
+    if cls == 0:
+        return k >= 48 and k <= 57
+    if cls == 1:
+        return (k >= 65 and k <= 90) or (k >= 97 and k <= 122)
+    if cls == 2:
+        return (k >= 48 and k <= 57) or (k >= 65 and k <= 90) or (k >= 97 and k <= 122)
+    if cls == 3:
+        return k == 32 or (k >= 9 and k <= 13) or (k >= 28 and k <= 31)
+    if cls == 4:
+        return k >= 65 and k <= 90
+    return k >= 97 and k <= 122
+
+def __str_all_class(s: str, cls: int) -> bool:
+    """Is s not empty and every character of it in an ASCII class
+    (`__ascii_class`)? A byte beyond ASCII belongs to a character beyond
+    ASCII, in no class.
+
+    s: the string.
+    cls: the class.
+    returns: whether it is.
+    """
+    var n = __str_bytes(s)
+    if n == 0:
+        return false
+    var t = __str_text(s)
+    unsafe:
+        var i = 0
+        while i < n:
+            if not __ascii_class(int(t[i]), cls):
+                return false
+            i += 1
+    return true
+
+def __str_cased(s: str, cls: int) -> bool:
+    """`s.isupper()` (cls 4), `s.islower()` (cls 5): at least one ASCII
+    letter, all in that case.
+
+    s: the string.
+    cls: the case's class.
+    returns: whether it is.
+    """
+    var other = 9 - cls
+    var n = __str_bytes(s)
+    var t = __str_text(s)
+    var cased = false
+    unsafe:
+        var i = 0
+        while i < n:
+            var k = int(t[i])
+            if __ascii_class(k, other):
+                return false
+            if __ascii_class(k, cls):
+                cased = true
+            i += 1
+    return cased
+
+def __str_isdigit(s: str) -> bool:
+    """`s.isdigit()`: not empty, every character 0 to 9.
+
+    s: the string.
+    returns: whether it is.
+    """
+    return __str_all_class(s, 0)
+
+def __str_isalpha(s: str) -> bool:
+    """`s.isalpha()`: not empty, every character an ASCII letter.
+
+    s: the string.
+    returns: whether it is.
+    """
+    return __str_all_class(s, 1)
+
+def __str_isalnum(s: str) -> bool:
+    """`s.isalnum()`: not empty, every character an ASCII letter or digit.
+
+    s: the string.
+    returns: whether it is.
+    """
+    return __str_all_class(s, 2)
+
+def __str_isspace(s: str) -> bool:
+    """`s.isspace()`: not empty, every character ASCII whitespace.
+
+    s: the string.
+    returns: whether it is.
+    """
+    return __str_all_class(s, 3)
+
+def __str_isupper(s: str) -> bool:
+    """`s.isupper()`: an ASCII upper-case letter, no lower-case one.
+
+    s: the string.
+    returns: whether it is.
+    """
+    return __str_cased(s, 4)
+
+def __str_islower(s: str) -> bool:
+    """`s.islower()`: an ASCII lower-case letter, no upper-case one.
+
+    s: the string.
+    returns: whether it is.
+    """
+    return __str_cased(s, 5)
+
+def __char_isdigit(c: char) -> bool:
+    """`c.isdigit()`: 0 to 9.
+
+    c: the character.
+    returns: whether it is.
+    """
+    return __ascii_class(int(c), 0)
+
+def __char_isalpha(c: char) -> bool:
+    """`c.isalpha()`: an ASCII letter.
+
+    c: the character.
+    returns: whether it is.
+    """
+    return __ascii_class(int(c), 1)
+
+def __char_isalnum(c: char) -> bool:
+    """`c.isalnum()`: an ASCII letter or digit.
+
+    c: the character.
+    returns: whether it is.
+    """
+    return __ascii_class(int(c), 2)
+
+def __char_isspace(c: char) -> bool:
+    """`c.isspace()`: ASCII whitespace.
+
+    c: the character.
+    returns: whether it is.
+    """
+    return __ascii_class(int(c), 3)
+
+def __char_isupper(c: char) -> bool:
+    """`c.isupper()`: an ASCII upper-case letter.
+
+    c: the character.
+    returns: whether it is.
+    """
+    return __ascii_class(int(c), 4)
+
+def __char_islower(c: char) -> bool:
+    """`c.islower()`: an ASCII lower-case letter.
+
+    c: the character.
+    returns: whether it is.
+    """
+    return __ascii_class(int(c), 5)

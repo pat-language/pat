@@ -197,7 +197,7 @@ Les méthodes des trois types de conteneurs. `list` : `append`, `extend`, `get` 
 
 ### `std.str` et `std.char` — le texte
 
-`str` : `len`, `+` et `==`, `s * n`, le tranchage `s[i:j]` (en points de code), `s[i]` rend un `char`, `split`, `join`, `contains`, `starts_with`/`ends_with`, `trim`/`trim_start`/`trim_end`, `lower`/`upper`, `replace`, `parse_float` (un `Option[float]`), `reversed`, `format(x, spec)` — plus les textes flottants de Rust `rust_display`, `rust_exp`, `rust_debug` (module `std.floatfmt`). `char` : le littéral `'a'` (exactement un caractère), le constructeur `char(x)`, `str(c)`, `c + d -> str`.
+`str` : `len`, `+` et `==`, `s * n`, le tranchage `s[i:j]` (en points de code), `s[i]` rend un `char`, `split`, `join`, `contains`, `starts_with`/`ends_with`, `trim`/`trim_start`/`trim_end`, `lower`/`upper`, `replace`, `isdigit`/`isalpha`/`isalnum`/`isspace`/`isupper`/`islower` (ASCII), `parse_float` (un `Option[float]`), `reversed`, `format(x, spec)` — plus les textes flottants de Rust `rust_display`, `rust_exp`, `rust_debug` (module `std.floatfmt`). `char` : le littéral `'a'` (exactement un caractère), le constructeur `char(x)`, `str(c)`, `c + d -> str`, `c in s`, et les mêmes classifications (`c.isdigit()`).
 
 ### `std.option` et `std.result` — `Option[T]` et `Result[T, E]`
 

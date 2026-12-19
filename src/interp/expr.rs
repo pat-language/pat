@@ -121,6 +121,21 @@ impl Interp {
                 "lower" => native(m_str_lower),
                 "upper" => native(m_str_upper),
                 "replace" => native(m_str_replace),
+                "isdigit" | "isdecimal" | "isnumeric" => native(m_str_isdigit),
+                "isalpha" => native(m_str_isalpha),
+                "isalnum" => native(m_str_isalnum),
+                "isspace" => native(m_str_isspace),
+                "isupper" => native(m_str_isupper),
+                "islower" => native(m_str_islower),
+                _ => None,
+            },
+            Value::Char(_) => match name {
+                "isdigit" | "isdecimal" | "isnumeric" => native(m_str_isdigit),
+                "isalpha" => native(m_str_isalpha),
+                "isalnum" => native(m_str_isalnum),
+                "isspace" => native(m_str_isspace),
+                "isupper" => native(m_str_isupper),
+                "islower" => native(m_str_islower),
                 _ => None,
             },
             Value::Enum(e) => match e.enum_name.as_str() {
@@ -640,7 +655,9 @@ impl Interp {
             CompOp::NotEq => return Ok(Value::Bool(!value_eq(&l, &r))),
             CompOp::In | CompOp::NotIn => {
                 // `x in c`: the container is the right operand (spec/types.md:
-                // `x in c` desugars to `Contains::contains(c, x)`)
+                // `x in c` desugars to `Contains::contains(c, x)`); an Arc or
+                // a guard: the value behind it
+                let r = super::sync_deref(&r).unwrap_or(r);
                 let found = match &r {
                     Value::List(x) => x.borrow().iter().any(|v| value_eq(v, &l)),
                     Value::Set(x) => x.borrow().iter().any(|v| value_eq(v, &l)),
@@ -648,6 +665,7 @@ impl Interp {
                     Value::Range(a, b, c) => matches!(l, Value::Int(x) if super::range_contains(*a, *b, *c, x)),
                     Value::Str(s) => match &l {
                         Value::Str(sub) => s.contains(sub.as_str()),
+                        Value::Char(c) => s.contains(*c),
                         _ => false,
                     },
                     // an iterator: its items taken up to the first equal one

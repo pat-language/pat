@@ -28,6 +28,73 @@ impl Checker {
         }
     }
 
+    /// Does the container of `x in c` have its own `contains` method (a
+    /// class or an enum's, `Contains`)?
+    pub(crate) fn contains_method_of(&mut self, container: &HirExpr) -> bool {
+        // a look at the operand's type only, as `compare_method_of`'s
+        let saved = std::mem::take(&mut self.expr_types);
+        let t = self.check_expr(container);
+        self.expr_types = saved;
+        let Ok(t) = t else { return false };
+        let mut t = self.resolve(&t);
+        while let Type::Ref(i) | Type::MutRef(i) | Type::Own(i) = t {
+            t = self.resolve(&i);
+        }
+        matches!(t, Type::Class(n, _) | Type::Enum(n, _) if self.inherent.get(&n).map_or(false, |ms| ms.contains_key("contains")))
+    }
+
+    /// `x in c`, `x not in c`: `c` a container the backends search, `x` of
+    /// its element type (a string: a `str` or a `char`).
+    fn check_in(&mut self, item: &HirExpr, it: Type, container: &HirExpr, ct: Type) -> CResult<()> {
+        let ct = self.resolve_unq(&ct);
+        let lt = self.resolve_unq(&it);
+        let open = |t: &Type| matches!(t, Type::Any | Type::Var(_) | Type::TypeParam(_) | Type::Error(_) | Type::Never);
+        if open(&ct) || sync_deref(&ct).is_some() {
+            return Ok(());
+        }
+        let not_container = |this: &Self| {
+            this.err(
+                format!(
+                    "`in` searches a str, a list, a set, a dict's keys, a range or an iterator, not {}\n  help: give the type a method `def contains(self, item: T) -> bool` (`Contains`), or search a list (`x in [a, b]`)",
+                    this.fmt(&ct)
+                ),
+                container.span,
+            )
+        };
+        let elem = match &ct {
+            Type::Str => {
+                if open(&lt) || matches!(lt, Type::Str | Type::Char) {
+                    return Ok(());
+                }
+                return Err(self.err(format!("`in` of a str looks for a str or a char, not {}", self.fmt(&lt)), item.span));
+            }
+            // a tuple literal is a list's (src/hir.rs); a tuple value's
+            // fields are not searched
+            Type::Tuple(_) | Type::Array(..) | Type::Simd(..) => return Err(not_container(self)),
+            _ => match self.iter_elem(&ct, container.span) {
+                Ok(e) => e,
+                Err(_) => return Err(not_container(self)),
+            },
+        };
+        // an int looked for among floats: as a float (`==`'s widening)
+        if self.needs_widen(&elem, &it) {
+            self.coerce(&elem, item, &it, item.span)?;
+            return Ok(());
+        }
+        if self.unify(&elem, &it, item.span).is_err() {
+            let what = match &ct {
+                Type::Dict(..) => "its keys are",
+                _ => "it holds",
+            };
+            let mut msg = format!("`in` of {}: {} {}, not {}", self.fmt(&ct), what, self.fmt(&elem), self.fmt(&lt));
+            if matches!((self.resolve_unq(&elem), &lt), (Type::Str, Type::Char)) {
+                msg.push_str("\n  help: a single-quoted literal of one character is a `char`: write the string in double quotes, or convert with `str(c)`");
+            }
+            return Err(self.err(msg, item.span));
+        }
+        Ok(())
+    }
+
     pub(crate) fn check_expr(&mut self, expr: &HirExpr) -> CResult<Type> {
         let t = self.check_expr_inner(expr)?;
         self.expr_types.record(expr, &t);
@@ -245,6 +312,26 @@ impl Checker {
                 };
                 self.check_expr(&call)
             }
+            // `x in c` where c's class or enum has `contains` (`Contains`):
+            // `c.contains(x)`
+            HirExprKind::Compare { ops, operands }
+                if ops.len() == 1 && operands.len() == 2 && matches!(ops[0], CompOp::In | CompOp::NotIn) && self.in_kernel == 0 && self.contains_method_of(&operands[1]) =>
+            {
+                self.expr_types.compares.insert(expr.span, "contains".to_string());
+                let call = HirExpr {
+                    kind: HirExprKind::Call {
+                        func: Box::new(HirExpr { kind: HirExprKind::Attr { value: Box::new(operands[1].clone()), name: "contains".into() }, span: operands[1].span }),
+                        args: vec![operands[0].clone()],
+                        keywords: vec![],
+                    },
+                    span: crate::ast::compare_call_span(expr.span),
+                };
+                let t = self.check_expr(&call)?;
+                if !matches!(self.resolve_unq(&t), Type::Bool) {
+                    return Err(self.err(format!("`in` calls `contains`, which returns {} here: it must return bool", self.fmt(&t)), expr.span));
+                }
+                Ok(Type::Bool)
+            }
             HirExprKind::Compare { ops, operands } => {
                 // a kernel holds no collection to search
                 if self.in_kernel > 0 && ops.iter().any(|op| matches!(op, CompOp::In | CompOp::NotIn)) {
@@ -256,6 +343,9 @@ impl Checker {
                 }
                 for (i, op) in ops.iter().enumerate() {
                     if matches!(op, CompOp::In | CompOp::NotIn) {
+                        if i + 1 < types.len() {
+                            self.check_in(&operands[i], types[i].clone(), &operands[i + 1], types[i + 1].clone())?;
+                        }
                         continue;
                     }
                     if i + 1 < types.len() {
@@ -2367,7 +2457,7 @@ impl Checker {
         }
         // a str method on a char: Python's `' '.join(xs)`, where a
         // single-quoted literal of one character is a char
-        if matches!(vt, Type::Char) && crate::mir::STR_METHODS.iter().any(|(n, ..)| *n == name) {
+        if matches!(vt, Type::Char) && crate::mir::STR_METHODS.iter().any(|(n, ..)| *n == name) && !crate::mir::CHAR_METHODS.iter().any(|(n, ..)| *n == name) {
             return Err(self.err(
                 format!(
                     "`char` has no attribute or method `{}`\n  help: `{}` is a `str` method; a single-quoted literal of one character is a `char`: write the string in double quotes (`\" \".{}(...)`), or convert with `str(c)`",

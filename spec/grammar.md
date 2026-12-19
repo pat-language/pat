@@ -534,6 +534,15 @@ Notes:
   spec/types.md, *Numeric behavior*.
 - `a += b` desugars to `a = a + b` (requires a mutable place).
 - `x in c` desugars to the `Contains` trait; `not in` is its negation.
+  `c` is searched for `x`: a `str` for a substring `x: str` or a
+  character `x: char`; a list, a set, a range, a tuple literal
+  (`ch in (' ', '\t')`), a generator or an iterator for an element
+  equal to `x`, of their element type (an `int` among floats as a
+  float); a dict for a key; an `Arc` or a guard: its value; a class or
+  an enum with its own method `contains(self, item: T) -> bool`: that
+  method's answer. Any other `x in c` is a compile error (`1 in
+  "abc"`, `'a' in ["a"]`, `x in 5`); a tuple value's fields are not
+  searched (search a list: `x in [a, b]`).
 - `a[i]` / `a[i:j]` index and slice; `a[i] = v` is index assignment
   (also as a target of a tuple assignment: `a[i], a[j] = a[j], a[i]`).
 - Keyword arguments: `f(x = 1, y = 2)`, `obj.m(x = 1)`, on functions and methods alike; an omitted parameter takes its default (below).

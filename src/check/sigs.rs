@@ -90,11 +90,13 @@ pub(crate) fn method_names() -> Vec<(&'static str, Vec<&'static str>)> {
     set.extend(["len", "clone"]);
     let mut str: Vec<&'static str> = crate::mir::STR_METHODS.iter().map(|(n, ..)| *n).collect();
     str.push("len");
+    let char: Vec<&'static str> = crate::mir::CHAR_METHODS.iter().map(|(n, ..)| *n).collect();
     vec![
         ("list", list),
         ("dict", dict),
         ("set", set),
         ("str", str),
+        ("char", char),
         ("Option", vec!["is_some", "is_none", "unwrap", "expect", "unwrap_or", "map", "and_then", "or_else", "take"]),
         ("Result", vec!["is_ok", "is_err", "unwrap", "expect", "unwrap_or", "map", "map_err", "and_then"]),
         ("Channel", vec!["send", "recv", "try_recv", "close", "len", "clone"]),
@@ -297,6 +299,7 @@ pub(crate) fn builtin_method_n(vt: &Type, name: &str, arity: Option<usize>) -> O
             }
             _ => None,
         },
+        Type::Char => table_sig(crate::mir::CHAR_METHODS, name, &HashMap::new(), arity),
         Type::Str => {
             if let Some(s) = table_sig(crate::mir::STR_METHODS, name, &HashMap::new(), arity) {
                 return Some(s);
@@ -562,6 +565,7 @@ mod tests {
                 "dict" => Type::Dict(int(), int()),
                 "set" => Type::Set(int()),
                 "str" => Type::Str,
+                "char" => Type::Char,
                 "Option" => Type::Option(int()),
                 "Channel" => Type::Class("Channel".into(), vec![Type::Int]),
                 "Atomic" => Type::Class("Atomic".into(), vec![]),

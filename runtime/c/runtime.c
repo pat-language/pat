@@ -5384,7 +5384,17 @@ static void *enum_payload0(void *v);
  * dicts (key), iterators (an item) */
 void *pat_contains(void *v, void *x) {
     Obj *o = (Obj *)v;
-    if (o->tag == TAG_STR) return pat_str_contains(v, x);
+    if (o->tag == TAG_STR) {
+        Obj *xo = (Obj *)x;
+        /* a char: its UTF-8 sequence as a substring */
+        if (xo->tag == TAG_CHAR) {
+            char buf[5];
+            cp_to_utf8((uint32_t)xo->u.i, buf);
+            return pat_box_bool(strstr(o->u.s, buf) != NULL);
+        }
+        if (xo->tag != TAG_STR) pat_panic_msg("TypeError: 'in <string>' requires a string or a char as the left operand");
+        return pat_str_contains(v, x);
+    }
     if (o->tag == TAG_SET) return pat_box_bool(set_find((ListData *)o->u.l, x) >= 0);
     if (o->tag == TAG_LIST) {
         ListData *ld = (ListData *)o->u.l;

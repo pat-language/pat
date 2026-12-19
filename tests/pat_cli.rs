@@ -9342,6 +9342,57 @@ fn a_field_write_through_a_ptr_parameter_runs_in_every_mode() {
     same_in_every_mode("borrowing/ptr_field_store.pat", "126 0.375 [8, 2] 3 [5]\n");
 }
 
+/// `c in s` of a char and a str is true when s holds c, as Python's (fixed
+/// bug: the interpreter answered false and the compiled modes crashed),
+/// and `in` searches the other containers in every mode: a list, a set, a
+/// dict's keys, a tuple literal, a range, a class's own `contains`, a
+/// generator, an Arc's value, an int among floats
+/// (tests/data/str/char_in.pat).
+#[test]
+fn char_in_str_and_the_other_searches_in_every_mode() {
+    let want = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/str/char_in.out")).unwrap();
+    same_in_every_mode("str/char_in.pat", &want);
+}
+
+/// `isdigit`, `isdecimal`, `isnumeric`, `isalpha`, `isalnum`, `isspace`,
+/// `isupper` and `islower` of a str and of a char: Python's on ASCII text,
+/// a character beyond ASCII in no class (tests/data/str/classify.pat).
+#[test]
+fn str_and_char_classifications_in_every_mode() {
+    let want = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/str/classify.out")).unwrap();
+    same_in_every_mode("str/classify.pat", &want);
+}
+
+/// An `in` the backends cannot search is a compile error at the operand
+/// at fault, in every mode: a str looks for a str or a char, a container
+/// for its element type, and a value that is no container names the
+/// `contains` method that makes it one.
+#[test]
+fn an_in_of_mismatched_types_is_a_compile_error() {
+    let dir = std::env::temp_dir().join(format!("pat_cli_in_errors_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let cases = [
+        ("1 in \"abc\"", "a.pat:5:11: error: `in` of a str looks for a str or a char, not int"),
+        ("\"a\" in [1, 2]", "a.pat:5:11: error: `in` of list[int]: it holds int, not str"),
+        ("'a' in [\"a\"]", "a.pat:5:11: error: `in` of list[str]: it holds str, not char\n  help: a single-quoted literal of one character is a `char`"),
+        ("\"a\" in {1: 2}", "a.pat:5:11: error: `in` of dict[int, int]: its keys are int, not str"),
+        ("\"a\" in range(3)", "a.pat:5:11: error: `in` of range: it holds int, not str"),
+        ("1 in 5", "a.pat:5:16: error: `in` searches a str, a list, a set, a dict's keys, a range or an iterator, not int"),
+        ("1 in Some(1)", "a.pat:5:16: error: `in` searches a str, a list, a set, a dict's keys, a range or an iterator, not Option[int]"),
+    ];
+    for (expr, want) in cases {
+        std::fs::write(dir.join("a.pat"), format!("\"\"\"I.\"\"\"\n\ndef main():\n    \"\"\"M.\"\"\"\n    print({})\n", expr)).unwrap();
+        for args in [&["run", "a.pat"][..], &["run", "--interp", "a.pat"][..]] {
+            let (ok, out, err) = pat(&dir, args);
+            assert!(!ok && out.is_empty() && err.contains(want), "{}: {:?}: {}", expr, args, err);
+        }
+        let c = Command::new(env!("CARGO_BIN_EXE_patc")).args(["a.pat", "--check"]).current_dir(&dir).output().unwrap();
+        assert!(!c.status.success() && String::from_utf8_lossy(&c.stderr).contains(want), "{}: {}", expr, String::from_utf8_lossy(&c.stderr));
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// std.stats' qnorm of the smallest p: its Halley step multiplied by
 /// exp(x^2 / 2), which overflows below p = 1e-310, and gave NaN (0 * inf)
 /// there (subnormal p); it goes through the logarithm now, in
