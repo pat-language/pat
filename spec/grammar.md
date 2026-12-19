@@ -76,6 +76,14 @@ earlier spellings, rejected with a pointer to the current one.
 - Floats: `3.14`, `1e-9`, `2.5_0`
 - Strings: `'...'`, `"..."`, triple-quoted `'''...'''` / `"""..."""`,
   f-strings `f"...{expr}..."`, raw strings `r"..."`
+- Escapes, in every string, f-string and char literal but raw ones, are
+  Python's: `\\`, `\'`, `\"`, `\n`, `\r`, `\t`, `\v` (U+000B), `\f`
+  (U+000C), `\a` (U+0007), `\b` (U+0008), octal `\o`, `\oo`, `\ooo`
+  (one to three digits 0-7, so `\0` is NUL and `\012` is `\n`), `\xhh`,
+  `\uXXXX`, `\UXXXXXXXX`, and a backslash before a line break, which
+  joins the lines. Any other backslash pair stays as written: `"\q"` is
+  a backslash then `q`, and `\N{...}` names no character (write
+  `\uXXXX`). A raw string keeps every backslash.
 - F-string replacement fields follow Python 3.12 (PEP 701): the text
   between `{` and its matching `}` is an ordinary expression, so it may
   hold any operator, brackets, string literals in any quote — the
@@ -534,6 +542,9 @@ Notes:
   spec/types.md, *Numeric behavior*.
 - `a += b` desugars to `a = a + b` (requires a mutable place).
 - `x in c` desugars to the `Contains` trait; `not in` is its negation.
+  `x` is evaluated first, then `c`, as Python's. In a generic's
+  instance, an `x` of another type than `c`'s elements is not found
+  (`has(d, [true])` of a dict `d` is false), except an int among floats.
   `c` is searched for `x`: a `str` for a substring `x: str` or a
   character `x: char`; a list, a set, a range, a tuple literal
   (`ch in (' ', '\t')`), a generator or an iterator for an element

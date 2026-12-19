@@ -626,7 +626,26 @@ impl<'a> Lexer<'a> {
                     'n' => { value.push('\n'); self.advance(); }
                     't' => { value.push('\t'); self.advance(); }
                     'r' => { value.push('\r'); self.advance(); }
-                    '0' => { value.push('\0'); self.advance(); }
+                    'v' => { value.push('\x0b'); self.advance(); }
+                    'f' => { value.push('\x0c'); self.advance(); }
+                    'a' => { value.push('\x07'); self.advance(); }
+                    'b' => { value.push('\x08'); self.advance(); }
+                    '0'..='7' => {
+                        // octal: one to three digits, as in Python
+                        let mut code = 0u32;
+                        let mut n = 0;
+                        while n < 3 {
+                            match self.peek() {
+                                Some(d @ '0'..='7') => {
+                                    code = code * 8 + d.to_digit(8).unwrap();
+                                    self.advance();
+                                    n += 1;
+                                }
+                                _ => break,
+                            }
+                        }
+                        value.push(char::from_u32(code).unwrap());
+                    }
                     '\\' => { value.push('\\'); self.advance(); }
                     '\'' => { value.push('\''); self.advance(); }
                     '"' => { value.push('"'); self.advance(); }
@@ -640,13 +659,19 @@ impl<'a> Lexer<'a> {
                         let h = self.read_hex(4, s, sl, sc)?;
                         value.push(h);
                     }
+                    'U' => {
+                        self.advance();
+                        let h = self.read_hex(8, s, sl, sc)?;
+                        value.push(h);
+                    }
                     '\n' => {
                         // escaped newline: line continuation inside the string
                         self.advance();
                         self.line_start = false;
                     }
                     other => {
-                        // unknown escape: keep as-is (lenient)
+                        // unknown escape (`\q`, `\8`, `\N{...}`): the
+                        // backslash stays, as Python keeps it
                         value.push('\\');
                         value.push(other);
                         self.advance();
@@ -975,6 +1000,23 @@ mod tests {
         let toks = kinds("a = 'x\\n' + \"y\" + r\"raw\" + f\"hi {x}\" + '''tri\nple'''\n");
         let strs = toks.iter().filter(|t| matches!(t, TokenKind::StrLit { .. })).count();
         assert_eq!(strs, 5);
+    }
+
+    #[test]
+    fn escapes() {
+        let str_of = |src: &str| match &kinds(src)[2] {
+            TokenKind::StrLit { value, .. } => value.clone(),
+            TokenKind::CharLit(v) => v.clone(),
+            other => panic!("{:?}", other),
+        };
+        assert_eq!(str_of("s = \"\\a\\b\\t\\n\\v\\f\\r\"\n"), "\x07\x08\t\n\x0b\x0c\r");
+        // octal: one to three digits
+        assert_eq!(str_of("s = \"\\0\\7\\12\\101\\1234\\08\"\n"), "\0\x07\nAS4\08");
+        assert_eq!(str_of("s = \"\\x41\\u00e9\\U0001F600\"\n"), "A\u{e9}\u{1F600}");
+        assert_eq!(str_of("c = '\\v'\n"), "\x0b");
+        // unknown: the backslash kept; raw: every backslash kept
+        assert_eq!(str_of("s = \"\\q\\8\"\n"), "\\q\\8");
+        assert_eq!(str_of("s = r\"\\v\\0\"\n"), "\\v\\0");
     }
 
     #[test]

@@ -259,13 +259,20 @@ fn compop_symbol(op: CompOp) -> &'static str {
 /// literal.
 fn escape_str(s: &str, triple: bool) -> String {
     let mut out = String::new();
-    for c in s.chars() {
+    let mut chars = s.chars().peekable();
+    while let Some(c) = chars.next() {
         match c {
             '\\' => out.push_str("\\\\"),
             '"' if !triple => out.push_str("\\\""),
             '\n' if !triple => out.push_str("\\n"),
             '\t' => out.push_str("\\t"),
             '\r' => out.push_str("\\r"),
+            '\x0b' => out.push_str("\\v"),
+            '\x0c' => out.push_str("\\f"),
+            '\x07' => out.push_str("\\a"),
+            '\x08' => out.push_str("\\b"),
+            // `\0` then an octal digit would read as one octal escape
+            '\0' if matches!(chars.peek(), Some('0'..='7')) => out.push_str("\\x00"),
             '\0' => out.push_str("\\0"),
             c if (c as u32) < 0x20 => {
                 let _ = write!(out, "\\x{:02x}", c as u32);
@@ -375,6 +382,10 @@ fn escape_char(c: char) -> String {
         '\n' => "\\n".to_string(),
         '\t' => "\\t".to_string(),
         '\r' => "\\r".to_string(),
+        '\x0b' => "\\v".to_string(),
+        '\x0c' => "\\f".to_string(),
+        '\x07' => "\\a".to_string(),
+        '\x08' => "\\b".to_string(),
         '\0' => "\\0".to_string(),
         c if (c as u32) < 0x20 => format!("\\x{:02x}", c as u32),
         c => c.to_string(),
@@ -1673,6 +1684,21 @@ mod tests {
         }
         assert_eq!(format_source("r\nf\"\"\"{:\"}\"\"\"\n").unwrap(), "\"\"\"TODO\"\"\"\n\nr\nf\"\"\"{:\"}\"\"\"\n");
         assert!(format_source("\"\"\"P\n\nthrows V:\"\"\"\n").unwrap().contains("throws V: [not declared]\n"));
+    }
+
+    /// The control characters come back as their escapes (`\v`, `\f`,
+    /// `\a`, `\b`), and a NUL before an octal digit as `\x00`, which the
+    /// lexer reads back to the same text.
+    #[test]
+    fn escapes_round_trip() {
+        let src = "\"\"\"D.\"\"\"\n\ndef f():\n    \"\"\"F.\"\"\"\n    var s = \"\\a\\b\\v\\f\\x001\\0\\q\"\n    var c = '\\v'\n    var t = f\"\\b{s}\\x007\"\n";
+        let want = "\"\"\"D.\"\"\"\n\ndef f():\n    \"\"\"F.\"\"\"\n    var s = \"\\a\\b\\v\\f\\x001\\0\\\\q\"\n    var c = '\\v'\n    var t = f\"\\b{s}\\x007\"\n";
+        let out = format_source(src).unwrap();
+        assert_eq!(out, want);
+        let strs = |src: &str| -> Vec<crate::lexer::TokenKind> {
+            crate::lexer::lex(src).unwrap().into_iter().map(|t| t.kind).filter(|k| matches!(k, crate::lexer::TokenKind::StrLit { .. } | crate::lexer::TokenKind::CharLit(_))).collect()
+        };
+        assert_eq!(strs(src), strs(&out));
     }
 
     #[test]

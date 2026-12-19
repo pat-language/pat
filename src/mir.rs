@@ -1645,6 +1645,32 @@ fn name_expr(name: &str, span: Span) -> HirExpr {
     HirExpr { kind: HirExprKind::Name(name.to_string()), span }
 }
 
+/// An expression that computes a fresh value (a call, an operation, a
+/// collection literal): bound to a temporary, it moves nothing.
+fn computed_value(e: &HirExpr) -> bool {
+    matches!(
+        e.kind,
+        HirExprKind::Call { .. }
+            | HirExprKind::BinOp { .. }
+            | HirExprKind::UnaryOp { .. }
+            | HirExprKind::Cond { .. }
+            | HirExprKind::List(_)
+            | HirExprKind::Tuple(_)
+            | HirExprKind::Set(_)
+            | HirExprKind::Dict(_)
+            | HirExprKind::Await { .. }
+            | HirExprKind::Propagate { .. }
+    )
+}
+
+/// An expression whose evaluation runs no code: a name or a constant.
+fn read_only(e: &HirExpr) -> bool {
+    matches!(
+        e.kind,
+        HirExprKind::Name(_) | HirExprKind::Int(_) | HirExprKind::Float(_) | HirExprKind::NumLit(..) | HirExprKind::Str(_) | HirExprKind::Char(_) | HirExprKind::Bool(_) | HirExprKind::None
+    )
+}
+
 /// Does a parameter own its value (dropped at scope end)? Mirrors the
 /// interpreter's `param_owned` (the borrow checker is the authority).
 fn param_owned(ty: &Option<TypeExpr>) -> bool {
@@ -3944,6 +3970,29 @@ impl Lowerer<'_> {
                 HirExprKind::BoolOp { op: *op, values: self.lower_exprs(out, values, false)? }
             }
             HirExprKind::Not(e) => HirExprKind::Not(Box::new(self.lower_expr(out, e, hoist)?)),
+            // `x in c`: `x` evaluated first, as Python's. The searches
+            // (`c.contains(x)`, the library's `__list_has(c, x)`, ...)
+            // take the container first, so a computed item is bound to a
+            // temporary before the container is evaluated
+            HirExprKind::Compare { ops, operands }
+                if ops.len() == 1
+                    && operands.len() == 2
+                    && matches!(ops[0], crate::ast::CompOp::In | crate::ast::CompOp::NotIn)
+                    && computed_value(&operands[0])
+                    && !read_only(&operands[1]) =>
+            {
+                self.counter += 1;
+                let tmp = format!("__in_item{}", self.counter);
+                let span = operands[0].span;
+                let block = HirExpr {
+                    kind: HirExprKind::Block {
+                        stmts: vec![HirStmt { kind: HirStmtKind::Binding { mutable: false, name: tmp.clone(), ty: None, value: operands[0].clone() }, span }],
+                        value: Box::new(HirExpr { kind: HirExprKind::Compare { ops: ops.clone(), operands: vec![name_expr(&tmp, span), operands[1].clone()] }, span: expr.span }),
+                    },
+                    span: expr.span,
+                };
+                return self.lower_expr(out, &block, hoist);
+            }
             // a comparison of an instance with a `Compare` impl: its method
             HirExprKind::Compare { ops, operands } if ops.len() == 1 && operands.len() == 2 && self.types.and_then(|t| t.compare_method(expr.span)).is_some() => {
                 let name = self.types.and_then(|t| t.compare_method(expr.span)).unwrap().to_string();

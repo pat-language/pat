@@ -9354,6 +9354,38 @@ fn char_in_str_and_the_other_searches_in_every_mode() {
     same_in_every_mode("str/char_in.pat", &want);
 }
 
+/// `x in c` evaluates `x` first, then `c`, as Python's, for a class's own
+/// `contains`, a list, a set, a dict, a str, a range, a generator and a
+/// tuple literal, in a condition, a while condition, an `and` and a
+/// filter (fixed bug: the container came first in every mode for a
+/// class's `contains`, and in the compiled modes for the library's
+/// searches) (tests/data/chains/in_order.pat).
+#[test]
+fn an_in_evaluates_its_item_first_in_every_mode() {
+    let want = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/chains/in_order.out")).unwrap();
+    same_in_every_mode("chains/in_order.pat", &want);
+}
+
+/// `x in c` in a generic instanced with an item of another type than the
+/// container's elements is false, but an int among floats (fixed bug: the
+/// compiled modes converted the item to the element type, so a dict or a
+/// 5 was found among `[true]`; the interpreter did not find 1 among
+/// `[1.0]`) (tests/data/values/in_other_type.pat).
+#[test]
+fn an_in_of_an_item_of_another_type_in_every_mode() {
+    let want = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/values/in_other_type.out")).unwrap();
+    same_in_every_mode("values/in_other_type.pat", &want);
+}
+
+/// String and char escapes are Python's in every mode: `\a \b \v \f`,
+/// octal `\ooo`, `\U` with eight hex digits; an unknown escape keeps its
+/// backslash, a raw string every backslash (tests/data/str/escapes.pat).
+#[test]
+fn string_escapes_in_every_mode() {
+    let want = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/str/escapes.out")).unwrap();
+    same_in_every_mode("str/escapes.pat", &want);
+}
+
 /// `isdigit`, `isdecimal`, `isnumeric`, `isalpha`, `isalnum`, `isspace`,
 /// `isupper` and `islower` of a str and of a char: Python's on ASCII text,
 /// a character beyond ASCII in no class (tests/data/str/classify.pat).

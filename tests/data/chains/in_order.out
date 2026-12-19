@@ -1,0 +1,71 @@
+  item class
+  container class
+  contains 2
+true
+  item class
+  container class
+  contains 2
+false
+  item list
+  container list
+true
+  item list
+  container list
+true
+  item float list
+  container float list
+true
+  item set
+  container set
+true
+  item dict
+  container dict
+true
+  item str
+  container str
+true
+  item char
+  container char
+true
+  item range
+  container range
+true
+  item generator
+  container generator
+true
+  item tuple
+  container first
+  container second
+true
+  item computed
+  container computed
+true
+a chain
+  item a
+  container b
+  container c
+true
+a condition, a while condition, an and
+  item if
+  container if
+  contains 1
+  yes
+  item while
+  container while
+  item while
+  container while
+  item while
+  container while
+2
+false
+  item and
+  container and
+  contains 1
+true
+  item filter
+  container filter
+  item filter
+  container filter
+  item filter
+  container filter
+[1]

@@ -714,7 +714,16 @@ v0.1.0 and v0.3.0:
     in c` calls `c.contains(x)` when c's class or enum has its own
     `contains`, and `x in a` of an Arc or a guard searches its value,
     in every mode (the interpreter answered false, the compiled modes
-    panicked).
+    panicked). `x in c` evaluates `x`, then `c`, as Python's, in every
+    mode (a class's `contains` took `c` first everywhere, the list,
+    set, dict and str searches in the compiled modes). In a generic, an
+    item of another type than the container's elements is not found (a
+    dict is not among `[true]`), an int among floats is, in every mode.
+  - *Escapes*: string, f-string and char literals read Python's
+    escapes: `\a`, `\b`, `\v`, `\f`, octal `\ooo` (one to three digits)
+    and `\UXXXXXXXX` join `\n`, `\t`, `\r`, `\\`, `\'`, `\"`, `\xhh`
+    and `\uXXXX`; an unknown escape keeps its backslash (spec/grammar.md).
+    patfmt writes these characters back as their escapes.
 
   **Behaviour changes.** std.fs's IoError texts changed: `cannot read
   x` is now `read x: <reason> (os error N)`, and likewise for the other
@@ -726,7 +735,11 @@ v0.1.0 and v0.3.0:
   operands do not match is a compile error at the operand at fault (`1
   in "abc"`, `"a" in [1, 2]`, `'a' in ["a"]`, `x in 5`): it was false,
   or a panic in the compiled modes; an int is looked for among floats
-  as a float (spec/grammar.md).
+  as a float (spec/grammar.md). `"\a"`, `"\b"`, `"\v"`, `"\f"` and
+  `"\1"` to `"\7"` are control characters: they were a backslash and
+  the letter or digit (write `r"\b"` for a regex's word boundary), and
+  `"\0"` followed by octal digits reads them into one octal escape
+  (`"\012"` is `"\n"`).
 
 - **v0.7.9** (2026-12-15, tag `v0.7.9`): ECDSA P-256.
   - *std.crypto*: ECDSA verification over P-256 with SHA-256 (ES256,

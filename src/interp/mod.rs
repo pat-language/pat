@@ -788,6 +788,9 @@ fn value_eq(a: &Value, b: &Value) -> bool {
         (Value::Ptr(x), Value::Ptr(y)) => x.addr == y.addr,
         (Value::Int(x), Value::Int(y)) => x == y,
         (Value::Float(x), Value::Float(y)) => x == y,
+        // an int and a float compare as numbers (a generic's instance:
+        // the checker widens them elsewhere), as the runtime's
+        (Value::Int(x), Value::Float(y)) | (Value::Float(y), Value::Int(x)) => *x as f64 == *y,
         (Value::IntN(k, x), Value::IntN(j, y)) => k == j && x == y,
         (Value::Simd(x), Value::Simd(y)) => x.len() == y.len() && x.iter().zip(y.iter()).all(|(a, b)| value_eq(a, b)),
         (Value::Array(x), Value::Array(y)) => array::equal(x, y),

@@ -395,16 +395,30 @@ fn lift_returns(ss: &mut Vec<MirStmt>, value: &str, flag: &str, with_value: &mut
 
 /// Are two expressions of one static type (the right one's `Any`, a
 /// literal's unresolved part as `None` in `o == None`, matching any)?
-fn same_type(a: &MirExpr, b: &MirExpr) -> bool {
-    fn fits(x: &Type, y: &Type) -> bool {
-        match (x, y) {
-            (_, Type::Any) => true,
-            (Type::Option(p), Type::Option(q)) | (Type::List(p), Type::List(q)) | (Type::Set(p), Type::Set(q)) => fits(p, q),
-            (Type::Result(p1, p2), Type::Result(q1, q2)) | (Type::Dict(p1, p2), Type::Dict(q1, q2)) => fits(p1, q1) && fits(p2, q2),
-            (Type::Tuple(ps), Type::Tuple(qs)) => ps.len() == qs.len() && ps.iter().zip(qs).all(|(p, q)| fits(p, q)),
-            (x, y) => x == y,
-        }
+fn type_fits(x: &Type, y: &Type) -> bool {
+    match (x, y) {
+        (_, Type::Any) => true,
+        (Type::Option(p), Type::Option(q)) | (Type::List(p), Type::List(q)) | (Type::Set(p), Type::Set(q)) => type_fits(p, q),
+        (Type::Result(p1, p2), Type::Result(q1, q2)) | (Type::Dict(p1, p2), Type::Dict(q1, q2)) => type_fits(p1, q1) && type_fits(p2, q2),
+        (Type::Tuple(ps), Type::Tuple(qs)) => ps.len() == qs.len() && ps.iter().zip(qs).all(|(p, q)| type_fits(p, q)),
+        (x, y) => x == y,
     }
+}
+
+/// May `x in c` search `c`'s typed storage of `elem` for the item `x`?
+/// An item of another type (a generic's instance: `def has[T, U](x: T,
+/// xs: U)` at a dict and a `list[bool]`) would be converted to `elem`
+/// on the way in, so it is searched by the runtime's equality instead,
+/// which never equals values of different kinds; an int among floats is
+/// widened (`==`'s rule).
+fn item_fits(item: &MirExpr, elem: &Type) -> bool {
+    let Some(t) = item.ty.as_ref() else { return true };
+    let (t, e) = (crate::codegen::strip_qual(t), crate::codegen::strip_qual(elem));
+    matches!(t, Type::Any) || type_fits(t, e) || matches!((t, e), (Type::Int, Type::Float))
+}
+
+fn same_type(a: &MirExpr, b: &MirExpr) -> bool {
+    let fits = type_fits;
     matches!((a.ty.as_ref(), b.ty.as_ref()), (Some(x), Some(y)) if !matches!(crate::codegen::strip_qual(x), Type::Any) && fits(crate::codegen::strip_qual(x), crate::codegen::strip_qual(y)))
 }
 
@@ -1185,7 +1199,7 @@ impl Rewriter<'_> {
             _ => return None,
         };
         let kv = dict_kv(d)?;
-        if !pure_place(d) || !self.effect_free(k, None) {
+        if !pure_place(d) || !self.effect_free(k, None) || !item_fits(k, &kv[0]) {
             return None;
         }
         let mut out = vec![];
@@ -2240,7 +2254,7 @@ impl Rewriter<'_> {
             MirExprKind::Index { value, index } => list_elem(value)
                 .and_then(|elem| self.call("__list_get", &elem, vec![(**value).clone(), (**index).clone()], e.ty.clone(), span)),
             // `x in s`, `x not in s`
-            MirExprKind::Compare { ops, operands } if ops.len() == 1 && matches!(ops[0], crate::ast::CompOp::In | crate::ast::CompOp::NotIn) && operands.len() == 2 && set_elem(&operands[1]).is_some() => {
+            MirExprKind::Compare { ops, operands } if ops.len() == 1 && matches!(ops[0], crate::ast::CompOp::In | crate::ast::CompOp::NotIn) && operands.len() == 2 && set_elem(&operands[1]).map_or(false, |t| item_fits(&operands[0], &t)) => {
                 let t = set_elem(&operands[1]).unwrap();
                 let has = self.call("__set_has", &t, vec![operands[1].clone(), operands[0].clone()], Some(Type::Bool), span);
                 match (has, ops[0]) {
@@ -2304,7 +2318,7 @@ impl Rewriter<'_> {
             }
             // `x in xs` of a list, `sub in s` of a string
             MirExprKind::Compare { ops, operands }
-                if ops.len() == 1 && operands.len() == 2 && matches!(ops[0], crate::ast::CompOp::In | crate::ast::CompOp::NotIn) && (list_elem(&operands[1]).is_some() || (is_str(&operands[1]) && (is_str(&operands[0]) || is_char(&operands[0])))) =>
+                if ops.len() == 1 && operands.len() == 2 && matches!(ops[0], crate::ast::CompOp::In | crate::ast::CompOp::NotIn) && (list_elem(&operands[1]).map_or(false, |t| item_fits(&operands[0], &t)) || (is_str(&operands[1]) && (is_str(&operands[0]) || is_char(&operands[0])))) =>
             {
                 let has = match list_elem(&operands[1]) {
                     Some(t) => self.call("__list_has", &crate::mir::library_elem(&t), vec![operands[1].clone(), operands[0].clone()], Some(Type::Bool), span),
@@ -2479,7 +2493,7 @@ impl Rewriter<'_> {
                 })
             }
             // `k in d`, `k not in d`
-            MirExprKind::Compare { ops, operands } if ops.len() == 1 && matches!(ops[0], crate::ast::CompOp::In | crate::ast::CompOp::NotIn) && operands.len() == 2 && dict_kv(&operands[1]).is_some() => {
+            MirExprKind::Compare { ops, operands } if ops.len() == 1 && matches!(ops[0], crate::ast::CompOp::In | crate::ast::CompOp::NotIn) && operands.len() == 2 && dict_kv(&operands[1]).map_or(false, |kv| item_fits(&operands[0], &kv[0])) => {
                 let kv = dict_kv(&operands[1]).unwrap();
                 let has = self.call_named(instance_name("__dict_has", &kv), vec![operands[1].clone(), operands[0].clone()], Some(Type::Bool), span);
                 match (has, ops[0]) {
