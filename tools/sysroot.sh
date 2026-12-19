@@ -6,9 +6,31 @@
 #
 # The machine (Debian or Ubuntu: dpkg) must be of the target's kind; the
 # binaries then run there and on systems with a glibc at least as recent.
-# The directory defaults to ~/.pat/sysroots/<triple>, where pat looks.
+#
+# A FreeBSD sysroot (`--target x86_64-freebsd`) is extracted from a
+# release's base system instead, no machine needed:
+#
+#     tools/sysroot.sh --freebsd 14.2 [directory]
+#
+# It takes usr/include, usr/lib and lib out of the release's base.txz
+# (download.freebsd.org); the binaries then run on that release and every
+# later one. The directory defaults to ~/.pat/sysroots/<triple>, where
+# pat looks.
 set -eu
-host=${1:?usage: tools/sysroot.sh <ssh host> [directory]}
+if [ "${1:-}" = "--freebsd" ]; then
+    release=${2:?usage: tools/sysroot.sh --freebsd <release, e.g. 14.2> [directory]}
+    dir=${3:-$HOME/.pat/sysroots/x86_64-unknown-freebsd}
+    url=https://download.freebsd.org/releases/amd64/$release-RELEASE/base.txz
+    mkdir -p "$dir"
+    echo "sysroot of FreeBSD $release (x86_64-unknown-freebsd) into $dir"
+    # bsdtar (macOS's tar, FreeBSD's) reads the xz archive and its
+    # members' paths; ./lib holds the C library the links in usr/lib
+    # point to
+    curl -fsSL "$url" | tar -xf - -C "$dir" ./usr/include ./usr/lib ./lib
+    echo "done: $(du -sh "$dir" | cut -f1)"
+    exit 0
+fi
+host=${1:?usage: tools/sysroot.sh <ssh host> [directory] | --freebsd <release> [directory]}
 machine=$(ssh "$host" gcc -dumpmachine)
 triple=$(echo "$machine" | sed 's/-linux-gnu$/-unknown-linux-gnu/')
 dir=${2:-$HOME/.pat/sysroots/$triple}

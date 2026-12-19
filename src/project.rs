@@ -240,7 +240,7 @@ impl Native {
         let cc = t.map(|t| t.cc.to_string_lossy().to_string()).unwrap_or_else(crate::codegen::host_cc);
         let mut flags: Vec<String> = Vec::new();
         if let Some(t) = t {
-            flags.push(format!("--target={}", t.triple));
+            flags.push(format!("--target={}", t.cc_triple()));
             flags.push(format!("--sysroot={}", t.sysroot.display()));
         }
         flags.extend(["-O2".to_string(), "-fPIC".to_string()]);
@@ -383,7 +383,7 @@ impl Native {
         let up = triple.to_uppercase().replace('-', "_");
         let low = triple.replace('-', "_");
         let sysroot = t.sysroot.display().to_string();
-        let c_flags = format!("--target={} --sysroot={}", t.triple, sysroot);
+        let c_flags = format!("--target={} --sysroot={}", t.cc_triple(), sysroot);
         let mut cmd = std::process::Command::new("cargo");
         cmd.args(["build", "--release", "--quiet", "--target", &triple, "--manifest-path"]).arg(&manifest);
         if self.target.is_some() {
@@ -392,7 +392,7 @@ impl Native {
         cmd.env(format!("CARGO_TARGET_{}_LINKER", up), &t.cc);
         cmd.env(
             format!("CARGO_TARGET_{}_RUSTFLAGS", up),
-            format!("-C link-arg=--target={} -C link-arg=--sysroot={} -C link-arg=-fuse-ld=lld", t.triple, sysroot),
+            format!("-C link-arg=--target={} -C link-arg=--sysroot={} -C link-arg=-fuse-ld=lld", t.cc_triple(), sysroot),
         );
         cmd.env(format!("CC_{}", low), &t.cc);
         cmd.env(format!("CFLAGS_{}", low), &c_flags);

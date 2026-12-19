@@ -45,7 +45,7 @@ fn main() -> ExitCode {
                         }
                     },
                     None => {
-                        eprintln!("error: --target requires a target (wasm, x86_64-linux, aarch64-linux)");
+                        eprintln!("error: --target requires a target (wasm, x86_64-linux, aarch64-linux, x86_64-freebsd)");
                         return ExitCode::FAILURE;
                     }
                 }
@@ -67,7 +67,7 @@ fn main() -> ExitCode {
                 output = Some(args[i].clone());
             }
             "-h" | "--help" => {
-                eprintln!("usage: patc <file.pat> [--tokens] [--ast] [--hir] [--check] [-o <out>] [--release] [--no-overflow-checks] [--lib] [--pymodule] [--link <name>] [--target wasm|x86_64-linux|aarch64-linux] [--web] [--offline]");
+                eprintln!("usage: patc <file.pat> [--tokens] [--ast] [--hir] [--check] [-o <out>] [--release] [--no-overflow-checks] [--lib] [--pymodule] [--link <name>] [--target wasm|x86_64-linux|aarch64-linux|x86_64-freebsd] [--web] [--offline]");
                 return ExitCode::SUCCESS;
             }
             _ if path.is_none() => path = Some(arg.to_string()),

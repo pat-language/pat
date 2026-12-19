@@ -169,8 +169,8 @@ static ClientCfg *g_client_cfgs = NULL;
 /* the system's CA bundle: SSL_CERT_FILE, else (macOS) the system's
  * trust store, else the first that exists of Debian's and Ubuntu's,
  * RHEL's and AlmaLinux's, then the one FreeBSD, OpenBSD and macOS keep
- * at /etc/ssl/cert.pem, FreeBSD's port, and openSUSE's; NULL when none
- * does. macOS's /etc/ssl/cert.pem is a snapshot that lags behind its
+ * at /etc/ssl/cert.pem, FreeBSD's port, and openSUSE's (on FreeBSD,
+ * then the ports' OpenSSL's, OPNsense's); NULL when none does. macOS's /etc/ssl/cert.pem is a snapshot that lags behind its
  * trust store (it lacks roots that public sites use): there it is the
  * fallback, when the trust store cannot be read. */
 static const char KEYCHAIN[] = "<the system trust store>";
@@ -186,6 +186,11 @@ static const char *system_bundle(void) {
         "/etc/ssl/cert.pem",
         "/usr/local/share/certs/ca-root-nss.crt",
         "/etc/ssl/ca-bundle.pem",
+#ifdef __FreeBSD__
+        /* the bundle of the ports' OpenSSL, the one OPNsense keeps (its
+         * base system has no /etc/ssl/cert.pem) */
+        "/usr/local/etc/ssl/cert.pem",
+#endif
     };
     for (size_t i = 0; i < sizeof paths / sizeof paths[0]; i++)
         if (access(paths[i], R_OK) == 0) return paths[i];

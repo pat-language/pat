@@ -100,3 +100,14 @@ float pat_powf32(float x, float y) {
     if (y == -1.0f) return 1.0f / x;
     return cr_powf(x, y);
 }
+
+#if defined(__FreeBSD__)
+/* C23's roundeven, which CORE-MATH calls (__builtin_roundeven without
+ * SSE4.1) and FreeBSD 14's libm lacks: x rounded to the nearest integer,
+ * a tie to the even one. x - trunc(x) and x / 2 are exact. */
+double roundeven(double x) {
+    double r = round(x);
+    if (fabs(x - trunc(x)) == 0.5) r = 2.0 * round(x / 2.0);
+    return r;
+}
+#endif

@@ -4152,6 +4152,28 @@ int64_t pat_fd_check(int64_t fd) { return fcntl((int)fd, F_GETFD) < 0 ? errno : 
  * /proc/self/fd, or tried one by one up to the limit without it. Called
  * with g_spawn_mu held. */
 static void cloexec_all_but(const int64_t *keep, int64_t nkeep) {
+#if defined(__FreeBSD__) && defined(CLOSE_RANGE_CLOEXEC)
+    /* FreeBSD has no /proc/self/fd: close_range marks each run of
+     * descriptors between the kept ones (in increasing order) at once */
+    {
+        unsigned int lo = 3;
+        int ok = 1;
+        for (;;) {
+            /* the smallest kept descriptor at or above lo */
+            int64_t next = -1;
+            for (int64_t k = 0; k < nkeep; k++)
+                if (keep[k] >= (int64_t)lo && (next < 0 || keep[k] < next)) next = keep[k];
+            unsigned int hi = next < 0 ? ~0U : (unsigned int)next - 1;
+            if (hi >= lo && close_range(lo, hi, CLOSE_RANGE_CLOEXEC) != 0) {
+                ok = 0;
+                break;
+            }
+            if (next < 0) break;
+            lo = (unsigned int)next + 1;
+        }
+        if (ok) return;
+    }
+#endif
     DIR *d = opendir("/proc/self/fd");
     int dfd = d ? dirfd(d) : -1;
     long top = 0;

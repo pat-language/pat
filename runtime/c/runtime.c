@@ -3093,13 +3093,15 @@ static void *str_concat(const char *a, const char *b) {
 #include <malloc/malloc.h>
 #elif defined(__wasi__)
 #include <malloc.h>
+#elif defined(__FreeBSD__)
+#include <malloc_np.h>
 #endif
 
 /* the usable size of a malloc'd block (0: not known on this system) */
 static size_t usable_size(void *p) {
 #if defined(__APPLE__)
     return malloc_size(p);
-#elif defined(__GLIBC__) || defined(__wasi__)
+#elif defined(__GLIBC__) || defined(__wasi__) || defined(__FreeBSD__)
     return malloc_usable_size(p);
 #else
     (void)p;

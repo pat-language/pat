@@ -2194,15 +2194,46 @@ impl CrossTarget {
         self.triple.contains("-linux")
     }
 
+    /// Whether the target is FreeBSD.
+    pub fn is_freebsd(&self) -> bool {
+        self.triple.contains("-freebsd")
+    }
+
     /// The Rust triple of the target (its packages' native crates).
     pub fn rust_triple(&self) -> String {
         self.triple.clone()
     }
+
+    /// clang's triple for the target's C compiles, links and LLVM IR:
+    /// for FreeBSD, the triple with the release of its sysroot
+    /// (`x86_64-unknown-freebsd14.2`, read from `__FreeBSD_version` in
+    /// its `sys/param.h`), which sets the ABI clang compiles for; the
+    /// triple itself for the others.
+    pub fn cc_triple(&self) -> String {
+        if !self.is_freebsd() {
+            return self.triple.clone();
+        }
+        let param = std::fs::read_to_string(self.sysroot.join("usr/include/sys/param.h")).unwrap_or_default();
+        let version = param
+            .lines()
+            .filter_map(|l| l.trim().strip_prefix("#define"))
+            .filter_map(|l| l.trim().strip_prefix("__FreeBSD_version"))
+            .find_map(|v| v.split_whitespace().next().and_then(|n| n.parse::<u64>().ok()));
+        match version {
+            // 1402000: 14.2
+            Some(v) => format!("{}{}.{}", self.triple, v / 100000, v / 1000 % 100),
+            None => self.triple.clone(),
+        }
+    }
 }
 
 /// The triples `--target` accepts, by their short names: Linux on x86-64
-/// and on ARM64 (glibc).
-const CROSS_TRIPLES: [(&str, &str); 2] = [("x86_64-linux", "x86_64-unknown-linux-gnu"), ("aarch64-linux", "aarch64-unknown-linux-gnu")];
+/// and on ARM64 (glibc), FreeBSD on x86-64.
+const CROSS_TRIPLES: [(&str, &str); 3] = [
+    ("x86_64-linux", "x86_64-unknown-linux-gnu"),
+    ("aarch64-linux", "aarch64-unknown-linux-gnu"),
+    ("x86_64-freebsd", "x86_64-unknown-freebsd"),
+];
 
 /// The target `--target name` names: None for the host itself (its own
 /// triple, a plain build), else the target with its sysroot
@@ -2229,11 +2260,12 @@ pub fn resolve_target(name: &str) -> Result<Option<CrossTarget>, String> {
         }
     };
     if !sysroot.join("usr/include").is_dir() {
-        return Err(format!(
-            "no sysroot for {} at {}: copy one from a machine of that kind with `tools/sysroot.sh <ssh host>` (or set PAT_SYSROOT)",
-            triple,
-            sysroot.display()
-        ));
+        let how = if triple.contains("-freebsd") {
+            "extract one from a FreeBSD release with `tools/sysroot.sh --freebsd <release>`"
+        } else {
+            "copy one from a machine of that kind with `tools/sysroot.sh <ssh host>`"
+        };
+        return Err(format!("no sysroot for {} at {}: {} (or set PAT_SYSROOT)", triple, sysroot.display(), how));
     }
     let cc = match std::env::var("PAT_CROSS_CC") {
         Ok(c) if !c.is_empty() => PathBuf::from(c),
@@ -2278,7 +2310,7 @@ fn cc_command() -> Command {
     match cross_target() {
         Some(t) => {
             let mut c = Command::new(&t.cc);
-            c.arg(format!("--target={}", t.triple));
+            c.arg(format!("--target={}", t.cc_triple()));
             c.arg(format!("--sysroot={}", t.sysroot.display()));
             c.args(["-fuse-ld=lld", "-Wno-unused-command-line-argument"]);
             c
@@ -4353,7 +4385,7 @@ fn compile_release_mir_with(lowered: &Lowered, out: &Path, opts: &BuildOptions) 
             .collect();
         return wasm::build(&ir, out, &externs, &exports, &env_imports, opts.web);
     }
-    let triple = opts.target.as_ref().map(|t| t.triple.clone()).or_else(host_triple);
+    let triple = opts.target.as_ref().map(|t| t.cc_triple()).or_else(host_triple);
     if let Some(t) = &triple {
         ir = format!("target triple = \"{}\"\n{}", t, ir);
     }

@@ -313,7 +313,7 @@ fn cmd_build(args: &[String]) -> ExitCode {
                         }
                     },
                     None => {
-                        eprintln!("error: --target requires a target (wasm, x86_64-linux, aarch64-linux)");
+                        eprintln!("error: --target requires a target (wasm, x86_64-linux, aarch64-linux, x86_64-freebsd)");
                         return ExitCode::FAILURE;
                     }
                 }
