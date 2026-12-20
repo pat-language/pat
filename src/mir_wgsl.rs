@@ -201,7 +201,8 @@ pub fn emit(module: &mut MirModule) -> Result<(), Unsupported> {
     if !module.stmts.iter().any(is_kernel_def) {
         return Ok(());
     }
-    let mut sources = Vec::new();
+    // each kernel entry's WGSL, by its name
+    let mut sources: HashMap<String, String> = HashMap::new();
     {
         let globals = module_globals(&module.stmts);
         // the kernel functions: each lowered once (its errors are the
@@ -269,19 +270,19 @@ pub fn emit(module: &mut MirModule) -> Result<(), Unsupported> {
         for st in module.stmts.iter().filter(|s| is_kernel_def(s)) {
             if let MirStmtKind::FuncDef(f) = &st.kind {
                 if kernel_entry(&f.ret) {
-                    sources.push(emit_kernel(f, &globals, &wnames, &tmpls, &fns, st.span)?);
+                    sources.insert(f.name.clone(), emit_kernel(f, &globals, &wnames, &tmpls, &fns, st.span)?);
                 }
             }
         }
     }
-    let mut sources = sources.into_iter();
     let mut out = Vec::new();
     for stmt in std::mem::take(&mut module.stmts) {
         match &stmt.kind {
             // a kernel function is WGSL only: no CPU code, no companion
             MirStmtKind::FuncDef(f) if f.decorators.iter().any(|d| d.name == "kernel") && !kernel_entry(&f.ret) => {}
             MirStmtKind::FuncDef(f) if f.decorators.iter().any(|d| d.name == "kernel") => {
-                let wgsl = sources.next().unwrap_or_default();
+                // (the same statements and test as the loop above)
+                let wgsl = sources.remove(&f.name).expect("every kernel entry's WGSL is emitted before the module is rewritten");
                 module.kernels.insert(f.name.clone(), wgsl.clone());
                 // the companion: `<name>__wgsl() -> str` returning the source
                 let companion = crate::mir::MirFunc {
@@ -658,7 +659,7 @@ fn emit_kernel_fn<'a>(
         // a WGSL parameter is a value: one the body changes is copied
         if rebound.contains(name) {
             params.push(format!("pat_in{}__: {}", i, w));
-            writeln!(prelude, "    var {} = pat_in{}__;", e.local(name), i).unwrap();
+            let _ = writeln!(prelude, "    var {} = pat_in{}__;", e.local(name), i);
         } else {
             params.push(format!("{}: {}", e.local(name), w));
         }
@@ -671,14 +672,14 @@ fn emit_kernel_fn<'a>(
     // every path returns (the checker's rule); WGSL reads a loop as one
     // that may end: a last `return` no pass reaches
     if !ends_in_return(&f.body.stmts) {
-        writeln!(body, "    return {}();", wret).unwrap();
+        let _ = writeln!(body, "    return {}();", wret);
     }
     let mut text = String::new();
     let wname = inst.map(|(w, _)| w.to_string()).unwrap_or_else(|| wnames[&f.name].clone());
-    writeln!(text, "fn {}({}) -> {} {{", wname, params.join(", "), wret).unwrap();
+    let _ = writeln!(text, "fn {}({}) -> {} {{", wname, params.join(", "), wret);
     text.push_str(&prelude);
     text.push_str(&body);
-    writeln!(text, "}}").unwrap();
+    let _ = writeln!(text, "}}");
     Ok(KernelFn { text, helpers: e.helpers, calls: e.calls, f16 })
 }
 
@@ -812,7 +813,7 @@ fn emit_kernel(
                 _ => format!("bitcast<{}>({})", w, word),
             };
             let kw = if rebound.contains(name) { "var" } else { "let" };
-            writeln!(prelude, "{} {}: {} = {};", kw, id, w, value).unwrap();
+            let _ = writeln!(prelude, "{} {}: {} = {};", kw, id, w, value);
             nscalar += if w == "u64" { 2 } else { 1 };
             e.declare(name, w);
             continue;
@@ -824,7 +825,7 @@ fn emit_kernel(
                 let Type::Const(len) = &args[1] else {
                     return Err(kerr(format!("@kernel `{}`: Workgroup `{}` needs a constant length", f.name, name), at));
                 };
-                writeln!(bindings, "var<workgroup> {}: array<{}, {}>;", id, elem, len).unwrap();
+                let _ = writeln!(bindings, "var<workgroup> {}: array<{}, {}>;", id, elem, len);
                 workgroup_vars.push((id.clone(), elem, *len));
                 e.bound.insert(name.clone(), Bound::Workgroup);
             }
@@ -840,7 +841,7 @@ fn emit_kernel(
                     ));
                 }
                 let access = if written.contains_key(name) { "read_write" } else { "read" };
-                writeln!(bindings, "@group(0) @binding({}) var<storage, {}> {}: array<{}>;", nbuf, access, id, elem).unwrap();
+                let _ = writeln!(bindings, "@group(0) @binding({}) var<storage, {}> {}: array<{}>;", nbuf, access, id, elem);
                 nbuf += 1;
                 e.bound.insert(name.clone(), Bound::Storage);
             }
@@ -851,7 +852,7 @@ fn emit_kernel(
                 if elem != "u32" && elem != "i32" {
                     return Err(bad(format!("an AtomicBuffer holds uint32 or int32, not {}", elem)));
                 }
-                writeln!(bindings, "@group(0) @binding({}) var<storage, read_write> {}: array<atomic<{}>>;", nbuf, id, elem).unwrap();
+                let _ = writeln!(bindings, "@group(0) @binding({}) var<storage, read_write> {}: array<atomic<{}>>;", nbuf, id, elem);
                 nbuf += 1;
                 e.bound.insert(name.clone(), Bound::Atomic);
             }
@@ -862,11 +863,15 @@ fn emit_kernel(
                     "group_id" => "workgroup_id",
                     _ => "global_invocation_id",
                 };
-                writeln!(params, "@builtin({}) {}__v: vec3<u32>, ", builtin, id).unwrap();
+                let _ = writeln!(params, "@builtin({}) {}__v: vec3<u32>, ", builtin, id);
                 match lane_t {
                     // u32 -> i32 needs a per-component conversion in WGSL
-                    Type::Int => writeln!(prelude, "var {} = vec4<i32>(i32({}__v.x), i32({}__v.y), i32({}__v.z), 0i);", id, id, id, id).unwrap(),
-                    _ => writeln!(prelude, "var {} = vec4<u32>({}__v, 0u);", id, id).unwrap(),
+                    Type::Int => {
+                        let _ = writeln!(prelude, "var {} = vec4<i32>(i32({}__v.x), i32({}__v.y), i32({}__v.z), 0i);", id, id, id, id);
+                    }
+                    _ => {
+                        let _ = writeln!(prelude, "var {} = vec4<u32>({}__v, 0u);", id, id);
+                    }
                 }
                 e.bound.insert(name.clone(), Bound::Id);
             }
@@ -875,7 +880,7 @@ fn emit_kernel(
         e.declare(name, wt);
     }
     if nscalar > 0 {
-        writeln!(bindings, "@group(0) @binding({}) var<storage, read> pat_params__: array<u32>;", nbuf).unwrap();
+        let _ = writeln!(bindings, "@group(0) @binding({}) var<storage, read> pat_params__: array<u32>;", nbuf);
     }
     let mut body = String::new();
     e.scopes.push(HashMap::new());
@@ -899,22 +904,22 @@ fn emit_kernel(
         }
     }
     if f16 {
-        writeln!(s, "enable f16;").unwrap();
+        let _ = writeln!(s, "enable f16;");
     }
     if coopmat {
-        writeln!(s, "enable wgpu_cooperative_matrix;").unwrap();
+        let _ = writeln!(s, "enable wgpu_cooperative_matrix;");
     }
-    writeln!(s, "{}", bindings).unwrap();
+    let _ = writeln!(s, "{}", bindings);
     // the helper functions the body calls (`//`, `**`), then the kernel
     // functions, before the entry
     for h in helpers.values() {
-        writeln!(s, "{}", h).unwrap();
+        let _ = writeln!(s, "{}", h);
     }
     for n in reach.iter().filter(|n| !tmpls.contains_key(**n)) {
-        writeln!(s, "{}", fns[*n].text).unwrap();
+        let _ = writeln!(s, "{}", fns[*n].text);
     }
     for k in made.iter().rev() {
-        writeln!(s, "{}", k.text).unwrap();
+        let _ = writeln!(s, "{}", k.text);
     }
     // the workgroup size: @kernel(WorkgroupSize[X, Y, Z]), else a coopmat's, else 64
     let size_arg = f.decorators.iter().find(|d| d.name == "kernel").and_then(|d| match &d.arg {
@@ -945,32 +950,31 @@ fn emit_kernel(
     // share, then a barrier (the pipeline is created without wgpu's own
     // zeroing, which one invocation does alone)
     if !workgroup_vars.is_empty() {
-        writeln!(params, "@builtin(local_invocation_index) pat_lidx__: u32, ").unwrap();
+        let _ = writeln!(params, "@builtin(local_invocation_index) pat_lidx__: u32, ");
         for (name, elem, len) in &workgroup_vars {
-            writeln!(
+            let _ = writeln!(
                 prelude,
                 "for (var pat_i__ = pat_lidx__; pat_i__ < {}u; pat_i__ = pat_i__ + {}u) {{ {}[pat_i__] = {}(); }}",
                 len, threads, name, elem
-            )
-            .unwrap();
+            );
         }
-        writeln!(prelude, "workgroupBarrier();").unwrap();
+        let _ = writeln!(prelude, "workgroupBarrier();");
     }
     // the subgroup builtins the body reads (WGSL gives them to the entry
     // point only), each declared once
     if e.sg_size {
-        writeln!(params, "@builtin(subgroup_size) pat_sgsize__: u32, ").unwrap();
+        let _ = writeln!(params, "@builtin(subgroup_size) pat_sgsize__: u32, ");
     }
     if e.sg_inv {
-        writeln!(params, "@builtin(subgroup_invocation_id) pat_sginv__: u32, ").unwrap();
+        let _ = writeln!(params, "@builtin(subgroup_invocation_id) pat_sginv__: u32, ");
     }
-    writeln!(s, "{}", wgs).unwrap();
+    let _ = writeln!(s, "{}", wgs);
     // the entry point is named as the program wrote it: a kernel that
     // links under a qualified name (`__entry__.inv`) keeps its own name
-    writeln!(s, "fn {}({}) {{", entry, params.trim_end_matches(", ")).unwrap();
-    writeln!(s, "{}", prelude).unwrap();
+    let _ = writeln!(s, "fn {}({}) {{", entry, params.trim_end_matches(", "));
+    let _ = writeln!(s, "{}", prelude);
     s.push_str(&body);
-    writeln!(s, "}}").unwrap();
+    let _ = writeln!(s, "}}");
     Ok(s)
 }
 
@@ -1262,11 +1266,11 @@ impl Emitter<'_> {
                 ));
             }
             self.pad(s);
-            writeln!(s, "{} = {};", self.local(name), value).unwrap();
+            let _ = writeln!(s, "{} = {};", self.local(name), value);
             return Ok(());
         }
         self.pad(s);
-        writeln!(s, "var {} = {};", self.local(name), value).unwrap();
+        let _ = writeln!(s, "var {} = {};", self.local(name), value);
         self.declare(name, wgsl_ty);
         Ok(())
     }
@@ -1341,7 +1345,7 @@ impl Emitter<'_> {
         let v = r?;
         for l in lines.lines() {
             self.pad(s);
-            writeln!(s, "{}", l).unwrap();
+            let _ = writeln!(s, "{}", l);
         }
         Ok(v)
     }
@@ -1357,7 +1361,7 @@ impl Emitter<'_> {
         }
         self.uniq += 1;
         let n = format!("pat_a{}__", self.uniq);
-        writeln!(h, "let {} = {};", n, t).unwrap();
+        let _ = writeln!(h, "let {} = {};", n, t);
         Ok(n)
     }
 
@@ -1540,12 +1544,12 @@ impl Emitter<'_> {
                 return Err(self.err(format!("`{}` is declared again in its block with another type ({}, then {}): give the new value another name", name, prev, ty), value));
             }
             self.pad(s);
-            writeln!(s, "{} = {}();", self.local(name), ty).unwrap();
+            let _ = writeln!(s, "{} = {}();", self.local(name), ty);
         } else if self.is_local(name) || self.bound.contains_key(name) {
             return Err(self.err(format!("`{}` names another value of the kernel: give the array another name", name), value));
         } else {
             self.pad(s);
-            writeln!(s, "var {}: {};", self.local(name), ty).unwrap();
+            let _ = writeln!(s, "var {}: {};", self.local(name), ty);
             self.declare(name, ty);
         }
         if texts.iter().all(|(_, z)| *z) {
@@ -1557,17 +1561,17 @@ impl Emitter<'_> {
         let mut names = Vec::new();
         for (j, (t, _)) in texts.iter().enumerate() {
             self.pad(s);
-            writeln!(s, "let pat_r{}_{}__ = {};", u, j, t).unwrap();
+            let _ = writeln!(s, "let pat_r{}_{}__ = {};", u, j, t);
             names.push(format!("pat_r{}_{}__", u, j));
         }
         self.pad(s);
-        writeln!(s, "for (var pat_k{}__ = 0i; pat_k{}__ < {}i; pat_k{}__ = pat_k{}__ + 1i) {{", u, u, n, u, u).unwrap();
+        let _ = writeln!(s, "for (var pat_k{}__ = 0i; pat_k{}__ < {}i; pat_k{}__ = pat_k{}__ + 1i) {{", u, u, n, u, u);
         for (j, nm) in names.iter().enumerate() {
             self.pad(s);
-            writeln!(s, "    {}[pat_k{}__ * {}i + {}i] = {};", self.local(name), u, items.len(), j, nm).unwrap();
+            let _ = writeln!(s, "    {}[pat_k{}__ * {}i + {}i] = {};", self.local(name), u, items.len(), j, nm);
         }
         self.pad(s);
-        writeln!(s, "}}").unwrap();
+        let _ = writeln!(s, "}}");
         Ok(())
     }
 
@@ -1617,50 +1621,50 @@ impl Emitter<'_> {
                 let t = self.expr(target)?;
                 let v = self.value(value, s)?;
                 self.pad(s);
-                writeln!(s, "{} = {};", t, v).unwrap();
+                let _ = writeln!(s, "{} = {};", t, v);
             }
             MirStmtKind::AugAssign { target, op, value } => {
                 let t = self.expr(target)?;
                 let v = self.binop(*op, target, value, target.ty.as_ref(), st.span)?;
                 self.pad(s);
-                writeln!(s, "{} = {};", t, v).unwrap();
+                let _ = writeln!(s, "{} = {};", t, v);
             }
             MirStmtKind::If { cond, body, elifs, orelse } => {
                 let c = self.expr(cond)?;
                 self.pad(s);
-                writeln!(s, "if ({}) {{", c).unwrap();
+                let _ = writeln!(s, "if ({}) {{", c);
                 self.scoped(body, s)?;
                 for (ec, eb) in elifs {
                     self.at = st.span;
                     let ec = self.expr(ec)?;
                     self.pad(s);
-                    writeln!(s, "}} else if ({}) {{", ec).unwrap();
+                    let _ = writeln!(s, "}} else if ({}) {{", ec);
                     self.scoped(eb, s)?;
                 }
                 if let Some(eb) = orelse {
                     self.pad(s);
-                    writeln!(s, "}} else {{").unwrap();
+                    let _ = writeln!(s, "}} else {{");
                     self.scoped(eb, s)?;
                 }
                 self.pad(s);
-                writeln!(s, "}}").unwrap();
+                let _ = writeln!(s, "}}");
             }
             MirStmtKind::For { targets, mutable, iter, body } => self.for_range(targets, *mutable, iter, body, st.span, s)?,
             MirStmtKind::While { cond, body } => {
                 let c = self.expr(cond)?;
                 self.pad(s);
-                writeln!(s, "while ({}) {{", c).unwrap();
+                let _ = writeln!(s, "while ({}) {{", c);
                 self.scoped(body, s)?;
                 self.pad(s);
-                writeln!(s, "}}").unwrap();
+                let _ = writeln!(s, "}}");
             }
             MirStmtKind::Break => {
                 self.pad(s);
-                writeln!(s, "break;").unwrap();
+                let _ = writeln!(s, "break;");
             }
             MirStmtKind::Continue => {
                 self.pad(s);
-                writeln!(s, "continue;").unwrap();
+                let _ = writeln!(s, "continue;");
             }
             MirStmtKind::Return { value } => {
                 // a kernel function returns its value
@@ -1671,7 +1675,7 @@ impl Emitter<'_> {
                     self.not_whole_buffer(v)?;
                     let x = self.expr(v)?;
                     self.pad(s);
-                    writeln!(s, "return {};", x).unwrap();
+                    let _ = writeln!(s, "return {};", x);
                     return Ok(());
                 }
                 if let Some(v) = value {
@@ -1680,7 +1684,7 @@ impl Emitter<'_> {
                     }
                 }
                 self.pad(s);
-                writeln!(s, "return;").unwrap();
+                let _ = writeln!(s, "return;");
             }
             MirStmtKind::Expr { expr } => {
                 // coop_store(buf, offset, stride, m): an offset, a stride or
@@ -1703,13 +1707,13 @@ impl Emitter<'_> {
                             for (i, (text, tag)) in [(&mut off, "co"), (&mut stride, "cs"), (&mut m, "cm")].into_iter().enumerate() {
                                 if bind[i] {
                                     self.pad(s);
-                                    writeln!(s, "let pat_{}{}__ = {};", tag, n, text).unwrap();
+                                    let _ = writeln!(s, "let pat_{}{}__ = {};", tag, n, text);
                                     *text = format!("pat_{}{}__", tag, n);
                                 }
                             }
                         }
                         self.pad(s);
-                        writeln!(s, "coopStore({}, &{}[{}], {});", m, buf, off, stride).unwrap();
+                        let _ = writeln!(s, "coopStore({}, &{}[{}], {});", m, buf, off, stride);
                         return Ok(());
                     }
                 }
@@ -1726,7 +1730,7 @@ impl Emitter<'_> {
                                 let i = self.expr(&args[1])?;
                                 let v = self.value(&args[2], s)?;
                                 self.pad(s);
-                                writeln!(s, "{}[{}] = {};", a, i, v).unwrap();
+                                let _ = writeln!(s, "{}[{}] = {};", a, i, v);
                                 return Ok(());
                             }
                         }
@@ -1740,9 +1744,9 @@ impl Emitter<'_> {
                     || (self.atomic_call(expr) && matches!(&expr.kind, MirExprKind::Call { func, .. } if matches!(&func.kind, MirExprKind::Attr { name, .. } if name == "store")));
                 self.pad(s);
                 if void {
-                    writeln!(s, "{};", v).unwrap();
+                    let _ = writeln!(s, "{};", v);
                 } else {
-                    writeln!(s, "_ = {};", v).unwrap();
+                    let _ = writeln!(s, "_ = {};", v);
                 }
             }
             MirStmtKind::Pass => {}
@@ -1813,24 +1817,24 @@ impl Emitter<'_> {
                     let vi = self.local(v);
                     for k in a..b {
                         self.pad(s);
-                        writeln!(s, "{{").unwrap();
+                        let _ = writeln!(s, "{{");
                         self.indent += 1;
                         self.pad(s);
-                        writeln!(s, "let {} = {}i;", vi, k).unwrap();
+                        let _ = writeln!(s, "let {} = {}i;", vi, k);
                         self.scopes.push(HashMap::from([(v.clone(), "i32".to_string())]));
                         let r = self.block(body, s);
                         self.scopes.pop();
                         self.indent -= 1;
                         r?;
                         self.pad(s);
-                        writeln!(s, "}}").unwrap();
+                        let _ = writeln!(s, "}}");
                     }
                     return Ok(());
                 }
             }
             self.pad(s);
             let vi = self.local(v);
-            writeln!(s, "for (var {} = {}; {} < {}; {} = {} + 1) {{", vi, lo, vi, hi, vi, vi).unwrap();
+            let _ = writeln!(s, "for (var {} = {}; {} < {}; {} = {} + 1) {{", vi, lo, vi, hi, vi, vi);
             self.scopes.push(HashMap::from([(v.clone(), "i32".to_string())]));
             self.indent += 1;
             let r = self.block(body, s);
@@ -1838,7 +1842,7 @@ impl Emitter<'_> {
             self.scopes.pop();
             r?;
             self.pad(s);
-            writeln!(s, "}}").unwrap();
+            let _ = writeln!(s, "}}");
             return Ok(());
         }
         // any other: the number of passes, counted in u32 (exact for every
@@ -1848,9 +1852,9 @@ impl Emitter<'_> {
         let n = self.uniq;
         let (lo_v, hi_v, cnt, j) = (format!("pat_lo{}__", n), format!("pat_hi{}__", n), format!("pat_n{}__", n), format!("pat_j{}__", n));
         self.pad(s);
-        writeln!(s, "let {} = {};", lo_v, lo).unwrap();
+        let _ = writeln!(s, "let {} = {};", lo_v, lo);
         self.pad(s);
-        writeln!(s, "let {} = {};", hi_v, hi).unwrap();
+        let _ = writeln!(s, "let {} = {};", hi_v, hi);
         let st = match step_lit {
             Some(k) => {
                 let t = int_text(k, &Type::Int).map_err(|m| self.err(format!("range()'s step: {}", m), &args[2]))?;
@@ -1860,36 +1864,36 @@ impl Emitter<'_> {
                 let sv = format!("pat_st{}__", n);
                 let e = self.expr(&args[2])?;
                 self.pad(s);
-                writeln!(s, "let {} = {};", sv, e).unwrap();
+                let _ = writeln!(s, "let {} = {};", sv, e);
                 sv
             }
         };
         self.pad(s);
-        writeln!(s, "var {} = 0u;", cnt).unwrap();
+        let _ = writeln!(s, "var {} = 0u;", cnt);
         if step_lit.map_or(true, |k| k > 0) {
             let positive = if step_lit.is_some() { String::new() } else { format!("{} > 0i && ", st) };
             self.pad(s);
-            writeln!(s, "if ({}{} > {}) {{ {} = (u32({}) - u32({}) - 1u) / u32({}) + 1u; }}", positive, hi_v, lo_v, cnt, hi_v, lo_v, st).unwrap();
+            let _ = writeln!(s, "if ({}{} > {}) {{ {} = (u32({}) - u32({}) - 1u) / u32({}) + 1u; }}", positive, hi_v, lo_v, cnt, hi_v, lo_v, st);
         }
         if step_lit.map_or(true, |k| k < 0) {
             let negative = if step_lit.is_some() { String::new() } else { format!("{} < 0i && ", st) };
             self.pad(s);
-            writeln!(s, "if ({}{} < {}) {{ {} = (u32({}) - u32({}) - 1u) / (0u - u32({})) + 1u; }}", negative, hi_v, lo_v, cnt, lo_v, hi_v, st).unwrap();
+            let _ = writeln!(s, "if ({}{} < {}) {{ {} = (u32({}) - u32({}) - 1u) / (0u - u32({})) + 1u; }}", negative, hi_v, lo_v, cnt, lo_v, hi_v, st);
         }
         self.pad(s);
-        writeln!(s, "for (var {} = {}; {} > 0u; {} = {} + {}) {{", j, lo_v, cnt, j, j, st).unwrap();
+        let _ = writeln!(s, "for (var {} = {}; {} > 0u; {} = {} + {}) {{", j, lo_v, cnt, j, j, st);
         self.indent += 1;
         self.pad(s);
-        writeln!(s, "{} = {} - 1u;", cnt, cnt).unwrap();
+        let _ = writeln!(s, "{} = {} - 1u;", cnt, cnt);
         self.pad(s);
-        writeln!(s, "var {} = {};", self.local(v), j).unwrap();
+        let _ = writeln!(s, "var {} = {};", self.local(v), j);
         self.scopes.push(HashMap::from([(v.clone(), "i32".to_string())]));
         let r = self.block(body, s);
         self.scopes.pop();
         self.indent -= 1;
         r?;
         self.pad(s);
-        writeln!(s, "}}").unwrap();
+        let _ = writeln!(s, "}}");
         Ok(())
     }
 
@@ -2178,13 +2182,17 @@ impl Emitter<'_> {
                         let l = if simd_of(&operands[i]).is_some() { l } else { format!("{}({})", vt, l) };
                         let r = if simd_of(&operands[i + 1]).is_some() { r } else { format!("{}({})", vt, r) };
                         match sym {
-                            "==" => write!(out, "all({} == {})", l, r).unwrap(),
-                            "!=" => write!(out, "any({} != {})", l, r).unwrap(),
+                            "==" => {
+                                let _ = write!(out, "all({} == {})", l, r);
+                            }
+                            "!=" => {
+                                let _ = write!(out, "any({} != {})", l, r);
+                            }
                             _ => return Err(self.err("a simd vector has no ordering: compare its lanes", e)),
                         }
                         continue;
                     }
-                    write!(out, "({} {} {})", l, sym, r).unwrap();
+                    let _ = write!(out, "({} {} {})", l, sym, r);
                 }
                 // a chain is one operand of what holds it (`!`, `||`)
                 if ops.len() > 1 {
@@ -2866,7 +2874,7 @@ fn float_power_chain(name: &str, w: &str, m: u128) -> String {
                 None => b.clone(),
                 Some(r0) => {
                     let v = format!("r{}", bit);
-                    writeln!(s, "    let {} = {} * {};", v, r0, b).unwrap();
+                    let _ = writeln!(s, "    let {} = {} * {};", v, r0, b);
                     v
                 }
             });
@@ -2877,10 +2885,10 @@ fn float_power_chain(name: &str, w: &str, m: u128) -> String {
         }
         bit <<= 1;
         let v = format!("p{}", bit);
-        writeln!(s, "    let {} = {} * {};", v, b, b).unwrap();
+        let _ = writeln!(s, "    let {} = {} * {};", v, b, b);
         b = v;
     }
-    writeln!(s, "    return {};\n}}", r.unwrap_or_else(|| "x".to_string())).unwrap();
+    let _ = writeln!(s, "    return {};\n}}", r.unwrap_or_else(|| "x".to_string()));
     s
 }
 

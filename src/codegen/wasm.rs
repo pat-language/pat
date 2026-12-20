@@ -209,8 +209,44 @@ fn ir_type(t: &str) -> Option<Ty> {
     }
 }
 
-/// `declare RET @NAME(PARAMS)` → (name, signature)
+/// The end of a declaration's parameter list: the index in `line` of the
+/// parenthesis closing the one after `@NAME`, with what follows it (the
+/// function's attributes, `memory(none) nounwind`).
+fn declare_params_end(line: &str) -> Option<usize> {
+    let at = line.find(" @")?;
+    let open = at + line[at..].find('(')?;
+    let mut depth = 0i32;
+    for (i, c) in line[open..].char_indices() {
+        match c {
+            '(' => depth += 1,
+            ')' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(open + i);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// A declaration without its function attributes (`declare i64
+/// @pat_f(i64) memory(none) nounwind willreturn` → `declare i64
+/// @pat_f(i64)`): the attributes the LLVM backend gives the IR's
+/// signature (to_llvm's PURE_RUNTIME and READ_RUNTIME hints), which a
+/// shim's C declaration does not carry over.
+fn declare_without_attrs(line: &str) -> &str {
+    match (line.starts_with("declare "), declare_params_end(line)) {
+        (true, Some(close)) => &line[..=close],
+        _ => line,
+    }
+}
+
+/// `declare RET @NAME(PARAMS)` → (name, signature); the function's
+/// attributes after the parameters are not read.
 fn parse_declare(line: &str) -> Option<(String, Sig)> {
+    let line = declare_without_attrs(line);
     let rest = line.strip_prefix("declare ")?;
     let at = rest.find(" @")?;
     // a result's attributes come before its type
@@ -276,9 +312,10 @@ pub(crate) fn shim_runtime_calls(ir: &str, protos: &HashMap<String, Sig>) -> Res
 /// `all`: every declaration, called or not (the test of the backend's
 /// declaration table against runtime.c).
 fn shim_calls(ir: &str, protos: &HashMap<String, Sig>, all: bool) -> Result<String, String> {
-    // a shimmed function's declaration is rewritten whole: its attributes
-    // (to_llvm's PURE_RUNTIME and READ_RUNTIME hints) go first
-    let stripped = ir.replace(" memory(none) nounwind willreturn", "").replace(" memory(read)", "");
+    // a shimmed function's declaration is rewritten whole: every
+    // declaration's attributes (to_llvm's PURE_RUNTIME and READ_RUNTIME
+    // hints) go first
+    let stripped: String = ir.lines().map(|l| format!("{}\n", declare_without_attrs(l))).collect();
     let ir = stripped.as_str();
     let mut decls: Vec<(String, Sig, String)> = Vec::new();
     for line in ir.lines() {
@@ -289,12 +326,21 @@ fn shim_calls(ir: &str, protos: &HashMap<String, Sig>, all: bool) -> Result<Stri
     let mut out = ir.to_string();
     let mut shims = String::new();
     let mut bad = Vec::new();
+    let mut unread = Vec::new();
     for (name, ir_sig, line) in decls {
-        let Some(c_sig) = protos.get(&name) else { continue };
         if !all && uses_of(&out, &name).len() <= 1 {
             // declared, never called
             continue;
         }
+        let Some(c_sig) = protos.get(&name) else {
+            // a runtime function whose prototype runtime_prototypes did
+            // not read (written over several lines, say) would be called
+            // at the IR's signature: wasm-ld then links a trap in its place
+            if name.starts_with("pat_") {
+                unread.push(name);
+            }
+            continue;
+        };
         if *c_sig == ir_sig {
             continue;
         }
@@ -356,6 +402,12 @@ fn shim_calls(ir: &str, protos: &HashMap<String, Sig>, all: bool) -> Result<Stri
     }
     if !bad.is_empty() {
         return Err(format!("the IR's declaration of a runtime function disagrees with runtime.c: {}", bad.join("; ")));
+    }
+    if !unread.is_empty() {
+        return Err(format!(
+            "the wasm target found no prototype in runtime/c for {} (a prototype is read from one line: `RET pat_name(PARAMS) {{` or `;`)",
+            unread.join(", ")
+        ));
     }
     out.push('\n');
     out.push_str(&shims);
@@ -540,12 +592,14 @@ fn runtime_sources() -> Vec<std::path::PathBuf> {
 }
 
 /// The runtime's sources for prototype parsing: the value model, the
-/// platform layer and the shared header (which declares the cross-file
-/// functions). CORE-MATH's functions take and return C's double and
-/// float, as the IR declares them: no shim.
+/// platform layer, the shared header (which declares the cross-file
+/// functions), std.math's float32 table and inverse error functions
+/// (math.c, erfinv.c): every `pat_*` function the IR may call. CORE-MATH's
+/// functions take and return C's double and float, as the IR declares
+/// them: no shim.
 fn runtime_proto_sources() -> Vec<std::path::PathBuf> {
     let dir = super::pat_home().join("runtime/c");
-    vec![dir.join("runtime.c"), dir.join("platform.c"), dir.join("internal.h")]
+    ["runtime.c", "platform.c", "internal.h", "math.c", "erfinv.c"].iter().map(|f| dir.join(f)).collect()
 }
 
 /// Compile the IR and the runtime for wasm32-wasip1 and link them.
@@ -793,10 +847,12 @@ mod tests {
     /// shared header).
     fn runtime_src() -> String {
         format!(
-            "{}\n{}\n{}",
+            "{}\n{}\n{}\n{}\n{}",
             include_str!("../../runtime/c/runtime.c"),
             include_str!("../../runtime/c/platform.c"),
-            include_str!("../../runtime/c/internal.h")
+            include_str!("../../runtime/c/internal.h"),
+            include_str!("../../runtime/c/math.c"),
+            include_str!("../../runtime/c/erfinv.c")
         )
     }
 
@@ -835,6 +891,27 @@ mod tests {
         assert!(out.contains("call i64 @pat_list_get.w(i64 %l, i64 0)"), "{}", out);
         assert!(out.contains("inttoptr i64 %a0 to i8*"), "{}", out);
         assert!(out.contains("ptrtoint i8* %r to i64"), "{}", out);
+    }
+
+    /// A declaration's function attributes are read past its parameter
+    /// list, whatever they are; a called runtime function without a
+    /// prototype read from runtime/c is an error naming it, not a call
+    /// at the IR's signature.
+    #[test]
+    fn declarations_are_read_structurally() {
+        assert_eq!(declare_without_attrs("declare i64 @pat_f(i64, i8*) memory(none) nounwind willreturn"), "declare i64 @pat_f(i64, i8*)");
+        assert_eq!(declare_without_attrs("declare i64 @pat_g(i64) memory(argmem: read) #3"), "declare i64 @pat_g(i64)");
+        assert_eq!(parse_declare("declare i64 @pat_g(i64) memory(read)"), Some(("pat_g".to_string(), Sig::new(Ty::I64, vec![Ty::I64]))));
+        let mut protos = HashMap::new();
+        protos.insert("pat_list_get".to_string(), Sig::new(Ty::Ptr, vec![Ty::Ptr, Ty::I64]));
+        let ir = "declare i64 @pat_list_get(i64, i64) memory(read)\n\ndefine i64 @f(i64 %l) {\n  %v = call i64 @pat_list_get(i64 %l, i64 0)\n  ret i64 %v\n}\n";
+        let out = shim_runtime_calls(ir, &protos).unwrap();
+        assert!(out.contains("declare i8* @pat_list_get(i8*, i64)\n"), "{}", out);
+        let ir = "declare i64 @pat_nowhere(i64)\n\ndefine i64 @f(i64 %l) {\n  %v = call i64 @pat_nowhere(i64 %l)\n  ret i64 %v\n}\n";
+        let e = shim_runtime_calls(ir, &protos).unwrap_err();
+        assert!(e.contains("pat_nowhere"), "{}", e);
+        // declared and not called: nothing to shim
+        assert!(shim_runtime_calls("declare i64 @pat_nowhere(i64)\n", &protos).is_ok());
     }
 
     /// A C result narrower than the IR's widens by its C type's sign: a

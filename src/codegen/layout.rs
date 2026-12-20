@@ -128,7 +128,7 @@ impl Layouts {
 
     /// Is this the layout of a class by value?
     pub fn is_class(&self, id: u32) -> bool {
-        self.list[id as usize].class
+        self.get(id).class
     }
 
     /// The layout id of an enum type (through `ref` / `own`), a tuple's,
@@ -185,7 +185,9 @@ impl Layouts {
         // one id per layout: two types of one shape (`Option[str]`, the
         // `Option` of a `None` not yet resolved) share it
         let words = variants.iter().map(|(_, f)| f.len()).max().unwrap_or(0);
-        let nullable = enum_name == "Option" && variants[1].1[0] == Repr::Boxed;
+        // (the builtin Option's: a program's own enum named `Option` is
+        // another shape)
+        let nullable = matches!(t, Type::Option(_)) && variants.get(1).and_then(|(_, f)| f.first()) == Some(&Repr::Boxed);
         let layout = Layout { enum_name: enum_name.to_string(), variants, words, nullable, class: false };
         Some(self.intern(layout))
     }
@@ -212,8 +214,13 @@ impl Layouts {
         self.intern(layout)
     }
 
+    /// The layout of an id `of` (or `result_of_field`) gave; an id from
+    /// elsewhere is the compiler's bug, named as such.
     pub fn get(&self, id: u32) -> &Layout {
-        &self.list[id as usize]
+        match self.list.get(id as usize) {
+            Some(l) => l,
+            None => panic!("layout id {} was never registered ({} layouts)", id, self.list.len()),
+        }
     }
 }
 
