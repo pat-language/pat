@@ -414,7 +414,10 @@ fn json_as_pat(v: &str) -> String {
             } else if c == '"' {
                 in_str = false;
             }
-        } else if rest.starts_with("null") {
+        } else if rest.starts_with("null")
+            && !rest[4..].starts_with(|c: char| c.is_alphanumeric() || c == '_')
+            && !out.ends_with(|c: char| c.is_alphanumeric() || c == '_')
+        {
             out.push_str("None");
             rest = &rest[4..];
             continue;
@@ -758,14 +761,11 @@ impl Printer {
                 self.line(indent + 1, &if c.text.is_empty() { "#".to_string() } else { format!("#{}", c.text) });
             }
             let comma = if ex.commas { "," } else { "" };
-            let text = match self.trailing_comment(*line) {
-                Some(c) if *line > src_line => format!("{}{}  {}", item, comma, c),
-                Some(c) => {
-                    // a comment on the statement's first line stays there
-                    self.next_comment -= 1;
-                    let _ = c;
-                    format!("{}{}", item, comma)
-                }
+            // a comment on the statement's first line stays there: only
+            // an item's own line takes its comment
+            let own = if *line > src_line { self.trailing_comment(*line) } else { None };
+            let text = match own {
+                Some(c) => format!("{}{}  {}", item, comma, c),
                 None => format!("{}{}", item, comma),
             };
             match ex.subs.get(idx).and_then(|s| s.as_ref()) {
@@ -1635,6 +1635,15 @@ impl Printer {
 
 #[cfg(test)]
 mod tests {
+    /// A constraint's `null` becomes `None` as a whole token only.
+    #[test]
+    fn json_null_whole_token() {
+        assert_eq!(super::json_as_pat("[null,1]"), "[None, 1]");
+        assert_eq!(super::json_as_pat("nullx"), "nullx");
+        assert_eq!(super::json_as_pat("anull"), "anull");
+        assert_eq!(super::json_as_pat("\"null\""), "\"null\"");
+    }
+
     use super::*;
 
     /// Every example is as the formatter writes it (and so formatting
