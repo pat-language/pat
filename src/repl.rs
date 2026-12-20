@@ -327,13 +327,13 @@ impl LineEditor {
                         }
                         Some(Ok(b'C')) => {
                             if cursor < line.len() {
-                                cursor += 1;
+                                cursor = next_boundary(&line, cursor);
                                 redraw(prompt, &line, cursor);
                             }
                         }
                         Some(Ok(b'D')) => {
                             if cursor > 0 {
-                                cursor -= 1;
+                                cursor = prev_boundary(&line, cursor);
                                 redraw(prompt, &line, cursor);
                             }
                         }
@@ -352,9 +352,26 @@ impl LineEditor {
                     _ => {}
                 },
                 b if b >= 0x20 => {
-                    line.insert(cursor, b);
-                    cursor += 1;
-                    redraw(prompt, &line, cursor);
+                    // a character whole: a UTF-8 lead byte brings its
+                    // continuation bytes
+                    let mut ch = vec![b];
+                    let more = match b {
+                        0xC0..=0xDF => 1,
+                        0xE0..=0xEF => 2,
+                        0xF0..=0xF7 => 3,
+                        _ => 0,
+                    };
+                    for _ in 0..more {
+                        match bytes.next() {
+                            Some(Ok(c)) if c & 0xC0 == 0x80 => ch.push(c),
+                            _ => break,
+                        }
+                    }
+                    if std::str::from_utf8(&ch).is_ok() {
+                        line.splice(cursor..cursor, ch.iter().copied());
+                        cursor += ch.len();
+                        redraw(prompt, &line, cursor);
+                    }
                 }
                 _ => {}
             }
@@ -386,6 +403,25 @@ impl Drop for LineEditor {
     }
 }
 
+/// The byte offset of the character after the one at `at` (a UTF-8
+/// boundary).
+fn next_boundary(line: &[u8], at: usize) -> usize {
+    let mut i = (at + 1).min(line.len());
+    while i < line.len() && line[i] & 0xC0 == 0x80 {
+        i += 1;
+    }
+    i
+}
+
+/// The byte offset of the character before `at` (a UTF-8 boundary).
+fn prev_boundary(line: &[u8], at: usize) -> usize {
+    let mut i = at.saturating_sub(1);
+    while i > 0 && line[i] & 0xC0 == 0x80 {
+        i -= 1;
+    }
+    i
+}
+
 /// Consume the `~` terminator of an `ESC [ 1~`-style sequence (the byte
 /// arrives with the rest of the escape; anything else is left alone).
 fn swallow_tilde(bytes: &mut impl Iterator<Item = std::io::Result<u8>>) {
@@ -398,8 +434,10 @@ fn redraw(prompt: &str, line: &[u8], cursor: usize) {
     out.push_str(prompt);
     out.push_str(&String::from_utf8_lossy(line));
     out.push_str("\x1b[K"); // clear to end of line
-    if cursor < line.len() {
-        out.push_str(&format!("\x1b[{}D", line.len() - cursor));
+    // back over the characters after the cursor (columns, not bytes)
+    let after = String::from_utf8_lossy(&line[cursor.min(line.len())..]).chars().count();
+    if after > 0 {
+        out.push_str(&format!("\x1b[{}D", after));
     }
     print!("{}", out);
     std::io::stdout().flush().ok();
@@ -528,6 +566,26 @@ fn is_incomplete(buf: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    /// The line editor's cursor moves by characters: from the end of
+    /// "aé😀b" left goes 7, 3, 1, 0 bytes in, right back.
+    #[test]
+    fn cursor_moves_by_characters() {
+        let line = "a\u{e9}\u{1F600}b".as_bytes();
+        let mut at = line.len();
+        let mut lefts = Vec::new();
+        while at > 0 {
+            at = super::prev_boundary(line, at);
+            lefts.push(at);
+        }
+        assert_eq!(lefts, [7, 3, 1, 0]);
+        let mut rights = Vec::new();
+        while at < line.len() {
+            at = super::next_boundary(line, at);
+            rights.push(at);
+        }
+        assert_eq!(rights, [1, 3, 7, 8]);
+    }
+
     use super::*;
 
     #[test]
