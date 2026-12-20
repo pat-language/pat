@@ -84,7 +84,14 @@ fn main() -> ExitCode {
     };
     // a file inside a project: the manifest's [build] section provides the
     // defaults (CLI flags override)
-    if let Some(p) = patc::project::find_project(Path::new(&path)) {
+    let project = match patc::project::find_project(Path::new(&path)) {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("{}", e);
+            return ExitCode::FAILURE;
+        }
+    };
+    if let Some(p) = project {
         // the git dependencies resolved, locked and fetched
         if let Err(e) = patc::deps::prepare(&p) {
             eprintln!("{}", e);

@@ -36,13 +36,20 @@ patty = { github = "pat-language/patty", tag = "v0.3.0" }   # a git repository
   the one above it whose entry file is inside it (`geo = { path =
   "../geo/src" }`, the standard layout); one name bound to two different
   directories is an error.
+- The manifest is a subset of TOML: `[section]` headers, `key = value`
+  with a value a quoted string, an array of strings (over several lines
+  too) or an inline table of strings, and `#` comments. A `#` or a `,`
+  inside a quoted string belongs to the string (`description = "a #
+  b"`, `{ path = "a,b" }`).
 - Path dependencies and git dependencies ("Git dependencies" below): no
   registry; a git dependency's tag is its version, `pat.lock` records
   what was fetched.
 - The tools find the project from the file they are given: the nearest
   `pat.toml` in the file's directory or above (so `patc file.pat` and
   `pat run file.pat` resolve dependency imports inside a project too,
-  and the language server as well). `tests/` holds its own `pat.toml`
+  and the language server as well). A `pat.toml` found there that does
+  not read is an error naming it and its line, in every tool: the file
+  is not built without its project. `tests/` holds its own `pat.toml`
   (`<name>_tests` depending on `<name> = { path = "../src" }`), so test
   files import the package as `from <name>.<module> import ...` — the
   same import a downstream program writes.

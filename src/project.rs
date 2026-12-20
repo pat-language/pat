@@ -253,7 +253,9 @@ impl Native {
         let mut todo = Vec::new();
         let mut objs = Vec::new();
         for src in &self.c {
-            let rel = src.strip_prefix(&self.root).unwrap_or(src).to_string_lossy().replace('/', "__");
+            // the source's path made one name, `%` and `/` escaped: two
+            // sources never share an object (`a/b.c` and `a__b.c`)
+            let rel = src.strip_prefix(&self.root).unwrap_or(src).to_string_lossy().replace('%', "%25").replace('/', "%2F");
             let obj = dir.join(format!("{}.o", rel));
             let dep = dir.join(format!("{}.d", rel));
             let stale = all
@@ -604,7 +606,7 @@ fn parse_manifest(text: &str) -> Result<HashMap<String, HashMap<String, HashMap<
     while k < lines.len() {
         let i = k;
         k += 1;
-        let first = lines[i].split('#').next().unwrap_or("").trim();
+        let first = strip_comment(lines[i]).trim();
         if first.is_empty() {
             continue;
         }
@@ -612,7 +614,7 @@ fn parse_manifest(text: &str) -> Result<HashMap<String, HashMap<String, HashMap<
         let mut joined = first.to_string();
         if first.contains('=') && first.split_once('=').map(|(_, v)| v.trim().starts_with('[') && !v.trim().ends_with(']')).unwrap_or(false) {
             while k < lines.len() {
-                let more = lines[k].split('#').next().unwrap_or("").trim();
+                let more = strip_comment(lines[k]).trim();
                 k += 1;
                 joined.push(' ');
                 joined.push_str(more);
@@ -637,7 +639,7 @@ fn parse_manifest(text: &str) -> Result<HashMap<String, HashMap<String, HashMap<
         let value = value.trim();
         let mut table: HashMap<String, ManifestValue> = HashMap::new();
         if let Some(inner) = value.strip_prefix('{').and_then(|v| v.strip_suffix('}')) {
-            for entry in inner.split(',') {
+            for entry in split_unquoted(inner, ',') {
                 let entry = entry.trim();
                 if entry.is_empty() {
                     continue;
@@ -649,7 +651,7 @@ fn parse_manifest(text: &str) -> Result<HashMap<String, HashMap<String, HashMap<
             }
         } else if let Some(inner) = value.strip_prefix('[').and_then(|v| v.strip_suffix(']')) {
             let mut items = Vec::new();
-            for item in inner.split(',') {
+            for item in split_unquoted(inner, ',') {
                 let item = item.trim();
                 if item.is_empty() {
                     continue;
@@ -663,6 +665,38 @@ fn parse_manifest(text: &str) -> Result<HashMap<String, HashMap<String, HashMap<
         out.entry(section.clone()).or_default().insert(key, table);
     }
     Ok(out)
+}
+
+/// A line without its comment: from the first `#` outside a quoted
+/// string (`description = "a # b"` keeps its `#`).
+fn strip_comment(line: &str) -> &str {
+    let mut quoted = false;
+    for (i, c) in line.char_indices() {
+        match c {
+            '"' => quoted = !quoted,
+            '#' if !quoted => return &line[..i],
+            _ => {}
+        }
+    }
+    line
+}
+
+/// The parts of a text between the separators outside quoted strings
+/// (`{ path = "a,b" }` is one entry).
+fn split_unquoted(text: &str, sep: char) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut quoted = false;
+    let mut start = 0;
+    for (i, c) in text.char_indices() {
+        if c == '"' {
+            quoted = !quoted;
+        } else if c == sep && !quoted {
+            out.push(&text[start..i]);
+            start = i + c.len_utf8();
+        }
+    }
+    out.push(&text[start..]);
+    out
 }
 
 fn unquote(v: &str, line: usize) -> Result<String, String> {
@@ -870,16 +904,14 @@ pub fn find_manifest_dir(start: &Path) -> Option<PathBuf> {
 }
 
 /// The project a path belongs to: the nearest ancestor directory (the
-/// path's own directory first) holding a manifest.
-pub fn find_project(start: &Path) -> Option<Project> {
-    let mut dir = if start.is_dir() { Some(start.to_path_buf()) } else { start.parent().map(|p| p.to_path_buf()) };
-    while let Some(d) = dir {
-        if d.join(MANIFEST).exists() {
-            return load_project(&d).ok();
-        }
-        dir = d.parent().map(|p| p.to_path_buf());
+/// path's own directory first) holding a manifest; Ok(None) when there
+/// is none, Err when that manifest does not load (the program is not
+/// built without the project it belongs to).
+pub fn find_project(start: &Path) -> Result<Option<Project>, ProjectError> {
+    match find_manifest_dir(start) {
+        Some(d) => load_project(&d).map(Some),
+        None => Ok(None),
     }
-    None
 }
 
 /// A package's `[pat] version` against this pat's: an older pat is an
@@ -1115,6 +1147,12 @@ mod tests {
         assert_eq!(m["package"]["entry"][""], ManifestValue::Str("src/main.pat".to_string()));
         assert_eq!(m["dependencies"]["geo"]["path"], ManifestValue::Str("../geo".to_string()));
         assert!(parse_manifest("[package]\nname = demo\n").is_err());
+        // a `#` or a `,` inside a quoted string is the string's
+        let m = parse_manifest("[package]\nname = \"demo\"\ndescription = \"a # b\" # the comment\n[dependencies]\ngeo = { path = \"a,b\", dir = \"x#y\" }\n[build]\nlink = [\"m,1\", # first\n  \"z#2\"]\n").unwrap();
+        assert_eq!(m["package"]["description"][""], ManifestValue::Str("a # b".to_string()));
+        assert_eq!(m["dependencies"]["geo"]["path"], ManifestValue::Str("a,b".to_string()));
+        assert_eq!(m["dependencies"]["geo"]["dir"], ManifestValue::Str("x#y".to_string()));
+        assert_eq!(m["build"]["link"][""], ManifestValue::List(vec!["m,1".to_string(), "z#2".to_string()]));
     }
 
     #[test]
@@ -1129,7 +1167,7 @@ mod tests {
         new_project(&app, "app").unwrap();
         std::fs::write(app.join(MANIFEST), "[package]\nname = \"app\"\nentry = \"src/main.pat\"\n\n[dependencies]\ngeo = { path = \"../geo/src\" }\n").unwrap();
         std::fs::write(app.join("src/main.pat"), "\"\"\"App.\"\"\"\n\nfrom geo.vectors import dbl\n\ndef main():\n    \"\"\"Run.\"\"\"\n    print(dbl(21))\n").unwrap();
-        let project = find_project(&app.join("src/main.pat")).unwrap();
+        let project = find_project(&app.join("src/main.pat")).unwrap().unwrap();
         assert_eq!(project.name, "app");
         assert_eq!(project.entry, PathBuf::from("src/main.pat"));
         assert_eq!(project.pat_commit, None);

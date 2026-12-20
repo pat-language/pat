@@ -122,7 +122,14 @@ fn main() -> ExitCode {
             let rest = &args[i..];
             match rest.first() {
             Some(f) if f.ends_with(".pat") => {
-                if let Some(p) = project::find_project(Path::new(f)) {
+                let found = match project::find_project(Path::new(f)) {
+                    Ok(p) => p,
+                    Err(e) => {
+                        eprintln!("{}", e);
+                        return ExitCode::FAILURE;
+                    }
+                };
+                if let Some(p) = found {
                     if !fetch_deps(&p) {
                         return ExitCode::FAILURE;
                     }
@@ -165,18 +172,17 @@ fn main() -> ExitCode {
 /// The project of the current directory (the nearest pat.toml above).
 fn current_project() -> Option<project::Project> {
     let cwd = std::env::current_dir().ok()?;
-    let p = project::find_project(&cwd);
-    if p.is_none() {
-        match project::find_manifest_dir(&cwd) {
-            Some(d) => {
-                if let Err(e) = project::load_project(&d) {
-                    eprintln!("error: {}", e);
-                }
-            }
-            None => eprintln!("error: no pat.toml here or above (run `pat new <name>` to create a project)"),
+    match project::find_project(&cwd) {
+        Ok(Some(p)) => Some(p),
+        Ok(None) => {
+            eprintln!("error: no pat.toml here or above (run `pat new <name>` to create a project)");
+            None
+        }
+        Err(e) => {
+            eprintln!("{}", e);
+            None
         }
     }
-    p
 }
 
 /// A project's git dependencies resolved, locked and in the cache
@@ -489,7 +495,8 @@ fn cmd_check() -> ExitCode {
         if seen.contains(&f.canonicalize().unwrap_or_else(|_| f.clone())) {
             continue;
         }
-        if let Some(q) = f.parent().and_then(project::find_project) {
+        // a broken manifest: reported by the check below, which loads it
+        if let Some(q) = f.parent().and_then(|d| project::find_project(d).ok().flatten()) {
             let root = q.root.canonicalize().unwrap_or_else(|_| q.root.clone());
             if prepared.insert(root) && !fetch_deps(&q) {
                 failed = true;
@@ -652,7 +659,14 @@ fn cmd_test(args: &[String]) -> ExitCode {
     // the git dependencies of the files' projects, fetched once here
     let mut fetched: HashSet<PathBuf> = HashSet::new();
     for f in &files {
-        if let Some(p) = project::find_project(Path::new(f)) {
+        let found = match project::find_project(Path::new(f)) {
+            Ok(p) => p,
+            Err(e) => {
+                eprintln!("{}", e);
+                return ExitCode::FAILURE;
+            }
+        };
+        if let Some(p) = found {
             if fetched.insert(p.root.clone()) && !fetch_deps(&p) {
                 return ExitCode::FAILURE;
             }
@@ -694,7 +708,7 @@ fn cmd_test(args: &[String]) -> ExitCode {
     // parallel children would see them missing)
     let mut built: Vec<project::Native> = Vec::new();
     for f in &files {
-        let Some(p) = project::find_project(Path::new(f)) else { continue };
+        let Ok(Some(p)) = project::find_project(Path::new(f)) else { continue };
         let natives = match project::natives(&p) {
             Ok(n) => n,
             Err(e) => {
@@ -1077,7 +1091,7 @@ fn loads_foreign_library(path: &Path, uses_gpu: bool) -> bool {
     if uses_gpu {
         return true;
     }
-    let Some(p) = patc::project::find_project(path) else { return false };
+    let Ok(Some(p)) = patc::project::find_project(path) else { return false };
     !p.build.link.is_empty() || patc::project::natives(&p).map_or(false, |ns| ns.iter().any(|n| !n.fork_safe && !n.paths().1.is_empty()))
 }
 
@@ -1151,7 +1165,14 @@ fn load_file(path: &str, overlay: Option<&str>) -> Result<(patc::modules::Progra
     // the module loader: the entry file and, transitively, its imports
     // (spec/modules.md); each file is linted (docstrings)
     let mut jit_opts = patc::codegen::BuildOptions::default();
-    if let Some(p) = patc::project::find_project(std::path::Path::new(path)) {
+    let project = match patc::project::find_project(std::path::Path::new(path)) {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("{}", e);
+            return Err(ExitCode::FAILURE);
+        }
+    };
+    if let Some(p) = project {
         warn_commit_pin(&p);
         // the manifest's [build] applies to `pat run` too: the overflow
         // checks and the extern C libraries to load

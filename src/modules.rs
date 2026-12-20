@@ -199,7 +199,8 @@ pub fn load_program_with_extras(
 /// Load, discovering the project the entry belongs to (the nearest
 /// `pat.toml` above it) for its dependency roots.
 pub fn load_program_auto(entry: &Path, read: Reader) -> Result<Program, LoadError> {
-    let (roots, missing) = match crate::project::find_project(entry) {
+    let found = crate::project::find_project(entry).map_err(|e| LoadError { path: e.path, line: 0, col: 0, message: e.message })?;
+    let (roots, missing) = match found {
         Some(p) => crate::project::dependency_roots_lenient(&p).map_err(|e| LoadError { path: e.path, line: 0, col: 0, message: e.message })?,
         None => (Vec::new(), Vec::new()),
     };

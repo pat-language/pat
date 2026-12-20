@@ -11928,3 +11928,30 @@ def main():
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A file inside a project whose `pat.toml` does not read: `patc`, `pat
+/// run`, `pat run --interp` and `pat check` stop with the manifest's
+/// error, naming it and its line, instead of building the file without
+/// its project.
+#[test]
+fn a_broken_manifest_is_reported() {
+    let dir = std::env::temp_dir().join(format!("pat_cli_broken_manifest_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("pat.toml"), "[package]\nname = demo\n").unwrap();
+    std::fs::write(dir.join("main.pat"), "\"\"\"M.\"\"\"\n\nprint(1)\n").unwrap();
+    let runs: Vec<(&str, Vec<&str>)> = vec![
+        (env!("CARGO_BIN_EXE_patc"), vec!["main.pat", "-o", "m"]),
+        (env!("CARGO_BIN_EXE_pat"), vec!["run", "main.pat"]),
+        (env!("CARGO_BIN_EXE_pat"), vec!["run", "--interp", "main.pat"]),
+        (env!("CARGO_BIN_EXE_pat"), vec!["check"]),
+    ];
+    for (bin, args) in runs {
+        let out = Command::new(bin).args(&args).current_dir(&dir).output().unwrap();
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success(), "{:?}: {}", args, String::from_utf8_lossy(&out.stdout));
+        assert!(err.contains("pat.toml") && err.contains("line 2: expected a quoted string, found `demo`"), "{:?}: {}", args, err);
+        assert!(String::from_utf8_lossy(&out.stdout).is_empty(), "{:?}", args);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
