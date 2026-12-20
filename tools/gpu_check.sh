@@ -21,6 +21,8 @@
 # vulkan-tools. e.g. on Ubuntu:
 #   sudo apt-get install -y clang build-essential zlib1g-dev libvulkan1 vulkan-tools
 #   curl -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain stable
+# (not -e: a build or a run that fails is recorded, and the rest still runs;
+# not pipefail: `echo "$out" | grep -q` may end the echo early)
 set -u
 cd "$(dirname "$0")/.." || exit 2
 ROOT=$PWD
@@ -46,7 +48,14 @@ fi
 
 export PATH="$HOME/.cargo/bin:$PATH"
 echo "== build patc =="
-cargo build --release 2>&1 | grep -E "^error" && exit 1
+# a failed build fails the check (its errors shown), whatever grep finds
+blog=$(mktemp) || exit 2
+if ! cargo build --release > "$blog" 2>&1; then
+    grep -E "^error" -A6 "$blog" || tail -20 "$blog"
+    rm -f "$blog"
+    exit 1
+fi
+rm -f "$blog"
 PATC=./target/release/patc
 S=$(mktemp -d)
 fail=0

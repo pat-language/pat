@@ -18,6 +18,7 @@
 # std.gpu, patfmt and pat-lsp. The build cache is a fresh directory
 # (XDG_CACHE_HOME): the C runtime compiles from the archive's sources.
 # Prints DIST CHECK PASSED or DIST CHECK FAILED.
+# (not -e: a build or a run that fails is recorded, and the rest still runs)
 set -u
 here=$(cd "$(dirname "$0")/.." && pwd)
 archive=
@@ -33,8 +34,8 @@ done
 [ -f "$archive" ] || { echo "usage: tools/dist_check.sh <archive.tar.gz> [--hide DIR] [--gpu]" >&2; exit 2; }
 archive=$(cd "$(dirname "$archive")" && pwd)/$(basename "$archive")
 
-T=$(mktemp -d "${TMPDIR:-/tmp}/pat-dist-check.XXXXXX")
-mkdir -p "$T/install" "$T/work" "$T/cache"
+T=$(mktemp -d "${TMPDIR:-/tmp}/pat-dist-check.XXXXXX") || exit 2
+mkdir -p "$T/install" "$T/work" "$T/cache" || exit 2
 tar xzf "$archive" -C "$T/install" || { echo "cannot extract $archive"; exit 2; }
 top=$(ls "$T/install")
 BIN=$T/install/$top/bin

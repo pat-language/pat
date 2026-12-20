@@ -18,7 +18,7 @@
 # file's SHA-256 to check against the release's announcement). The
 # binaries then run on that release and every later one. The directory
 # defaults to ~/.pat/sysroots/<triple>, where pat looks.
-set -eu
+set -euo pipefail
 if [ "${1:-}" = "--freebsd" ]; then
     release=${2:?usage: tools/sysroot.sh --freebsd <release, e.g. 14.2> [directory]}
     dir=${3:-$HOME/.pat/sysroots/x86_64-unknown-freebsd}

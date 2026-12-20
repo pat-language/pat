@@ -13,6 +13,7 @@
 # Needs the target's sysroot (tools/sysroot.sh). The loop there runs
 # under sh, whatever the login shell (csh for a FreeBSD or OPNsense
 # root). Exit status: 0 when every example matches in both modes.
+# (not -e: a build or a run that fails is recorded, and the rest still runs)
 set -u
 host=${1:?usage: tools/cross_sweep.sh <ssh host>}
 TARGET=${TARGET:-x86_64-linux}
@@ -22,7 +23,7 @@ S=${S:-$(mktemp -d)}
 PAT=${PAT:-../target/release/pat}
 PATC=${PATC:-../target/release/patc}
 same() { cmp -s <(grep -v -E '^(Pystone\(|This machine benchmarks at)' "$1") <(grep -v -E '^(Pystone\(|This machine benchmarks at)' "$2"); }
-mkdir -p "$S/bin"
+mkdir -p "$S/bin" || exit 2
 names=()
 for f in *.pat; do n=${f%.pat}
   names+=("$n")
@@ -34,7 +35,7 @@ for f in *.pat; do n=${f%.pat}
 done
 rm -f cart.txt data.txt
 # run them all there, in a directory of their own
-remote=$($SSH "$host" mktemp -d)
+remote=$($SSH "$host" mktemp -d) && [ -n "$remote" ] || { echo "cannot make a directory on $host" >&2; exit 2; }
 COPYFILE_DISABLE=1 tar --no-xattrs -C "$S/bin" -cf - . | $SSH "$host" "tar -xf - -C $remote"
 $SSH "$host" "sh -c 'cd $remote && for b in *.clif *.llvm; do [ -x \"\$b\" ] || continue; rm -f cart.txt data.txt; timeout 300 ./\$b > \$b.out 2>&1 < /dev/null; done; rm -f cart.txt data.txt'"
 $SSH "$host" "cd $remote && tar -cf - *.out" | tar -xf - -C "$S"

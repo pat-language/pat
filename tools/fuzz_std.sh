@@ -24,7 +24,7 @@
 # -w work directory (a new temporary one), --case N (one case again),
 # -o found directory (fuzz/std/found). PAT and PATC name the binaries
 # (target/release's by default; build them with `cargo build --release`).
-set -u
+set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 PAT=${PAT:-$ROOT/target/release/pat}
 PATC=${PATC:-$ROOT/target/release/patc}

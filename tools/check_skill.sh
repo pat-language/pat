@@ -13,11 +13,12 @@
 # - patfmt --check passes on the examples and on every .md file.
 #
 # usage: tools/check_skill.sh        (PATC=..., PATFMT=... to pick the tools)
+# (not -e: a build or a run that fails is recorded, and the rest still runs)
 set -u
 PATC=${PATC:-patc}
 PATFMT=${PATFMT:-patfmt}
-SKILL="$(cd "$(dirname "$0")/../skill/pat" && pwd)"
-WORK="$(mktemp -d)"
+SKILL="$(cd "$(dirname "$0")/../skill/pat" && pwd)" || exit 2
+WORK="$(mktemp -d)" || exit 2
 trap 'rm -rf "$WORK"' EXIT
 pass=0
 fail=0

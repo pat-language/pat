@@ -17,9 +17,10 @@
 #   PAT=/usr/local/bin/pat PATC=/usr/local/bin/patc tools/sweep.sh
 #
 # Exit status: 0 when every example matches in every mode run.
+# (not -e: a build or a run that fails is recorded, and the rest still runs)
 set -u
 cd "$(dirname "$0")/../examples" || exit 2
-S=${S:-$(mktemp -d)}
+S=${S:-$(mktemp -d)} || exit 2
 MODES=${MODES:-both}
 PAT=${PAT:-../target/debug/pat}
 PATC=${PATC:-../target/debug/patc}

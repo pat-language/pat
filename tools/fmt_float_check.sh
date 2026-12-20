@@ -11,7 +11,7 @@
 #   OLD=1 LIST=1 tools/fmt_float_check.sh f64-edges > changed.txt
 #
 # Exit status: 0 when every text is the same.
-set -eu
+set -euo pipefail
 cd "$(dirname "$0")/.."
 D=$(mktemp -d)
 trap 'rm -rf "$D"' EXIT
