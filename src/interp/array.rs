@@ -103,7 +103,7 @@ fn panic(kind: &str, msg: &str) -> Signal {
     Signal::Panic(exception(kind, msg))
 }
 
-fn array_val(kind: char, shape: Vec<i64>, data: Vec<Value>) -> Value {
+pub(crate) fn array_val(kind: char, shape: Vec<i64>, data: Vec<Value>) -> Value {
     let strides = row_major(&shape);
     Value::Array(Rc::new(ArrayVal { kind, shape, strides, offset: 0, data: Rc::new(RefCell::new(data)), readonly: false }))
 }
@@ -849,6 +849,10 @@ pub(crate) fn bi_matmul(interp: &mut Interp, args: Vec<Value>) -> InterpResult<V
             _ => 0.0,
         }).collect()
     };
+    // BLAS for two arrays of the same float kind only (the checker
+    // gives matmul one element type; any other pair takes the general
+    // product, whatever BLAS the system has)
+    let small = small && x.kind == y.kind;
     if x.kind == 'f' && small {
         let f = blas_symbol("cblas_dgemm");
         if !f.is_null() {

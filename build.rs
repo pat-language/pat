@@ -116,6 +116,9 @@ fn main() {
     cm_srcs.push(PathBuf::from("runtime/c/math.c"));
     // std.math's erfinv, erfcinv, ndtr and ndtri (on CORE-MATH's erfc.c)
     cm_srcs.push(PathBuf::from("runtime/c/erfinv.c"));
+    // the C library's regex_t layout, for the interpreter's std.re
+    println!("cargo:rerun-if-changed=runtime/c/regex_layout.c");
+    cm_srcs.push(PathBuf::from("runtime/c/regex_layout.c"));
     let cm_lib = out.join("libpat_math.a");
     let mut cm_objs = Vec::new();
     let mut jobs = Vec::new();

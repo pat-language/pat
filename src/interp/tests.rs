@@ -1047,3 +1047,23 @@ def main():
 "#).unwrap_err();
     assert!(err.contains("closing failed"), "{}", err);
 }
+
+/// matmul of a float array by an int one (reached only past the
+/// checker) multiplies the ints' values, with or without BLAS (BLAS
+/// read them as 0.0).
+#[test]
+fn matmul_mixed_kinds_takes_the_values() {
+    let mut interp = Interp::new();
+    let x = array::array_val('f', vec![1, 2], vec![Value::Float(1.0), Value::Float(2.0)]);
+    let y = array::array_val('i', vec![2, 1], vec![Value::Int(3), Value::Int(4)]);
+    let r = array::bi_matmul(&mut interp, vec![x, y]).ok().unwrap();
+    assert_eq!(to_display(&r), "[[11.0]]");
+}
+
+/// std.re's group count comes from the C library's own `regex_t`
+/// (runtime/c/regex_layout.c): three groups, nested and optional.
+#[test]
+fn regex_group_count_from_the_c_library() {
+    let src = "from std.re import regex\n\ndef main():\n    match regex(\"(a)(b(c))?d\"):\n        case Ok(r):\n            print(r.groups(\"abcd\"))\n            print(r.groups(\"ad\"))\n        case Err(e):\n            print(e.message())\n";
+    assert_eq!(run(src).unwrap(), "Some([abcd, a, bc, c])\nSome([ad, a, , ])\n");
+}

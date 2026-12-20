@@ -186,14 +186,6 @@ type RegOff = i32;
 #[cfg(not(any(target_os = "macos", all(target_os = "linux", target_env = "gnu"))))]
 type RegOff = isize;
 
-/// the offset of `re_nsub` in the C library's `regex_t`
-#[cfg(target_os = "macos")]
-const NSUB_OFFSET: usize = 8;
-#[cfg(all(target_os = "linux", target_env = "gnu"))]
-const NSUB_OFFSET: usize = 48;
-#[cfg(not(any(target_os = "macos", all(target_os = "linux", target_env = "gnu"))))]
-const NSUB_OFFSET: usize = 0;
-
 const REG_EXTENDED: c_int = 1;
 const REG_NOTBOL: c_int = 1;
 /// the C library matches pmatch[0]'s range of the text, NULs included
@@ -219,12 +211,16 @@ extern "C" {
     fn regexec(re: *const c_void, s: *const c_char, nmatch: usize, m: *mut RegMatch, eflags: c_int) -> c_int;
     fn regerror(code: c_int, re: *const c_void, buf: *mut c_char, size: usize) -> usize;
     fn regfree(re: *mut c_void);
+    // runtime/c/regex_layout.c: the layout as the C compiler sees it
+    fn pat_interp_regex_size() -> usize;
+    fn pat_interp_regex_nsub(re: *const c_void) -> usize;
+    fn pat_interp_regmatch_size() -> usize;
 }
 
-/// A compiled pattern: the C library's `regex_t` (in storage larger
-/// than any C library's), freed on drop.
+/// A compiled pattern: the C library's `regex_t` (in storage of its
+/// size, runtime/c/regex_layout.c), freed on drop.
 pub struct Regex {
-    re: Box<[u64; 64]>,
+    re: Box<[u64]>,
     /// the pattern holds a `$` anchor (see `check`)
     dollar: bool,
 }
@@ -237,7 +233,7 @@ impl Drop for Regex {
 
 impl Regex {
     fn nsub(&self) -> usize {
-        unsafe { *((self.re.as_ptr() as *const u8).add(NSUB_OFFSET) as *const usize) }
+        unsafe { pat_interp_regex_nsub(self.re.as_ptr() as *const c_void) }
     }
 
     /// A text the C library can match: a ValueError panic for one
@@ -456,7 +452,11 @@ pub(crate) fn bi_regex(_i: &mut Interp, args: Vec<Value>) -> InterpResult<Value>
         ));
     }
     let c = cstring(&pat)?;
-    let mut store = Box::new([0u64; 64]);
+    // the regex_t in storage of the C library's size (and alignment)
+    if unsafe { pat_interp_regmatch_size() } != std::mem::size_of::<RegMatch>() {
+        return Err(Signal::Panic(exception("RuntimeError", "std.re: this C library's regmatch_t has another layout than the interpreter's")));
+    }
+    let mut store = vec![0u64; unsafe { pat_interp_regex_size() }.div_ceil(8)].into_boxed_slice();
     let rc = unsafe { regcomp(store.as_mut_ptr() as *mut c_void, c.as_ptr(), REG_EXTENDED) };
     if rc != 0 {
         // a failed compile holds nothing to free
