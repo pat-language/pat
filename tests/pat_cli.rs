@@ -11850,3 +11850,22 @@ fn refused_programs_in_every_mode() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A `@copy` class value (one with a str field: a box in every mode) is a
+/// copy wherever it is stored (spec/ownership.md): in `Some(q)`, an enum
+/// variant's payload, a Channel's `send`, `Ok(q)`, an Option's
+/// `unwrap_or`, a list's `append` and `insert`, a program's method that
+/// keeps it. A later change of q shows in none of them, in every mode
+/// (tests/data/copy/stores.pat).
+#[test]
+fn copy_class_stores_in_every_mode() {
+    let dir = std::env::temp_dir().join(format!("pat_cli_copy_stores_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::copy(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/copy/stores.pat"), dir.join("stores.pat")).unwrap();
+    for (mode, mut c) in every_mode_commands(&dir, "stores.pat") {
+        let out = c.output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "1\n2\n3\n4\n5\n6\n7 7\n", "{}: {}", mode, String::from_utf8_lossy(&out.stderr));
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

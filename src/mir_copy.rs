@@ -5,10 +5,13 @@
 //! later field assignment through one holder would show through the
 //! other. The typed MIR stores a clone instead: in a binding, an
 //! assignment, a `return`, a collection literal, a constructor's
-//! argument and a container's storing method (`append`, `insert`,
-//! `add`, `set`). A value built in place (a constructor, a call's
-//! result) is already its own and is stored as is; an argument to a
-//! function is not stored (a `var` parameter is the caller's place by
+//! argument (a class's, an enum variant's, `Some`, `Ok`, `Err`) and
+//! an argument to a builtin type's method (a list's, a dict's, a set's,
+//! an Option's, a Result's, a Channel's or a lock's: each is taken as
+//! storing what it is given). A value built in place (a constructor, a
+//! call's result) is already its own and is stored as is; an argument
+//! to a program's function or method is not stored by the call (its
+//! body's own stores copy; a `var` parameter is the caller's place by
 //! design). A class whose fields the program never assigns is not
 //! copied: a shared box of it reads as a copy would.
 
@@ -34,15 +37,28 @@ pub fn copy_on_store(m: &mut MirModule) {
     if classes.is_empty() {
         return;
     }
-    let mut scan = Pass { classes: &classes, assigned: Some(HashSet::new()) };
+    let variants: HashSet<String> = m
+        .stmts
+        .iter()
+        .flat_map(|s| match &s.kind {
+            MirStmtKind::EnumDef(e) => e.def.variants.iter().map(|v| v.name.clone()).collect(),
+            _ => vec![],
+        })
+        .chain(["Some", "Ok", "Err"].map(String::from))
+        .collect();
+    let mut scan = Pass { classes: &classes, variants: &variants, assigned: Some(HashSet::new()) };
     scan.stmts(&mut m.stmts);
-    let assigned: HashSet<String> = classes.intersection(&scan.assigned.unwrap()).cloned().collect();
-    let mut pass = Pass { classes: &assigned, assigned: None };
+    let written = scan.assigned.unwrap_or_default();
+    let assigned: HashSet<String> = classes.intersection(&written).cloned().collect();
+    let mut pass = Pass { classes: &assigned, variants: &variants, assigned: None };
     pass.stmts(&mut m.stmts);
 }
 
 struct Pass<'a> {
     classes: &'a HashSet<String>,
+    /// the enum variants' names (the program's, `Some`, `Ok`, `Err`):
+    /// constructors that store their arguments
+    variants: &'a HashSet<String>,
     /// Scanning: the classes whose fields an assignment writes (no
     /// copies made).
     assigned: Option<HashSet<String>>,
@@ -52,8 +68,16 @@ struct Pass<'a> {
 /// receiver to (`xs[i].f += v`): the element itself, never a copy.
 pub const PLACE_TEMP: &str = "__place";
 
-/// The methods that store their arguments in the receiver.
-const STORING_METHODS: &[&str] = &["append", "insert", "add", "set"];
+/// Whether a method of a receiver of this type is a builtin type's
+/// (a list's, a dict's, a set's, an Option's, a Result's, a Channel's,
+/// an Atomic's, a lock's): one that may store what it is given.
+fn builtin_receiver(t: Option<&Type>) -> bool {
+    match t.map(crate::codegen::strip_qual) {
+        Some(Type::List(_) | Type::Dict(..) | Type::Set(_) | Type::Option(_) | Type::Result(..)) => true,
+        Some(t @ Type::Class(..)) => crate::mir::shared_of(t).is_some() || crate::mir::sync_of(t).is_some(),
+        _ => false,
+    }
+}
 
 impl Pass<'_> {
     fn is_copy_class(&self, t: Option<&Type>) -> bool {
@@ -87,7 +111,7 @@ impl Pass<'_> {
         if self.assigned.is_some() || !Self::is_place(e) || !self.is_copy_class(e.ty.as_ref()) {
             return;
         }
-        let t = e.ty.clone().unwrap();
+        let Some(t) = e.ty.clone() else { return };
         let span = e.span;
         let value = std::mem::replace(e, MirExpr { kind: MirExprKind::None, ty: None, span });
         let func = MirExpr { kind: MirExprKind::Attr { value: Box::new(value), name: "clone".to_string() }, ty: Some(Type::Function(vec![], Box::new(t.clone()))), span };
@@ -192,9 +216,10 @@ impl Pass<'_> {
             }
             MirExprKind::Call { func, args, .. } => {
                 let stores = match &func.kind {
-                    // a class's constructor stores its arguments as fields
-                    MirExprKind::Name(n) => matches!(e.ty.as_ref().map(crate::codegen::strip_qual), Some(Type::Class(c, _)) if c == n),
-                    MirExprKind::Attr { name, .. } => STORING_METHODS.contains(&name.as_str()),
+                    // a class's constructor stores its arguments as
+                    // fields, a variant's as its payload
+                    MirExprKind::Name(n) => self.variants.contains(n) || matches!(e.ty.as_ref().map(crate::codegen::strip_qual), Some(Type::Class(c, _)) if c == n),
+                    MirExprKind::Attr { value, .. } => builtin_receiver(value.ty.as_ref()),
                     _ => false,
                 };
                 if stores {
