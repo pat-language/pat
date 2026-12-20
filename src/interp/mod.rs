@@ -267,7 +267,7 @@ thread_local! {
     static UNWINDING: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// the panic of a handle let go unended on a normal path, raised
     /// once the statement letting it go is done
-    static DROPPED: RefCell<Option<String>> = const { RefCell::new(None) };
+    static DROPPED: RefCell<Option<Signal>> = const { RefCell::new(None) };
 }
 
 /// A raise or a panic starts (true) or stops (false) unwinding a scope.
@@ -281,13 +281,21 @@ static DROPPED_ANY: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUs
 
 /// A handle let go unended: the panic to raise, unless unwinding.
 pub(crate) fn note_dropped_handle(message: String) {
+    note_drop_panic(Signal::Panic(exception("RuntimeError", &message)));
+}
+
+/// A panic met while letting a value go (a handle unended, a generator's
+/// close panicking): raised once the statement letting it go is done,
+/// unless a raise or a panic already unwinds (that one goes on). The
+/// first one met wins.
+pub(crate) fn note_drop_panic(sig: Signal) {
     if UNWINDING.with(|u| u.get()) > 0 {
         return;
     }
     DROPPED.with(|d| {
         let mut d = d.borrow_mut();
         if d.is_none() {
-            *d = Some(message);
+            *d = Some(sig);
             DROPPED_ANY.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         }
     });
@@ -303,9 +311,9 @@ pub(crate) fn drop_pending() -> bool {
 #[cold]
 #[inline(never)]
 pub(crate) fn take_drop_panic() -> Option<Signal> {
-    let m = DROPPED.with(|d| d.borrow_mut().take())?;
+    let sig = DROPPED.with(|d| d.borrow_mut().take())?;
     DROPPED_ANY.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
-    Some(Signal::Panic(exception("RuntimeError", &m)))
+    Some(sig)
 }
 
 pub struct TypeVal {

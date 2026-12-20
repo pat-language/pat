@@ -885,7 +885,8 @@ carries the error's report, and nothing catches it.
   the happy path is free. `except Type as e:` catches by type; bare
   `except:` catches all *declared* errors that can escape the block. The
   checker verifies exhaustiveness: everything that can escape the block is
-  caught or declared by the enclosing function.
+  caught or declared by the enclosing function. A `finally` that raises,
+  panics or returns replaces what the body was ending with, as Python's.
 - The **try-expression** yields a value: `y = try parse(s) except 0` is
   the value of `parse(s)`, or `0` when it raises any declared error;
   `y = try parse(s) except ValueError then 0` catches only `ValueError`,

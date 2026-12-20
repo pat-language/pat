@@ -12022,3 +12022,20 @@ fn huge_ranges_in_every_mode() {
 fn net_port_and_read_bounds_in_every_mode() {
     data_program_in_every_mode("net", "bounds", None);
 }
+
+/// tests/data/try/finally.pat: a finally that raises or returns
+/// replaces the body's raise, as Python's, in every mode (the
+/// interpreter kept the body's).
+#[test]
+fn finally_replaces_the_body_raise_in_every_mode() {
+    data_program_in_every_mode("try", "finally", None);
+}
+
+/// tests/data/try/close_panic.pat: a generator let go at a yield whose
+/// finally panics ends the program with that panic after the statement
+/// letting it go, in every mode (the interpreter's close lost the
+/// panic to the GeneratorExit it closed with).
+#[test]
+fn generator_close_panic_in_every_mode() {
+    data_program_in_every_mode("try", "close_panic", Some("panic: closing failed"));
+}

@@ -341,8 +341,11 @@ impl Interp {
                     Err(other) => Err(other.clone()),
                 };
                 if let Some(fb) = finally {
+                    // a finally that ends otherwise than normally (a
+                    // raise, a panic, a return) replaces the outcome, as
+                    // Python's
                     let f = self.exec_mir_block(&env.child(), fb);
-                    if outcome.is_ok() {
+                    if outcome.is_ok() || f.is_err() {
                         outcome = f;
                     }
                 }

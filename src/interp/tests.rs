@@ -1018,3 +1018,32 @@ def main():
 "#).unwrap_err();
     assert!(err.contains("a spawn_local future awaited outside its event loop"), "{}", err);
 }
+
+/// A generator's close that panics at its drop is a panic of the
+/// program the interpreter returns, not an exit of the host process.
+#[test]
+fn generator_close_panic_returns_to_the_host() {
+    let err = run(r#""""A generator let go at a yield is closed: a panic of its finally ends
+the program as any panic."""
+
+
+def gen() -> Iterator[int]:
+    """Two values, and a finally that panics.
+
+    returns: the values.
+    """
+    try:
+        yield 1
+        yield 2
+    finally:
+        panic("closing failed")
+
+def main():
+    """Take one value, let the generator go."""
+    if true:
+        var g = gen()
+        print(g.next())
+    print("after")
+"#).unwrap_err();
+    assert!(err.contains("closing failed"), "{}", err);
+}

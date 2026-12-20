@@ -175,7 +175,8 @@ pub(crate) fn m_gen_close(_i: &mut Interp, recv: Value, _args: Vec<Value>) -> In
 
 impl Interp {
     /// A generator's last holder lets go: closed if it waits at a
-    /// `yield` (an error its close raises is reported, never swallowed).
+    /// `yield` (an error its close raises is reported, never swallowed; a
+    /// panic is raised after the statement letting it go).
     pub(crate) fn drop_generator(&mut self, g: &GenVal) {
         if g.state.get() != State::Suspended {
             return;
@@ -188,13 +189,10 @@ impl Interp {
                 self.err.borrow_mut().push((at, line));
                 self.output_written(true);
             }
-            Err(sig @ Signal::Panic(_)) => {
-                let line = format!("{}\n", self.signal_message(&sig));
-                let at = self.out.borrow().len();
-                self.err.borrow_mut().push((at, line));
-                self.emit_output();
-                std::process::exit(1);
-            }
+            // the panic goes on once the statement letting the
+            // generator go is done (it ends the program as any panic,
+            // and never the host running the interpreter)
+            Err(sig @ Signal::Panic(_)) => super::note_drop_panic(sig),
             Err(_) => {}
         }
     }
