@@ -59,8 +59,8 @@ attached to each [release](https://github.com/pat-language/pat/releases):
 put its `bin/` on the `PATH`:
 
 ```console
-$ tar xzf pat-0.7.2-aarch64-apple-darwin.tar.gz
-$ export PATH="$PWD/pat-0.7.2-aarch64-apple-darwin/bin:$PATH"
+$ tar xzf pat-0.7.9-aarch64-apple-darwin.tar.gz
+$ export PATH="$PWD/pat-0.7.9-aarch64-apple-darwin/bin:$PATH"
 $ pat run hello.pat
 ```
 

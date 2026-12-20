@@ -166,7 +166,7 @@ ownership.pat:7:18: error: `f` takes a `var` parameter, and this builtin calls i
 
 ## `move`: transferring ownership
 
-The `move` keyword transfers ownership: after `moved = move cart`, `moved` is the owner and `cart` is "moved" — any later use is a compile error. The `own` keyword, placed in front of a parameter's type, declares that the function **consumes** the argument:
+The `move` keyword transfers ownership: after `moved = move cart`, `moved` is the owner and `cart` is "moved" — any later use is a compile error. The `own` keyword, placed in front of a parameter's type, declares that the function **consumes** the argument. The callee holds it as a `var` local holds one: it may call its mutating methods, assign its fields, or give it a new value (the old one is dropped then), and it is dropped when the callee's body ends unless the callee hands it on (stores it, returns it, passes it to another `own` parameter):
 
 ```pat
 """Ownership: move transfers ownership."""

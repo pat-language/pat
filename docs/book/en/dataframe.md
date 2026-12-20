@@ -107,7 +107,7 @@ games     ada       60.0   1       60.0
 3 rows x 5 cols
 ```
 
-Here: we keep the orders over 20, we add a `total = amount * qty` column, we group by category and customer while aggregating (sum, count, max), we sort by `spent` descending. Arithmetic: int op int stays int (`/` is a float division), a mixed numeric op goes to float, `+` on strings concatenates, comparisons return booleans. A missing column or an incompatible type raises a declared `ValueError`.
+Here: we keep the orders over 20, we add a `total = amount * qty` column, we group by category and customer while aggregating (sum, count, max), we sort by `spent` descending. Arithmetic: int op int stays int (`/` is a float division), a mixed numeric op goes to float, `+` on strings concatenates, comparisons return booleans (an int column compares with a float literal as floats). A missing column or an incompatible type raises a declared `ValueError`.
 
 ## Joining two tables
 
@@ -155,10 +155,10 @@ order  amount  shelf
 
 ## Writing: CSV and parquet
 
-`write_df(df, path)` writes a frame as CSV. For **parquet** (Arrow's compressed column format, much faster to read back repeatedly), `std.parquet` offers `write_parquet(df, path)` and `read_parquet(path)` — **`patc` only** for now: "compiled modes" here means `patc` alone, which automatically links the shim's library (`pat run` does not load it yet — "extern function `__c_pat_parquet_open` not found" — and the interpreter does not know these names); to re-check when the shim is embedded:
+`write_df(df, path)` writes a frame as CSV — tab-separated when the path ends in `.tsv` or `.tab`, a NaN cell written as an empty field, which `read_df` reads back as NaN. For **parquet** (Arrow's compressed column format, much faster to read back repeatedly), `std.parquet` offers `write_parquet(df, path)` and `read_parquet(path)` — **compiled modes and `pat run`**: `patc` links the shim's library automatically, `pat run` loads its shared library (the interpreter, `pat run --interp`, raises an `IoError`; the wasm target refuses the program):
 
 ```pat
-"""std.parquet: write a frame to parquet and read it back (patc only, for now)."""
+"""std.parquet: write a frame to parquet and read it back (compiled modes, pat run)."""
 
 from std.dataframe import read_df, read_parquet, write_parquet
 
@@ -188,9 +188,7 @@ def main() throws IoError, ValueError:
 ```
 
 ```sh
-$ patc df_parquet.pat -o df_parquet_bin
-df_parquet.pat: compiled to df_parquet_bin
-$ ./df_parquet_bin
+$ pat run df_parquet.pat
 [order: int, customer: str, amount: float]
 3 true
 ```
@@ -199,7 +197,7 @@ The CSV → parquet → frame round trip gives back the same schema and the same
 
 ## Summary
 
-- `read_df(path)` reads a CSV (header, inferred types — `nan`/`inf` included —, `only = [...]` to prune); `write_df` writes it. `std.parquet` adds `read_parquet`/`write_parquet`, via `patc` only for now.
+- `read_df(path)` reads a CSV (header, inferred types — `nan`/`inf` included —, `only = [...]` to prune); `write_df` writes it. A NaN cell is missing, as in pandas: the aggregations (`sum`, `mean`, `count`, `min`, `max`) skip it and `describe` leaves it out. `std.parquet` adds `read_parquet`/`write_parquet`, in the compiled modes and `pat run`.
 - A `DataFrame` is read with `schema()`, `height`, `names`, `column(name) -> Option[Column]`, `print(df)` (first 10 lines).
 - Queries are `DfExpr`s (`column`, operators, `.gt`..., `lit_*`, aggregations `.sum()...` + `.alias`) used in the verbs `filter`, `select`, `with_column`, `agg`, `sort`, `head`, `join`, `drop_columns` — each verb returns a new frame.
 - Errors are declared: `IoError` for files, `ValueError` for a missing column or an incompatible type.

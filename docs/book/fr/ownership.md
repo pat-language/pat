@@ -166,7 +166,7 @@ ownership.pat:7:18: error: `f` takes a `var` parameter, and this builtin calls i
 
 ## `move` : transférer la propriété
 
-Le mot clé `move` transfère la propriété : après `moved = move cart`, c'est `moved` le propriétaire et `cart` est « déplacée » (moved) — toute utilisation ultérieure est une erreur de compilation. Le mot clé `own`, placé devant le type d'un paramètre, déclare que la fonction **consomme** l'argument :
+Le mot clé `move` transfère la propriété : après `moved = move cart`, c'est `moved` le propriétaire et `cart` est « déplacée » (moved) — toute utilisation ultérieure est une erreur de compilation. Le mot clé `own`, placé devant le type d'un paramètre, déclare que la fonction **consomme** l'argument. Le appelé le tient comme une locale `var` tient la sienne : il peut appeler ses méthodes mutantes, assigne ses champs, ou lui donne une nouvelle valeur (l'ancienne est alors détruite), et il est détruit à la fin du corps de l'appelé sauf si celui-ci le transmet (le stocke, le rend, le passe à un autre paramètre `own`) :
 
 ```pat
 """Ownership: move transfers ownership."""

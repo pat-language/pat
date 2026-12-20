@@ -107,7 +107,7 @@ games     ada       60.0   1       60.0
 3 rows x 5 cols
 ```
 
-Ici : on garde les commandes de plus de 20, on ajoute une colonne `total = amount * qty`, on groupe par catégorie et client en agrégeant (somme, compte, max), on trie par `spent` décroissant. Arithmétique : int op int reste int (`/` est une division flottante), un mélange numérique passe en float, `+` sur des chaînes concatène, les comparaisons rendent des booléens. Une colonne manquante ou un type incompatible lève un `ValueError` déclarée.
+Ici : on garde les commandes de plus de 20, on ajoute une colonne `total = amount * qty`, on groupe par catégorie et client en agrégeant (somme, compte, max), on trie par `spent` décroissant. Arithmétique : int op int reste int (`/` est une division flottante), un mélange numérique passe en float, `+` sur des chaînes concatène, les comparaisons rendent des booléens (une colonne int se compare à un littéral float comme des flottants). Une colonne manquante ou un type incompatible lève un `ValueError` déclarée.
 
 ## Joindre deux tableaux
 
@@ -155,7 +155,7 @@ order  amount  rayon
 
 ## Écrire : CSV et parquet
 
-`write_df(df, path)` écrit un frame en CSV. Pour le **parquet** (le format colonne compressé d'Arrow, lecture bien plus rapide en lecture répétée), `std.parquet` offre `write_parquet(df, path)` et `read_parquet(path)` — **modes compilés et `pat run`** : `patc` lie automatiquement la bibliothèque du shim, `pat run` la charge (l'interpréteur, `pat run --interp`, lève une `IoError`) :
+`write_df(df, path)` écrit un frame en CSV — séparé par des tabulations quand le chemin finit par `.tsv` ou `.tab`, une cellule NaN écrite comme un champ vide, que `read_df` relit comme NaN. Pour le **parquet** (le format colonne compressé d'Arrow, lecture bien plus rapide en lecture répétée), `std.parquet` offre `write_parquet(df, path)` et `read_parquet(path)` — **modes compilés et `pat run`** : `patc` lie automatiquement la bibliothèque du shim, `pat run` la charge (l'interpréteur, `pat run --interp`, lève une `IoError`) :
 
 ```pat
 """std.parquet: write a frame to parquet and read it back (compiled modes, pat run)."""
@@ -188,9 +188,7 @@ def main() throws IoError, ValueError:
 ```
 
 ```sh
-$ patc df_parquet.pat -o df_parquet_bin
-df_parquet.pat: compiled to df_parquet_bin
-$ ./df_parquet_bin
+$ pat run df_parquet.pat
 [order: int, customer: str, amount: float]
 3 true
 ```
@@ -199,7 +197,7 @@ L'aller-retour CSV → parquet → frame rend le même schéma et la même frame
 
 ## Résumé
 
-- `read_df(path)` lit un CSV (en-tête, types inférés — `nan`/`inf` compris —, `only = [...]` pour élaguer) ; `write_df` l'écrit. `std.parquet` ajoute `read_parquet`/`write_parquet`, modes compilés et `pat run`.
+- `read_df(path)` lit un CSV (en-tête, types inférés — `nan`/`inf` compris —, `only = [...]` pour élaguer) ; `write_df` l'écrit. Une cellule NaN est manquante, comme dans pandas : les agrégations (`sum`, `mean`, `count`, `min`, `max`) la sautent et `describe` la laisse de côté. `std.parquet` ajoute `read_parquet`/`write_parquet`, modes compilés et `pat run`.
 - Un `DataFrame` se lit par `schema()`, `height`, `names`, `column(name) -> Option[Column]`, `print(df)` (10 premières lignes).
 - Les requêtes sont des `DfExpr` (`column`, opérateurs, `.gt`..., `lit_*`, agrégations `.sum()...` + `.alias`) posées dans les verbes `filter`, `select`, `with_column`, `agg`, `sort`, `head`, `join`, `drop_columns` — chaque verbe rend un nouveau frame.
 - Les erreurs sont déclarées : `IoError` pour les fichiers, `ValueError` pour une colonne manquante ou un type incompatible.

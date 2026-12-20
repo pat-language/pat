@@ -2,7 +2,7 @@
 
 ## Le prelude et les conventions
 
-Une partie de la bibliothèque est **importée d'office** dans chaque module — le *prelude* : `print`, `len`, `range`, `type`, `list`, `dict`, `set`, `Option`/`Some`/`None`, `Result`/`Ok`/`Err`, `Arc`, `Mutex`, plus les fonctions usuelles de Python (`abs`, `min`, `max`, `sum`, `round`, `sorted`, `any`, `all`, `enumerate`, `zip`). Aucun `import` n'est nécessaire pour elles.
+Une partie de la bibliothèque est **importée d'office** dans chaque module — le *prelude* : `print`, `len`, `range`, `type`, `list`, `dict`, `set`, `Option`/`Some`/`None`, `Result`/`Ok`/`Err`, `Arc`, `Mutex`, plus les fonctions usuelles de Python (`abs`, `min`, `max`, `sum`, `round`, `sorted`, `any`, `all`, `enumerate`, `zip`). Aucun `import` n'est nécessaire pour elles. Deux lecteurs à la compilation n'en demandent pas non plus : `embed_str("path")` et `embed_bytes("path")` embarquent le contenu d'un fichier dans le programme, lu quand il est compilé — un logo, une page, une configuration par défaut dans un seul exécutable. Le chemin est un littéral de chaîne, relatif au fichier source qui appelle ; un fichier absent ou un chemin qui n'est pas un littéral est une erreur de compilation.
 
 Trois conventions traversent toute la bibliothèque :
 
@@ -42,7 +42,7 @@ true
 false
 ```
 
-`write_file` / `read_file` échangent tout le texte d'un coup ; `open(path, mode)` rend un `File` (un `Result`) que l'on écrit ligne à ligne et qui se ferme tout seul à la fin de son bloc (RAII, chapitre sur la propriété) — et un `File` est un itérateur : `for line in f:` lit un fichier de n'importe quelle taille en mémoire constante. Autour : `exists`, `is_file`, `is_dir`, `file_size`, `mtime`, `list_dir` (trié), `mkdir`/`makedirs`, `rename`, `remove`, `getcwd`.
+`write_file` / `read_file` échangent tout le texte d'un coup ; `open(path, mode)` — `open(path)` lit, comme `open(path, "r")` — rend un `File` (un `Result`) que l'on écrit ligne à ligne et qui se ferme tout seul à la fin de son bloc (RAII, chapitre sur la propriété) — et un `File` est un itérateur : `for line in f:` lit un fichier de n'importe quelle taille en mémoire constante. Autour : `exists`, `is_file`, `is_dir`, `file_size`, `mtime`, `file_mode`, `list_dir` (trié), `mkdir`/`makedirs`, `rename`, `remove`, `remove_tree` (un répertoire et tout ce qu'il contient, le `shutil.rmtree` de Python), `readlink`, `realpath`, `chmod`, `glob(pattern)` (le `glob.glob` de Python), `getcwd`, `read_head` (les premiers octets d'un gros fichier) et `read_bytes`/`write_bytes`. L'`IoError` d'une opération en échec nomme l'opération, le chemin et la raison du système (`read /etc/shadow: Permission denied (os error 13)`) ; une ligne lue depuis un fichier finit à `\n` ou `\r\n`, l'un ou l'autre retiré, et le `fileno()` d'un `File` donne le descripteur sous-jacent, pour une boucle `poll` ou le `pass_fds` d'un enfant.
 
 Le texte lu depuis l'extérieur du programme — les lectures d'un `File`, l'entrée standard, la sortie d'un processus, une socket, `csv_reader`, gzip — est décodé en UTF-8 avec chaque séquence mal formée remplacée par U+FFFD, comme le `errors="replace"` de Python ; le texte valide est inchangé, donc le texte d'une chaîne est toujours de l'UTF-8 bien formé. Seul `read_file` refuse ces octets avec une `IoError` ; `read_bytes` les donne tels quels.
 
@@ -179,9 +179,15 @@ $ pat run std_process.pat
 true true
 ```
 
+`run_process` prend un `timeout` (secondes) qui tue le groupe de processus de l'enfant quand il expire ; `start_process` et `run_process` prennent `pass_fds`, les descripteurs que l'enfant hérite en plus de ses trois flux standards, et `pipe()`, `fdopen(fd, mode)` et `close_fd(fd)` passent à un enfant un descripteur que rien d'autre n'hérite — un ticket à usage unique, par exemple.
+
 ## `std.net` et `std.http` — le réseau sur la boucle d'événements
 
-Pas de threads d'I/O dédiés : `listen(host, port)` et `connect(host, port)` rendent des sockets dont `accept`, `read`, `write` sont des **futurs** à `await`er, et `http_get(url)` rend le corps d'une réponse 2xx — tout cela sur la boucle d'événements du chapitre concurrence, des dizaines d'attentes sur un seul thread.
+Pas de threads d'I/O dédiés : `listen(host, port)` et `connect(host, port)` rendent des sockets dont `accept`, `read`, `write` sont des **futurs** à `await`er — tout cela sur la boucle d'événements du chapitre concurrence, des dizaines d'attentes sur un seul thread. `listen_unix(path, mode)` et `connect_unix(path)` font pareil sur une socket de domaine Unix, où `Conn.peer_uid()` et `getuid()` disent à un serveur quel utilisateur local s'est connecté ; `Conn.peer_addr()` et `local_addr()` donnent l'adresse de chaque bout sur toute socket.
+
+Tous les modes sauf wasm ont aussi TLS, sur les mêmes sockets et la même boucle d'événements : `tls_connect(host, port, ca_file)` vérifie le certificat du serveur contre les CA du système (la vérification est toujours active), `tls_upgrade(conn, host)` fait passer une connexion existante en TLS en cours de flux (STARTTLS), et `tls_listen(host, port, cert_file, key_file)` sert du TLS avec un certificat.
+
+`std.http` est un client HTTP/1.1 écrit en pat par-dessus : `http_request(method, url, headers, body, timeout, max_redirects, ca_file, to_file)` fait une requête et rend sa réponse de tout statut (un 404 est une réponse, pas une erreur), suit les redirections, et avec `to_file` écrit le corps dans un fichier au fur et à mesure — un téléchargement prend la mémoire d'un buffer, pas celle du corps. `http_get(url)` rend le corps d'une réponse 2xx en texte.
 
 ## Référence des modules
 
@@ -189,7 +195,7 @@ Chaque module s'importe de la même façon — `from std.X import ...` — et ch
 
 ### `std.io` — entrées-sorties console
 
-`print(args...)` écrit une ligne entière, séparée par des espaces et terminée par un saut de ligne (les `end=` et `sep=` de Python sont des erreurs de compilation : construire le texte d'abord) ; `eprint` écrit sur stderr, stdout vidé d'abord ; `read_line() -> Result[str, IoError]` lit une ligne de stdin ; `exit(code)` termine le programme sur-le-champ avec ce statut, après avoir vidé stdout, stderr et les fichiers ouverts. La plupart sont des noms du prelude.
+`print(args...)` écrit une ligne entière, séparée par des espaces et terminée par un saut de ligne (les `end=` et `sep=` de Python sont des erreurs de compilation : construire le texte d'abord) ; `eprint` écrit sur stderr, stdout vidé d'abord ; `flush()` envoie sur la sortie standard ce que `print` a écrit (bufferisée par lignes sur un terminal, par blocs vers un pipe ou un fichier) ; `read_line() -> Result[str, IoError]` lit une ligne de stdin ; `stdin()` donne l'entrée standard comme un `File`, donc `for line in stdin()` lit jusqu'à la fin, lignes vides comprises ; `exit(code)` termine le programme sur-le-champ avec ce statut, après avoir vidé stdout, stderr et les fichiers ouverts. La plupart sont des noms du prelude.
 
 ### `std.collections` — `list[T]`, `dict[K, V]`, `set[T]`
 
@@ -213,7 +219,7 @@ Une fonction déclarée `-> Iterator[T]` qui `yield` rend un générateur. `next
 
 ### `std.sync`, `std.task` et `std.future` — état partagé, tâches, futurs
 
-`Arc[T]`/`Rc[T]` (partage compté), `Mutex[T]`/`RwLock[T]` (le verrou se débloque à la chute du guard ; empoisonnement en cas de panique), `Channel[T]` (une file entre tâches : `send`, `recv`, `close` ; `Channel(0)` est non bornée), `Atomic`. `spawn(f) -> Task[T]` exécute `f` sur le pool de threads (sans GIL) ; `join()` bloque et relance l'exception d'une tâche en échec ; `await task` attend sans bloquer de thread. `async def f(...) -> T` rend un `Future[T]` ; `block_on(fut)` exécute un futur sur la boucle d'événements ; `gather(futs)` en exécute plusieurs en parallèle. Voir les chapitres propriété et concurrence.
+`Arc[T]`/`Rc[T]` (partage compté), `Mutex[T]`/`RwLock[T]` (le verrou se débloque à la chute du guard ; empoisonnement en cas de panique), `Channel[T]` (une file entre tâches : `send`, `recv`, `close` ; `Channel(0)` est non bornée), `Atomic`. `spawn(f) -> Task[T]` exécute `f` sur le pool de threads (sans GIL) ; `join()` bloque et relance l'exception d'une tâche en échec ; `await task` attend sans bloquer de thread. `async def f(...) -> T` rend un `Future[T]` ; `block_on(fut)` exécute un futur sur la boucle d'événements ; `gather(futs)` en exécute plusieurs en parallèle. `Event()` est un drapeau que des futurs attendent sans scruter : `set()` réveille tout futur en attente de son `wait()`, `clear()` l'efface, `is_set()` le teste (l'`asyncio.Event` de Python). Voir les chapitres propriété et concurrence.
 
 ### `std.csv` — fichiers texte délimités
 
@@ -221,11 +227,19 @@ Une fonction déclarée `-> Iterator[T]` qui `yield` rend un générateur. `next
 
 ### `std.gzip` et `std.bgzf` — fichiers compressés
 
-`gz_open(path, mode) -> Result[GzFile, IoError]` : `"r"` lit du gzip, du BGZF (le gzip par blocs des `.vcf.gz`, conteneur du BAM) ou du texte brut, depuis un fichier ou un pipe ; `"w"` écrit du gzip, `"bgzf"` écrit du BGZF. Un `GzFile` est un itérateur de lignes (`read_line`, `next`, `read`, `write`, `close`) avec un accès en place à la ligne en cours (`line_text`, `line_slice`, `line_byte`, `skip_line`) pour un parseur qui garde quelques lignes parmi beaucoup. `std.bgzf` ajoute l'accès aléatoire : `bgzf_open` → `BgzfReader` avec `tell`/`seek` sur les offsets virtuels d'htslib, et `tabix_open` → `Tabix.fetch(chrom, beg, end)` pour les requêtes de région sur l'index `.tbi`.
+`gz_open(path, mode) -> Result[GzFile, IoError]` : `"r"` lit du gzip, du BGZF (le gzip par blocs des `.vcf.gz`, conteneur du BAM) ou du texte brut, depuis un fichier ou un pipe ; `"w"` écrit du gzip, `"bgzf"` écrit du BGZF. Un `GzFile` est un itérateur de lignes (`read_line`, `next`, `read`, `write`, `close`) avec un accès en place à la ligne en cours (`line_text`, `line_slice`, `line_byte`, `skip_line`) pour un parseur qui garde quelques lignes parmi beaucoup. `std.bgzf` ajoute l'accès aléatoire : `bgzf_open` → `BgzfReader` avec `tell`/`seek` sur les offsets virtuels d'htslib, et `tabix_open` → `Tabix.fetch(chrom, beg, end)` pour les requêtes de région sur l'index `.tbi`. `gzip(b)` et `gunzip(b)` compressent et décompressent des octets en mémoire, sans fichier.
 
 ### `std.yaml` — le texte YAML
 
 `yaml_loads(text)` et `yaml_loads_all(text)` lisent du YAML 1.2 dans le `Json` de `std.json` (YAML et JSON partagent donc leurs accesseurs), `pyyaml = true` lit comme le `safe_load` de PyYAML ; `yaml_dumps(v)` écrit du YAML en bloc. Les alias se déploient en au plus 10 000 nœuds plus 100 par nœud du propre texte du document — au-delà, `yaml_loads` lève sa `ValueError` (un texte « billion laughs » échoue aussitôt).
+
+### `std.toml` — le texte TOML
+
+`toml_loads(text)` lit un document TOML 1.0.0 dans le `Json` de `std.json`, donc TOML, YAML et JSON partagent leurs accesseurs ; un document invalide lève sa `ValueError`, en nommant la ligne et la colonne. Tout TOML 1.0.0 est vérifié contre l'ensemble de toml-test — tables, tableaux de tables, tables en ligne, dates et heures lues comme leur texte.
+
+### `std.zip` — archives zip
+
+`zip_open(path)` lit une archive zip sur place, le `zipfile` de Python en lecture : `entries()`/`names()` listent ses entrées, `read(name)` rend les octets d'une entrée, `read_text(name)` son texte, `open(name)` la fluxe. Entrées stockées et deflatées, tailles ZIP64, taille et CRC-32 de chaque entrée vérifiés à la lecture de son dernier octet ; une archive plus grande que la mémoire se lit une entrée à la fois. Dans tous les modes, wasm compris.
 
 ### `std.array` — tableaux natifs
 
@@ -241,11 +255,11 @@ Modes compilés, macOS et Linux : `start_pty(argv, cols = 80, rows = 24, cwd = "
 
 ### `std.ptr` — pointeurs bruts et FFI
 
-`ptr[T]` est brut et non possédé (`null()`, `is_null`, comparaison d'adresses) ; `own ptr[T]` est possédé, libéré à la chute, et transmis au paramètre `own ptr` d'une fonction C sans double libération. Indexation `p[i]` / `p[i] = v` ; avec `PAT_DEBUG_PTR=1`, les programmes compilés vérifient d'abord null et bornes. Voir le chapitre propriété.
+`ptr[T]` est brut et non possédé (`null()`, `is_null`, comparaison d'adresses) ; `own ptr[T]` est possédé, libéré à la chute, et transmis au paramètre `own ptr` d'une fonction C sans double libération. Indexation `p[i]` / `p[i] = v` ; `p.to_bytes(n)` copie les `n` premiers octets d'un `ptr[uint8]` dans une nouvelle `list[uint8]` d'un coup ; avec `PAT_DEBUG_PTR=1`, les programmes compilés vérifient d'abord null et bornes. Voir le chapitre propriété.
 
 ### `std.dataframe`, `std.table` et `std.parquet`
 
-Data frames en colonnes, lecture parallèle de gros fichiers délimités, entrées-sorties parquet. Voir la [page data tables](/book/dataframe).
+Data frames en colonnes, lecture parallèle de gros fichiers délimités, entrées-sorties parquet. Une cellule NaN est manquante, comme dans pandas : les agrégations la sautent et `write_df` l'écrit comme un champ vide, séparé par des tabulations pour un chemin `.tsv`/`.tab`. Voir la [page data tables](/book/dataframe).
 
 ### `std.plot`
 
@@ -261,7 +275,7 @@ Le module `datetime` de Python avec la sémantique et le texte de Python, en pat
 
 ### `std.crypto` — hachages, MAC, mots de passe, base64, hasard
 
-Les octets sont des `list[uint8]` (le `bytes` de Python) ; `encode_utf8` / `decode_utf8` convertissent le texte. Hachages : `sha256`, `sha256_hex`, `blake2b` (avec clé, donc un MAC). `hmac_sha256` (RFC 2104, le HS256 des JWT) ; `compare_digest` pour une comparaison en temps constant. Argon2 (RFC 9106) : `argon2` (tag brut), `argon2id_hash` (la chaîne PHC), `argon2_verify`. Base64 (RFC 4648) : `b64encode`/`b64decode` ; `hexlify`/`unhexlify`. `random_bytes(n)` depuis le système d'exploitation (les tirages semés sont dans `std.random`). Les mêmes octets dans l'interpréteur et tous les modes compilés.
+Les octets sont des `list[uint8]` (le `bytes` de Python) ; `encode_utf8` / `decode_utf8` convertissent le texte. Hachages : `sha256`, `sha256_hex`, `sha512`, `sha512_hex` (FIPS 180-4), `blake2b` (avec clé, donc un MAC). `hmac_sha256` (RFC 2104, le HS256 des JWT) ; `compare_digest` pour une comparaison en temps constant. Signatures : Ed25519 (RFC 8032) — `ed25519_keypair()`, `ed25519_keypair_from_seed(seed)`, `ed25519_sign(secret, msg)`, `ed25519_verify(public, msg, sig)` — et ECDSA sur NIST P-256 avec SHA-256 (ES256, les passkeys WebAuthn), vérification seule : `p256_verify(public, msg, sig)`, `p256_verify_der` pour la forme ASN.1 DER, `p256_public_key_from_xy(x, y)`. Argon2 (RFC 9106) : `argon2` (tag brut), `argon2id_hash` (la chaîne PHC), `argon2_verify`. Base64 (RFC 4648) : `b64encode`/`b64decode` ; `hexlify`/`unhexlify`. `random_bytes(n)` depuis le système d'exploitation (les tirages semés sont dans `std.random`). Les mêmes octets dans l'interpréteur et tous les modes compilés.
 
 ### `std.random` — générateurs semables
 
