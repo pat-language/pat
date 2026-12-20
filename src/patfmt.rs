@@ -39,6 +39,11 @@ fn main() -> ExitCode {
         eprintln!("patfmt: -w and --check are exclusive");
         return ExitCode::FAILURE;
     }
+    // stdin has no file to write back: its text goes to stdout
+    if write && files.iter().any(|f| f == "-") {
+        eprintln!("patfmt: -w cannot write stdin back (`patfmt -` writes it to stdout)");
+        return ExitCode::FAILURE;
+    }
     if !write && !check && files.len() > 1 {
         eprintln!("patfmt: several files need -w or --check");
         return ExitCode::FAILURE;

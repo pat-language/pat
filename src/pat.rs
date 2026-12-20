@@ -623,7 +623,9 @@ fn cmd_test(args: &[String]) -> ExitCode {
     let mut interp = false;
     let mut one = None;
     let mut per_file = false;
-    let mut jobs = 1;
+    // `--jobs N`: at most N tests at once (the cores by default); a
+    // `--file` child's own share
+    let mut jobs_given: Option<usize> = None;
     let mut files = Vec::new();
     let mut i = 0;
     while i < args.len() {
@@ -638,7 +640,7 @@ fn cmd_test(args: &[String]) -> ExitCode {
             "--file" => per_file = true,
             "--jobs" if i + 1 < args.len() => {
                 i += 1;
-                jobs = args[i].parse().unwrap_or(1).max(1);
+                jobs_given = Some(args[i].parse().unwrap_or(1).max(1));
             }
             a => files.push(a.to_string()),
         }
@@ -649,7 +651,7 @@ fn cmd_test(args: &[String]) -> ExitCode {
     }
     if per_file {
         let Some(file) = files.first() else { return ExitCode::FAILURE };
-        return run_test_file(file, jobs);
+        return run_test_file(file, jobs_given.unwrap_or(1));
     }
     if files.is_empty() {
         let Some(p) = current_project() else { return ExitCode::FAILURE };
@@ -731,7 +733,7 @@ fn cmd_test(args: &[String]) -> ExitCode {
     // a file's child runs `jobs` of its tests at once
     let results: Vec<std::sync::Mutex<Option<(bool, String)>>> = cases.iter().map(|_| std::sync::Mutex::new(None)).collect();
     let next = std::sync::atomic::AtomicUsize::new(0);
-    let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1);
+    let cores = jobs_given.unwrap_or_else(|| std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1));
     // the long units first: a file's batch, then the single tests; the
     // batches share the cores, each running `jobs` of its tests at once
     units.sort_by_key(|u| u.len() == 1);
@@ -946,12 +948,22 @@ fn test_records(out: &[u8]) -> (std::collections::HashMap<usize, (i32, Vec<u8>)>
         };
         rest.extend_from_slice(&out[at..at + m]);
         let head = at + m + TEST_RECORD.len();
-        let Some(nl) = out[head..].iter().position(|&b| b == b'\n') else { break };
-        let fields: Vec<i64> = String::from_utf8_lossy(&out[head..head + nl]).split(' ').filter_map(|f| f.parse().ok()).collect();
-        let [n, code, len] = fields[..] else { break };
+        // a header is exactly `n code len`, n and len not negative and
+        // code an i32; anything else is the test's own output
+        let header = out[head..].iter().position(|&b| b == b'\n').and_then(|nl| {
+            let text = std::str::from_utf8(&out[head..head + nl]).ok()?;
+            let fields: Vec<&str> = text.split(' ').collect();
+            let [n, code, len] = fields[..] else { return None };
+            Some((nl, n.parse::<usize>().ok()?, code.parse::<i32>().ok()?, len.parse::<usize>().ok()?))
+        });
+        let Some((nl, n, code, len)) = header else {
+            rest.extend_from_slice(&out[at + m..head]);
+            at = head;
+            continue;
+        };
         let body = head + nl + 1;
-        let end = (body + len.max(0) as usize).min(out.len());
-        recs.insert(n as usize, (code as i32, out[body..end].to_vec()));
+        let end = body.saturating_add(len).min(out.len());
+        recs.insert(n, (code, out[body..end].to_vec()));
         at = end;
     }
     (recs, rest)
@@ -1139,6 +1151,8 @@ fn run_file_stacked(path: Option<&String>, script_args: &[String], interp_mode: 
         .stack_size(INTERP_STACK)
         .spawn(move || run_file(path.as_ref(), &script_args, true, entry.as_deref()));
     match worker {
+        // a panic of the interpreter itself: Rust's panic hook has
+        // written its message and place as the thread unwound
         Ok(h) => h.join().unwrap_or(ExitCode::FAILURE),
         Err(e) => {
             eprintln!("error: the interpreter's thread: {}", e);
@@ -1400,9 +1414,38 @@ fn run_jit(path: &str, hir_module: &patc::hir::HirModule, types: &patc::check::E
     };
     // the compiled code stays mapped until the process exits
     std::mem::forget(program);
+    // the status's low 8 bits, as the system keeps of a compiled
+    // program's (a main returning 256 ends with 0 there too)
     if code == 0 {
         ExitCode::SUCCESS
     } else {
         ExitCode::from(code as u8)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    /// A `--file` child's record stream: well-formed records by number;
+    /// a marker with a header that is not exactly `n code len` (a test
+    /// printing the marker itself) stays output; a length past the end
+    /// takes what there is.
+    #[test]
+    fn test_records_are_total() {
+        let mut out = Vec::new();
+        out.extend_from_slice(b"before ");
+        out.extend_from_slice(super::TEST_RECORD);
+        out.extend_from_slice(b"0 0 3\nabc");
+        out.extend_from_slice(super::TEST_RECORD);
+        out.extend_from_slice(b"1 x 2 9\njunk ");
+        out.extend_from_slice(super::TEST_RECORD);
+        out.extend_from_slice(b"2 -6 18446744073709551615\ntail");
+        let (recs, rest) = super::test_records(&out);
+        assert_eq!(recs[&0], (0, b"abc".to_vec()));
+        assert_eq!(recs[&2], (-6, b"tail".to_vec()));
+        assert_eq!(recs.len(), 2);
+        let mut want = b"before ".to_vec();
+        want.extend_from_slice(super::TEST_RECORD);
+        want.extend_from_slice(b"1 x 2 9\njunk ");
+        assert_eq!(rest, want);
     }
 }

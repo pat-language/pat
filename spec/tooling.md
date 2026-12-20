@@ -316,10 +316,11 @@ pat fmt                 format every .pat file of the project in place
                         subdirectory whose pat.toml makes it a program of its
                         own: one that does not depend on the project's
                         source, as the tests' package does)
-pat test [--interp] [files]  run the test functions of the project's
-                        files (or of the given files), each in a process
-                        of its own (forked from the file's one compile,
-                        or a fresh process where a fork-unsafe library is loaded)
+pat test [--interp] [--jobs N] [files]  run the test functions of the
+                        project's files (or of the given files), each in a
+                        process of its own (forked from the file's one compile,
+                        or a fresh process where a fork-unsafe library is
+                        loaded), N at once (the cores by default)
 pat fetch               resolve, lock and fetch the git dependencies (no build)
 pat update [name]       the git dependencies' branches at their tips again; with
                         a name, its tag raised to the newest release of its

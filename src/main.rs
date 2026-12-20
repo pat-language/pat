@@ -149,9 +149,16 @@ fn main() -> ExitCode {
     };
     if show_tokens {
         for m in &program.modules {
-            if let Ok(tokens) = lexer::lex(&m.src) {
-                for t in &tokens {
-                    println!("{}:{}:{}: {:?}", m.path.display(), t.span.line, t.span.col, t.kind);
+            // every module loaded has lexed; an error is still shown
+            match lexer::lex(&m.src) {
+                Ok(tokens) => {
+                    for t in &tokens {
+                        println!("{}:{}:{}: {:?}", m.path.display(), t.span.line, t.span.col, t.kind);
+                    }
+                }
+                Err(e) => {
+                    eprintln!("{}:{}", m.path.display(), e);
+                    return ExitCode::FAILURE;
                 }
             }
         }
