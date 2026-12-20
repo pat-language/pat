@@ -1219,6 +1219,24 @@ impl Interp {
             }
             return Ok(());
         }
+        // a range: its values one by one, never all at once (`for x in
+        // range(10**18): break` allocates nothing)
+        if let Value::Range(a, b, c) = it {
+            let mut i: i128 = 0;
+            let n = super::range_count(a, b, c);
+            while i < n {
+                let env2 = env.child();
+                self.bind_targets(&env2, targets, Value::Int(super::range_value(a, c, i)), mutable)?;
+                i += 1;
+                match self.exec_mir_block(&env2, body) {
+                    Ok(()) => {}
+                    Err(Signal::Break) => break,
+                    Err(Signal::Continue) => continue,
+                    Err(e) => return Err(e),
+                }
+            }
+            return Ok(());
+        }
         let items = self.iterate(it)?;
         for item in items {
             let env2 = env.child();

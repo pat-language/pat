@@ -483,22 +483,41 @@ typedef struct {
     int64_t start, stop, step;
 } RangeData;
 
-/* the distance from the start toward the stop and the step's size, in
- * unsigned 64 bits (they cannot overflow: the span of two int64 fits) */
-static int64_t range_len(RangeData *r) {
+/* the number of values, exact (up to 2^64 - 1): the distance from the
+ * start toward the stop and the step's size, in unsigned 64 bits (they
+ * cannot overflow: the span of two int64 fits) */
+static uint64_t range_count(RangeData *r) {
     int up = r->step > 0;
     if (up ? r->stop <= r->start : r->start <= r->stop) return 0;
     uint64_t span = up ? (uint64_t)r->stop - (uint64_t)r->start : (uint64_t)r->start - (uint64_t)r->stop;
     uint64_t step = up ? (uint64_t)r->step : -(uint64_t)r->step;
-    return (int64_t)((span - 1) / step + 1);
+    return (span - 1) / step + 1;
 }
 
+/* the number of values, saturated: a count beyond an int's range
+ * (range(-2**63, 2**63 - 1)) is never reached by a loop */
+static int64_t range_len(RangeData *r) {
+    uint64_t n = range_count(r);
+    return n > (uint64_t)INT64_MAX ? INT64_MAX : (int64_t)n;
+}
+
+/* len() of a range: its count, an overflow beyond an int's range */
+static int64_t range_len_exact(RangeData *r) {
+    uint64_t n = range_count(r);
+    if (n > (uint64_t)INT64_MAX) pat_panic_msg("RuntimeError: integer overflow");
+    return (int64_t)n;
+}
+
+/* the value at position i, counted from the end when negative (against
+ * the exact count) */
 static int64_t range_at(RangeData *r, int64_t i) {
-    int64_t n = range_len(r);
-    if (i < 0) i += n;
-    if (i < 0 || i >= n) pat_panic_msg("IndexError: range index out of bounds");
+    uint64_t n = range_count(r);
+    /* -1 is the last: m = -(i + 1) positions back from it */
+    uint64_t m = i < 0 ? (uint64_t)(-(i + 1)) : (uint64_t)i;
+    if (m >= n) pat_panic_msg("IndexError: range index out of bounds");
+    uint64_t at = i < 0 ? n - 1 - m : m;
     /* the element is in range; the product alone may not be */
-    return (int64_t)((uint64_t)r->start + (uint64_t)i * (uint64_t)r->step);
+    return (int64_t)((uint64_t)r->start + at * (uint64_t)r->step);
 }
 
 static int range_contains(RangeData *r, int64_t x) {

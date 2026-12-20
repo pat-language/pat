@@ -8144,9 +8144,11 @@ impl<M: Module> Codegen<M> {
         *terminated = false;
         builder.switch_to_block(incr_b);
         let i_v2 = builder.use_var(counter);
-        let i_next = builder.ins().iadd(i_v2, step);
+        // a step past an int's range ends the loop (the last value was
+        // the range's last: `range(0, 2**63 - 1, 2**62)`)
+        let (i_next, past) = builder.ins().sadd_overflow(i_v2, step);
         builder.def_var(counter, i_next);
-        builder.ins().jump(cond_b, &[]);
+        builder.ins().brif(past, end_b, &[], cond_b, &[]);
         builder.switch_to_block(end_b);
         Ok(())
     }

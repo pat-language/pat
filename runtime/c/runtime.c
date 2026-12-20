@@ -387,7 +387,7 @@ static uint64_t value_hash(void *v) {
         case TAG_TYPE: return hash_bytes(o->u.s) ^ 0x40000ULL;
         case TAG_RANGE: {
             RangeData *r = (RangeData *)o->u.rg;
-            int64_t n = range_len(r);
+            uint64_t n = range_count(r);
             return mix64(mix64(0x70000ULL ^ (uint64_t)n) ^ (uint64_t)(n > 0 ? r->start : 0) ^ ((uint64_t)(n > 1 ? r->step : 0) << 1));
         }
         case TAG_LIST:
@@ -1224,7 +1224,7 @@ void *pat_slice(void *v, int64_t lo, int64_t hi) {
 void *pat_len(void *v) {
     Obj *o = (Obj *)v;
     if (o->tag == TAG_LIST || o->tag == TAG_TUPLE) return pat_box_int(((ListData *)o->u.l)->len);
-    if (o->tag == TAG_RANGE) return pat_box_int(range_len((RangeData *)o->u.rg));
+    if (o->tag == TAG_RANGE) return pat_box_int(range_len_exact((RangeData *)o->u.rg));
     if (o->tag == TAG_DICT) return pat_box_int(((DictData *)o->u.d)->len);
     if (o->tag == TAG_SET) return pat_box_int(((ListData *)o->u.l)->len);
     if (o->tag == TAG_STR) return pat_box_int(str_meta(o)->cps);
@@ -2226,7 +2226,7 @@ int64_t pat_unbox_char(void *v) {
 /* len(v) as a raw int64_t */
 int64_t pat_len_raw(void *v) {
     Obj *o = (Obj *)v;
-    if (o->tag == TAG_RANGE) return range_len((RangeData *)o->u.rg);
+    if (o->tag == TAG_RANGE) return range_len_exact((RangeData *)o->u.rg);
     void *b = pat_len(v);
     int64_t n = ((Obj *)b)->u.i;
     pat_release(b);
@@ -3508,8 +3508,8 @@ static int values_equal(void *a, void *b) {
     if (x->tag == TAG_RANGE && y->tag == TAG_RANGE) {
         /* equal as the sequences they denote */
         RangeData *rx = (RangeData *)x->u.rg, *ry = (RangeData *)y->u.rg;
-        int64_t n = range_len(rx);
-        return n == range_len(ry) && (n == 0 || rx->start == ry->start) && (n <= 1 || rx->step == ry->step);
+        uint64_t n = range_count(rx);
+        return n == range_count(ry) && (n == 0 || rx->start == ry->start) && (n <= 1 || rx->step == ry->step);
     }
     if (x->tag == TAG_PTR && y->tag == TAG_PTR) return (((PtrData *)x->u.pt)->p == ((PtrData *)y->u.pt)->p);
     if ((x->tag == TAG_LIST && y->tag == TAG_LIST) || (x->tag == TAG_TUPLE && y->tag == TAG_TUPLE)) {

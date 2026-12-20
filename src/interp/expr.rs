@@ -365,13 +365,14 @@ impl Interp {
                 Ok(l[idx as usize].clone())
             }
             (Value::Range(a, b, c), Value::Int(n)) => {
-                let len = super::range_len(*a, *b, *c);
-                let idx = if *n < 0 { len + n } else { *n };
+                // against the exact count (beyond an int's range for
+                // `range(-2**63, 2**63 - 1)`)
+                let len = super::range_count(*a, *b, *c);
+                let idx = if *n < 0 { len + *n as i128 } else { *n as i128 };
                 if idx < 0 || idx >= len {
                     return Err(Signal::Panic(exception("IndexError", "range index out of bounds")));
                 }
-                // the element is in range; the product alone may not be
-                Ok(Value::Int(a.wrapping_add(idx.wrapping_mul(*c))))
+                Ok(Value::Int(super::range_value(*a, *c, idx)))
             }
             (Value::Tuple(t), Value::Int(n)) => {
                 let idx = if *n < 0 { t.len() as i64 + n } else { *n };

@@ -42,7 +42,12 @@ allowed but redundant (it aliases the prelude name).
   it iterates (`for`, comprehensions), has `len(r)`, `r[i]` (negative
   from the end), `x in r`, equality and hashing as the sequence it
   denotes (`range(0, 3, 2) == range(0, 4, 2)`), and prints as the call
-  that builds it (`range(0, 3)`). `list(r)` materializes it. A function
+  that builds it (`range(0, 3)`). A loop takes its values one at a
+  time (`for x in range(10**18): break` allocates nothing), and a range
+  may hold up to 2^64 - 1 values (`range(-2**63, 2**63 - 1)`): it
+  iterates and indexes against that exact count, and its `len()` panics
+  with `RuntimeError: integer overflow` when the count exceeds an int,
+  as Python's raises. `list(r)` materializes it. A function
   that only iterates takes `Iterable[int]` and is given the range itself;
   one taking `list[int]` is given `list(range(n))`.
 

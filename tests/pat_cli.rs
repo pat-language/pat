@@ -11980,3 +11980,36 @@ fn audit_sees_a_call_before_a_shadowing_local() {
     assert!(out.contains("capabilities: fs-read") && out.contains("src/lib.pat:11:8  read_file"), "{}", out);
     let _ = std::fs::remove_dir_all(&base);
 }
+
+/// Runs tests/data/<sub>/<name>.pat in every mode (interpreter, JIT,
+/// patc, patc --release) from a fresh directory: each mode's stdout is
+/// tests/data/<sub>/<name>.txt, and its stderr holds `err` (a panic's
+/// message) when given, with a failing status.
+fn data_program_in_every_mode(sub: &str, name: &str, err: Option<&str>) {
+    let dir = std::env::temp_dir().join(format!("pat_cli_{}_{}_{}", sub, name, std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data").join(sub);
+    std::fs::copy(data.join(format!("{}.pat", name)), dir.join("t.pat")).unwrap();
+    let want = std::fs::read_to_string(data.join(format!("{}.txt", name))).unwrap();
+    for (mode, mut c) in every_mode_commands(&dir, "t.pat") {
+        let out = c.output().unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(String::from_utf8_lossy(&out.stdout), want, "{}: {}", mode, stderr);
+        match err {
+            Some(e) => assert!(!out.status.success() && stderr.contains(e), "{}: {}", mode, stderr),
+            None => assert!(out.status.success(), "{}: {}", mode, stderr),
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// tests/data/range/huge.pat: a range is iterated a value at a time
+/// (`for x in range(0, 10**18): break` allocates nothing), a step past
+/// an int's range ends the loop, an index counts from the exact count,
+/// and `len()` of a range of 2**64 - 1 values is an integer overflow, in
+/// every mode.
+#[test]
+fn huge_ranges_in_every_mode() {
+    data_program_in_every_mode("range", "huge", Some("RuntimeError: integer overflow"));
+}

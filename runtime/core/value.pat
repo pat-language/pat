@@ -279,7 +279,8 @@ def __error_message[E](e: E) -> str:
 
 def __range_len(r: range) -> int:
     """The number of values of a range (runtime.c, range_len: the span
-    and the step's size in unsigned 64 bits).
+    and the step's size in unsigned 64 bits), saturated at the largest
+    int.
 
     r: the range.
     returns: its length.
@@ -296,12 +297,23 @@ def __range_len(r: range) -> int:
                 return 0
             var span: uint64 = __from_bits(stop.wrapping_sub(start))
             var size: uint64 = __from_bits(step)
-            return int((span - 1) / size) + 1
+            return __range_count((span - 1) / size)
         if start <= stop:
             return 0
         var span: uint64 = __from_bits(start.wrapping_sub(stop))
         var size: uint64 = __from_bits(0.wrapping_sub(step))
-        return int((span - 1) / size) + 1
+        return __range_count((span - 1) / size)
+
+def __range_count(last: uint64) -> int:
+    """A range's count from its last position, saturated at the largest
+    int (a count beyond is never reached by an index or a loop).
+
+    last: the last value's position.
+    returns: last + 1, at most 2**63 - 1.
+    """
+    if last >= 9223372036854775807:
+        return 9223372036854775807
+    return int(last) + 1
 
 def __range_at(r: range, i: int) -> int:
     """A range's value at a position within it.

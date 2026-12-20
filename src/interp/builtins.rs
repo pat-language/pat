@@ -172,7 +172,11 @@ pub(crate) fn bi_len(_interp: &mut Interp, args: Vec<Value>) -> InterpResult<Val
         Value::Tuple(t) => t.len(),
         Value::Simd(l) => l.len(),
         Value::Array(a) => a.shape[0] as usize,
-        Value::Range(a, b, c) => super::range_len(a, b, c) as usize,
+        // a count beyond an int's range (`range(-2**63, 2**63 - 1)`)
+        Value::Range(a, b, c) => match i64::try_from(super::range_count(a, b, c)) {
+            Ok(n) => n as usize,
+            Err(_) => return Err(Signal::Panic(exception("RuntimeError", "integer overflow"))),
+        },
         other => return Err(type_error(format!("len() not supported for {}", type_name(&other)))),
     };
     Ok(Value::Int(n as i64))

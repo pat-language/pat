@@ -782,11 +782,25 @@ pub(crate) fn range_display(start: i64, stop: i64, step: i64) -> String {
     }
 }
 
-/// The number of values a `range(start, stop, step)` yields.
-pub(crate) fn range_len(start: i64, stop: i64, step: i64) -> i64 {
+/// The number of values a `range(start, stop, step)` yields, exact (up
+/// to 2^64 - 1, beyond an int's range).
+pub(crate) fn range_count(start: i64, stop: i64, step: i64) -> i128 {
     let (start, stop, step) = (start as i128, stop as i128, step as i128);
     let n = if step > 0 { (stop - start + step - 1) / step } else { (start - stop - step - 1) / -step };
-    n.max(0) as i64
+    n.max(0)
+}
+
+/// The number of values a `range(start, stop, step)` yields, saturated
+/// at `i64::MAX` (a count beyond is never reached by an index or a loop;
+/// `len()` reports it as an overflow).
+pub(crate) fn range_len(start: i64, stop: i64, step: i64) -> i64 {
+    i64::try_from(range_count(start, stop, step)).unwrap_or(i64::MAX)
+}
+
+/// A range's value at position `i` (within its count): exact even
+/// where `i * step` alone leaves an int's range.
+pub(crate) fn range_value(start: i64, step: i64, i: i128) -> i64 {
+    (start as i128 + i * step as i128) as i64
 }
 
 /// Is `x` one of the values of a `range(start, stop, step)`?
@@ -839,8 +853,8 @@ fn value_eq(a: &Value, b: &Value) -> bool {
         }
         // equal as the sequences they denote
         (Value::Range(a, b, c), Value::Range(x, y, z)) => {
-            let n = range_len(*a, *b, *c);
-            n == range_len(*x, *y, *z) && (n == 0 || a == x) && (n <= 1 || c == z)
+            let n = range_count(*a, *b, *c);
+            n == range_count(*x, *y, *z) && (n == 0 || a == x) && (n <= 1 || c == z)
         }
         (Value::Set(x), Value::Set(y)) => {
             let x = x.borrow();
@@ -2001,7 +2015,7 @@ impl Interp {
             Value::Set(s) => Ok(s.borrow().clone()),
             Value::Tuple(t) => Ok(t.as_ref().clone()),
             Value::Simd(l) => Ok(l.as_ref().clone()),
-            Value::Range(a, b, c) => Ok((0..range_len(a, b, c)).map(|i| Value::Int(a + i * c)).collect()),
+            Value::Range(a, b, c) => Ok((0..range_count(a, b, c)).map(|i| Value::Int(range_value(a, c, i))).collect()),
             // a string iterates its characters as `char` (like indexing;
             // the checker types the loop variable so)
             Value::Str(s) => Ok(s.chars().map(Value::Char).collect()),
