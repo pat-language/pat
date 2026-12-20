@@ -616,7 +616,7 @@ fn zlib_object(target: &[String], ld: &Path) -> Option<PathBuf> {
         return Some(obj);
     }
     let src = super::pat_home().join("runtime/vendor/zlib");
-    let tmp = cache.join(format!("zlib-1.3.1.{}", std::process::id()));
+    let tmp = cache.join(format!("zlib-1.3.1.{}", crate::unique_tag()));
     std::fs::create_dir_all(&tmp).ok()?;
     let files = [
         "adler32", "compress", "crc32", "deflate", "gzclose", "gzlib", "gzread", "gzwrite", "infback", "inffast", "inflate",

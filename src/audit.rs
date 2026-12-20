@@ -1322,7 +1322,7 @@ fn verify_checkout(ctx: &crate::deps::Ctx, l: &crate::deps::Locked, co: &Path) -
     }
     // git's index in a directory of our own (made new, owner only): a
     // name another user made first in the shared temp dir is not used
-    let Some(scratch) = private_temp_dir("pat-audit") else {
+    let Some(scratch) = crate::private_temp_dir("pat-audit") else {
         return CacheState::Unverified("cannot make a private temporary directory".to_string());
     };
     let index = scratch.join("index");
@@ -1356,24 +1356,6 @@ fn verify_checkout(ctx: &crate::deps::Ctx, l: &crate::deps::Locked, co: &Path) -
         Ok(d) => CacheState::Differs(d),
         Err(e) => CacheState::Unverified(e),
     }
-}
-
-/// A new directory in the temp dir, readable by its owner only: None
-/// when none can be made.
-fn private_temp_dir(prefix: &str) -> Option<PathBuf> {
-    use std::os::unix::fs::DirBuilderExt;
-    static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.subsec_nanos());
-    for _ in 0..100 {
-        let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let d = std::env::temp_dir().join(format!("{}-{}-{}-{}", prefix, std::process::id(), nanos, n));
-        match std::fs::DirBuilder::new().mode(0o700).create(&d) {
-            Ok(()) => return Some(d),
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(_) => return None,
-        }
-    }
-    None
 }
 
 fn native_info(n: &crate::project::Native) -> NativeInfo {

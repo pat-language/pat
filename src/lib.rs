@@ -48,3 +48,30 @@ pub fn phase_time(what: &str, t0: std::time::Instant) {
         eprintln!("[time] {} {:?}", what, t0.elapsed());
     }
 }
+
+/// A new directory in the temp dir, readable by its owner only (made
+/// with `mkdir`, which refuses a name that exists: a file or link another
+/// user placed there in advance is never written through): None when
+/// none can be made.
+pub fn private_temp_dir(prefix: &str) -> Option<std::path::PathBuf> {
+    use std::os::unix::fs::DirBuilderExt;
+    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.subsec_nanos());
+    for _ in 0..100 {
+        let d = std::env::temp_dir().join(format!("{}-{}-{}", prefix, unique_tag(), nanos));
+        match std::fs::DirBuilder::new().mode(0o700).create(&d) {
+            Ok(()) => return Some(d),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(_) => return None,
+        }
+    }
+    None
+}
+
+/// A tag no other call in any running process returns: the process id and
+/// a count. Names a temporary file written beside its final path, so two
+/// builds at once — in two processes or on two threads of one — never
+/// write the same temporary.
+pub fn unique_tag() -> String {
+    static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    format!("{}-{}", std::process::id(), N.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+}

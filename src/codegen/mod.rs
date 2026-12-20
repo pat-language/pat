@@ -29,7 +29,7 @@ pub fn compile_jit(hir: &crate::hir::HirModule) -> Result<clif::JitProgram, Stri
 /// `compile_jit` with build options (pat.toml `[build]`: the overflow-check
 /// flag is read while the MIR is lowered).
 pub fn compile_jit_with(hir: &crate::hir::HirModule, opts: &BuildOptions) -> Result<clif::JitProgram, String> {
-    set_overflow_checks(opts);
+    enter_build(opts);
     let lowered = hir_to_mir(hir)?;
     clif::compile_module_jit(&lowered.mir)
 }
@@ -39,7 +39,7 @@ pub fn compile_jit_with(hir: &crate::hir::HirModule, opts: &BuildOptions) -> Res
 /// run` checks the whole program, library included, before compiling):
 /// its types are lowered with it, the program is not checked again.
 pub fn compile_jit_prepared(hir: &crate::hir::HirModule, types: &crate::check::ExprTypes, opts: &BuildOptions) -> Result<clif::JitProgram, String> {
-    set_overflow_checks(opts);
+    enter_build(opts);
     let lowered = hir_to_mir_checked(hir, types)?;
     clif::compile_module_jit(&lowered.mir)
 }
@@ -675,7 +675,7 @@ fn tls_archive() -> Result<PathBuf, String> {
     if lib.exists() {
         return Ok(lib);
     }
-    let work = dir.join(format!("tls-build-{:016x}.{}", h.finish(), std::process::id()));
+    let work = dir.join(format!("tls-build-{:016x}.{}", h.finish(), crate::unique_tag()));
     std::fs::create_dir_all(&work).map_err(|e| format!("cannot create {}: {}", work.display(), e))?;
     let result = (|| {
         let mut objs = Vec::new();
@@ -924,7 +924,7 @@ fn shim_file(kind: &str, name: &str) -> Result<PathBuf, String> {
         return Err(format!("the std.{} shim build produced no {}", kind, name));
     }
     std::fs::create_dir_all(root.join("target")).map_err(|e| format!("cannot create the target dir: {}", e))?;
-    let tmp = root.join("target").join(format!("{}.{}.tmp", name, std::process::id()));
+    let tmp = root.join("target").join(format!("{}.{}.tmp", name, crate::unique_tag()));
     std::fs::copy(&built, &tmp).map_err(|e| format!("cannot copy the std.{} shim: {}", kind, e))?;
     if std::fs::rename(&tmp, &lib).is_err() {
         let _ = std::fs::remove_file(&tmp);
@@ -2140,7 +2140,11 @@ fn cc(args: &[&str]) -> Result<(), String> {
     let name = c.get_program().to_string_lossy().to_string();
     let status = c.args(args).status().map_err(|e| format!("cannot run {}: {}", name, e))?;
     if !status.success() {
-        return Err(format!("{} failed: {} {}", name, name, args.join(" ")));
+        let how = match status.code() {
+            Some(c) => format!("exit status {}", c),
+            None => "killed by a signal".to_string(),
+        };
+        return Err(format!("{} failed ({}): {} {}", name, how, name, args.join(" ")));
     }
     Ok(())
 }
@@ -2280,12 +2284,60 @@ pub fn resolve_target(name: &str) -> Result<Option<CrossTarget>, String> {
     Ok(Some(CrossTarget { triple, sysroot, cc }))
 }
 
-/// The build's target (BuildOptions::target, set for the backends while
-/// a program is compiled; None: the host).
-static TARGET: std::sync::Mutex<Option<CrossTarget>> = std::sync::Mutex::new(None);
+/// The settings of the build being compiled, which the backends read
+/// wherever they need them: its target, its host C compiler, whether
+/// `int` arithmetic is checked, its extra C flags.
+///
+/// They belong to the thread compiling the build (a thread-local set by
+/// `enter_build` as each build starts), so two builds on two threads of
+/// one process — the threaded test suite's, a language server's beside a
+/// build — each read their own, never the other's. A build that hands
+/// work to threads of its own gives each the settings (`build_ctx`, then
+/// `install_build_ctx` in the thread).
+#[derive(Clone, Debug)]
+pub(crate) struct BuildCtx {
+    /// BuildOptions::target (None: the host)
+    target: Option<CrossTarget>,
+    /// the host compiler when it is not `host_cc` (a release build's
+    /// `ir_cc`)
+    cc: Option<String>,
+    /// not BuildOptions::no_overflow_checks
+    overflow_checks: bool,
+    /// BuildOptions::cflags (pat.toml `[build] cflags`)
+    cflags: Vec<String>,
+}
+
+impl BuildCtx {
+    /// A build for the host with the default options.
+    const HOST: BuildCtx = BuildCtx { target: None, cc: None, overflow_checks: true, cflags: Vec::new() };
+}
+
+thread_local! {
+    static BUILD: std::cell::RefCell<BuildCtx> = const { std::cell::RefCell::new(BuildCtx::HOST) };
+}
+
+/// This thread's build settings.
+pub(crate) fn build_ctx() -> BuildCtx {
+    BUILD.with(|b| b.borrow().clone())
+}
+
+/// Give this thread a build's settings (a build's worker thread).
+pub(crate) fn install_build_ctx(ctx: BuildCtx) {
+    BUILD.with(|b| *b.borrow_mut() = ctx);
+}
+
+/// A build starts on this thread with `opts`' settings.
+fn enter_build(opts: &BuildOptions) {
+    install_build_ctx(BuildCtx { target: opts.target.clone(), cc: None, overflow_checks: !opts.no_overflow_checks, cflags: opts.cflags.clone() });
+}
+
+/// The release build's host compiler (`ir_cc`'s choice).
+fn set_build_cc(cc: String) {
+    BUILD.with(|b| b.borrow_mut().cc = Some(cc));
+}
 
 pub(crate) fn cross_target() -> Option<CrossTarget> {
-    TARGET.lock().unwrap().clone()
+    BUILD.with(|b| b.borrow().target.clone())
 }
 
 /// Whether the build's target is Linux (the host's system without a
@@ -2317,7 +2369,7 @@ fn cc_command() -> Command {
             c.args(["-fuse-ld=lld", "-Wno-unused-command-line-argument"]);
             c
         }
-        None => Command::new(BUILD_CC.lock().unwrap().clone().unwrap_or_else(host_cc)),
+        None => Command::new(BUILD.with(|b| b.borrow().cc.clone()).unwrap_or_else(host_cc)),
     }
 }
 
@@ -2343,10 +2395,6 @@ fn archiver() -> String {
 pub(crate) fn host_cc() -> String {
     std::env::var("CC").ok().filter(|c| !c.trim().is_empty()).unwrap_or_else(|| "cc".to_string())
 }
-
-/// The host compiler of the build being compiled, when it is not
-/// `host_cc` (set for a release build by `ir_cc`; None otherwise).
-static BUILD_CC: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 
 /// The host compiler of a build that compiles LLVM IR (a native release
 /// build, the wasm target): `host_cc` when it reads LLVM IR, else `clang`
@@ -2375,11 +2423,12 @@ fn reads_llvm_ir(cc: &str) -> bool {
     if let Some((_, ok)) = SEEN.lock().unwrap().iter().find(|(c, _)| c == cc) {
         return *ok;
     }
-    let dir = std::env::temp_dir().join(format!("pat_ir_probe_{}_{}", std::process::id(), cc.replace(|c: char| !c.is_ascii_alphanumeric(), "_")));
+    // probed in a directory of this process's own (a shared temp dir's
+    // fixed name could be another user's link)
+    let Some(dir) = crate::private_temp_dir("pat_ir_probe") else { return false };
     let (ll, o) = (dir.join("p.ll"), dir.join("p.o"));
     // gcc ends well and writes nothing: the object is the answer
-    let ok = std::fs::create_dir_all(&dir).is_ok()
-        && std::fs::write(&ll, "define i32 @pat_ir_probe() {\n  ret i32 0\n}\n").is_ok()
+    let ok = std::fs::write(&ll, "define i32 @pat_ir_probe() {\n  ret i32 0\n}\n").is_ok()
         && Command::new(cc).args(["-c", &ll.to_string_lossy(), "-o", &o.to_string_lossy()]).output().map(|r| r.status.success()).unwrap_or(false)
         && o.exists();
     let _ = std::fs::remove_dir_all(&dir);
@@ -2388,19 +2437,9 @@ fn reads_llvm_ir(cc: &str) -> bool {
 }
 
 /// Whether the build being compiled checks `int` arithmetic for
-/// overflow (BuildOptions::no_overflow_checks, set for the backends
-/// while a program is compiled).
-static OVERFLOW_CHECKS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
-
+/// overflow (BuildOptions::no_overflow_checks).
 pub(crate) fn overflow_checks() -> bool {
-    OVERFLOW_CHECKS.load(std::sync::atomic::Ordering::Relaxed)
-}
-
-fn set_overflow_checks(opts: &BuildOptions) {
-    OVERFLOW_CHECKS.store(!opts.no_overflow_checks, std::sync::atomic::Ordering::Relaxed);
-    set_extra_cflags(opts.cflags.clone());
-    *TARGET.lock().unwrap() = opts.target.clone();
-    *BUILD_CC.lock().unwrap() = None;
+    BUILD.with(|b| b.borrow().overflow_checks)
 }
 
 /// What a cross build cannot make yet: a library, a Python module, a
@@ -2854,23 +2893,16 @@ fn link_pymodule(mir: &crate::mir::MirModule, prog_o: &Path, runtime_os: &[PathB
     cc(&link_args.iter().map(|s| s.as_str()).collect::<Vec<_>>())
 }
 
-/// Extra C compiler and linker flags from `PAT_CFLAGS` (whitespace
-/// separated), applied to the runtime's compilation and to the link:
-/// `PAT_CFLAGS="-fsanitize=address -g"` instruments every allocation
-/// the runtime makes.
-static EXTRA_CFLAGS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
-
-/// Extra flags from BuildOptions.cflags (pat.toml `[build] cflags`), set
-/// once per build alongside the overflow-check flag.
-pub fn set_extra_cflags(v: Vec<String>) {
-    *EXTRA_CFLAGS.lock().unwrap() = v;
-}
-
+/// Extra C compiler and linker flags, applied to the runtime's
+/// compilation and to the link: `PAT_CFLAGS` (whitespace separated), then
+/// the build's own (BuildOptions::cflags, pat.toml `[build] cflags`).
+/// `PAT_CFLAGS="-fsanitize=address -g"` instruments every allocation the
+/// runtime makes.
 fn extra_cflags() -> Vec<String> {
     let mut out: Vec<String> = std::env::var("PAT_CFLAGS")
         .map(|v| v.split_whitespace().map(|s| s.to_string()).collect())
         .unwrap_or_default();
-    out.extend(EXTRA_CFLAGS.lock().unwrap().iter().cloned());
+    BUILD.with(|b| out.extend(b.borrow().cflags.iter().cloned()));
     out
 }
 
@@ -2924,16 +2956,9 @@ fn lto_probe(flag: &str) -> bool {
     if let Some((_, ok)) = LTO.lock().unwrap().iter().find(|(k, _)| *k == key) {
         return *ok;
     }
-    let tag = {
-        use std::hash::{Hash, Hasher};
-        let mut h = std::collections::hash_map::DefaultHasher::new();
-        key.hash(&mut h);
-        h.finish()
-    };
-    let dir = std::env::temp_dir().join(format!("pat_lto_probe_{}_{:016x}", std::process::id(), tag));
-    if std::fs::create_dir_all(&dir).is_err() {
-        return false;
-    }
+    // probed in a directory of this process's own (a shared temp dir's
+    // fixed name could be another user's link)
+    let Some(dir) = crate::private_temp_dir("pat_lto_probe") else { return false };
     let c = dir.join("p.c");
     let ok = std::fs::write(&c, "int main(void) { return 0; }\n").is_ok()
         && cc_command()
@@ -3144,7 +3169,7 @@ pub(crate) fn cached_c_object(src: &Path, compiler: &[String], args: &[String], 
     let cached = dir.join(format!("{}-{:016x}.o", stem, h.finish()));
     if !cached.exists() {
         std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {}", dir.display(), e))?;
-        let tmp = dir.join(format!("{}-{:016x}.{}.tmp.o", stem, h.finish(), std::process::id()));
+        let tmp = dir.join(format!("{}-{:016x}.{}.tmp.o", stem, h.finish(), crate::unique_tag()));
         if let Err(e) = compile(&tmp) {
             let _ = std::fs::remove_file(&tmp);
             return Err(e);
@@ -3161,33 +3186,59 @@ pub(crate) fn cached_c_object(src: &Path, compiler: &[String], args: &[String], 
 /// library's malloc, free, calloc and realloc, for a native executable
 /// on Linux: glibc's allocator takes locks and atomics once the program
 /// has threads, and the runtime allocates a great deal. Compiled once
-/// into the cargo target directory (written whole, then renamed: builds
-/// in parallel never read a partial object). None elsewhere — another
-/// system, a sanitizer (it intercepts malloc itself), a failed compile.
+/// per (mimalloc's sources and headers, compiler and its version, flags)
+/// into the cache directory, as `cached_c_object` keys the runtime's
+/// objects (written whole, then renamed: builds in parallel never read a
+/// partial object). None elsewhere — another system, a sanitizer (it
+/// intercepts malloc itself), a failed compile.
 fn mimalloc_object() -> Option<std::path::PathBuf> {
+    use std::hash::Hasher;
     if !target_is_linux() || extra_cflags().iter().any(|f| f.starts_with("-fsanitize")) {
         return None;
     }
     let (root, cache) = (pat_home(), cache_dir());
-    // one object per target (a cross target's beside the host's)
-    let suffix = cross_target().map(|t| format!(".{}", t.triple)).unwrap_or_default();
-    let obj = cache.join(format!("mimalloc-2.1.7{}.o", suffix));
+    let vendor = root.join("runtime/vendor/mimalloc");
+    let include = vendor.join("include");
+    let src = vendor.join("src/static.c");
+    let cmd = cc_command();
+    let compiler: Vec<String> = std::iter::once(cmd.get_program()).chain(cmd.get_args()).map(|a| a.to_string_lossy().to_string()).collect();
+    let args: Vec<String> = ["-O2", "-DNDEBUG", "-DMI_MALLOC_OVERRIDE", "-fPIC", "-c"].iter().map(|a| a.to_string()).chain([format!("-I{}", include.display())]).collect();
+    // static.c includes the other sources: every file of src/ and
+    // include/, in path order
+    fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
+        for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                walk(&p, out);
+            } else {
+                out.push(p);
+            }
+        }
+    }
+    let mut files = Vec::new();
+    walk(&vendor.join("src"), &mut files);
+    walk(&include, &mut files);
+    files.sort();
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    for f in &files {
+        h.write(f.strip_prefix(&vendor).unwrap_or(f).to_string_lossy().as_bytes());
+        h.write_u8(0);
+        h.write(&std::fs::read(f).ok()?);
+    }
+    for a in compiler.iter().chain(args.iter()) {
+        h.write(a.as_bytes());
+        h.write_u8(0);
+    }
+    h.write(compiler_version(&compiler).as_bytes());
+    h.write(env!("CARGO_PKG_VERSION").as_bytes());
+    let key = h.finish();
+    let obj = cache.join(format!("mimalloc-{:016x}.o", key));
     if obj.exists() {
         return Some(obj);
     }
     std::fs::create_dir_all(&cache).ok()?;
-    let tmp = cache.join(format!("mimalloc-2.1.7{}.{}.o", suffix, std::process::id()));
-    let include = root.join("runtime/vendor/mimalloc/include");
-    let src = root.join("runtime/vendor/mimalloc/src/static.c");
-    let ok = cc_command()
-        .args(["-O2", "-DNDEBUG", "-DMI_MALLOC_OVERRIDE", "-fPIC", "-c"])
-        .arg(format!("-I{}", include.display()))
-        .arg(&src)
-        .arg("-o")
-        .arg(&tmp)
-        .status()
-        .map(|s| s.success())
-        .unwrap_or(false);
+    let tmp = cache.join(format!("mimalloc-{:016x}.{}.tmp.o", key, crate::unique_tag()));
+    let ok = cc_command().args(&args).arg(&src).arg("-o").arg(&tmp).status().map(|s| s.success()).unwrap_or(false);
     if !ok || std::fs::rename(&tmp, &obj).is_err() {
         let _ = std::fs::remove_file(&tmp);
         return None;
@@ -3204,7 +3255,6 @@ fn link(prog_o: &Path, runtime_os: &[PathBuf], out: &Path, opts: &BuildOptions, 
 /// Link the program's objects with the runtime's (`lto`: the LTO flag
 /// the objects were compiled with).
 fn link_objects(progs: &[PathBuf], runtime_os: &[PathBuf], out: &Path, opts: &BuildOptions, lto: Option<&str>) -> Result<(), String> {
-    let prog = progs[0].to_string_lossy().to_string();
     let out_s = out.to_string_lossy().to_string();
     if opts.lib && out_s.ends_with(".a") {
         let mut ar_args = vec!["rcs".to_string(), out_s.clone()];
@@ -3232,7 +3282,6 @@ fn link_objects(progs: &[PathBuf], runtime_os: &[PathBuf], out: &Path, opts: &Bu
         // an executable's allocator (a library keeps its host's)
         args.push(mi.to_string_lossy().to_string());
     }
-    let _ = prog;
     args.extend(progs.iter().map(|o| o.to_string_lossy().to_string()));
     for rt in runtime_os {
         args.push(rt.to_string_lossy().to_string());
@@ -4270,7 +4319,7 @@ fn compile_mir_with(lowered: &Lowered, out: &Path, opts: &BuildOptions) -> Resul
     if opts.web {
         return Err("--web links a browser-callable wasm module: add --target wasm (or target = \"wasm\" under [build])".to_string());
     }
-    set_overflow_checks(opts);
+    enter_build(opts);
     let mir = &lowered.mir;
     check_cross(mir, opts)?;
     let obj_bytes = clif::compile_module(mir)?;
@@ -4316,12 +4365,12 @@ fn compile_release_mir_with(lowered: &Lowered, out: &Path, opts: &BuildOptions) 
     if opts.web && !opts.wasm {
         return Err("--web links a browser-callable wasm module: add --target wasm (or target = \"wasm\" under [build])".to_string());
     }
-    set_overflow_checks(opts);
+    enter_build(opts);
     let mir = &lowered.mir;
     check_cross(mir, opts)?;
     // the host's compiler reads the IR (`$CC` or `cc`, else clang)
     if opts.target.is_none() {
-        *BUILD_CC.lock().unwrap() = Some(ir_cc()?);
+        set_build_cc(ir_cc()?);
     }
     let mut lm = llvmir::lower_module_ll(mir)?;
     let executable = !opts.lib && !opts.pymodule;
@@ -4472,37 +4521,45 @@ fn compile_parts(texts: &[String]) -> Result<Vec<PathBuf>, String> {
     let next = std::sync::atomic::AtomicUsize::new(0);
     let jobs = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).min(todo.len().max(1));
     let errors: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+    // the workers compile with this build's compiler and flags
+    let ctx = build_ctx();
     std::thread::scope(|sc| {
         for _ in 0..jobs {
-            sc.spawn(|| loop {
-                let n = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                let Some(&i) = todo.get(n) else { break };
-                // written beside, then renamed: parallel builds never see
-                // half an object
-                let tmp_ll = objects[i].with_extension(format!("{}.ll", std::process::id()));
-                let tmp_o = objects[i].with_extension(format!("{}.tmp.o", std::process::id()));
-                let r = std::fs::write(&tmp_ll, &texts[i]).map_err(|e| format!("cannot write {}: {}", tmp_ll.display(), e)).and_then(|_| {
-                    let (l, o) = (tmp_ll.to_string_lossy().to_string(), tmp_o.to_string_lossy().to_string());
-                    let mut args: Vec<&str> = flags.to_vec();
-                    args.extend(["-c", &l, "-o", &o]);
-                    cc(&args)
-                });
-                let _ = std::fs::remove_file(&tmp_ll);
-                match r {
-                    Ok(()) => {
-                        if std::fs::rename(&tmp_o, &objects[i]).is_err() {
-                            let _ = std::fs::remove_file(&tmp_o);
+            sc.spawn(|| {
+                install_build_ctx(ctx.clone());
+                loop {
+                    let n = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    let Some(&i) = todo.get(n) else { break };
+                    // written beside, then renamed: parallel builds never see
+                    // half an object
+                    let tag = crate::unique_tag();
+                    let tmp_ll = objects[i].with_extension(format!("{}.ll", tag));
+                    let tmp_o = objects[i].with_extension(format!("{}.tmp.o", tag));
+                    let r = std::fs::write(&tmp_ll, &texts[i]).map_err(|e| format!("cannot write {}: {}", tmp_ll.display(), e)).and_then(|_| {
+                        let (l, o) = (tmp_ll.to_string_lossy().to_string(), tmp_o.to_string_lossy().to_string());
+                        let mut args: Vec<&str> = flags.to_vec();
+                        args.extend(["-c", &l, "-o", &o]);
+                        cc(&args)
+                    });
+                    let _ = std::fs::remove_file(&tmp_ll);
+                    match r {
+                        Ok(()) => {
+                            if std::fs::rename(&tmp_o, &objects[i]).is_err() {
+                                let _ = std::fs::remove_file(&tmp_o);
+                            }
                         }
-                    }
-                    Err(e) => {
-                        let _ = std::fs::remove_file(&tmp_o);
-                        errors.lock().unwrap().push(e);
+                        Err(e) => {
+                            let _ = std::fs::remove_file(&tmp_o);
+                            // a worker that panicked holding the lock leaves
+                            // its errors readable: this one is reported too
+                            errors.lock().unwrap_or_else(|p| p.into_inner()).push(e);
+                        }
                     }
                 }
             });
         }
     });
-    if let Some(e) = errors.into_inner().unwrap().into_iter().next() {
+    if let Some(e) = errors.into_inner().unwrap_or_else(|p| p.into_inner()).into_iter().next() {
         return Err(e);
     }
     Ok(objects)
@@ -4522,6 +4579,43 @@ mod tests {
         }
         for f in 0..10_000 {
             assert!(!crate::lexer::is_internal_file(f));
+        }
+    }
+
+    /// Two builds at once on two threads of one process, with different
+    /// options, each build with its own: one checks `int` overflow, the
+    /// other wraps (the build settings are the building thread's,
+    /// `BuildCtx`).
+    #[test]
+    fn concurrent_builds_keep_their_own_options() {
+        let src = "\"\"\"Overflow.\"\"\"\n\ndef main():\n    \"\"\"Run.\"\"\"\n    var x = 9223372036854775807\n    var n = len([1])\n    print(x + n)\n";
+        let build = |wrap: bool| {
+            let opts = BuildOptions { no_overflow_checks: wrap, ..Default::default() };
+            (0..3)
+                .map(|k| {
+                    let out = std::env::temp_dir().join(format!("pat_codegen_test_{}_concurrent_{}_{}", std::process::id(), wrap, k));
+                    compile_with(src, &out, &opts).expect("compile failed");
+                    let o = std::process::Command::new(&out).output().expect("cannot run compiled binary");
+                    for ext in ["", ".prog.o"] {
+                        let _ = std::fs::remove_file(format!("{}{}", out.display(), ext));
+                    }
+                    for rt in runtime_objects(&out) {
+                        let _ = std::fs::remove_file(rt);
+                    }
+                    (String::from_utf8_lossy(&o.stdout).to_string(), o.status.code())
+                })
+                .collect::<Vec<_>>()
+        };
+        let (checked, wrapped) = std::thread::scope(|sc| {
+            let a = sc.spawn(|| build(false));
+            let b = sc.spawn(|| build(true));
+            (a.join().unwrap(), b.join().unwrap())
+        });
+        for (out, code) in checked {
+            assert_ne!(code, Some(0), "an overflow-checked build wrapped: {}", out);
+        }
+        for (out, code) in wrapped {
+            assert_eq!((out.as_str(), code), ("-9223372036854775808\n", Some(0)));
         }
     }
 
