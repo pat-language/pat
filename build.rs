@@ -121,20 +121,12 @@ fn main() {
     let mut jobs = Vec::new();
     for (i, src) in cm_srcs.iter().enumerate() {
         let obj = out.join(format!("pat_math{}.o", i));
-        let child = Command::new("cc")
-            .args(["-O2", "-fPIC", "-c"])
-            .arg(src)
-            .arg("-o")
-            .arg(&obj)
-            .spawn()
-            .expect("cannot run cc to build CORE-MATH");
-        jobs.push((src.clone(), child));
+        let mut cmd = Command::new("cc");
+        cmd.args(["-O2", "-fPIC", "-c"]).arg(src).arg("-o").arg(&obj);
+        jobs.push((src.clone(), cmd));
         cm_objs.push(obj);
     }
-    for (src, mut child) in jobs {
-        let status = child.wait().expect("cc");
-        assert!(status.success(), "compiling {} failed", src.display());
-    }
+    compile_bounded(jobs, "CORE-MATH");
     let _ = std::fs::remove_file(&cm_lib);
     let status = Command::new("ar").arg("rcs").arg(&cm_lib).args(&cm_objs).status().expect("cannot run ar");
     assert!(status.success(), "archiving CORE-MATH failed");
@@ -227,14 +219,12 @@ fn tls_objects(out: &std::path::Path) -> Vec<PathBuf> {
     let mut jobs = Vec::new();
     for (i, src) in srcs.iter().enumerate() {
         let obj = out.join(format!("pat_tls{}.o", i));
-        let child = Command::new("cc").args(&flags).arg("-c").arg(src).arg("-o").arg(&obj).spawn().expect("cannot run cc to build mbedTLS");
-        jobs.push((src.clone(), child));
+        let mut cmd = Command::new("cc");
+        cmd.args(&flags).arg("-c").arg(src).arg("-o").arg(&obj);
+        jobs.push((src.clone(), cmd));
         objs.push(obj);
     }
-    for (src, mut child) in jobs {
-        let status = child.wait().expect("cc");
-        assert!(status.success(), "compiling {} failed", src.display());
-    }
+    compile_bounded(jobs, "mbedTLS");
     objs
 }
 
@@ -269,8 +259,35 @@ fn parquet_shim() {
     }
 }
 
+/// Run the compiles, as many at once as cargo gives this script jobs
+/// (NUM_JOBS; the cores without it): hundreds of sources do not start
+/// hundreds of compilers. A failure fails the build, naming the source.
+fn compile_bounded(jobs: Vec<(PathBuf, Command)>, what: &str) {
+    let cap = std::env::var("NUM_JOBS").ok().and_then(|n| n.parse::<usize>().ok()).unwrap_or_else(|| std::thread::available_parallelism().map_or(4, |n| n.get())).max(1);
+    let mut running: std::collections::VecDeque<(PathBuf, std::process::Child)> = std::collections::VecDeque::new();
+    let wait = |(src, mut child): (PathBuf, std::process::Child)| {
+        let status = child.wait().expect("cc");
+        assert!(status.success(), "compiling {} failed", src.display());
+    };
+    for (src, mut cmd) in jobs {
+        if running.len() >= cap {
+            wait(running.pop_front().unwrap());
+        }
+        let child = cmd.spawn().unwrap_or_else(|e| panic!("cannot run cc to build {}: {}", what, e));
+        running.push_back((src, child));
+    }
+    for r in running {
+        wait(r);
+    }
+}
+
+/// The C files under a directory, its subdirectories' too; a directory
+/// that cannot be read fails the build (an empty math library would
+/// link nothing in its place).
 fn c_files(dir: &std::path::Path, out: &mut Vec<PathBuf>) {
-    for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+    let entries = std::fs::read_dir(dir).unwrap_or_else(|e| panic!("cannot read {}: {}", dir.display(), e));
+    for e in entries {
+        let e = e.unwrap_or_else(|e| panic!("cannot read {}: {}", dir.display(), e));
         let p = e.path();
         if p.is_dir() {
             c_files(&p, out);

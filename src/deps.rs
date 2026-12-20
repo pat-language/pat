@@ -293,7 +293,7 @@ pub struct Lock {
 impl Lock {
     /// The lock's text: stable (requirements and packages sorted).
     pub fn render(&self) -> String {
-        let q = |s: &str| format!("\"{}\"", s);
+        let q = |s: &str| lock_quote(s);
         let mut out = String::from("# written by pat; edit pat.toml instead\n");
         let mut reqs = self.requirements.clone();
         reqs.sort();
@@ -322,6 +322,7 @@ impl Lock {
     }
 
     /// Read a lock's text.
+    /// Read a lock's text (as `render` writes it).
     pub fn parse(text: &str) -> Result<Lock, String> {
         let mut lock = Lock::default();
         let mut records: Vec<(String, usize, HashMap<String, String>)> = Vec::new();
@@ -336,7 +337,7 @@ impl Lock {
             }
             let Some((k, v)) = line.split_once('=') else { return Err(format!("line {}: expected `key = \"value\"`", i + 1)) };
             let v = v.trim();
-            let value = v.strip_prefix('"').and_then(|v| v.split_once('"')).map(|(s, _)| s.to_string());
+            let value = v.strip_prefix('"').and_then(lock_unquote);
             let Some(value) = value else { return Err(format!("line {}: expected a quoted string", i + 1)) };
             let Some(rec) = records.last_mut() else { return Err(format!("line {}: a key outside [[package]] or [[requirement]]", i + 1)) };
             rec.2.insert(k.trim().to_string(), value);
@@ -385,14 +386,42 @@ pub fn read_lock(root: &Path) -> Result<Option<Lock>, ProjectError> {
 }
 
 /// Write a lock (whole, then renamed) when its text changed.
+/// A lock's quoted string: `\` and `"` escaped by a `\`, as TOML's.
+fn lock_quote(s: &str) -> String {
+    format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\""))
+}
+
+/// A lock's quoted string read back, after its opening quote: up to the
+/// closing one, `\\` and `\"` unescaped; None without a closing quote.
+fn lock_unquote(s: &str) -> Option<String> {
+    let mut out = String::new();
+    let mut cs = s.chars();
+    while let Some(c) = cs.next() {
+        match c {
+            '"' => return Some(out),
+            '\\' => out.push(cs.next()?),
+            _ => out.push(c),
+        }
+    }
+    None
+}
+
+/// Write a file whole or not at all: a temporary beside it, renamed.
+fn write_atomically(path: &Path, text: &str) -> std::io::Result<()> {
+    let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+    let tmp = path.with_file_name(format!(".{}.{}", name, std::process::id()));
+    std::fs::write(&tmp, text).and_then(|_| std::fs::rename(&tmp, path)).inspect_err(|_| {
+        let _ = std::fs::remove_file(&tmp);
+    })
+}
+
 fn write_lock(root: &Path, lock: &Lock) -> Result<(), ProjectError> {
     let path = root.join(LOCK);
     let text = lock.render();
     if std::fs::read_to_string(&path).ok().as_deref() == Some(text.as_str()) {
         return Ok(());
     }
-    let tmp = root.join(format!(".{}.{}", LOCK, std::process::id()));
-    std::fs::write(&tmp, &text).and_then(|_| std::fs::rename(&tmp, &path)).map_err(|e| ProjectError { path: path.clone(), message: format!("cannot write: {}", e) })
+    write_atomically(&path, &text).map_err(|e| ProjectError { path: path.clone(), message: format!("cannot write: {}", e) })
 }
 
 // ---------------------------------------------------------------- the cache
@@ -711,20 +740,29 @@ fn select<'a>(id: &str, rs: &[&'a Req], commits: &HashMap<(String, GitRef, Strin
         }
         return Ok(first);
     }
-    let version = |r: &Req| match &r.dep.at {
-        GitRef::Tag(t) => Version::parse_tag(t).expect("tags are checked when the manifest is read"),
-        _ => unreachable!(),
-    };
-    let mut best = rs[0];
-    for r in rs {
-        if version(r).major != version(best).major {
-            return Err(format!("{}; two major versions of one package are two packages: give each a name", both(best, r)));
-        }
-        if version(r) > version(best) {
-            best = r;
+    // every requirement here names a tag (the pinned ones returned
+    // above), each a version (checked when its manifest was read)
+    let mut tagged: Vec<(&'a Req, Version)> = Vec::new();
+    for &r in rs {
+        match &r.dep.at {
+            GitRef::Tag(t) => match Version::parse_tag(t) {
+                Some(v) => tagged.push((r, v)),
+                None => return Err(format!("tag `{}` of {} is not a version", t, r.dep.url)),
+            },
+            _ => return Err(format!("{} is not named by a tag", r.dep.url)),
         }
     }
-    Ok(best)
+    let Some(first) = tagged.first().cloned() else { return Err(format!("{}: no requirement", id)) };
+    let mut best = first;
+    for (r, v) in tagged {
+        if v.major != best.1.major {
+            return Err(format!("{}; two major versions of one package are two packages: give each a name", both(best.0, r)));
+        }
+        if v > best.1 {
+            best = (r, v);
+        }
+    }
+    Ok(best.0)
 }
 
 /// Resolve the graph: every requirement reached (each tag's, rev's,
@@ -877,14 +915,14 @@ pub fn update(ctx: &Ctx, top: &Project, name: Option<&str>) -> Result<Vec<String
             let GitRef::Tag(tag) = &g.at else {
                 return Err(err(format!("`{}` is not named by a tag (`pat update` alone takes the tips of the branches again)", name)));
             };
-            let cur = Version::parse_tag(tag).expect("checked");
+            let cur = Version::parse_tag(tag).ok_or_else(|| err(format!("`{}`'s tag `{}` is not a version", name, tag)))?;
             let newest = ctx.releases(&g.id, &g.url).map_err(|m| err(m))?.into_iter().filter(|(v, _)| v.major == cur.major && v.pre.is_empty() && *v > cur).max_by(|a, b| a.0.cmp(&b.0));
             let Some((_, newer)) = newest else {
                 return Ok(vec![format!("{} {} is the newest v{} release", name, tag, cur.major)]);
             };
             let text = std::fs::read_to_string(&manifest).map_err(|e| err(format!("cannot read: {}", e)))?;
             let edited = set_tag(&text, name, &newer).ok_or_else(|| err(format!("cannot find the tag of `{}` in [dependencies]", name)))?;
-            std::fs::write(&manifest, edited).map_err(|e| err(format!("cannot write: {}", e)))?;
+            write_atomically(&manifest, &edited).map_err(|e| err(format!("cannot write: {}", e)))?;
             changes.push(format!("{} {} -> {}", name, tag, newer));
             let top = project::load_project(&top.root)?;
             resolve_graph(ctx, &top, old.as_ref(), false)?
@@ -1064,6 +1102,16 @@ mod tests {
         assert_eq!(back.packages[1].at, GitRef::Branch("main".into()));
         assert!(text.contains("version = \"v0.3.0\""));
         assert!(Lock::parse("[[package]]\nurl = \"x\"\n").is_err());
+        // a quote or a backslash in a value is escaped and read back
+        let odd = Lock {
+            requirements: vec![LockReq { name: "a\"b".into(), url: "x\\y".into(), at: GitRef::Branch("m\"n".into()), dir: String::new() }],
+            packages: Vec::new(),
+        };
+        let back = Lock::parse(&odd.render()).unwrap();
+        assert_eq!(back.requirements[0].name, "a\"b");
+        assert_eq!(back.requirements[0].url, "x\\y");
+        assert_eq!(back.requirements[0].at, GitRef::Branch("m\"n".into()));
+        assert!(Lock::parse("[[package]]\nurl = \"x\n").is_err());
     }
 
     #[test]
