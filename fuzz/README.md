@@ -22,7 +22,7 @@ It needs [cargo-fuzz](https://github.com/rust-fuzz/cargo-fuzz)
 | `parse` | the lexer, then the parser and the lowering to HIR, return errors and never panic |
 | `check` | one module, linted, linked with std and checked: errors are fine, a panic is not |
 | `fmt` | `patfmt` never panics; a text it formats still parses; `fmt(fmt(x)) == fmt(x)` |
-| `mir` | a checked program lowered to MIR and LIR, with no code generated: no panic |
+| `mir` | a checked program lowered to MIR and LIR, then compiled by Cranelift with its IR verifier on: no panic, no IR the verifier rejects |
 | `manifest` | a `pat.toml` read as `pat` reads it (the project, its pat version, its native libraries): errors, no panic |
 | `lock` | a `pat.lock` read and checked: errors, no panic; a lock read is written back to a text that reads again as the same text |
 | `notebook` | a notebook state file split into its metadata and blob, and each saved value located in the blob: no panic |

@@ -34,6 +34,14 @@ pub fn compile_jit_with(hir: &crate::hir::HirModule, opts: &BuildOptions) -> Res
     clif::compile_module_jit(&lowered.mir)
 }
 
+/// A lowered program's Cranelift object for the host, with Cranelift's
+/// IR verifier on (it is off in a release build of the compiler, for
+/// speed: clif.rs, `verifier_wanted`): the `mir` fuzz target's last step.
+/// A verifier error's text contains `Verifier`.
+pub fn clif_object_verified(mir: &crate::mir::MirModule) -> Result<Vec<u8>, String> {
+    clif::compile_module_verified(mir)
+}
+
 /// `compile_jit_with` for a program that already has the runtime library
 /// linked and is checked (`with_runtime_library`, `check_typed`: `pat
 /// run` checks the whole program, library included, before compiling):

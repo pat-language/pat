@@ -25,9 +25,14 @@ fn verifier_wanted() -> bool {
 /// code (an object file for a PIE executable — absolute addresses in
 /// its text section are illegal on macOS); the JIT places code itself.
 fn host_isa(pic: bool) -> Result<Arc<dyn TargetIsa>, String> {
+    host_isa_verified(pic, verifier_wanted())
+}
+
+/// `host_isa`, with Cranelift's verifier on or off.
+fn host_isa_verified(pic: bool, verify: bool) -> Result<Arc<dyn TargetIsa>, String> {
     let mut flag_builder = settings::builder();
     flag_builder.set("opt_level", "speed").map_err(|e| e.to_string())?;
-    if !verifier_wanted() {
+    if !verify {
         flag_builder.set("enable_verifier", "false").map_err(|e| e.to_string())?;
     }
     flag_builder.set("is_pic", if pic { "true" } else { "false" }).map_err(|e| e.to_string())?;
@@ -56,7 +61,18 @@ fn object_isa() -> Result<Arc<dyn TargetIsa>, String> {
 
 /// Compile a lowered MIR module to an object file (native code).
 pub fn compile_module(module: &MirModule) -> Result<Vec<u8>, String> {
-    let isa = object_isa()?;
+    object_from(module, object_isa()?)
+}
+
+/// `compile_module` for the host with Cranelift's verifier on, whatever
+/// the compiler's build (the `mir` fuzz target: a function the verifier
+/// rejects is a lowering bug, which a release build would compile
+/// unverified).
+pub fn compile_module_verified(module: &MirModule) -> Result<Vec<u8>, String> {
+    object_from(module, host_isa_verified(true, true)?)
+}
+
+fn object_from(module: &MirModule, isa: Arc<dyn TargetIsa>) -> Result<Vec<u8>, String> {
     let t0 = std::time::Instant::now();
     let (lm, _) = crate::lir::lower::lower_module(module, None)?;
     crate::phase_time("lir", t0);
@@ -213,8 +229,21 @@ fn jit(module: &MirModule, globals: Option<&[String]>, snippet: Option<Snippet>)
 }
 
 /// What std.parquet's shim functions resolve to in the JIT where its
-/// shared library is not loaded (the REPL).
+/// shared library is not loaded (the REPL): a pat panic, through the
+/// runtime the process links (`pat_panic_msg`): it runs the program's
+/// drops and goes to the panic's boundary — a task's, a REPL snippet's —
+/// as any panic does, and the host goes on. A process without the
+/// runtime's symbols (none runs JIT code) exits with status 2.
 extern "C" fn pat_jit_parquet_missing() -> i64 {
-    eprintln!("std.parquet's shim is not loaded (`pat run` loads it for a program that uses std.parquet)");
+    // nothing here needs dropping: the panic leaves this frame by longjmp
+    const MSG: &std::ffi::CStr = c"RuntimeError: std.parquet's shim is not loaded (`pat run` loads it for a program that uses std.parquet)";
+    let panic = crate::interp::ffi::symbol_address("pat_panic_msg");
+    if panic != 0 {
+        // SAFETY: the runtime's `void pat_panic_msg(const char *)`, found
+        // in this process by its C name; MSG lives for the program
+        let panic: extern "C" fn(*const std::ffi::c_char) = unsafe { std::mem::transmute(panic) };
+        panic(MSG.as_ptr());
+    }
+    eprintln!("{}", MSG.to_string_lossy());
     std::process::exit(2)
 }
