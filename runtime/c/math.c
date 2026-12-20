@@ -5,6 +5,8 @@
  * CORE-MATH's cr_* themselves (runtime/vendor/core-math), called by name.
  */
 #include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
 #include <stdint.h>
 
 float cr_expf(float);
@@ -66,7 +68,12 @@ double pat_math1_f32(int64_t f, double x) {
     case 23: return pat_erfinvf(v);
     case 24: return pat_erfcinvf(v);
     case 25: return pat_ndtrf(v);
-    default: return pat_ndtrif(v);
+    case 26: return pat_ndtrif(v);
+    default:
+        /* an index MATH1 does not have: the two tables out of step (this
+         * file is linked into the compiler too, where no pat panic is) */
+        fprintf(stderr, "internal error: pat_math1_f32: no function %lld\n", (long long)f);
+        abort();
     }
 }
 

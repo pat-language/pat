@@ -149,6 +149,9 @@ void retag(Obj *o, uint64_t tag) {
     o->tag = tag;
 }
 
+/* frame slots left unregistered for want of memory (pat_frame_add) */
+static int64_t g_frame_slots_skipped;
+
 void pat_mem_report(void) {
     if (!g_memstats) return;
     fflush(stdout);
@@ -163,6 +166,8 @@ void pat_mem_report(void) {
         if (n) fprintf(stderr, " %s=%lld", tag_name(t), (long long)n);
     }
     fprintf(stderr, "\n");
+    int64_t skipped = __atomic_load_n(&g_frame_slots_skipped, __ATOMIC_RELAXED);
+    if (skipped) fprintf(stderr, "frame slots not registered (out of memory): %lld\n", (long long)skipped);
 }
 
 /* ----- reference counts (see the header comment) ----- */
@@ -511,7 +516,12 @@ void pat_frame_add(void *slot_addr, int64_t idx) {
         int64_t nc = f->cap;
         while (nc <= idx) nc *= 2;
         void **ns = malloc((size_t)nc * sizeof(void *));
-        if (!ns) return; /* out of memory during unwinding setup: skip */
+        if (!ns) {
+            /* no memory to grow the frame: the slot goes unregistered
+             * (a later panic leaks its value), counted for PAT_MEMSTATS */
+            __atomic_add_fetch(&g_frame_slots_skipped, 1, __ATOMIC_RELAXED);
+            return;
+        }
         memset(ns, 0, (size_t)nc * sizeof(void *));
         memcpy(ns, f->slots, (size_t)f->cap * sizeof(void *));
         if (f->slots != f->inl) free(f->slots);
@@ -557,10 +567,22 @@ void pat_unwind_drop(void *v) {
 void pat_unwind_enter(void) { t_unwinding++; }
 void pat_unwind_leave(void) { t_unwinding--; }
 
+/* a panic's text when no memory is left to copy it: kept here, never
+ * freed (pat_panic_text_free) */
+static char g_panic_oom_text[256];
+
+void pat_panic_text_free(char *m) {
+    if (m != g_panic_oom_text) free(m);
+}
+
 void pat_panic_msg(const char *msg) {
-    /* the walk may release the box holding msg: copy it first */
+    /* the walk may release the box holding msg: copy it first (with no
+     * memory left, into a static buffer, cut to its size) */
     char *copy = strdup(msg);
-    if (!copy) copy = (char *)msg;
+    if (!copy) {
+        snprintf(g_panic_oom_text, sizeof g_panic_oom_text, "%s", msg);
+        copy = g_panic_oom_text;
+    }
     /* panics unwind: run the drops of every frame on the shadow stack
      * (a drop that panics itself does not recurse into the walk) */
     if (!t_in_panic_walk) {
@@ -578,7 +600,7 @@ void pat_panic_msg(const char *msg) {
 #endif
     fflush(stdout);
     fprintf(stderr, "panic: %s\n", copy);
-    if (copy != msg) free(copy);
+    pat_panic_text_free(copy);
     exit(1);
 }
 

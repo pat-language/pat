@@ -420,7 +420,7 @@ static void task_unlink_locked(TaskData *t, Slot **args, int64_t *nargs, void **
     *args = t->args;
     *nargs = t->nargs;
     *outcome = t->outcome;
-    free(t->panic);
+    pat_panic_text_free(t->panic);
     free(t);
 }
 
@@ -1953,12 +1953,8 @@ void *pat_await(void *v) {
         if (t_exec && t_exec->current) return pat_future_drive(v);
         return exec_block_on(v);
     }
-    char *buf = NULL;
-    size_t size = 0;
-    FILE *f = open_memstream(&buf, &size);
-    if (!f) pat_panic_msg("out of memory");
-    fprintf(f, "TypeError: cannot await %s", pat_type_name(v));
-    pat_fclose(f);
+    char buf[256];
+    snprintf(buf, sizeof buf, "TypeError: cannot await %s", pat_type_name(v));
     pat_panic_msg(buf);
     return NULL;
 }
@@ -2937,12 +2933,9 @@ static const char *PY_CANDIDATES_SNIPPET =
 static void *py_sym(const char *name) {
     void *p = dlsym(g_py, name);
     if (!p) {
-        char *buf = NULL;
-        size_t size = 0;
-        FILE *f = open_memstream(&buf, &size);
-        if (!f) pat_panic_msg("out of memory");
-        fprintf(f, "python: symbol %s not found in libpython (Python >= 3.12 is required)", name);
-        pat_fclose(f);
+        /* on the stack: pat_panic_msg copies it and does not return */
+        char buf[256];
+        snprintf(buf, sizeof buf, "python: symbol %s not found in libpython (Python >= 3.12 is required)", name);
         pat_panic_msg(buf);
     }
     return p;
@@ -4120,7 +4113,7 @@ int pat_jit_repl(void (*init)(void), Word (*mainf)(void)) {
     } else {
         fflush(stdout);
         fprintf(stderr, "panic: %s\n", t_panic_msg);
-        free(t_panic_msg);
+        pat_panic_text_free(t_panic_msg);
         t_panic_msg = NULL;
         t_exec = saved_exec; /* the panic may have left an event loop */
         status = 1;

@@ -2490,8 +2490,9 @@ def ed25519_public_key(seed: list[uint8]) -> list[uint8] throws ValueError:
 def __ed_public(seed: list[uint8]) -> list[uint8]:
     """The public key of a 32-byte seed.
 
-    seed: TODO
-    returns: TODO
+    seed: the 32-byte seed, its length already checked.
+    returns: the 32-byte public key, the point of the clamped scalar
+        times the base point, encoded.
     """
     var ex = __ed_expand(seed)
     var a = ex[0]
@@ -2509,8 +2510,9 @@ def __ed_public(seed: list[uint8]) -> list[uint8]:
 def __ed_pair(seed: list[uint8]) -> (list[uint8], list[uint8]):
     """The 64-byte secret key and the public key of a 32-byte seed.
 
-    seed: TODO
-    returns: TODO
+    seed: the 32-byte seed, its length already checked.
+    returns: the secret key (the seed, then the public key) and the
+        32-byte public key.
     """
     var public = __ed_public(seed)
     var secret: list[uint8] = []
