@@ -137,11 +137,14 @@ pub struct Notebook {
 }
 
 /// stdout and stderr captured around a run (a file each run: no pipe to
-/// fill).
+/// fill), restored when it ends, a panic's unwinding included. The file
+/// is created new, readable by its owner only (a name another user made
+/// first, or a link, is skipped); with no file to be had, the output is
+/// not captured.
 struct Capture {
-    saved_out: i32,
-    saved_err: i32,
-    path: std::path::PathBuf,
+    /// the saved descriptors of stdout and stderr; None: not redirected
+    saved: Option<(i32, i32)>,
+    path: Option<std::path::PathBuf>,
 }
 
 extern "C" {
@@ -157,30 +160,59 @@ impl Capture {
         use std::os::fd::AsRawFd;
         let _ = std::io::stdout().flush();
         let _ = std::io::stderr().flush();
+        use std::os::unix::fs::OpenOptionsExt;
         static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-        let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!("pat_cell_{}_{}.out", std::process::id(), n));
-        let f = std::fs::File::create(&path).expect("cannot create the cell's output file");
+        let mut made = None;
+        for _ in 0..100 {
+            let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let path = std::env::temp_dir().join(format!("pat_cell_{}_{}.out", std::process::id(), n));
+            match std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&path) {
+                Ok(f) => {
+                    made = Some((f, path));
+                    break;
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(_) => break,
+            }
+        }
+        let Some((f, path)) = made else { return Capture { saved: None, path: None } };
         unsafe {
             fflush(std::ptr::null_mut());
-            let c = Capture { saved_out: dup(1), saved_err: dup(2), path };
+            let c = Capture { saved: Some((dup(1), dup(2))), path: Some(path) };
             dup2(f.as_raw_fd(), 1);
             dup2(f.as_raw_fd(), 2);
             c
         }
     }
 
-    fn finish(self) -> String {
-        unsafe {
-            fflush(std::ptr::null_mut());
-            dup2(self.saved_out, 1);
-            dup2(self.saved_err, 2);
-            close(self.saved_out);
-            close(self.saved_err);
+    /// stdout and stderr back where they were.
+    fn restore(&mut self) {
+        if let Some((out, err)) = self.saved.take() {
+            unsafe {
+                fflush(std::ptr::null_mut());
+                dup2(out, 1);
+                dup2(err, 2);
+                close(out);
+                close(err);
+            }
         }
-        let text = std::fs::read_to_string(&self.path).unwrap_or_default();
-        let _ = std::fs::remove_file(&self.path);
+    }
+
+    fn finish(mut self) -> String {
+        self.restore();
+        let Some(path) = self.path.take() else { return String::new() };
+        let text = std::fs::read_to_string(&path).unwrap_or_default();
+        let _ = std::fs::remove_file(&path);
         text
+    }
+}
+
+impl Drop for Capture {
+    fn drop(&mut self) {
+        self.restore();
+        if let Some(path) = self.path.take() {
+            let _ = std::fs::remove_file(&path);
+        }
     }
 }
 
@@ -445,6 +477,12 @@ impl Notebook {
                 let mut p: *mut u8 = std::ptr::null_mut();
                 let mut len: i64 = 0;
                 if unsafe { (self.rt.encode)(v.0, &mut p, &mut len) } != 0 {
+                    restorable = false;
+                    continue;
+                }
+                // the runtime's length, never negative from a sound
+                // encoder: a value without one is not kept
+                if len < 0 || (p.is_null() && len > 0) {
                     restorable = false;
                     continue;
                 }

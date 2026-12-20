@@ -11955,3 +11955,28 @@ fn a_broken_manifest_is_reported() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// `pat audit` attributes a std function called before a local of the
+/// same name is bound (`read_file(p)` then `var read_file = ...`): the
+/// call is std's, an fs-read; the uses after the binding are the local's.
+#[test]
+fn audit_sees_a_call_before_a_shadowing_local() {
+    let base = std::env::temp_dir().join(format!("pat_cli_audit_shadow_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    audit_pkg(
+        &base.join("lib"),
+        "lib",
+        "",
+        "",
+        "from std.fs import read_file",
+        "def size(p: str) -> int:\n    \"\"\"A size.\n\n    p: a path.\n    returns: it.\n    \"\"\"\n    var n = 0\n    if read_file(p).is_ok():\n        n = 1\n    var read_file = 3\n    return n + read_file\n",
+    );
+    let app = base.join("app");
+    std::fs::create_dir_all(&app).unwrap();
+    std::fs::write(app.join("pat.toml"), "[package]\nname = \"app\"\nentry = \"main.pat\"\n\n[dependencies]\nlib = { path = \"../lib/src\" }\n").unwrap();
+    std::fs::write(app.join("main.pat"), "\"\"\"App.\"\"\"\nfrom lib.lib import size\n\n\ndef main():\n    \"\"\"Run.\"\"\"\n    print(size(\"x\"))\n").unwrap();
+    let (ok, out, err) = pat(&app, &["audit"]);
+    assert!(ok, "{}{}", out, err);
+    assert!(out.contains("capabilities: fs-read") && out.contains("src/lib.pat:11:8  read_file"), "{}", out);
+    let _ = std::fs::remove_dir_all(&base);
+}

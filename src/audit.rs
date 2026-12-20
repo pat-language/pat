@@ -145,6 +145,10 @@ pub const STD_FNS: &[(&str, &str, &[Cap])] = &[
 /// mode that is not a literal counts as writing.
 const MODE_FNS: &[&str] = &["open", "gz_open"];
 
+/// The C functions whose second argument is a mode (`"rb"`, `"wb"`):
+/// a call with a literal mode reads or writes by it.
+const C_MODE_FNS: &[&str] = &["fopen", "gzopen"];
+
 /// The methods of std classes that reach outside the process (`None`:
 /// every method). A method of any other std class has no capability:
 /// the function that made the object had it (`open` for a `File`).
@@ -207,8 +211,9 @@ const C_FNS: &[(&str, &[Cap])] = &[
     ("getenv", &[EnvRead]),
     ("setenv", &[EnvWrite]),
     ("unsetenv", &[EnvWrite]),
-    ("fopen", &[FsWrite]),
-    ("gzopen", &[FsWrite]),
+    // by the mode at a call with a literal one (`C_MODE_FNS`), else both
+    ("fopen", &[FsRead, FsWrite]),
+    ("gzopen", &[FsRead, FsWrite]),
     ("remove", &[FsWrite]),
     ("rename", &[FsWrite]),
     ("pat_fs_chmod", &[FsWrite]),
@@ -545,6 +550,9 @@ struct Collector<'a> {
     public: &'a HashSet<String>,
     types: Option<&'a ExprTypes>,
     locals: HashSet<String>,
+    /// where each `var`/`for` binding of a local first appears (a byte
+    /// offset): a use of the name before it is the global's
+    first_bound: HashMap<String, usize>,
     direct: Vec<(Cap, String, Span)>,
     calls: Vec<(usize, Span)>,
 }
@@ -566,7 +574,7 @@ impl Collector<'_> {
     /// A name used (called with `args`, or named): a program function,
     /// a std function, a library internal.
     fn name(&mut self, n: &str, span: Span, args: Option<&[HirExpr]>) {
-        if self.locals.contains(n) {
+        if self.locals.contains(n) && self.first_bound.get(n).is_none_or(|b| span.start >= *b) {
             return;
         }
         if let Some(i) = self.node(n) {
@@ -592,6 +600,15 @@ impl Collector<'_> {
             return;
         }
         if let Some(i) = self.node(n) {
+            // the library's fopen and gzopen by the mode they are given
+            let sym = n.rsplit('.').next().unwrap_or(n).strip_prefix("__c_").unwrap_or("");
+            if C_MODE_FNS.contains(&sym) {
+                if let Some(write) = args.filter(|a| a.len() == 2).and_then(is_mode_write) {
+                    let what = format!("{} (C)", sym);
+                    self.direct.push((if write { FsWrite } else { FsRead }, what, span));
+                    return;
+                }
+            }
             self.calls.push((i, span));
             return;
         }
@@ -784,6 +801,57 @@ impl Collector<'_> {
     }
 }
 
+/// The first `var` binding or `for` loop of each name in a body (its
+/// byte offset), nested blocks included: before it, the name is not yet
+/// the local one (`open(p)` then `var open = ...` calls std's `open`).
+fn first_bindings(ss: &[HirStmt], out: &mut HashMap<String, usize>) {
+    use HirStmtKind as K;
+    let mut bind = |n: &str, at: usize, out: &mut HashMap<String, usize>| {
+        let e = out.entry(n.to_string()).or_insert(at);
+        *e = (*e).min(at);
+    };
+    for s in ss {
+        match &s.kind {
+            K::Binding { name, .. } => bind(name, s.span.start, out),
+            K::For { targets, body, .. } => {
+                for t in targets {
+                    bind(t, s.span.start, out);
+                }
+                first_bindings(body, out);
+            }
+            K::If { body, elifs, orelse, .. } => {
+                first_bindings(body, out);
+                for (_, b) in elifs {
+                    first_bindings(b, out);
+                }
+                if let Some(o) = orelse {
+                    first_bindings(o, out);
+                }
+            }
+            K::While { body, .. } | K::Unsafe { body } => first_bindings(body, out),
+            K::Block { stmts, .. } => first_bindings(stmts, out),
+            K::Try { body, handlers, orelse, finally } => {
+                first_bindings(body, out);
+                for h in handlers {
+                    first_bindings(&h.body, out);
+                }
+                if let Some(o) = orelse {
+                    first_bindings(o, out);
+                }
+                if let Some(f) = finally {
+                    first_bindings(f, out);
+                }
+            }
+            K::Match { cases, .. } => {
+                for c in cases {
+                    first_bindings(&c.body, out);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
 /// The names a node binds locally: parameters, bindings, loop targets,
 /// handler and pattern names, lambda parameters, nested functions.
 fn locals_of(ss: &[HirStmt], params: &[crate::ast::Param], out: &mut HashSet<String>) {
@@ -961,12 +1029,14 @@ fn build_graph(full: &HirModule, types: Option<&ExprTypes>) -> Graph {
             public: &public,
             types,
             locals: HashSet::new(),
+            first_bound: HashMap::new(),
             direct: Vec::new(),
             calls: Vec::new(),
         };
         match def {
             Def::Func(f) => {
                 locals_of(&f.body, &f.params, &mut c.locals);
+                first_bindings(&f.body, &mut c.first_bound);
                 if f.decorators.iter().any(|d| d.name == "kernel") {
                     c.direct.push((Gpu, format!("@kernel {}", f.name), *span));
                 }
@@ -974,6 +1044,7 @@ fn build_graph(full: &HirModule, types: Option<&ExprTypes>) -> Graph {
             }
             Def::Op(params, body) => {
                 locals_of(body, params, &mut c.locals);
+                first_bindings(body, &mut c.first_bound);
                 c.stmts(body);
             }
             Def::Extern(f) => {
@@ -1249,7 +1320,12 @@ fn verify_checkout(ctx: &crate::deps::Ctx, l: &crate::deps::Locked, co: &Path) -
     if !db.is_dir() {
         return CacheState::Unverified(format!("no clone of {} in the cache", l.url));
     }
-    let index = std::env::temp_dir().join(format!("pat-audit-{}-{}.index", std::process::id(), l.commit));
+    // git's index in a directory of our own (made new, owner only): a
+    // name another user made first in the shared temp dir is not used
+    let Some(scratch) = private_temp_dir("pat-audit") else {
+        return CacheState::Unverified("cannot make a private temporary directory".to_string());
+    };
+    let index = scratch.join("index");
     let git = |args: &[&str]| -> Result<String, String> {
         let out = std::process::Command::new("git")
             .arg("--git-dir")
@@ -1274,12 +1350,30 @@ fn verify_checkout(ctx: &crate::deps::Ctx, l: &crate::deps::Locked, co: &Path) -
         Ok(out)
     };
     let r = run();
-    let _ = std::fs::remove_file(&index);
+    let _ = std::fs::remove_dir_all(&scratch);
     match r {
         Ok(d) if d.is_empty() => CacheState::Matches,
         Ok(d) => CacheState::Differs(d),
         Err(e) => CacheState::Unverified(e),
     }
+}
+
+/// A new directory in the temp dir, readable by its owner only: None
+/// when none can be made.
+fn private_temp_dir(prefix: &str) -> Option<PathBuf> {
+    use std::os::unix::fs::DirBuilderExt;
+    static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.subsec_nanos());
+    for _ in 0..100 {
+        let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let d = std::env::temp_dir().join(format!("{}-{}-{}-{}", prefix, std::process::id(), nanos, n));
+        match std::fs::DirBuilder::new().mode(0o700).create(&d) {
+            Ok(()) => return Some(d),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(_) => return None,
+        }
+    }
+    None
 }
 
 fn native_info(n: &crate::project::Native) -> NativeInfo {
@@ -1550,7 +1644,8 @@ pub fn diff(old: &Report, new: &Report) -> Vec<Change> {
         let gained: Vec<(Cap, Vec<String>)> = nc
             .difference(&oc)
             .map(|c| {
-                let p = n.unwrap();
+                // a gained capability: the new package has it
+                let Some(p) = n else { return (*c, Vec::new()) };
                 let sites = p
                     .uses
                     .iter()
