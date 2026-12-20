@@ -192,7 +192,7 @@ fn fill(kind: char, shape: &[i64], xs: &Value, d: usize, out: &mut Vec<Value>) -
 
 /// ndarray(shape, fill) (`__ndarray2(shape, fill, kind, rank)`).
 pub(crate) fn bi_ndarray2(_i: &mut Interp, args: Vec<Value>) -> InterpResult<Value> {
-    arity(&args, 3, "ndarray")?;
+    arity(&args, 4, "ndarray")?;
     let kind = int_of(&args[2])? as u8 as char;
     let shape: Vec<i64> = match &args[0] {
         Value::Tuple(t) => t.iter().map(int_of).collect::<InterpResult<_>>()?,

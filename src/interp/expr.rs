@@ -740,6 +740,14 @@ impl Interp {
     // ----- calls -----
 
     pub(crate) fn call_value(&mut self, f: Value, args: Vec<Value>, kwargs: Vec<(String, Value)>) -> InterpResult<Value> {
+        // keywords reach a constructor only: a function's call had its
+        // keywords placed by the MIR (by its definition's parameters),
+        // and a function value's type names no parameter (as the
+        // compiled modes' dynamic call, a TypeError, not a keyword
+        // ignored)
+        if let (Some((k, _)), false) = (kwargs.first(), matches!(f, Value::Type(_))) {
+            return Err(type_error(format!("keyword argument `{}` in a call of a function value (its type names no parameter): pass it by position", k)));
+        }
         match f {
             Value::Builtin(_, native) => native(self, args),
             Value::ExternFn(ef) => ffi::call(&ef, args),
@@ -1054,11 +1062,15 @@ impl Interp {
 /// with `float`), strings, chars, and tuples (lexicographic: the first
 /// unequal items decide, then the lengths). None when the values have
 /// no builtin ordering (a NaN among numbers, a class: its `Ord` impl).
-fn value_ord(l: &Value, r: &Value) -> Option<std::cmp::Ordering> {
+pub(crate) fn value_ord(l: &Value, r: &Value) -> Option<std::cmp::Ordering> {
     match (l, r) {
         (Value::Int(a), Value::Int(b)) => a.partial_cmp(b),
         (Value::Float(a), Value::Float(b)) => a.partial_cmp(b),
-        (Value::IntN(k, a), Value::IntN(_, b)) => Some(k.value(*a).cmp(&k.value(*b))),
+        // each by its own kind's value (a uint64 past 2**63 is no
+        // negative int), an int beside them by its value
+        (Value::IntN(k, a), Value::IntN(j, b)) => Some(k.value(*a).cmp(&j.value(*b))),
+        (Value::IntN(k, a), Value::Int(b)) => Some(k.value(*a).cmp(&(*b as i128))),
+        (Value::Int(a), Value::IntN(j, b)) => Some((*a as i128).cmp(&j.value(*b))),
         (Value::FloatN(_, a), Value::FloatN(_, b)) => a.partial_cmp(b),
         (Value::Float(a), Value::Int(b)) => a.partial_cmp(&(*b as f64)),
         (Value::Int(a), Value::Float(b)) => (*a as f64).partial_cmp(b),

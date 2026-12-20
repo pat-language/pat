@@ -339,7 +339,9 @@ def main():
   over a generator's call that ends early (`break`, `return`, an error
   of its body) closes it as the loop ends, and a named one when its
   last holder lets it go. An error its close raises is printed on stderr
-  (`generator closed with an error: E: message`), never swallowed.
+  (`generator closed with an error: E: message`), never swallowed; a
+  panic of its close goes on as the program's panic once the statement
+  letting it go is done.
 - **How it runs.** A generator runs its body on a stack of its own, made
   at its first `next()` and released at its end, the stack switched at
   each `next()` and `yield`, so a `yield` may sit anywhere in the body:

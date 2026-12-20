@@ -231,6 +231,12 @@ pub(crate) fn call(f: &ExternFnVal, args: Vec<Value>) -> InterpResult<Value> {
         }
     }
     let float_ret = matches!(f.ret, FfiKind::Float | FfiKind::Float32);
+    // the register shapes `dispatch` calls (an `extern` declaration is
+    // checked so when resolved; a pointer `extern_at` makes is checked
+    // here)
+    if ints.len() > 6 || floats.len() > 4 {
+        return Err(type_error(format!("{}(): the interpreter calls C with up to 6 integer-class and 4 float arguments", f.name)));
+    }
     let raw = dispatch(f.addr, &ints, &floats, float_ret);
     drop(keep);
     Ok(match (f.ret, raw) {
@@ -585,6 +591,6 @@ fn dispatch(addr: usize, ints: &[i64], floats: &[f64], float_ret: bool) -> Raw {
                 Raw::I(f(ints[0], ints[1], ints[2], ints[3], ints[4], ints[5], floats[0], floats[1], floats[2], floats[3]))
             }
         }
-        _ => Raw::I(0),
+        (i, f) => unreachable!("a C call of {} integer and {} float arguments, refused by `call`", i, f),
     }
 }

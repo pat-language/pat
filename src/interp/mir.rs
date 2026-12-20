@@ -408,7 +408,7 @@ impl Interp {
                         None => env
                             .get(&n.name)
                             .ok()
-                            .filter(|_| crate::codegen::std_module_names().iter().any(|s| *s == n.name))
+                            .filter(|_| pat_std_names().contains(&n.name))
                             .ok_or_else(|| Signal::Panic(exception("ImportError", &format!("`{}` has no name `{}`", key, n.name))))?,
                     };
                     let name = n.alias.clone().unwrap_or_else(|| n.name.clone());
@@ -873,7 +873,7 @@ impl Interp {
                     // spawn_local(fut): the handle knows the call's place
                     if name == "spawn_local" && args.len() == 1 && keywords.is_empty() {
                         let fut = self.eval_mir_expr(env, &args[0])?;
-                        return Ok(self.aio_spawn_local(fut, Some(expr.span)));
+                        return self.aio_spawn_local(fut, Some(expr.span));
                     }
                     // `__zero()` at a known type: that type's zero (the
                     // compiled modes'); none where it is a type parameter
@@ -895,11 +895,14 @@ impl Interp {
                     let v = self.eval_held(env, a, &mut argv)?;
                     argv.push(v);
                 }
-                let mut kwargs = Vec::new();
-                for (n, v) in keywords {
+                // the keywords' values held with the arguments while the
+                // later ones evaluate: a raise lets them all go
+                let n_pos = argv.len();
+                for (_, v) in keywords {
                     let v = self.eval_held(env, v, &mut argv)?;
-                    kwargs.push((n.clone(), v));
+                    argv.push(v);
                 }
+                let kwargs: Vec<(String, Value)> = keywords.iter().map(|(n, _)| n.clone()).zip(argv.split_off(n_pos)).collect();
                 self.var_out = None;
                 // a receiver moved into its method (`own self`): the bound
                 // method made for the call lets it go, so the method holds
@@ -1197,6 +1200,12 @@ fn zero_of(t: Option<&crate::check::Type>) -> Value {
         Some(Type::Num(n)) => Value::IntN(*n, 0),
         _ => Value::None,
     }
+}
+
+/// The names the pure-pat std modules declare, read once.
+fn pat_std_names() -> &'static std::collections::HashSet<String> {
+    static NAMES: std::sync::OnceLock<std::collections::HashSet<String>> = std::sync::OnceLock::new();
+    NAMES.get_or_init(|| crate::codegen::std_module_names().into_iter().collect())
 }
 
 impl Interp {

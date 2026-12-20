@@ -310,7 +310,9 @@ pub(crate) fn bi_py_set_array(_interp: &mut Interp, args: Vec<Value>) -> InterpR
     };
     let dims: String = shape.iter().map(|d| format!("{},", d)).collect();
     let code = format!("__import__('numpy').frombuffer(m, dtype='{}').reshape(({})).copy()", descr, dims);
-    let cname = std::ffi::CString::new(name).unwrap_or_default();
+    let Ok(cname) = std::ffi::CString::new(name) else {
+        return Ok(err_val("py_set_array: the name holds a NUL byte"));
+    };
     let empty = [0u8; 1];
     let data = if bytes.is_empty() { empty.as_ptr() } else { bytes.as_ptr() };
     // SAFETY: the memoryview reads `bytes` (alive to the end of this

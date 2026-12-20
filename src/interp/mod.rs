@@ -1938,7 +1938,14 @@ impl Interp {
                     // its future gave goes with it
                     NativeVal::Future(aio::AioFuture::Local(slot)) => {
                         let done = slot.borrow_mut().take_value();
+                        // a detached future's failure, reported in its
+                        // place among the program's output (the slot's
+                        // own drop has no interpreter to write through)
+                        let report = if Rc::strong_count(slot) == 1 { slot.borrow_mut().take_report() } else { None };
                         drop(n);
+                        if let Some(m) = report {
+                            self.report_detached(&m);
+                        }
                         if let Some(v) = done {
                             self.run_drop(v);
                         }

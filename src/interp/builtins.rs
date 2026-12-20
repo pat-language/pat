@@ -385,10 +385,14 @@ pub(crate) fn bi_write_bytes(_interp: &mut Interp, args: Vec<Value>) -> InterpRe
     let [p, d] = <[Value; 2]>::try_from(args).map_err(|_| type_error("write_bytes() takes 2 arguments".to_string()))?;
     let path = path_arg(&p, "write_bytes")?;
     let Value::List(l) = d else { return Err(type_error("write_bytes() data must be list[uint8]".to_string())) };
-    let bytes: Vec<u8> = l.borrow().iter().map(|v| match v {
-        Value::IntN(_, b) | Value::Int(b) => *b as u8,
-        _ => 0,
-    }).collect();
+    let bytes: Vec<u8> = l
+        .borrow()
+        .iter()
+        .map(|v| match v {
+            Value::IntN(_, b) | Value::Int(b) => Ok(*b as u8),
+            other => Err(type_error(format!("write_bytes() data must be list[uint8], it holds a {}", type_name(other)))),
+        })
+        .collect::<InterpResult<_>>()?;
     io_result(std::fs::write(&path, bytes).map(|_| Value::None).map_err(|e| fs_err("write", &path, e)))
 }
 
@@ -577,8 +581,18 @@ pub(crate) fn bi_getopt(_i: &mut Interp, args: Vec<Value>) -> InterpResult<Value
 /// the file's bytes from their hexadecimal text.
 pub(crate) fn bi_embed_bytes(_interp: &mut Interp, args: Vec<Value>) -> InterpResult<Value> {
     let Some(Value::Str(s)) = args.first() else { return Err(type_error("__embed_bytes(hex: str)".to_string())) };
-    let digit = |c: u8| if c >= b'a' { c - b'a' + 10 } else { c - b'0' };
-    let items: Vec<Value> = s.as_bytes().chunks_exact(2).map(|p| Value::IntN(crate::num::Num::U8, (digit(p[0]) * 16 + digit(p[1])) as i64)).collect();
+    // the compiler's hex (two digits a byte); anything else is refused,
+    // not decoded into other bytes
+    let bad = || type_error("__embed_bytes(hex: str): not hex digits in pairs".to_string());
+    if s.len() % 2 != 0 {
+        return Err(bad());
+    }
+    let digit = |c: u8| (c as char).to_digit(16).map(|d| d as i64).ok_or_else(bad);
+    let items: Vec<Value> = s
+        .as_bytes()
+        .chunks_exact(2)
+        .map(|p| Ok(Value::IntN(crate::num::Num::U8, digit(p[0])? * 16 + digit(p[1])?)))
+        .collect::<InterpResult<_>>()?;
     Ok(Value::List(Rc::new(RefCell::new(items))))
 }
 
@@ -1847,10 +1861,17 @@ pub(crate) fn m_str_join(_i: &mut Interp, recv: Value, args: Vec<Value>) -> Inte
     let parts = one_arg(args, "join")?;
     match (recv, parts) {
         (Value::Str(sep), Value::List(l)) => {
-            let parts: Vec<String> = l.borrow().iter().map(|v| match v {
-                Value::Str(s) => s.to_string(),
-                _ => String::new(),
-            }).collect();
+            // Python's TypeError for an item that is no str (it was
+            // joined as "")
+            let parts: Vec<String> = l
+                .borrow()
+                .iter()
+                .enumerate()
+                .map(|(i, v)| match v {
+                    Value::Str(s) => Ok(s.to_string()),
+                    other => Err(type_error(format!("sequence item {}: expected str instance, {} found", i, type_name(other)))),
+                })
+                .collect::<InterpResult<_>>()?;
             Ok(Value::Str(Rc::new(parts.join(sep.as_str()))))
         }
         _ => Err(type_error("join() takes a list of strings".to_string())),

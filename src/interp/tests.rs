@@ -1074,3 +1074,89 @@ fn pow_by_a_big_exponent_overflows() {
     let err = run("def main():\n    var e = 4294967296\n    print(2 ** e)\n").unwrap_err();
     assert!(err.contains("integer overflow"), "{}", err);
 }
+
+/// A keyword argument in a call of a function value (its type names no
+/// parameter) is a TypeError, as the compiled modes' dynamic call is: the
+/// interpreter dropped it and ran with the default.
+#[test]
+fn call_keywords_checked() {
+    let f = "def f(a: int, b: int = 0) -> int:\n    return a + b\n\n";
+    let err = run(&format!("{}def main():\n    var g = f\n    print(g(1, b = 2))\n", f)).unwrap_err();
+    assert!(err.contains("keyword argument `b` in a call of a function value"), "{}", err);
+    assert_eq!(run(&format!("{}def main():\n    var g = f\n    print(f(1, b = 2), f(b = 1, a = 5), g(1, 2))\n", f)).unwrap(), "3 6 3\n");
+}
+
+/// A detached future's failure is reported through the interpreter's
+/// stderr buffer, in its place among the output (it went to the host's
+/// stderr directly, ahead of buffered output).
+#[test]
+fn detached_future_failure_in_the_err_buffer() {
+    let mut interp = Interp::new();
+    interp.run_source(r#""""spawn_local."""
+
+from std.future import spawn_local, sleep, block_on
+
+
+async def worker(name: str, delay: float) -> int:
+    """Sleep, print, return.
+
+    name: its name.
+    delay: how long.
+    returns: the name's length.
+    """
+    await sleep(delay)
+    print("done", name)
+    return len(name)
+
+
+async def failing() -> int throws ValueError:
+    """Fail after a while.
+
+    returns: never.
+    throws ValueError: always.
+    """
+    await sleep(0.01)
+    raise ValueError("boom")
+
+
+async def root() -> int throws ValueError:
+    """Start three, await one.
+
+    returns: a sum.
+    throws ValueError: a start.
+    """
+    var a = spawn_local(worker("slow", 0.05))
+    spawn_local(worker("fast", 0.01)).detach()
+    spawn_local(failing()).detach()
+    print("started")
+    var n = await a
+    await sleep(0.02)
+    return n
+
+
+def main() throws ValueError:
+    """Run.
+
+    throws ValueError: a start.
+    """
+    print(block_on(root()))
+    var h = spawn_local(worker("inline", 0.0))
+    print("outside")
+    print(block_on(h))
+"#).ok().unwrap();
+    let err: Vec<String> = interp.err.borrow().iter().map(|(_, l)| l.clone()).collect();
+    assert!(err.iter().any(|l| l == "detached future failed: ValueError: boom\n"), "{:?}", err);
+}
+
+/// Ordering compares each fixed-width int by its own kind's value, and
+/// an int beside one by its value.
+#[test]
+fn ordering_of_fixed_width_ints() {
+    use std::cmp::Ordering::*;
+    let u = Value::IntN(crate::num::Num::U64, -1); // 2**64 - 1
+    let i = Value::IntN(crate::num::Num::I8, -1);
+    assert_eq!(expr::value_ord(&i, &u), Some(Less));
+    assert_eq!(expr::value_ord(&u, &i), Some(Greater));
+    assert_eq!(expr::value_ord(&Value::Int(5), &i), Some(Greater));
+    assert_eq!(expr::value_ord(&u, &Value::Int(5)), Some(Greater));
+}

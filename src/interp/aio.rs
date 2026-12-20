@@ -68,6 +68,16 @@ impl LocalSlot {
         Some(self.site)
     }
 
+    /// A failure's report, taken out unless the handle was awaited (the
+    /// await raised it): written by the interpreter where the handle
+    /// goes.
+    pub(crate) fn take_report(&mut self) -> Option<String> {
+        if self.awaited {
+            return None;
+        }
+        self.report.take()
+    }
+
     /// The value its future gave, taken out (the handle is going: the
     /// value goes with it); a failure stays for the report.
     pub(crate) fn take_value(&mut self) -> Option<Value> {
@@ -86,6 +96,8 @@ impl Drop for LocalSlot {
             let m = format!("the future started by spawn_local at {} was dropped without await or detach()", super::site_text(site));
             super::note_dropped_handle(m);
         }
+        // a handle the interpreter did not let go itself (`run_drop`
+        // writes the report among the output, in its place)
         if !self.awaited {
             if let Some(m) = &self.report {
                 eprintln!("detached future failed: {}", m);
@@ -172,11 +184,22 @@ impl Interp {
         self.exec.as_ref().map_or(false, |e| e.current.is_some())
     }
 
-    fn coro_new(&mut self, fut: Value, parent: Option<usize>) -> usize {
+    /// A detached future's failure, written to stderr in its place among
+    /// the program's output (as every other stderr line of the
+    /// interpreter).
+    pub(crate) fn report_detached(&mut self, m: &str) {
+        let at = self.out.borrow().len();
+        self.err.borrow_mut().push((at, format!("detached future failed: {}\n", m)));
+        self.output_written(true);
+    }
+
+    fn coro_new(&mut self, fut: Value, parent: Option<usize>) -> InterpResult<usize> {
         let ip: *mut Interp = self;
+        // a stack the system cannot give: a panic of the program, as a
+        // task's or a generator's (never the host's)
+        let stack = DefaultStack::new(CORO_STACK_SIZE).map_err(|_| Signal::Panic(exception("RuntimeError", "out of memory (a future's stack)")))?;
         let ex = self.exec_mut();
         let id = ex.coros.len();
-        let stack = DefaultStack::new(CORO_STACK_SIZE).expect("coroutine stack");
         let co = Coroutine::with_stack(stack, move |y: &Yielder<(), ()>, ()| {
             // SAFETY: the interpreter outlives its executor's coroutines,
             // and only the running coroutine touches it
@@ -186,7 +209,7 @@ impl Interp {
         });
         ex.coros.push(Entry { co: Some(co), yielder: std::ptr::null(), result: None, parent, pending: 0, local: None });
         ex.ready.push_back(id);
-        id
+        Ok(id)
     }
 
     /// Suspend the current coroutine until what it registered wakes it.
@@ -226,7 +249,7 @@ impl Interp {
                         }
                         None => {
                             if let Some(m) = report {
-                                eprintln!("detached future failed: {}", m);
+                                self.report_detached(&m);
                             }
                         }
                     }
@@ -297,7 +320,7 @@ impl Interp {
     }
 
     fn exec_loop(&mut self, fut: Value) -> InterpResult<Value> {
-        let root = self.coro_new(fut, None);
+        let root = self.coro_new(fut, None)?;
         loop {
             if let Some(r) = self.exec_mut().coros[root].result.take() {
                 return r;
@@ -367,7 +390,7 @@ impl Interp {
     pub(crate) fn aio_gather(&mut self, futs: Vec<Value>) -> InterpResult<Value> {
         let results: Vec<InterpResult<Value>> = if self.in_coroutine() {
             let me = self.exec_mut().current.unwrap();
-            let kids: Vec<usize> = futs.into_iter().map(|f| self.coro_new(f, Some(me))).collect();
+            let kids: Vec<usize> = futs.into_iter().map(|f| self.coro_new(f, Some(me))).collect::<InterpResult<_>>()?;
             self.exec_mut().coros[me].pending = kids.len();
             if !kids.is_empty() {
                 self.coro_suspend();
@@ -385,12 +408,12 @@ impl Interp {
 
     /// Start a future on the running executor, beside the caller; outside
     /// one, run it to its end now.
-    pub(crate) fn aio_spawn_local(&mut self, fut: Value, site: Option<crate::lexer::Span>) -> Value {
+    pub(crate) fn aio_spawn_local(&mut self, fut: Value, site: Option<crate::lexer::Span>) -> InterpResult<Value> {
         let mut made = LocalSlot::default();
         made.site = site;
         let slot = Rc::new(RefCell::new(made));
         if self.in_coroutine() {
-            let id = self.coro_new(fut, None);
+            let id = self.coro_new(fut, None)?;
             self.exec_mut().coros[id].local = Some(Rc::downgrade(&slot));
             let exec = self.exec_mut().id;
             let mut s = slot.borrow_mut();
@@ -406,7 +429,7 @@ impl Interp {
             s.report = report;
             s.result = Some(r);
         }
-        aio_value(AioFuture::Local(slot))
+        Ok(aio_value(AioFuture::Local(slot)))
     }
 
     /// Await a spawn_local handle: its future's result, once it ended.
@@ -886,7 +909,7 @@ pub(crate) fn bi_sleep(_interp: &mut Interp, args: Vec<Value>) -> InterpResult<V
 /// loop; the handle, awaited, gives its result
 pub(crate) fn bi_spawn_local(interp: &mut Interp, args: Vec<Value>) -> InterpResult<Value> {
     let fut = one_arg(args, "spawn_local")?;
-    Ok(interp.aio_spawn_local(fut, None))
+    interp.aio_spawn_local(fut, None)
 }
 
 /// `gather(futures) -> Future[list[T]]`
