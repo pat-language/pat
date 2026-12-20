@@ -494,6 +494,7 @@ pub(crate) fn bi_argv(interp: &mut Interp, _args: Vec<Value>) -> InterpResult<Va
 /// ValueError` (std.args): glibc-getopt-style parsing, mirroring
 /// runtime/std/args.pat's `__args_getopt` (the compiled modes).
 pub(crate) fn bi_getopt(_i: &mut Interp, args: Vec<Value>) -> InterpResult<Value> {
+    arity(&args, 2, "getopt")?;
     let list = match &args[0] {
         Value::List(l) => l.borrow().clone(),
         _ => return Err(type_error("getopt: the arguments are not a list".to_string())),
@@ -550,7 +551,8 @@ pub(crate) fn bi_getopt(_i: &mut Interp, args: Vec<Value>) -> InterpResult<Value
                 let cs = c.to_string();
                 if valued.contains(c) {
                     if k < chars.len() {
-                        values.push((Value::Str(Rc::new(cs)), Value::Str(Rc::new(a[k..].to_string()))));
+                        // the rest of the group, by characters (`-é13`)
+                        values.push((Value::Str(Rc::new(cs)), Value::Str(Rc::new(chars[k..].iter().collect()))));
                     } else if i < list.len() {
                         values.push((Value::Str(Rc::new(cs)), list[i].clone()));
                         i += 1;
@@ -1021,28 +1023,34 @@ fn checked(a: &Value, op: crate::ast::BinOp, b: &Value) -> Value {
 }
 
 pub(crate) fn m_checked_add(_i: &mut Interp, recv: Value, args: Vec<Value>) -> InterpResult<Value> {
+    arity(&args, 1, "checked_add")?;
     Ok(checked(&recv, crate::ast::BinOp::Add, &args[0]))
 }
 
 pub(crate) fn m_checked_sub(_i: &mut Interp, recv: Value, args: Vec<Value>) -> InterpResult<Value> {
+    arity(&args, 1, "checked_sub")?;
     Ok(checked(&recv, crate::ast::BinOp::Sub, &args[0]))
 }
 
 pub(crate) fn m_checked_mul(_i: &mut Interp, recv: Value, args: Vec<Value>) -> InterpResult<Value> {
+    arity(&args, 1, "checked_mul")?;
     Ok(checked(&recv, crate::ast::BinOp::Mul, &args[0]))
 }
 
 pub(crate) fn m_checked_div(_i: &mut Interp, recv: Value, args: Vec<Value>) -> InterpResult<Value> {
+    arity(&args, 1, "checked_div")?;
     Ok(checked(&recv, crate::ast::BinOp::Div, &args[0]))
 }
 
 pub(crate) fn m_checked_mod(_i: &mut Interp, recv: Value, args: Vec<Value>) -> InterpResult<Value> {
+    arity(&args, 1, "checked_mod")?;
     Ok(checked(&recv, crate::ast::BinOp::Mod, &args[0]))
 }
 
 /// `a.rem(b)`: the truncated remainder, with the dividend's sign
 /// (`(-7).rem(2)` is -1); a zero divisor panics as `%` does.
 pub(crate) fn m_rem(_i: &mut Interp, recv: Value, args: Vec<Value>) -> InterpResult<Value> {
+    arity(&args, 1, "rem")?;
     let (x, y) = match (&recv, &args[0]) {
         (Value::IntN(k, a), Value::IntN(_, b)) => (k.value(*a), k.value(*b)),
         (Value::Int(a), Value::Int(b)) => (*a as i128, *b as i128),
@@ -1060,14 +1068,17 @@ pub(crate) fn m_rem(_i: &mut Interp, recv: Value, args: Vec<Value>) -> InterpRes
 }
 
 pub(crate) fn m_wrapping_add(_i: &mut Interp, recv: Value, args: Vec<Value>) -> InterpResult<Value> {
+    arity(&args, 1, "wrapping_add")?;
     Ok(wrapping(&recv, crate::ast::BinOp::Add, &args[0]))
 }
 
 pub(crate) fn m_wrapping_sub(_i: &mut Interp, recv: Value, args: Vec<Value>) -> InterpResult<Value> {
+    arity(&args, 1, "wrapping_sub")?;
     Ok(wrapping(&recv, crate::ast::BinOp::Sub, &args[0]))
 }
 
 pub(crate) fn m_wrapping_mul(_i: &mut Interp, recv: Value, args: Vec<Value>) -> InterpResult<Value> {
+    arity(&args, 1, "wrapping_mul")?;
     Ok(wrapping(&recv, crate::ast::BinOp::Mul, &args[0]))
 }
 
@@ -1373,13 +1384,17 @@ pub(crate) fn m_list_permute(_i: &mut Interp, recv: Value, args: Vec<Value>) -> 
     let mut out = Vec::with_capacity(items.len());
     for k in p.borrow().iter() {
         let Value::Int(k) = k else { return Err(type_error("__permute() takes a list of positions".to_string())) };
-        out.push(items[*k as usize].clone());
+        let Some(x) = usize::try_from(*k).ok().and_then(|k| items.get(k)) else {
+            return Err(Signal::Panic(exception("IndexError", "list index out of bounds")));
+        };
+        out.push(x.clone());
     }
     *l.borrow_mut() = out;
     Ok(Value::None)
 }
 
 pub(crate) fn m_list_swap(_i: &mut Interp, recv: Value, args: Vec<Value>) -> InterpResult<Value> {
+    arity(&args, 2, "swap")?;
     let Value::List(l) = recv else { unreachable!() };
     let mut l = l.borrow_mut();
     let n = l.len() as i64;

@@ -297,6 +297,7 @@ fn format_ok(format: &str, kind: char, itemsize: isize) -> bool {
 /// `py_set_array(name, a) -> Result[none, ValueError]`: `a` copied into a
 /// new NumPy array bound to `name` in `__main__`.
 pub(crate) fn bi_py_set_array(_interp: &mut Interp, args: Vec<Value>) -> InterpResult<Value> {
+    arity(&args, 2, "py_set_array")?;
     let name = match &args[0] {
         Value::Str(s) => s.to_string(),
         other => return Err(type_error(format!("py_set_array() expects a str, got {}", type_name(other)))),
@@ -348,6 +349,7 @@ pub(crate) fn bi_py_set_array(_interp: &mut Interp, args: Vec<Value>) -> InterpR
 /// `Result[ndarray[T, N], ValueError]`: the value's buffer, read-only. The
 /// compiled modes borrow it; the interpreter copies it.
 pub(crate) fn bi_py_eval_array(_interp: &mut Interp, args: Vec<Value>) -> InterpResult<Value> {
+    arity(&args, 3, "py_eval_array")?;
     let expr = match &args[0] {
         Value::Str(s) => s.to_string(),
         other => return Err(type_error(format!("py_eval_array() expects a str, got {}", type_name(other)))),

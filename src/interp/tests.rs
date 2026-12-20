@@ -939,3 +939,38 @@ fn load_npy_rejects_hostile_headers() {
         assert!(out.starts_with("Err(IoError(") && out.contains(what), "{}: {}", name, out);
     }
 }
+
+/// A native function called with too few arguments is a TypeError
+/// naming it (it indexed its arguments and panicked), and `getopt`
+/// splits a short option's group by characters (`-é13`).
+#[test]
+fn native_arity_and_getopt_chars() {
+    let mut interp = Interp::new();
+    let msg = |interp: &mut Interp, r: InterpResult<Value>| match r {
+        Err(sig) => interp.signal_message(&sig),
+        Ok(v) => format!("ok {}", to_display(&v)),
+    };
+    let r = builtins::bi_getopt(&mut interp, vec![]);
+    assert!(msg(&mut interp, r).contains("getopt() takes 2 arguments, got 0"));
+    let r = builtins::m_checked_add(&mut interp, Value::Int(1), vec![]);
+    assert!(msg(&mut interp, r).contains("checked_add() takes 1 argument, got 0"));
+    let r = builtins::m_wrapping_mul(&mut interp, Value::Int(1), vec![]);
+    assert!(msg(&mut interp, r).contains("TypeError"));
+    let r = builtins::m_rem(&mut interp, Value::Int(1), vec![]);
+    assert!(msg(&mut interp, r).contains("TypeError"));
+    let l = Value::List(Rc::new(RefCell::new(vec![Value::Int(1)])));
+    let r = builtins::m_list_swap(&mut interp, l.clone(), vec![Value::Int(0)]);
+    assert!(msg(&mut interp, r).contains("TypeError"));
+    let pos = Value::List(Rc::new(RefCell::new(vec![Value::Int(5)])));
+    let r = builtins::m_list_permute(&mut interp, l, vec![pos]);
+    assert!(msg(&mut interp, r).contains("IndexError"));
+    for f in [array::bi_matmul, array::bi_load_npy, array::bi_slice, array::bi_ndarray1] {
+        let r = f(&mut interp, vec![]);
+        assert!(msg(&mut interp, r).contains("TypeError"));
+    }
+    let r = interp.run_source(
+        "import std.args\n\ndef main():\n    var r = getopt([\"-é13\", \"x\"], \"é\")\n    print(r[1][\"é\"], r[2])\n",
+    );
+    assert!(r.is_ok(), "{:?}", r.err().map(|s| interp.signal_message(&s)));
+    assert_eq!(interp.output(), "13 [x]\n");
+}

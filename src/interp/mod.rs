@@ -1113,6 +1113,16 @@ fn compop_trait(op: CompOp) -> (&'static str, &'static str) {
     }
 }
 
+/// A native function's arity check: `n` arguments, else a TypeError
+/// naming the function (a native function indexes its arguments after
+/// it).
+pub(crate) fn arity(args: &[Value], n: usize, name: &str) -> InterpResult<()> {
+    if args.len() != n {
+        return Err(type_error(format!("{}() takes {} argument{}, got {}", name, n, if n == 1 { "" } else { "s" }, args.len())));
+    }
+    Ok(())
+}
+
 fn one_arg(args: Vec<Value>, name: &str) -> InterpResult<Value> {
     if args.len() != 1 {
         return Err(type_error(format!("{}() takes exactly 1 argument", name)));

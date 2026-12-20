@@ -30,9 +30,7 @@ fn err(type_name: &str, msg: &str) -> Value {
 }
 
 fn args_n(args: Vec<Value>, n: usize, name: &str) -> InterpResult<Vec<Value>> {
-    if args.len() != n {
-        return Err(type_error(format!("{}() takes {} argument(s)", name, n)));
-    }
+    arity(&args, n, name)?;
     Ok(args)
 }
 
@@ -500,9 +498,7 @@ impl Subject {
 }
 
 fn subject(args: &[Value], n: usize, name: &str) -> InterpResult<Subject> {
-    if args.len() != n {
-        return Err(type_error(format!("{}() takes {} argument(s)", name, n)));
-    }
+    arity(args, n, name)?;
     Ok(Subject::of(&str_of(&args[0], "s")?))
 }
 

@@ -144,6 +144,7 @@ fn array_of(v: &Value) -> &Rc<ArrayVal> {
 /// ndarray(xs) (the MIR's `__ndarray1(xs, kind, rank)`): a nested list
 /// or a range.
 pub(crate) fn bi_ndarray1(_i: &mut Interp, args: Vec<Value>) -> InterpResult<Value> {
+    arity(&args, 3, "ndarray")?;
     let kind = int_of(&args[1])? as u8 as char;
     let rank = int_of(&args[2])? as usize;
     if let Value::Range(a, b, c) = &args[0] {
@@ -191,6 +192,7 @@ fn fill(kind: char, shape: &[i64], xs: &Value, d: usize, out: &mut Vec<Value>) -
 
 /// ndarray(shape, fill) (`__ndarray2(shape, fill, kind, rank)`).
 pub(crate) fn bi_ndarray2(_i: &mut Interp, args: Vec<Value>) -> InterpResult<Value> {
+    arity(&args, 3, "ndarray")?;
     let kind = int_of(&args[2])? as u8 as char;
     let shape: Vec<i64> = match &args[0] {
         Value::Tuple(t) => t.iter().map(int_of).collect::<InterpResult<_>>()?,
@@ -823,15 +825,18 @@ pub(crate) fn pow(interp: &mut Interp, a: &Value, n: i64) -> InterpResult<Value>
 }
 
 pub(crate) fn bi_inv(interp: &mut Interp, args: Vec<Value>) -> InterpResult<Value> {
+    arity(&args, 1, "inv")?;
     inv(interp, args[0].clone())
 }
 
 pub(crate) fn bi_array_pow(interp: &mut Interp, args: Vec<Value>) -> InterpResult<Value> {
+    arity(&args, 2, "pow")?;
     let n = int_of(&args[1])?;
     pow(interp, &args[0], n)
 }
 
 pub(crate) fn bi_matmul(interp: &mut Interp, args: Vec<Value>) -> InterpResult<Value> {
+    arity(&args, 2, "matmul")?;
     let (x, y) = (array_of(&args[0]).clone(), array_of(&args[1]).clone());
     if x.shape.len() != 2 || y.shape.len() != 2 || x.shape[1] != y.shape[0] {
         return Err(panic("RuntimeError", &format!("matmul of shapes {} and {}", shape_text(&x.shape), shape_text(&y.shape))));
@@ -903,6 +908,7 @@ type SyevdD = unsafe extern "C" fn(
 /// dsyevd where the process has one, else `eigh_fallback` (the same
 /// steps as runtime/c/platform.c's).
 pub(crate) fn bi_eigh(_interp: &mut Interp, args: Vec<Value>) -> InterpResult<Value> {
+    arity(&args, 1, "eigh")?;
     let x = array_of(&args[0]).clone();
     if x.shape.len() != 2 || x.shape[0] != x.shape[1] {
         return Err(panic(
@@ -1288,6 +1294,7 @@ fn npy_err(path: &str, what: &str) -> Value {
 }
 
 pub(crate) fn bi_save_npy(_i: &mut Interp, args: Vec<Value>) -> InterpResult<Value> {
+    arity(&args, 2, "save_npy")?;
     let Value::Str(path) = &args[0] else { return Err(type_error("save_npy() path must be str".to_string())) };
     let a = array_of(&args[1]);
     let Some(descr) = npy_descr(a.kind) else { return Ok(npy_err(path, "bfloat16 has no .npy dtype")) };
@@ -1385,6 +1392,7 @@ fn npy_bytes(shape: &[i64], w: usize) -> Option<usize> {
 /// runtime reads it (a C string: up to its first NUL byte), and a
 /// malformed one is an IoError with the compiled modes' message.
 pub(crate) fn bi_load_npy(_i: &mut Interp, args: Vec<Value>) -> InterpResult<Value> {
+    arity(&args, 3, "load_npy")?;
     let Value::Str(path) = &args[0] else { return Err(type_error("load_npy() path must be str".to_string())) };
     let kind = int_of(&args[1])? as u8 as char;
     let rank = int_of(&args[2])?;
@@ -1497,6 +1505,7 @@ pub(crate) fn array_from_bytes(kind: char, shape: Vec<i64>, bytes: &[u8]) -> Val
 
 /// `lo:hi` in a multi-axis subscript: a range carrying the bounds.
 pub(crate) fn bi_slice(_i: &mut Interp, args: Vec<Value>) -> InterpResult<Value> {
+    arity(&args, 2, "slice")?;
     Ok(Value::Range(int_of(&args[0])?, int_of(&args[1])?, 1))
 }
 
