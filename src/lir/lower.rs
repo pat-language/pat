@@ -7567,7 +7567,8 @@ impl<M: Module> Codegen<M> {
                 if let Some((lo, hi, step)) = self.range_bounds(builder, targets, iter, vars)? {
                     // `for i in range(...)`: a counted loop, the counter a
                     // raw int (nothing materialized)
-                    self.lower_counted_for(builder, &targets[0], lo, hi, step, body, vars, terminated, loops)?;
+                    let unit = Self::unit_step(iter);
+                    self.lower_counted_for(builder, &targets[0], lo, hi, step, unit, body, vars, terminated, loops)?;
                     return Ok(());
                 }
                 // `for x in v` of a simd: its lanes in order, from a vector
@@ -8047,6 +8048,20 @@ impl<M: Module> Codegen<M> {
         Ok(raw)
     }
 
+    /// Whether a `range(...)` call steps by 1 or -1: no step argument, or
+    /// the literal 1 or -1.
+    fn unit_step(iter: &crate::mir::MirExpr) -> bool {
+        let MirExprKind::Call { args, .. } = &iter.kind else { return false };
+        if args.len() < 3 {
+            return true;
+        }
+        match &args[2].kind {
+            MirExprKind::Int(1) => true,
+            MirExprKind::UnaryOp { op: crate::ast::UnOp::Neg, e } => matches!(e.kind, MirExprKind::Int(1)),
+            _ => false,
+        }
+    }
+
     /// `for x in range(...)` with one target and the prelude's `range`:
     /// the raw bounds (lo, hi, step), or None when the loop iterates
     /// anything else.
@@ -8103,6 +8118,7 @@ impl<M: Module> Codegen<M> {
         lo: Value,
         hi: Value,
         step: Value,
+        unit: bool,
         body: &MirBlock,
         vars: &mut Vars,
         terminated: &mut bool,
@@ -8144,11 +8160,19 @@ impl<M: Module> Codegen<M> {
         *terminated = false;
         builder.switch_to_block(incr_b);
         let i_v2 = builder.use_var(counter);
-        // a step past an int's range ends the loop (the last value was
-        // the range's last: `range(0, 2**63 - 1, 2**62)`)
-        let (i_next, past) = builder.ins().sadd_overflow(i_v2, step);
-        builder.def_var(counter, i_next);
-        builder.ins().brif(past, end_b, &[], cond_b, &[]);
+        if unit {
+            // a step of 1 from i < hi (or -1 from i > hi) stays within
+            // an int's range: the plain add keeps the loop tight
+            let i_next = builder.ins().iadd(i_v2, step);
+            builder.def_var(counter, i_next);
+            builder.ins().jump(cond_b, &[]);
+        } else {
+            // a step past an int's range ends the loop (the last value
+            // was the range's last: `range(0, 2**63 - 1, 2**62)`)
+            let (i_next, past) = builder.ins().sadd_overflow(i_v2, step);
+            builder.def_var(counter, i_next);
+            builder.ins().brif(past, end_b, &[], cond_b, &[]);
+        }
         builder.switch_to_block(end_b);
         Ok(())
     }

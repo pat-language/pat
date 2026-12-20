@@ -2,7 +2,6 @@
 value at a time, indexed against their exact count, and `len()` an
 overflow when the count does not fit an int."""
 
-
 def main():
     """Print a huge range's values and length."""
     var lo = -9223372036854775807 - 1
@@ -28,4 +27,10 @@ def main():
             break
     print(m, len(range(5, -5, -3)), len(range(lo, 9223372036854775807, 3)))
     print(r == range(lo, 9223372036854775806))
+    var edge = 0
+    for i in range(9223372036854775804, 9223372036854775807):
+        edge += 1
+    for i in range(-9223372036854775805, lo, -1):
+        edge += 1
+    print(edge)
     print(len(r))
