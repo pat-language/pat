@@ -3817,18 +3817,30 @@ static FmtSpec fmt_parse(const char *s) {
         if (!sp.align) { strcpy(sp.fill, "0"); sp.align = '='; }
         i++;
     }
-    while (i < n && s[i] >= '0' && s[i] <= '9') sp.width = sp.width * 10 + (s[i++] - '0');
+    /* a width or a precision over int64: Python's error */
+    while (i < n && s[i] >= '0' && s[i] <= '9')
+        if (__builtin_mul_overflow(sp.width, (int64_t)10, &sp.width) || __builtin_add_overflow(sp.width, (int64_t)(s[i++] - '0'), &sp.width))
+            fmt_fail("Too many decimal digits in format string");
     if (i < n && (s[i] == ',' || s[i] == '_')) sp.grouping = s[i++];
     if (i < n && s[i] == '.') {
         i++;
         if (!(i < n && s[i] >= '0' && s[i] <= '9')) fmt_fail("Format specifier missing precision");
         sp.precision = 0;
-        while (i < n && s[i] >= '0' && s[i] <= '9') sp.precision = sp.precision * 10 + (s[i++] - '0');
+        while (i < n && s[i] >= '0' && s[i] <= '9')
+            if (__builtin_mul_overflow(sp.precision, (int64_t)10, &sp.precision) || __builtin_add_overflow(sp.precision, (int64_t)(s[i++] - '0'), &sp.precision))
+                fmt_fail("Too many decimal digits in format string");
     }
+    /* Python's bound on a precision; a width has the same, which keeps
+     * a formatted text within 2 GiB */
+    if (sp.width > INT32_MAX) fmt_fail("width too big");
+    if (sp.precision > INT32_MAX) fmt_fail("precision too big");
     if (i < n) {
         if (!strchr("sdboxXceEfFgG%", s[i])) {
+            /* the code's character whole: its UTF-8 bytes */
             char buf[80];
-            snprintf(buf, sizeof buf, "Unknown format code '%c'", s[i]);
+            int k = (int)utf8_len1((unsigned char)s[i]);
+            if (k > n - i) k = (int)(n - i);
+            snprintf(buf, sizeof buf, "Unknown format code '%.*s'", k, s + i);
             fmt_fail(buf);
         }
         sp.ty = s[i++];
@@ -3988,14 +4000,22 @@ void *pat_format(void *v, void *specv) {
                 break;
             }
             case 'c': {
+                /* Python's: the character aligned as a number (right,
+                 * `0` pads it), with no sign, `#` or grouping */
+                if (sp.sign != '-') fmt_fail("Sign not allowed with integer format specifier 'c'");
+                if (sp.alt) fmt_fail("Alternate form (#) not allowed with integer format specifier 'c'");
+                if (sp.grouping) {
+                    char m[40];
+                    snprintf(m, sizeof m, "Cannot specify '%c' with 'c'.", sp.grouping);
+                    fmt_fail(m);
+                }
+                if (neg || a > 0x10FFFF || (a >= 0xD800 && a <= 0xDFFF)) fmt_fail("%c arg not in range(0x110000)");
                 void *c = pat_box_char((int64_t)a);
                 void *ds = pat_display(c);
-                FmtSpec s2 = sp;
-                s2.ty = 0;
-                void *r = fmt_text(pat_str_cstr(ds), &s2);
+                snprintf(d, sizeof d, "%s", pat_str_cstr(ds));
                 pat_release(ds);
                 pat_release(c);
-                return r;
+                break;
             }
             default: fmt_fail_code(sp.ty, "an int");
         }

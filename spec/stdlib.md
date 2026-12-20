@@ -503,11 +503,15 @@ sqrt` is allowed and redundant); a program's own definition of the name
   `{x:.2f}`, `{n:>8,}`, `{n:#x}`, `{s:^10}`, `{r:.1%}`, `{x:.3e}`,
   `{x:g}`. Types: `s` (a string), `d b o x X c` (an int), `e E f F g G %`
   (a float, or an int converted); none: the value's own (a float with a
-  precision and no type is Python's `g` keeping a `.0`). Numbers align
+  precision and no type is Python's `g` keeping a `.0`). `c` writes the
+  int's character (0 to 0x10FFFF, not a surrogate), aligned as a number;
+  with a sign, `#` or a grouping it is a ValueError, as Python's. Numbers align
   right, the rest left; `0` pads after the sign, with the grouping when
   there is one (`{1234:09,}` is `0,001,234`). The digits are the exact
-  value's, correctly rounded (`{0.125:.2f}` is `0.12`, as Python). The
-  spec is checked at compile time; nested specs (`{x:{w}}`) are not
+  value's, correctly rounded (`{0.125:.2f}` is `0.12`, as Python). A
+  width and a precision are at most 2,147,483,647 (Python's bound on a
+  precision; a larger one is `width too big` or `precision too big`).
+  The spec is checked at compile time; nested specs (`{x:{w}}`) are not
   supported.
 - `format(x, spec: str) -> str` — the same at run time (a spec that does
   not apply to the value panics, `ValueError: Unknown format code 'd'

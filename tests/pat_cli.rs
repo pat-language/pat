@@ -11530,6 +11530,62 @@ fn npy_hostile_files_in_every_mode() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// `format(x, spec)` on the specs std's fuzzer found apart (fuzz/std's
+/// fmt harness): a width or a precision over 2^31 - 1 is a ValueError
+/// (a huge width aborted the interpreter), a precision over Rust's
+/// formatter's 65,535 is written out, and `c` formats a character as
+/// Python does (aligned as a number, no sign, `#` or grouping), and an
+/// unknown code is named whole, the same in every mode.
+#[test]
+fn format_spec_limits_in_every_mode() {
+    let dir = std::env::temp_dir().join(format!("pat_cli_fmt_limits_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let src = r#""""format(x, spec) with the spec and the value from the arguments."""
+
+from std.args import argv
+
+
+def main():
+    """Format an int, or a float with an f after it, by the spec."""
+    var a = argv()
+    var s = ""
+    if a[1].ends_with("f"):
+        s = format(a[1].slice(0, len(a[1]) - 1).parse_float().unwrap(), a[0])
+    else:
+        s = format(a[1].parse_int().unwrap(), a[0])
+    print(len(s), s if len(s) < 40 else s.slice(0, 12) + "..." + s.slice(len(s) - 4, len(s)))
+"#;
+    std::fs::write(dir.join("f.pat"), src).unwrap();
+    let cases: &[(&str, &str, &str)] = &[
+        ("2147483648", "1", "panic: ValueError: width too big"),
+        ("72036854775808", "1", "panic: ValueError: width too big"),
+        (".2147483648f", "1.5f", "panic: ValueError: precision too big"),
+        ("99999999999999999999", "1", "panic: ValueError: Too many decimal digits in format string"),
+        (".70000f", "0.5f", "70002 0.5000000000...0000"),
+        (".70000%", "0.5f", "70004 50.000000000...000%"),
+        (".70000e", "0.1f", "70006 1.0000000000...e-01"),
+        (".70000g", "0.1f", "57 0.1000000000...5625"),
+        ("05c", "65", "5 0000A"),
+        ("5c", "233", "5     é"),
+        ("^5c", "65", "5   A  "),
+        ("+c", "65", "panic: ValueError: Sign not allowed with integer format specifier 'c'"),
+        ("#c", "65", "panic: ValueError: Alternate form (#) not allowed with integer format specifier 'c'"),
+        (",c", "65", "panic: ValueError: Cannot specify ',' with 'c'."),
+        ("c", "-4294967231", "panic: ValueError: %c arg not in range(0x110000)"),
+        ("c", "55296", "panic: ValueError: %c arg not in range(0x110000)"),
+        ("é", "1", "panic: ValueError: Unknown format code 'é'"),
+    ];
+    for (mode, c) in every_mode_commands(&dir, "f.pat") {
+        for (spec, value, want) in cases {
+            let out = Command::new(c.get_program()).args(c.get_args()).args([spec, value]).current_dir(&dir).output().unwrap();
+            let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+            assert_eq!(text.lines().last().unwrap_or(""), *want, "{} {} {}", mode, spec, value);
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// STARTTLS (tests/data/tls/starttls.pat): a connection greeted in
 /// clear by a local server (tests/data/tls/starttls_server.py, Python's
 /// ssl on the server side) is switched to TLS on its own socket by

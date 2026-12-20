@@ -27,6 +27,12 @@ pub struct Spec {
     pub ty: Option<char>,
 }
 
+/// A width's or a precision's digits: at most int64's largest value, as
+/// Python's (and the runtime's) parser takes.
+fn digits_value(ds: &[char]) -> Result<usize, String> {
+    ds.iter().collect::<String>().parse::<i64>().ok().and_then(|v| usize::try_from(v).ok()).ok_or_else(|| "Too many decimal digits in format string".to_string())
+}
+
 /// Parse a specification; Err: what is wrong (Python's messages).
 pub fn parse(s: &str) -> Result<Spec, String> {
     let cs: Vec<char> = s.chars().collect();
@@ -62,7 +68,7 @@ pub fn parse(s: &str) -> Result<Spec, String> {
         i += 1;
     }
     if i > start {
-        spec.width = cs[start..i].iter().collect::<String>().parse().map_err(|_| "Too many decimal digits in format string".to_string())?;
+        spec.width = digits_value(&cs[start..i])?;
     }
     if i < cs.len() && matches!(cs[i], ',' | '_') {
         spec.grouping = Some(cs[i]);
@@ -77,7 +83,15 @@ pub fn parse(s: &str) -> Result<Spec, String> {
         if i == start {
             return Err("Format specifier missing precision".to_string());
         }
-        spec.precision = Some(cs[start..i].iter().collect::<String>().parse().map_err(|_| "Too many decimal digits in format string".to_string())?);
+        spec.precision = Some(digits_value(&cs[start..i])?);
+    }
+    // Python's bound on a precision; a width has the same, which keeps a
+    // formatted text within 2 GiB
+    if spec.width > i32::MAX as usize {
+        return Err("width too big".to_string());
+    }
+    if spec.precision.is_some_and(|p| p > i32::MAX as usize) {
+        return Err("precision too big".to_string());
     }
     if i < cs.len() {
         let c = cs[i];
@@ -118,8 +132,33 @@ fn group(digits: &str, sep: char, every: usize) -> String {
 
 /// A float's digits in Python's `e` form: mantissa with `p` decimals,
 /// `e`, a sign and at least two exponent digits.
+/// A float's fixed form with p digits after the point. A float's exact
+/// value has at most 1,074 of them: past that they are zeros, written
+/// here (Rust's formatter takes a precision of at most 65,535).
+fn fixed(x: f64, p: usize) -> String {
+    const EXACT: usize = 1100;
+    if p <= EXACT {
+        return format!("{:.*}", p, x);
+    }
+    let mut s = format!("{:.*}", EXACT, x);
+    s.extend(std::iter::repeat_n('0', p - EXACT));
+    s
+}
+
+/// Rust's exponent form with p digits after the point; a float's exact
+/// value has at most 767 significant digits, past them zeros.
+fn rust_exp(x: f64, p: usize) -> String {
+    const EXACT: usize = 800;
+    if p <= EXACT {
+        return format!("{:.*e}", p, x);
+    }
+    let s = format!("{:.*e}", EXACT, x);
+    let (m, e) = s.split_once('e').unwrap_or((&s, "0"));
+    format!("{}{}e{}", m, "0".repeat(p - EXACT), e)
+}
+
 fn exp_form(x: f64, p: usize, upper: bool) -> String {
-    let s = format!("{:.*e}", p, x);
+    let s = rust_exp(x, p);
     let (m, e) = s.split_once('e').unwrap_or((&s, "0"));
     let (sign, digits) = match e.strip_prefix('-') {
         Some(d) => ('-', d),
@@ -138,7 +177,7 @@ fn exp_form(x: f64, p: usize, upper: bool) -> String {
 fn general(x: f64, p: usize, alt: bool, upper: bool) -> String {
     let p = p.max(1);
     let e: i32 = exp_form(x, p - 1, false).rsplit_once('e').map(|(_, e)| e.parse().unwrap_or(0)).unwrap_or(0);
-    let s = if -4 <= e && e < p as i32 { format!("{:.*}", (p as i32 - 1 - e).max(0) as usize, x) } else { exp_form(x, p - 1, upper) };
+    let s = if -4 <= e as i64 && (e as i64) < p as i64 { fixed(x, (p as i64 - 1 - e as i64).max(0) as usize) } else { exp_form(x, p - 1, upper) };
     if alt {
         return s;
     }
@@ -193,7 +232,18 @@ pub fn format_value(v: Val, spec: &Spec, display_float: &dyn Fn(f64) -> String) 
                 Some('x') => (format!("{:x}", a), "0x", 4),
                 Some('X') => (format!("{:X}", a), "0X", 4),
                 Some('c') => {
-                    let c = char::from_u32(n as u32).ok_or("%c arg not in range")?;
+                    // Python's: the character aligned as a number (right,
+                    // `0` pads it), with no sign, `#` or grouping
+                    if spec.sign != '-' {
+                        return Err("Sign not allowed with integer format specifier 'c'".to_string());
+                    }
+                    if spec.alt {
+                        return Err("Alternate form (#) not allowed with integer format specifier 'c'".to_string());
+                    }
+                    if let Some(g) = spec.grouping {
+                        return Err(format!("Cannot specify '{}' with 'c'.", g));
+                    }
+                    let c = u32::try_from(n).ok().and_then(char::from_u32).ok_or("%c arg not in range(0x110000)")?;
                     (c.to_string(), "", 0)
                 }
                 Some(t) => return Err(format!("Unknown format code '{}' for an int", t)),
@@ -225,10 +275,10 @@ pub fn format_value(v: Val, spec: &Spec, display_float: &dyn Fn(f64) -> String) 
                 }
             } else {
                 let s = match spec.ty {
-                    Some('f' | 'F') => format!("{:.*}", spec.precision.unwrap_or(6), a),
+                    Some('f' | 'F') => fixed(a, spec.precision.unwrap_or(6)),
                     Some('e' | 'E') => exp_form(a, spec.precision.unwrap_or(6), upper),
                     Some('g' | 'G') => general(a, spec.precision.unwrap_or(6), spec.alt, upper),
-                    Some('%') => format!("{:.*}%", spec.precision.unwrap_or(6), a * 100.0),
+                    Some('%') => format!("{}%", fixed(a * 100.0, spec.precision.unwrap_or(6))),
                     None => match spec.precision {
                         // Python: `g`, with at least one digit after the
                         // point in the fixed form
