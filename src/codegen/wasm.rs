@@ -136,8 +136,20 @@ fn split_top(s: &str) -> Vec<&str> {
 /// The prototypes of the runtime's exported functions (`pat_*`
 /// definitions and declarations at the start of a line, not `static`).
 pub(crate) fn runtime_prototypes(src: &str) -> HashMap<String, Sig> {
+    scan_prototypes(src).0
+}
+
+/// The runtime's prototypes (`runtime_prototypes`), and the names of the
+/// `pat_*` functions defined or declared at the start of a line whose
+/// prototype could not be read (a type the table does not know, a
+/// parameter list that does not close): a call of one is an error, not
+/// a call at the IR's signature. A parameter list may run over several
+/// lines.
+fn scan_prototypes(src: &str) -> (HashMap<String, Sig>, HashSet<String>) {
     let mut out = HashMap::new();
-    for line in src.lines() {
+    let mut unread = HashSet::new();
+    let lines: Vec<&str> = src.lines().collect();
+    for (k, line) in lines.iter().enumerate() {
         if line.starts_with(' ') || line.starts_with('\t') || line.starts_with("static") || line.starts_with('#') {
             continue;
         }
@@ -146,34 +158,55 @@ pub(crate) fn runtime_prototypes(src: &str) -> HashMap<String, Sig> {
         if head.is_empty() || head.contains(['(', '=', ';', '/', '"']) {
             continue;
         }
-        let rest = &line[at..];
-        let Some(open) = rest.find('(') else { continue };
-        let name = &rest[..open];
+        let first = &line[at..];
+        let Some(open) = first.find('(') else { continue };
+        let name = &first[..open];
         if !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
             continue;
         }
-        // the parameter list, to its matching parenthesis
-        let mut depth = 0i32;
+        // the prototype, its parameter list over as many as 8 lines
+        let mut rest = first.to_string();
         let mut close = None;
-        for (i, c) in rest[open..].char_indices() {
-            match c {
-                '(' => depth += 1,
-                ')' => {
-                    depth -= 1;
-                    if depth == 0 {
-                        close = Some(open + i);
-                        break;
+        for extra in 0..8 {
+            if extra > 0 {
+                match lines.get(k + extra) {
+                    Some(next) => {
+                        rest.push(' ');
+                        rest.push_str(next.trim());
                     }
+                    None => break,
                 }
-                _ => {}
+            }
+            let mut depth = 0i32;
+            for (i, c) in rest[open..].char_indices() {
+                match c {
+                    '(' => depth += 1,
+                    ')' => {
+                        depth -= 1;
+                        if depth == 0 {
+                            close = Some(open + i);
+                            break;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            if close.is_some() {
+                break;
             }
         }
-        let Some(close) = close else { continue };
+        let Some(close) = close else {
+            unread.insert(name.to_string());
+            continue;
+        };
         let tail = rest[close + 1..].trim();
         if !(tail.starts_with('{') || tail.starts_with(';')) {
             continue;
         }
-        let Some((ret, ret_signed)) = c_type_signed(head) else { continue };
+        let Some((ret, ret_signed)) = c_type_signed(head) else {
+            unread.insert(name.to_string());
+            continue;
+        };
         let ps = rest[open + 1..close].trim();
         let mut params = Vec::new();
         let mut ok = true;
@@ -187,9 +220,13 @@ pub(crate) fn runtime_prototypes(src: &str) -> HashMap<String, Sig> {
         }
         if ok {
             out.insert(name.to_string(), Sig { ret, params, ret_signed });
+        } else {
+            unread.insert(name.to_string());
         }
     }
-    out
+    // a function read in one place (its definition, say) is read
+    unread.retain(|n| !out.contains_key(n));
+    (out, unread)
 }
 
 /// An IR type as the backend writes it.
@@ -305,13 +342,13 @@ fn convert_in(from: Ty, to: Ty, v: &str, out: &str, signed: bool) -> Option<Stri
 /// Shim every runtime function the IR calls whose declared signature is
 /// not its C prototype on wasm32. A disagreement no conversion bridges
 /// is an error naming the function.
-pub(crate) fn shim_runtime_calls(ir: &str, protos: &HashMap<String, Sig>) -> Result<String, String> {
-    shim_calls(ir, protos, false)
+pub(crate) fn shim_runtime_calls(ir: &str, protos: &HashMap<String, Sig>, unreadable: &HashSet<String>) -> Result<String, String> {
+    shim_calls(ir, protos, unreadable, false)
 }
 
 /// `all`: every declaration, called or not (the test of the backend's
 /// declaration table against runtime.c).
-fn shim_calls(ir: &str, protos: &HashMap<String, Sig>, all: bool) -> Result<String, String> {
+fn shim_calls(ir: &str, protos: &HashMap<String, Sig>, unreadable: &HashSet<String>, all: bool) -> Result<String, String> {
     // a shimmed function's declaration is rewritten whole: every
     // declaration's attributes (to_llvm's PURE_RUNTIME and READ_RUNTIME
     // hints) go first
@@ -333,10 +370,12 @@ fn shim_calls(ir: &str, protos: &HashMap<String, Sig>, all: bool) -> Result<Stri
             continue;
         }
         let Some(c_sig) = protos.get(&name) else {
-            // a runtime function whose prototype runtime_prototypes did
-            // not read (written over several lines, say) would be called
-            // at the IR's signature: wasm-ld then links a trap in its place
-            if name.starts_with("pat_") {
+            // a runtime function whose prototype scan_prototypes could not
+            // read would be called at the IR's signature: wasm-ld then
+            // links a trap in its place where the two differ. (A function
+            // the wasm runtime does not have, std.net's TLS, stays an
+            // import, as before.)
+            if unreadable.contains(&name) {
                 unread.push(name);
             }
             continue;
@@ -405,7 +444,7 @@ fn shim_calls(ir: &str, protos: &HashMap<String, Sig>, all: bool) -> Result<Stri
     }
     if !unread.is_empty() {
         return Err(format!(
-            "the wasm target found no prototype in runtime/c for {} (a prototype is read from one line: `RET pat_name(PARAMS) {{` or `;`)",
+            "the wasm target cannot read the C prototype of {} in runtime/c (a type it does not know?): runtime_prototypes in src/codegen/wasm.rs reads them",
             unread.join(", ")
         ));
     }
@@ -610,7 +649,7 @@ pub(crate) fn build(ir: &str, out: &Path, externs: &[&crate::ast::ExternFn], exp
         src.push_str(&std::fs::read_to_string(c).map_err(|e| format!("cannot read {}: {}", c.display(), e))?);
         src.push('\n');
     }
-    let mut protos = runtime_prototypes(&src);
+    let (mut protos, unreadable) = scan_prototypes(&src);
     // the C allocator, which std.ptr's memory comes from (`size_t` is
     // 32 bits on wasm32)
     let alloc_fns = [("calloc", Ty::Ptr, vec![Ty::I32, Ty::I32]), ("realloc", Ty::Ptr, vec![Ty::Ptr, Ty::I32]), ("free", Ty::Void, vec![Ty::Ptr])];
@@ -627,7 +666,7 @@ pub(crate) fn build(ir: &str, out: &Path, externs: &[&crate::ast::ExternFn], exp
             protos.insert(crate::codegen::extern_symbol(&f.name).to_string(), sig);
         }
     }
-    let mut ir = shim_runtime_calls(ir, &protos)?;
+    let mut ir = shim_runtime_calls(ir, &protos, &unreadable)?;
     // the triple clang compiles for (a module without one draws
     // -Woverride-module)
     if let Some(t) = crate::codegen::clang_triple("cc", &["--target=wasm32-wasip1"]) {
@@ -870,7 +909,7 @@ mod tests {
         let lowered = crate::codegen::lower_to_mir("def main():\n    print(1)\n").unwrap();
         let ir = crate::codegen::llvmir::compile_module_ll(&lowered.mir).unwrap();
         let protos = runtime_prototypes(&runtime_src());
-        shim_calls(&ir, &protos, true).unwrap();
+        shim_calls(&ir, &protos, &HashSet::new(), true).unwrap();
         // every declared runtime function has a prototype
         let missing: Vec<String> = ir
             .lines()
@@ -886,7 +925,7 @@ mod tests {
         let mut protos = HashMap::new();
         protos.insert("pat_list_get".to_string(), Sig::new(Ty::Ptr, vec![Ty::Ptr, Ty::I64]));
         let ir = "declare i64 @pat_list_get(i64, i64)\n\ndefine i64 @f(i64 %l) {\n  %v = call i64 @pat_list_get(i64 %l, i64 0)\n  ret i64 %v\n}\n";
-        let out = shim_runtime_calls(ir, &protos).unwrap();
+        let out = shim_runtime_calls(ir, &protos, &HashSet::new()).unwrap();
         assert!(out.contains("declare i8* @pat_list_get(i8*, i64)"), "{}", out);
         assert!(out.contains("call i64 @pat_list_get.w(i64 %l, i64 0)"), "{}", out);
         assert!(out.contains("inttoptr i64 %a0 to i8*"), "{}", out);
@@ -905,13 +944,18 @@ mod tests {
         let mut protos = HashMap::new();
         protos.insert("pat_list_get".to_string(), Sig::new(Ty::Ptr, vec![Ty::Ptr, Ty::I64]));
         let ir = "declare i64 @pat_list_get(i64, i64) memory(read)\n\ndefine i64 @f(i64 %l) {\n  %v = call i64 @pat_list_get(i64 %l, i64 0)\n  ret i64 %v\n}\n";
-        let out = shim_runtime_calls(ir, &protos).unwrap();
+        let out = shim_runtime_calls(ir, &protos, &HashSet::new()).unwrap();
         assert!(out.contains("declare i8* @pat_list_get(i8*, i64)\n"), "{}", out);
         let ir = "declare i64 @pat_nowhere(i64)\n\ndefine i64 @f(i64 %l) {\n  %v = call i64 @pat_nowhere(i64 %l)\n  ret i64 %v\n}\n";
-        let e = shim_runtime_calls(ir, &protos).unwrap_err();
+        let (_, unread) = scan_prototypes("Mystery pat_nowhere(int64_t x) {\nint64_t pat_two(int64_t a,\n                 int64_t b) {\n");
+        assert!(unread.contains("pat_nowhere") && !unread.contains("pat_two"), "{:?}", unread);
+        assert_eq!(runtime_prototypes("int64_t pat_two(int64_t a,\n                 int64_t b) {\n")["pat_two"], Sig::new(Ty::I64, vec![Ty::I64, Ty::I64]));
+        let e = shim_runtime_calls(ir, &protos, &unread).unwrap_err();
         assert!(e.contains("pat_nowhere"), "{}", e);
+        // a function the runtime does not have stays an import
+        assert!(shim_runtime_calls(ir, &protos, &HashSet::new()).is_ok());
         // declared and not called: nothing to shim
-        assert!(shim_runtime_calls("declare i64 @pat_nowhere(i64)\n", &protos).is_ok());
+        assert!(shim_runtime_calls("declare i64 @pat_nowhere(i64)\n", &protos, &unread).is_ok());
     }
 
     /// A C result narrower than the IR's widens by its C type's sign: a
@@ -930,10 +974,10 @@ mod tests {
         let ir = "declare i64 @pat_s(i64)\n\ndefine i64 @f() {\n  %v = call i64 @pat_s(i64 0)\n  ret i64 %v\n}\n";
         let mut protos = HashMap::new();
         protos.insert("pat_s".to_string(), Sig { ret: Ty::I32, params: vec![Ty::I32], ret_signed: true });
-        let out = shim_runtime_calls(ir, &protos).unwrap();
+        let out = shim_runtime_calls(ir, &protos, &HashSet::new()).unwrap();
         assert!(out.contains("sext i32 %r to i64"), "{}", out);
         protos.insert("pat_s".to_string(), Sig { ret: Ty::I32, params: vec![Ty::I32], ret_signed: false });
-        let out = shim_runtime_calls(ir, &protos).unwrap();
+        let out = shim_runtime_calls(ir, &protos, &HashSet::new()).unwrap();
         assert!(out.contains("zext i32 %r to i64"), "{}", out);
         assert!(library_libc_sig("read", Ty::I32, &[]).ret_signed && library_libc_sig("memcmp", Ty::I32, &[]).ret_signed);
         assert!(!library_libc_sig("crc32", Ty::I32, &[]).ret_signed && !library_libc_sig("strlen", Ty::I32, &[]).ret_signed);
