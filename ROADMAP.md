@@ -852,6 +852,27 @@ v0.1.0 and v0.3.0:
     matmul uses BLAS only for two arrays of one float kind. A detached
     future's failure is written among the program's output in its
     place. Fixed-width ints compare by their own values.
+  - *Builds at once in one process*: a build's target, host C compiler,
+    overflow-check mode and extra C flags belong to the thread building
+    it, so two builds at once (the test suite's threads, a language
+    server beside a build) each make their own binary; their temporary
+    files never share a name. The cached mimalloc object is keyed by
+    its sources, the compiler and the flags, as the runtime's objects
+    are, and the compiler's probes run in a private directory.
+  - *Backend robustness*: the library functions a backend calls by a
+    name of its own are kept by the library's pruning from one table,
+    which a test checks against the backend. The wasm target names a
+    runtime function whose C prototype it could not read (wasm-ld linked
+    a trap in its place), and reads the IR's declarations by their
+    parentheses. A failed C compiler run names its exit status. The
+    `mir` fuzz target goes on through Cranelift with its verifier on.
+    In a REPL, a std.parquet function without the shim loaded is a pat
+    panic (the process exited). A generator's panic re-raised in its
+    resumer no longer leaks its text.
+  - *Continuous integration*: every push and pull request to main is
+    built and tested on Linux and macOS, `cargo test` and tools/sweep.sh;
+    tools/full_check.sh stops at a failed build, and the tools scripts
+    that only set up stop at their first failing step.
 
   **Behaviour changes.** std.fs's IoError texts changed: `cannot read
   x` is now `read x: <reason> (os error N)`, and likewise for the other
