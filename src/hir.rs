@@ -869,12 +869,24 @@ fn embed_call(name: &str, args: &[Expr], keywords: &[(String, Expr)], span: Span
         _ => return Err(at(format!("`{}` takes one string literal, the file's path: the file is read when the program is compiled", name))),
     };
     let mut path = std::path::PathBuf::from(&rel);
+    let caller_dir = crate::modules::file_name(span.file).and_then(|f| std::path::Path::new(&f).parent().map(|d| d.to_path_buf()));
     if path.is_relative() {
-        if let Some(dir) = crate::modules::file_name(span.file).and_then(|f| std::path::Path::new(&f).parent().map(|d| d.to_path_buf())) {
+        if let Some(dir) = &caller_dir {
             path = dir.join(&rel);
         }
     }
-    let data = std::fs::read(&path).map_err(|e| at(format!("`{}`: cannot read {}: {}", name, path.display(), e)))?;
+    let real = std::fs::canonicalize(&path).map_err(|e| at(format!("`{}`: cannot read {}: {}", name, path.display(), e)))?;
+    let root = embed_root(caller_dir.as_deref());
+    if !root.as_ref().is_some_and(|r| real.starts_with(r)) {
+        let shown = root.map(|r| r.display().to_string()).unwrap_or_else(|| "the program's directory".to_string());
+        return Err(at(format!(
+            "`{}`: {} is outside {} (a program embeds the files of its project, the directory of its pat.toml, or without one of its own directory)",
+            name,
+            path.display(),
+            shown
+        )));
+    }
+    let data = std::fs::read(&real).map_err(|e| at(format!("`{}`: cannot read {}: {}", name, path.display(), e)))?;
     if name == "embed_str" {
         let text = String::from_utf8(data).map_err(|_| at(format!("`embed_str`: {} is not UTF-8 text (`embed_bytes` takes any bytes)", path.display())))?;
         return Ok(HirExprKind::Str(text));
@@ -888,6 +900,29 @@ fn embed_call(name: &str, args: &[Expr], keywords: &[(String, Expr)], span: Span
         args: vec![node(HirExprKind::Str(hex), span)],
         keywords: vec![],
     })
+}
+
+/// The directory an `embed_str`/`embed_bytes` of a source file in
+/// `caller_dir` reads within, its real path: the nearest directory up
+/// from it that holds a `pat.toml` (its project, or a dependency's);
+/// without one, the program's entry's directory when the caller is
+/// within it, else the caller's own directory (the working directory
+/// for a source without a file).
+fn embed_root(caller_dir: Option<&std::path::Path>) -> Option<std::path::PathBuf> {
+    let dir = match caller_dir {
+        Some(d) if !d.as_os_str().is_empty() => std::fs::canonicalize(d).ok()?,
+        _ => std::env::current_dir().ok()?,
+    };
+    if let Some(p) = dir.ancestors().find(|a| a.join("pat.toml").is_file()) {
+        return Some(p.to_path_buf());
+    }
+    let entry_dir = crate::modules::entry_file_name()
+        .and_then(|f| std::path::Path::new(&f).parent().map(|d| if d.as_os_str().is_empty() { std::path::PathBuf::from(".") } else { d.to_path_buf() }))
+        .and_then(|d| std::fs::canonicalize(d).ok());
+    match entry_dir {
+        Some(e) if dir.starts_with(&e) => Some(e),
+        _ => Some(dir),
+    }
 }
 
 struct Lowerer {

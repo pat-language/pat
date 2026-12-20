@@ -151,10 +151,17 @@ allowed but redundant (it aliases the prelude name).
   for the interpreter) and carried by the program: a logo, a page, a
   default configuration in a single executable. The path is a string
   literal, relative to the directory of the source file that calls (a
-  module's own); `embed_str` takes UTF-8 text. A missing file, a path
-  that is not a literal, or `embed_str` of bytes that are not UTF-8 is
-  a compile error. A module's own definition of the name keeps its
-  meaning there.
+  module's own); `embed_str` takes UTF-8 text. The file is one of the
+  program's own: within the nearest directory up from the calling
+  source that holds a `pat.toml` (its project, or a dependency's own),
+  or, without one, within the entry file's directory (the calling
+  source's own directory when it lies elsewhere), links resolved. A
+  missing file, a file outside that directory (`"../secret"`,
+  `"/etc/passwd"`), a path that is not a literal, or `embed_str` of
+  bytes that are not UTF-8 is a compile error: compiling a program
+  reads none of the machine's other files (a playground builds a
+  visitor's program this way). A module's own definition of the name
+  keeps its meaning there.
 
 ## Conventions across the library
 

@@ -34,6 +34,12 @@ pub fn file_name(file: usize) -> Option<String> {
     FILE_NAMES.read().ok().and_then(|n| n.get(file).cloned())
 }
 
+/// The path of the program's entry file (the last source file linked),
+/// None for a program without one.
+pub fn entry_file_name() -> Option<String> {
+    FILE_NAMES.read().ok().and_then(|n| n.last().cloned())
+}
+
 /// A span's place as a run-time message names it: `path:line` (a file
 /// of the runtime library as `<pat runtime/...>`), or `line N` when the
 /// source has no path (a program compiled from a string).

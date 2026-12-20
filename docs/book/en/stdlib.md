@@ -2,7 +2,7 @@
 
 ## The prelude and the conventions
 
-Part of the library is **imported by default** into every module — the *prelude*: `print`, `len`, `range`, `type`, `list`, `dict`, `set`, `Option`/`Some`/`None`, `Result`/`Ok`/`Err`, `Arc`, `Mutex`, plus Python's usual functions (`abs`, `min`, `max`, `sum`, `round`, `sorted`, `any`, `all`, `enumerate`, `zip`). No `import` is needed for them. Two compile-time readers need none either: `embed_str("path")` and `embed_bytes("path")` carry a file's contents into the program, read when it is compiled — a logo, a page, a default configuration in a single executable. The path is a string literal, relative to the source file that calls; a missing file or a path that is not a literal is a compile error.
+Part of the library is **imported by default** into every module — the *prelude*: `print`, `len`, `range`, `type`, `list`, `dict`, `set`, `Option`/`Some`/`None`, `Result`/`Ok`/`Err`, `Arc`, `Mutex`, plus Python's usual functions (`abs`, `min`, `max`, `sum`, `round`, `sorted`, `any`, `all`, `enumerate`, `zip`). No `import` is needed for them. Two compile-time readers need none either: `embed_str("path")` and `embed_bytes("path")` carry a file's contents into the program, read when it is compiled — a logo, a page, a default configuration in a single executable. The path is a string literal, relative to the source file that calls, and names a file of the program's own project (the directory of its `pat.toml`, or of the program's file without one); a missing file, a file outside it, or a path that is not a literal is a compile error.
 
 Three conventions run through the whole library:
 

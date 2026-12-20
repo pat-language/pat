@@ -11714,8 +11714,9 @@ fn http_download_to_file_in_every_mode() {
 /// program is compiled, its path relative to the calling source file's
 /// directory (a module's own included), run from another directory; a
 /// user's function of the name keeps its own; a missing file, a path
-/// that is not a literal and bytes that are not UTF-8 are compile
-/// errors. Every mode, and wasm.
+/// that is not a literal, bytes that are not UTF-8 and a file outside
+/// the program's directory (its pat.toml's, else its entry's: `..`, an
+/// absolute path, a link out) are compile errors. Every mode, and wasm.
 #[test]
 fn embed_files_in_every_mode() {
     let dir = std::env::temp_dir().join(format!("pat_cli_embed_{}", std::process::id()));
@@ -11726,9 +11727,11 @@ fn embed_files_in_every_mode() {
     blob.extend([0u8, 255]);
     std::fs::write(dir.join("app/blob.bin"), &blob).unwrap();
     std::fs::write(dir.join("app/lib/note.txt"), "from lib\n").unwrap();
+    std::fs::write(dir.join("outside.txt"), "outside\n").unwrap();
+    std::os::unix::fs::symlink("../outside.txt", dir.join("app/link.txt")).unwrap();
     std::fs::write(
         dir.join("app/lib/helper.pat"),
-        "\"\"\"A module embedding its own file.\"\"\"\n\ndef note() -> str:\n    \"\"\"The note.\n\n    returns: its text.\n    \"\"\"\n    return embed_str(\"note.txt\")\n",
+        "\"\"\"A module embedding its own file.\"\"\"\n\ndef note() -> str:\n    \"\"\"The note.\n\n    returns: its text.\n    \"\"\"\n    return embed_str(\"note.txt\") + embed_str(\"../lib/../lib/note.txt\")\n",
     )
     .unwrap();
     std::fs::write(
@@ -11748,7 +11751,7 @@ def main():
 "#,
     )
     .unwrap();
-    let want = "héllo\nworld 12\n258 0 127 255 0 255\nfrom lib\n";
+    let want = "héllo\nworld 12\n258 0 127 255 0 255\nfrom lib\nfrom lib\n";
     for (mode, mut c) in every_mode_commands(&dir, "app/e.pat") {
         let out = c.output().unwrap();
         assert_eq!(String::from_utf8_lossy(&out.stdout), want, "{}: {}", mode, String::from_utf8_lossy(&out.stderr));
@@ -11772,6 +11775,10 @@ def main():
         ("embed_str(\"missing.txt\")", "`embed_str`: cannot read"),
         ("embed_str(\"blob\" + \".bin\")", "`embed_str` takes one string literal"),
         ("embed_str(\"blob.bin\")", "is not UTF-8 text (`embed_bytes` takes any bytes)"),
+        // the program's own files only: none outside its directory
+        ("embed_str(\"../outside.txt\")", "is outside"),
+        ("embed_str(\"lib/../../outside.txt\")", "is outside"),
+        ("embed_str(\"link.txt\")", "is outside"),
     ] {
         std::fs::write(dir.join("app/bad.pat"), format!("\"\"\"Bad.\"\"\"\n\ndef main():\n    \"\"\"Run.\"\"\"\n    print({})\n", call)).unwrap();
         for interp in [false, true] {
@@ -11783,6 +11790,22 @@ def main():
             let out = c.arg("app/bad.pat").current_dir(&dir).output().unwrap();
             assert!(!out.status.success() && String::from_utf8_lossy(&out.stderr).contains(err), "{}: {}", call, String::from_utf8_lossy(&out.stderr));
         }
+    }
+    // an absolute path outside, by patc
+    std::fs::write(dir.join("app/bad.pat"), format!("\"\"\"Bad.\"\"\"\n\ndef main():\n    \"\"\"Run.\"\"\"\n    print(embed_str({:?}))\n", dir.join("outside.txt").display())).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_patc")).args(["app/bad.pat", "--check"]).current_dir(&dir).output().unwrap();
+    assert!(!out.status.success() && String::from_utf8_lossy(&out.stderr).contains("is outside"), "{}", String::from_utf8_lossy(&out.stderr));
+    // within a project, its directory's files: the pat.toml's
+    std::fs::write(dir.join("pat.toml"), "[package]\nname = \"embedder\"\nentry = \"app/up.pat\"\n").unwrap();
+    std::fs::write(dir.join("app/up.pat"), "\"\"\"Up.\"\"\"\n\ndef main():\n    \"\"\"Run.\"\"\"\n    print(embed_str(\"../outside.txt\").trim())\n").unwrap();
+    for interp in [false, true] {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_pat"));
+        c.arg("run");
+        if interp {
+            c.arg("--interp");
+        }
+        let out = c.arg("app/up.pat").current_dir(&dir).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "outside\n", "{}", String::from_utf8_lossy(&out.stderr));
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
