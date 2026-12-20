@@ -149,10 +149,20 @@ fn url_of(path: &Path) -> Option<Url> {
     Url::from_file_path(path.canonicalize().unwrap_or_else(|_| path.to_path_buf())).ok()
 }
 
-fn range_of(line: usize, col: usize, len: usize) -> Range {
-    let l = line.saturating_sub(1) as u32;
-    let c = col.saturating_sub(1) as u32;
-    Range { start: Position { line: l, character: c }, end: Position { line: l, character: c + len.max(1) as u32 } }
+/// A 1-based line, a 1-based column and a length, in characters, as the
+/// protocol's range on the text (UTF-16 code units).
+fn range_of(text: &str, line: usize, col: usize, len: usize) -> Range {
+    let l = line.saturating_sub(1);
+    let c = col.saturating_sub(1);
+    let start = patc::lsp::utf16_col(text, l, c) as u32;
+    let end = patc::lsp::utf16_col(text, l, c + len.max(1)) as u32;
+    Range { start: Position { line: l as u32, character: start }, end: Position { line: l as u32, character: end } }
+}
+
+/// The protocol's position on the text (UTF-16 code units) as pat's
+/// (characters).
+fn pos_of(text: &str, p: Position) -> patc::lsp::Pos {
+    patc::lsp::Pos { line: p.line as usize, character: patc::lsp::char_col(text, p.line as usize, p.character as usize) }
 }
 
 /// The editor's buffers as a reader: a file's text when it is open.
@@ -164,6 +174,12 @@ fn reader(docs: &HashMap<PathBuf, String>) -> impl Fn(&Path) -> Option<String> +
 }
 
 impl Server {
+    /// A file's text: the editor's buffer when it is open, else the
+    /// file's.
+    fn text_of(&self, path: &Path) -> String {
+        reader(&self.docs)(path).or_else(|| std::fs::read_to_string(path).ok()).unwrap_or_default()
+    }
+
     /// The analysis of `entry` with the documents as they are: the
     /// cached one when nothing changed since it was made.
     fn analyze(&mut self, entry: &Path) -> Rc<patc::lsp::Analysis> {
@@ -238,10 +254,13 @@ impl Server {
             }
         }
         by_file.entry(entry.canonicalize().unwrap_or_else(|_| entry.to_path_buf())).or_default();
+        let mut texts: HashMap<PathBuf, String> = HashMap::new();
         for d in &a.diagnostics {
             let key = d.path.canonicalize().unwrap_or_else(|_| d.path.clone());
+            let text = texts.entry(key.clone()).or_insert_with(|| self.text_of(&d.path));
+            let range = range_of(text, d.line, d.col, d.len);
             by_file.entry(key).or_default().push(Diagnostic {
-                range: range_of(d.line, d.col, d.len),
+                range,
                 severity: Some(match d.level {
                     patc::lsp::Level::Error => DiagnosticSeverity::ERROR,
                     patc::lsp::Level::Warning => DiagnosticSeverity::WARNING,
@@ -337,7 +356,7 @@ impl Server {
                 let tdp = p.text_document_position_params;
                 let result = path_of(&tdp.text_document.uri).and_then(|path| {
                     let a = self.analyze(&path);
-                    let pos = patc::lsp::Pos { line: tdp.position.line as usize, character: tdp.position.character as usize };
+                    let pos = pos_of(&self.text_of(&path), tdp.position);
                     patc::lsp::hover(&a, &path, pos).map(|md| Hover {
                         contents: HoverContents::Markup(MarkupContent { kind: MarkupKind::Markdown, value: md }),
                         range: None,
@@ -353,10 +372,11 @@ impl Server {
                 let tdp = p.text_document_position_params;
                 let result = path_of(&tdp.text_document.uri).and_then(|path| {
                     let a = self.analyze(&path);
-                    let pos = patc::lsp::Pos { line: tdp.position.line as usize, character: tdp.position.character as usize };
+                    let pos = pos_of(&self.text_of(&path), tdp.position);
                     let loc = patc::lsp::definition(&a, &path, pos)?;
                     let uri = url_of(&loc.path)?;
-                    Some(GotoDefinitionResponse::Scalar(Location { uri, range: range_of(loc.line, loc.col, loc.len) }))
+                    let range = range_of(&self.text_of(&loc.path), loc.line, loc.col, loc.len);
+                    Some(GotoDefinitionResponse::Scalar(Location { uri, range }))
                 });
                 Response::new_ok(id, result)
             }
@@ -373,7 +393,7 @@ impl Server {
                             self.last_good.insert(path.clone(), fresh);
                         }
                         let src = self.docs.get(&path).cloned().unwrap_or_default();
-                        let pos = patc::lsp::Pos { line: tdp.position.line as usize, character: tdp.position.character as usize };
+                        let pos = pos_of(&self.text_of(&path), tdp.position);
                         let a = match self.last_good.get(&path) {
                             Some(a) => a,
                             None => return Vec::new(),
@@ -408,14 +428,15 @@ impl Server {
                     return Response::new_err(id, -32602, "not a file".to_string());
                 };
                 let a = self.analyze(&path);
-                let pos = patc::lsp::Pos { line: tdp.position.line as usize, character: tdp.position.character as usize };
+                let pos = pos_of(&self.text_of(&path), tdp.position);
                 match patc::lsp::rename(&a, &path, pos, &p.new_name) {
                     Ok(edits) => {
                         let mut changes: HashMap<Url, Vec<TextEdit>> = HashMap::new();
                         for e in edits {
                             if let Some(uri) = url_of(&e.path) {
+                                let range = range_of(&self.text_of(&e.path), e.line, e.col, e.len);
                                 changes.entry(uri).or_default().push(TextEdit {
-                                    range: range_of(e.line, e.col, e.len),
+                                    range,
                                     new_text: p.new_name.clone(),
                                 });
                             }

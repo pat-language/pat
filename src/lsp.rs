@@ -6,7 +6,7 @@
 //! the loaded program, the linked HIR and the checker's name types.
 
 use crate::ast::{Param, ParamKind, Stmt, StmtKind, TypeExpr};
-use crate::hir::{HirExprKind, HirFunc, HirModule, HirStmt, HirStmtKind};
+use crate::hir::{HirFunc, HirModule, HirStmt, HirStmtKind};
 use crate::lexer::{Span, TokenKind};
 use crate::modules::{self, Program, Reader};
 use std::path::{Path, PathBuf};
@@ -638,7 +638,6 @@ fn local_definition(hir: &HirModule, file: usize, use_span: Span, name: &str) ->
     walk(&stmts, use_span, name, &mut found);
     // a `with` binds through a Block with a `Binding` inside (lowered):
     // covered by the Binding arm; nothing else to do
-    let _ = HirExprKind::None;
     found
 }
 
@@ -732,7 +731,7 @@ pub fn completion(a: &Analysis, file: &Path, src: &str, pos: Pos) -> Vec<Complet
         let ty = idx.and_then(|i| {
             a.types
                 .iter()
-                .filter(|(sp, _)| sp.file == i && (sp.line - 1 < pos.line || sp.line - 1 == pos.line))
+                .filter(|(sp, _)| sp.file == i && sp.line <= pos.line + 1)
                 .filter(|(sp, _)| src.get(sp.start..sp.end) == Some(r.as_str()))
                 .last()
                 .map(|(_, t)| t.clone())
@@ -928,7 +927,9 @@ pub fn rename(a: &Analysis, file: &Path, pos: Pos, new_name: &str) -> Result<Vec
     let (_, def) = item_named(hir, &name).ok_or("no definition to rename")?;
     let in_std = match crate::codegen::library_index_of_file(def.file) {
         Some(_) => true,
-        None => program.modules.get(def.file).map_or(false, |dm| dm.path.to_string_lossy().contains("/std/")),
+        // a module of the library's own sources (runtime/std/, opened
+        // as a program's file)
+        None => program.modules.get(def.file).is_some_and(|dm| dm.path.parent().is_some_and(|d| d.ends_with("runtime/std"))),
     };
     if in_std {
         return Err(format!("`{}` belongs to the standard library", name));
@@ -973,7 +974,9 @@ fn rename_member(
     name: &str,
     after_dot: bool,
 ) -> Result<Vec<Edit>, String> {
-    let lex = |src: &str| crate::lexer::lex(src).unwrap_or_default();
+    // a file that does not lex cannot be renamed in: an error, not a
+    // rename that silently skips it
+    let lex = |src: &str, path: &Path| crate::lexer::lex(src).map_err(|e| format!("{} does not lex ({:?}): fix it before renaming", path.display(), e));
     // the types (classes, enums) with a member of this name, and their
     // statement line ranges in their file
     let mut owners: Vec<(String, usize, usize, usize)> = Vec::new(); // (type, file, first, last)
@@ -999,7 +1002,7 @@ fn rename_member(
     }
     // the owner of the member under the cursor
     let owner = if after_dot {
-        let toks = lex(src);
+        let toks = lex(src, program.modules.get(idx).map_or(Path::new("the file"), |m| m.path.as_path()))?;
         let at = toks.iter().position(|t| t.span.line == span.line && t.span.col == span.col).ok_or("no name here")?;
         let recv = at.checked_sub(2).map(|i| &toks[i]).ok_or("no receiver")?;
         let mut rs = recv.span;
@@ -1018,7 +1021,7 @@ fn rename_member(
     let len = name.chars().count();
     let mut edits = Vec::new();
     for (i, dm) in program.modules.iter().enumerate() {
-        let toks = lex(&dm.src);
+        let toks = lex(&dm.src, &dm.path)?;
         for (k, t) in toks.iter().enumerate() {
             if !matches!(&t.kind, TokenKind::Ident(n) if n == name) {
                 continue;
@@ -1081,6 +1084,36 @@ fn rename_member(
     Ok(edits)
 }
 
+/// The text of a 0-based line (without its line break); empty past the
+/// end.
+fn line_of(text: &str, line: usize) -> &str {
+    text.split('\n').nth(line).map(|l| l.strip_suffix('\r').unwrap_or(l)).unwrap_or("")
+}
+
+/// A 0-based column in characters (pat's diagnostics and locations) as
+/// the protocol's UTF-16 code units on that line of the text; a column
+/// past the line's end counts one unit per character.
+pub fn utf16_col(text: &str, line: usize, chars: usize) -> usize {
+    let l = line_of(text, line);
+    let n = l.chars().count();
+    l.chars().take(chars).map(char::len_utf16).sum::<usize>() + chars.saturating_sub(n)
+}
+
+/// The protocol's position (UTF-16 code units) as a 0-based column in
+/// characters on that line of the text: the character a unit falls in.
+pub fn char_col(text: &str, line: usize, units: usize) -> usize {
+    let mut u = 0;
+    let mut k = 0;
+    for c in line_of(text, line).chars() {
+        if u + c.len_utf16() > units {
+            return k;
+        }
+        u += c.len_utf16();
+        k += 1;
+    }
+    k + (units - u)
+}
+
 /// Apply an editor's change to a text: the range is in the protocol's
 /// coordinates (0-based lines, UTF-16 code units).
 pub fn apply_change(text: &str, start: Pos, end: Pos, new_text: &str) -> String {
@@ -1112,6 +1145,22 @@ pub fn apply_change(text: &str, start: Pos, end: Pos, new_text: &str) -> String 
 
 #[cfg(test)]
 mod tests {
+    /// Columns in characters and in UTF-16 units: an astral character
+    /// (an emoji) is two units, one character.
+    #[test]
+    fn utf16_columns() {
+        let text = "a = 1\ns = \"\u{1F600}\u{e9}\" + x\n";
+        assert_eq!(super::utf16_col(text, 0, 4), 4);
+        // `+` is character 9, unit 10, on line 1
+        assert_eq!(super::utf16_col(text, 1, 9), 10);
+        assert_eq!(super::char_col(text, 1, 10), 9);
+        // within the emoji's two units: the emoji
+        assert_eq!(super::char_col(text, 1, 6), 5);
+        // past the end and past the last line
+        assert_eq!(super::utf16_col(text, 1, 15), 16);
+        assert_eq!(super::char_col(text, 5, 3), 3);
+    }
+
     use super::*;
 
     /// The language server on the newer forms: no diagnostics; hover and

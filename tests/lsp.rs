@@ -361,3 +361,28 @@ fn a_receiver_only_drop_without_own_is_a_diagnostic() {
     lsp.stop();
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Ranges are in UTF-16 code units, the protocol's: a diagnostic after an
+/// emoji (two units, one character) starts two units on, and a go-to-
+/// definition at the last unit of a name after the emoji finds it.
+#[test]
+fn ranges_count_utf16_units() {
+    let dir = scratch("utf16");
+    let entry = dir.join("u.pat");
+    let text = "\"\"\"U.\"\"\"\n\nvalue = 1\nprint(\"\u{1F600}\", nosuch)\nprint(\"\u{1F600}\", value)\n";
+    std::fs::write(&entry, text).unwrap();
+    let uri = file_uri(&entry);
+    let mut lsp = Lsp::start().ready();
+    lsp.open(&uri, text);
+    let diags = lsp.diagnostics_for(&uri);
+    assert_eq!(diags.len(), 1, "{:?}", diags);
+    // `nosuch` is character 11 of its line, unit 12
+    assert_eq!(diags[0]["range"]["start"]["character"].as_u64(), Some(12), "{:?}", diags);
+    assert_eq!(diags[0]["range"]["end"]["character"].as_u64(), Some(18), "{:?}", diags);
+    let id = lsp.request("textDocument/definition", json!({"textDocument": {"uri": uri}, "position": {"line": 4, "character": 16}}));
+    let mut notes = Vec::new();
+    let r = lsp.response(id, &mut notes);
+    assert_eq!(r["result"]["range"]["start"]["line"].as_u64(), Some(2), "{}", r);
+    lsp.stop();
+    let _ = std::fs::remove_dir_all(&dir);
+}
