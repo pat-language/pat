@@ -486,7 +486,9 @@ impl Interp {
 
     fn aio_read(&mut self, c: &Rc<NativeVal>, n: i64, bytes: bool) -> InterpResult<Value> {
         let NativeVal::Socket(sock) = c.as_ref() else { unreachable!() };
-        let mut buf = vec![0u8; n.max(1) as usize];
+        // at most 16 MiB a call, as the compiled modes (a read may return
+        // fewer bytes than asked: `read(2**62)` allocates no more)
+        let mut buf = vec![0u8; n.clamp(1, 16 << 20) as usize];
         loop {
             let r = match sock.borrow_mut().stream() {
                 Some(s) => s.read(&mut buf),
@@ -525,9 +527,23 @@ fn sock_value(s: Sock) -> Value {
     Value::Native(Rc::new(NativeVal::Socket(RefCell::new(s))))
 }
 
+/// A TCP port: 0 to 65535, else None.
+fn port_of(p: i64) -> Option<u16> {
+    u16::try_from(p).ok()
+}
+
+/// The error of a port out of 0..=65535: EINVAL's text, as the compiled
+/// modes give it.
+fn invalid_port() -> std::io::Error {
+    std::io::Error::from_raw_os_error(22)
+}
+
 /// A connected, non-blocking stream to host:port.
 fn tcp_connect(host: &str, port: i64) -> InterpResult<std::net::TcpStream> {
-    match std::net::TcpStream::connect((host, port as u16)) {
+    let Some(port16) = port_of(port) else {
+        return Err(io_error(&format!("connect {}:{}: {}", host, port, invalid_port())));
+    };
+    match std::net::TcpStream::connect((host, port16)) {
         Ok(s) => {
             s.set_nonblocking(true).ok();
             Ok(s)
@@ -549,7 +565,10 @@ pub(crate) fn bi_listen(_interp: &mut Interp, args: Vec<Value>) -> InterpResult<
     let [Value::Str(h), Value::Int(p)] = args.as_slice() else {
         return Err(type_error("listen(host: str, port: int)".to_string()));
     };
-    match std::net::TcpListener::bind((h.as_str(), *p as u16)) {
+    let Some(port16) = port_of(*p) else {
+        return Ok(enum_val("Result", "Err", vec![exception("IoError", &format!("listen {}:{}: {}", h, p, invalid_port()))]));
+    };
+    match std::net::TcpListener::bind((h.as_str(), port16)) {
         Ok(l) => {
             l.set_nonblocking(true).ok();
             Ok(enum_val("Result", "Ok", vec![sock_value(Sock::Listener(l))]))

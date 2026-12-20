@@ -12013,3 +12013,12 @@ fn data_program_in_every_mode(sub: &str, name: &str, err: Option<&str>) {
 fn huge_ranges_in_every_mode() {
     data_program_in_every_mode("range", "huge", Some("RuntimeError: integer overflow"));
 }
+
+/// tests/data/net/bounds.pat: a port out of 0..=65535 is an IoError
+/// (EINVAL) for listen and connect, and a read of 2**62 bytes returns
+/// what has arrived, in every mode (the interpreter took the port
+/// modulo 65536 and aborted on the read's allocation).
+#[test]
+fn net_port_and_read_bounds_in_every_mode() {
+    data_program_in_every_mode("net", "bounds", None);
+}

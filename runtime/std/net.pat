@@ -366,7 +366,8 @@ async def __net_read(fd: int, n: int) -> str throws IoError:
     """
     if fd < 0:
         panic("RuntimeError: read: the connection is closed")
-    var size = n if n > 0 else 1
+    # at most 16 MiB a call (a read may return fewer bytes than asked)
+    var size = (16777216 if n > 16777216 else n) if n > 0 else 1
     unsafe:
         var buf: ptr[uint8] = alloc(size)
         while true:
@@ -391,7 +392,8 @@ async def __net_read_bytes(fd: int, n: int) -> list[uint8] throws IoError:
     """
     if fd < 0:
         panic("RuntimeError: read: the connection is closed")
-    var size = n if n > 0 else 1
+    # at most 16 MiB a call (a read may return fewer bytes than asked)
+    var size = (16777216 if n > 16777216 else n) if n > 0 else 1
     unsafe:
         var buf: ptr[uint8] = alloc(size)
         while true:

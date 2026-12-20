@@ -2174,6 +2174,9 @@ int64_t pat_sock_open(const char *host, int64_t port, int64_t listener) { return
 int64_t pat_sock_connect_for(const char *host, int64_t port, double seconds) { return sock_open(host, port, 0, seconds); }
 
 static int64_t sock_open(const char *host, int64_t port, int64_t listener, double seconds) {
+    /* a TCP port is 0 to 65535 (getaddrinfo would read 65537 as 1 on
+       some systems) */
+    if (port < 0 || port > 65535) return -EINVAL;
     char ports[32];
     snprintf(ports, sizeof ports, "%lld", (long long)port);
     struct addrinfo hints, *res = NULL;

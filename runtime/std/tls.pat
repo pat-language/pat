@@ -542,7 +542,8 @@ async def __tls_read_str(c: TlsConn, n: int) -> str throws IoError:
     returns: the text ("" at the end of the stream).
     throws IoError: the read failed.
     """
-    var size = n if n > 0 else 1
+    # at most 16 MiB a call (a read may return fewer bytes than asked)
+    var size = (16777216 if n > 16777216 else n) if n > 0 else 1
     var out = ""
     unsafe:
         var buf: ptr[uint8] = alloc(size)
@@ -563,7 +564,8 @@ async def __tls_read_list(c: TlsConn, n: int) -> list[uint8] throws IoError:
     returns: the bytes ([] at the end of the stream).
     throws IoError: the read failed.
     """
-    var size = n if n > 0 else 1
+    # at most 16 MiB a call (a read may return fewer bytes than asked)
+    var size = (16777216 if n > 16777216 else n) if n > 0 else 1
     var out: list[uint8] = []
     unsafe:
         var buf: ptr[uint8] = alloc(size)

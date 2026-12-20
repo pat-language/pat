@@ -1482,7 +1482,9 @@ The functions over native arrays (spec/types.md, *Native arrays*):
 ## std.net — TCP and Unix domain sockets, and TLS, over the event loop
 
 - `listen(host: str, port: int) -> Result[Listener, IoError]` — bound and
-  listening; port 0 picks a free port
+  listening; port 0 picks a free port. A port out of 0 to 65535 is an
+  IoError (`listen h:65536: Invalid argument (os error 22)`), here and
+  in `connect` and `tls_connect`
 - `Listener.accept() -> Future[Conn]`, `Listener.port() -> int`,
   `Listener.close()`
 - `connect(host: str, port: int) -> Future[Conn]`
@@ -1499,7 +1501,8 @@ The functions over native arrays (spec/types.md, *Native arrays*):
   user can connect in between. The process's umask is left alone (a
   change of it would race with every other thread creating a file)
 - `Conn.read(n: int) -> Future[str]` — up to `n` bytes (`""` at end of
-  stream); `Conn.write(s: str) -> Future[none]` — all of `s`;
+  stream), at most 16 MiB a call (`read(2**62)` returns what has
+  arrived); `Conn.write(s: str) -> Future[none]` — all of `s`;
   `Conn.close()`
 - `Conn.peer_uid() -> Result[int, IoError]` — the user id of the
   process at the other end of a Unix domain socket, as the kernel saw
