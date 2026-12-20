@@ -759,6 +759,99 @@ v0.1.0 and v0.3.0:
   - *Fuzzing*: std's fuzzer gains the npy, zip, fmt (format specs) and
     value (the value codec) harnesses, and cargo-fuzz the manifest,
     lock and notebook state targets.
+  - *Compiler errors instead of crashes*: a call of a type without a
+    constructor (`Iterable[int](xs)`, `Iterator[int](xs)`) is a checker
+    error naming it (the checker panicked). A generic class or enum
+    whose field or payload leads back to it at a larger type argument
+    (`x: list[Foo[list[T]]]` in `class Foo[T]`), directly or through
+    another class, is a checker error at that field, and a generic
+    function calling itself at a larger type argument (`f([move x])` in
+    `def f[T](x: own T)`) an error naming it, in every mode: each needs
+    instances without end (the build looped or overflowed its stack,
+    `type_desc` too). The parser, the HIR lowering, the module loader
+    and the MIR's library rewrites report their internal invariants as
+    errors.
+  - *Keyword arguments*: a keyword given twice in a call (`f(a=1,
+    a=2)`) is an error, as Python's "keyword argument repeated" (the
+    last one was taken).
+  - *`@copy` stores*: a `@copy` class value read from a place is a copy
+    wherever it is stored, in every mode: an enum variant's payload
+    (`Some(q)`, `Ok(q)`, a user variant's) and any argument to a builtin
+    type's method (a Channel's `send`, an Option's `unwrap_or`) join the
+    bindings, assignments, returns, literals, constructors and the list,
+    dict and set methods (a box of the class was shared there).
+  - *Embedded files*: `embed_str` and `embed_bytes` read the program's
+    own files only: within the directory of the nearest `pat.toml` up
+    from the calling source, or without one within the entry file's
+    directory, links resolved. Compiling a program reads none of the
+    machine's other files, so a service may build a visitor's program.
+  - *wasm*: a C function's `int` result (`ssize_t`, `int32_t`, an
+    `extern` function's `int` or `intN`) sign-extends to pat's int on
+    wasm32: `read`'s -1 and `memcmp`'s order kept their sign
+    (`size_t`, `uint32_t`, zlib's `uLong` zero-extend).
+  - *Format specs, as Python's*: `0` makes zeros the fill unless a
+    fill is written, whatever the alignment (`{42:<05}` is `42000`,
+    `{42:x<05}` is `42xxx`); a string padded by `0` stays left
+    (`{"ab":05}` is `ab000`). A sign written, `-` included, is a
+    ValueError with a string and with `c`, in every mode.
+  - *Projects*: a file inside a project whose `pat.toml` does not read
+    stops `patc`, `pat run`, `pat check`, `pat test` and the language
+    server with the manifest's error, naming it and its line. A `#` or
+    a `,` inside a quoted string of the manifest belongs to the string.
+    `pat test --jobs N` runs at most N tests at once. `pat update NAME`
+    rewrites pat.toml whole or not at all, and a lock's strings escape
+    `\` and `"`.
+  - *Language server*: positions and ranges are in UTF-16 code units,
+    the protocol's: a diagnostic, a definition or a rename after an
+    emoji on its line lands on the name. A rename in a file that does
+    not lex is an error naming it.
+  - *REPL*: the line editor's arrows, insertions and redraws work by
+    characters: an accented letter or an emoji keeps the line whole.
+  - *pat audit*: a std function called before a local of the same name
+    is bound is reported as std's; the C library's `fopen` and `gzopen`
+    read or write by their literal mode; the cache check's git index
+    lives in a private directory.
+  - *Notebook*: a cell's output file is created new and owner-only, and
+    stdout and stderr are restored when a run panics.
+  - *Runtime*: an out-of-memory panic keeps its text in a static
+    buffer; a frame slot left unregistered for want of memory shows in
+    `PAT_MEMSTATS`; the float32 math table names each index and aborts
+    on any other.
+  - *Tools*: `patfmt -w -` is refused (stdin goes to stdout); `patc
+    --tokens` shows a lex error; the build script fails on an
+    unreadable C directory and bounds its parallel compiles.
+  - *Ranges*: a loop takes a range's values one at a time in every mode
+    (`for x in range(10**18): break` allocates nothing), and a step
+    past an int's range ends the loop (the compiled modes looped
+    forever). A range of up to 2^64 - 1 values (`range(-2**63, 2**63 -
+    1)`) indexes and compares by its exact count, and its `len()`
+    panics with `RuntimeError: integer overflow`, as Python's raises
+    (it gave -1).
+  - *Integer powers and shifts*: an exponent or a shift count past 32
+    bits is taken whole in every mode: `0 ** 2**32` is 0, `2 ** 2**32`
+    an integer overflow, `1 << 2**32` a shift overflow (each read the
+    count modulo 2^32).
+  - *std.net*: a port outside 0 to 65535 is an IoError (`Invalid
+    argument (os error 22)`) for `listen`, `connect` and `tls_connect`
+    in every mode, and a socket, TLS or pty read takes at most 16 MiB
+    per call: `read(2**62)` returns what has arrived.
+  - *Function values*: a keyword argument in a call of a function value
+    (a local bound to a function, a nested `def`) is a checker error:
+    its type names no parameter (every mode panicked at run time).
+  - *Interpreter fixes*: a `finally` that raises, panics or returns
+    replaces what the body ended with, as Python's and the compiled
+    modes do. A generator let go at a `yield` whose close panics ends
+    the program with that panic (the host process exited). A native
+    function called with the wrong number of arguments is a TypeError
+    naming it; getopt splits a short option's group by characters
+    (`-é13`). `write_bytes` and `str.join` refuse an element of another
+    type (Python's TypeError), and a C call through a pointer with more
+    arguments than the interpreter supports is a TypeError. A
+    spawn_local handle awaited on another event loop is a RuntimeError.
+    std.re reads the C library's `regex_t` through its own header.
+    matmul uses BLAS only for two arrays of one float kind. A detached
+    future's failure is written among the program's output in its
+    place. Fixed-width ints compare by their own values.
 
   **Behaviour changes.** std.fs's IoError texts changed: `cannot read
   x` is now `read x: <reason> (os error N)`, and likewise for the other
@@ -775,6 +868,20 @@ v0.1.0 and v0.3.0:
   the letter or digit (write `r"\b"` for a regex's word boundary), and
   `"\0"` followed by octal digits reads them into one octal escape
   (`"\012"` is `"\n"`).
+  A keyword given twice in a call, a keyword in a call of a function
+  value, and a generic class or enum whose field leads back to it at a
+  larger type argument are compile errors. `embed_str`/`embed_bytes`
+  of a file outside the program's directory (its `pat.toml`'s, else
+  its entry's) is a compile error. A `@copy` value stored by an enum
+  variant or a builtin type's method is a copy. A format spec's `0`
+  fills with zeros under an alignment (`{42:<05}` is `42000`), and a
+  written sign is a ValueError with `c` and with strings. A project
+  whose `pat.toml` does not parse stops every tool. `len()` of a range
+  of more than 2^63 - 1 values panics; a range loop's step overflow
+  ends it. A port outside 0..65535 is an IoError; a socket read takes
+  at most 16 MiB a call. The interpreter raises TypeErrors where it
+  dropped data (`str.join`, `write_bytes`), and a raising `finally`
+  replaces the body's error.
 
 - **v0.7.9** (2026-12-15, tag `v0.7.9`): ECDSA P-256.
   - *std.crypto*: ECDSA verification over P-256 with SHA-256 (ES256,
