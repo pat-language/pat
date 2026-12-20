@@ -974,3 +974,47 @@ fn native_arity_and_getopt_chars() {
     assert!(r.is_ok(), "{:?}", r.err().map(|s| interp.signal_message(&s)));
     assert_eq!(interp.output(), "13 [x]\n");
 }
+
+/// A spawn_local handle awaited from another executor than its own (a
+/// second `block_on`) is a RuntimeError: its coroutine id names a
+/// coroutine of its own executor only.
+#[test]
+fn spawn_local_awaited_on_another_executor() {
+    let err = run(r#""""t."""
+
+from std.future import sleep, spawn_local
+
+
+async def slow() -> int:
+    """t.
+
+    returns: 7.
+    """
+    await sleep(0.2)
+    return 7
+
+async def start() -> Future[int]:
+    """t.
+
+    returns: a handle.
+    """
+    return spawn_local(slow())
+
+async def other(h: Future[int]) -> int:
+    """t.
+
+    h: handle.
+    returns: its value.
+    """
+    var a = spawn_local(slow())
+    var b = spawn_local(slow())
+    var r = await h
+    return r + await a + await b
+
+def main():
+    """t."""
+    var h = block_on(start())
+    print(block_on(other(h)))
+"#).unwrap_err();
+    assert!(err.contains("a spawn_local future awaited outside its event loop"), "{}", err);
+}

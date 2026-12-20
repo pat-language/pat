@@ -40,6 +40,8 @@ struct Entry {
 #[derive(Default)]
 pub struct LocalSlot {
     id: Option<usize>,
+    /// the executor running it (its coroutine id is that executor's)
+    exec: u64,
     result: Option<InterpResult<Value>>,
     awaited: bool,
     /// `detach()` ended the handle without waiting
@@ -390,7 +392,10 @@ impl Interp {
         if self.in_coroutine() {
             let id = self.coro_new(fut, None);
             self.exec_mut().coros[id].local = Some(Rc::downgrade(&slot));
-            slot.borrow_mut().id = Some(id);
+            let exec = self.exec_mut().id;
+            let mut s = slot.borrow_mut();
+            s.id = Some(id);
+            s.exec = exec;
         } else {
             let r = self.await_value(fut);
             let report = match &r {
@@ -408,7 +413,8 @@ impl Interp {
     fn aio_local_await(&mut self, slot: &Rc<RefCell<LocalSlot>>) -> InterpResult<Value> {
         if slot.borrow().result.is_none() {
             let id = slot.borrow().id.expect("a started coroutine");
-            if !self.in_coroutine() {
+            // its coroutine id names a coroutine of its own executor only
+            if !self.in_coroutine() || self.exec_mut().id != slot.borrow().exec {
                 return Err(Signal::Panic(exception("RuntimeError", "a spawn_local future awaited outside its event loop")));
             }
             let me = self.exec_mut().current.unwrap();
