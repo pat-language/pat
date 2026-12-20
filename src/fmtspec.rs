@@ -17,6 +17,11 @@ pub struct Spec {
     pub align: Option<char>,
     /// `-` (default), `+`, ` `
     pub sign: char,
+    /// the sign was written (`-` too): a string and `c` refuse it
+    pub sign_given: bool,
+    /// `=` came from the `0` flag, not from the spec: a string takes its
+    /// default alignment instead
+    pub zero_align: bool,
     /// `#`: 0x/0o/0b prefixes; a float keeps its point and zeros (`g`)
     pub alt: bool,
     pub width: usize,
@@ -37,10 +42,12 @@ fn digits_value(ds: &[char]) -> Result<usize, String> {
 pub fn parse(s: &str) -> Result<Spec, String> {
     let cs: Vec<char> = s.chars().collect();
     let mut i = 0;
-    let mut spec = Spec { fill: ' ', align: None, sign: '-', alt: false, width: 0, grouping: None, precision: None, ty: None };
+    let mut spec = Spec { fill: ' ', align: None, sign: '-', sign_given: false, zero_align: false, alt: false, width: 0, grouping: None, precision: None, ty: None };
     let is_align = |c: char| matches!(c, '<' | '>' | '^' | '=');
+    let mut fill_given = false;
     if cs.len() >= 2 && is_align(cs[1]) {
         spec.fill = cs[0];
+        fill_given = true;
         spec.align = Some(cs[1]);
         i = 2;
     } else if !cs.is_empty() && is_align(cs[0]) {
@@ -49,6 +56,7 @@ pub fn parse(s: &str) -> Result<Spec, String> {
     }
     if i < cs.len() && matches!(cs[i], '+' | '-' | ' ') {
         spec.sign = cs[i];
+        spec.sign_given = true;
         i += 1;
     }
     if i < cs.len() && cs[i] == '#' {
@@ -56,10 +64,15 @@ pub fn parse(s: &str) -> Result<Spec, String> {
         i += 1;
     }
     if i < cs.len() && cs[i] == '0' {
-        // zero padding after the sign, unless an alignment is given
-        if spec.align.is_none() {
+        // Python's: zeros fill unless a fill is given; with no
+        // alignment, they go after the sign (a string's stay on its
+        // right)
+        if !fill_given {
             spec.fill = '0';
+        }
+        if spec.align.is_none() {
             spec.align = Some('=');
+            spec.zero_align = true;
         }
         i += 1;
     }
@@ -204,7 +217,7 @@ pub fn format_value(v: Val, spec: &Spec, display_float: &dyn Fn(f64) -> String) 
             if let Some(t) = spec.ty.filter(|t| *t != 's') {
                 return Err(format!("Unknown format code '{}' for a string", t));
             }
-            if spec.sign != '-' || spec.align == Some('=') || spec.grouping.is_some() || spec.alt {
+            if spec.sign_given || (spec.align == Some('=') && !spec.zero_align) || spec.grouping.is_some() || spec.alt {
                 return Err("Sign, '=', '#' and grouping are not allowed with a string".to_string());
             }
             let s: String = match spec.precision {
@@ -234,7 +247,7 @@ pub fn format_value(v: Val, spec: &Spec, display_float: &dyn Fn(f64) -> String) 
                 Some('c') => {
                     // Python's: the character aligned as a number (right,
                     // `0` pads it), with no sign, `#` or grouping
-                    if spec.sign != '-' {
+                    if spec.sign_given {
                         return Err("Sign not allowed with integer format specifier 'c'".to_string());
                     }
                     if spec.alt {
@@ -327,7 +340,12 @@ pub fn format_value(v: Val, spec: &Spec, display_float: &dyn Fn(f64) -> String) 
     }
     let pad = spec.width - len;
     let fill = |n: usize| std::iter::repeat_n(spec.fill, n).collect::<String>();
-    let align = spec.align.unwrap_or(if numeric { '>' } else { '<' });
+    let align = match spec.align {
+        Some('=') if spec.zero_align && !numeric => '<',
+        Some(a) => a,
+        None if numeric => '>',
+        None => '<',
+    };
     Ok(match align {
         '<' => format!("{}{}{}", sign, body, fill(pad)),
         '^' => format!("{}{}{}{}", fill(pad / 2), sign, body, fill(pad - pad / 2)),
@@ -399,6 +417,26 @@ mod tests {
         assert_eq!(f(Val::Str("abc"), ">6"), "   abc");
         assert_eq!(f(Val::Str("abcdef"), ".3"), "abc");
         assert_eq!(f(Val::Str("ab"), "-^6"), "--ab--");
+        // `0` fills with zeros whatever the alignment, unless a fill is
+        // given; a string keeps its left alignment
+        assert_eq!(f(Val::Int(42), "<05"), "42000");
+        assert_eq!(f(Val::Int(-42), "<05"), "-4200");
+        assert_eq!(f(Val::Int(42), "^05"), "04200");
+        assert_eq!(f(Val::Int(42), "x<05"), "42xxx");
+        assert_eq!(f(Val::Int(42), " <05"), "42   ");
+        assert_eq!(f(Val::Int(1234), "<08,"), "1,234000");
+        assert_eq!(f(Val::Int(1234), "0=9,"), "0,001,234");
+        assert_eq!(f(Val::Int(255), "<#08x"), "0xff0000");
+        assert_eq!(f(Val::Float(-1.5), "<010"), "-1.5000000");
+        assert_eq!(f(Val::Str("ab"), "05"), "ab000");
+        assert_eq!(f(Val::Str("ab"), "<05"), "ab000");
+        assert_eq!(f(Val::Int(65), "05c"), "0000A");
+        // an explicit sign, `-` too, is refused by a string and by `c`
+        for s in ["-c", "+c", " c"] {
+            assert!(format_value(Val::Int(65), &parse(s).unwrap(), &|x| x.to_string()).is_err(), "{}", s);
+        }
+        assert!(format_value(Val::Str("ab"), &parse("-5").unwrap(), &|x| x.to_string()).is_err());
+        assert!(format_value(Val::Str("ab"), &parse("=5").unwrap(), &|x| x.to_string()).is_err());
         assert!(parse(".f").is_err());
         assert!(parse("q").is_err());
         assert!(format_value(Val::Str("a"), &parse("d").unwrap(), &|x| x.to_string()).is_err());

@@ -11869,3 +11869,62 @@ fn copy_class_stores_in_every_mode() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// `format(x, spec)`'s `0` flag and explicit sign, as Python's: the zeros
+/// fill whatever the alignment unless a fill is given (`<05` of 42 is
+/// `42000`), a string keeps its left alignment (`05` of "ab" is
+/// `ab000`), and a sign written, `-` too, is a ValueError with a string
+/// and with `c`; the same in every mode.
+#[test]
+fn format_zero_flag_and_sign_in_every_mode() {
+    let dir = std::env::temp_dir().join(format!("pat_cli_fmt_zero_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let src = r#""""format(x, spec) with the spec and the value from the arguments."""
+
+from std.args import argv
+
+
+def main():
+    """Format a string (after s:), a float (with an f after it) or an int."""
+    var a = argv()
+    if a[1].starts_with("s:"):
+        print("[" + format(a[1].slice(2, len(a[1])), a[0]) + "]")
+    elif a[1].ends_with("f"):
+        print("[" + format(a[1].slice(0, len(a[1]) - 1).parse_float().unwrap(), a[0]) + "]")
+    else:
+        print("[" + format(a[1].parse_int().unwrap(), a[0]) + "]")
+"#;
+    std::fs::write(dir.join("f.pat"), src).unwrap();
+    // python3 -I -c "print('[' + format(x, spec) + ']')"
+    let cases: &[(&str, &str, &str)] = &[
+        ("<05", "42", "[42000]"),
+        ("<05", "-42", "[-4200]"),
+        ("^05", "42", "[04200]"),
+        (">05", "-42", "[00-42]"),
+        ("x<05", "42", "[42xxx]"),
+        (" <05", "42", "[42   ]"),
+        ("<08,", "1234", "[1,234000]"),
+        ("0=9,", "1234", "[0,001,234]"),
+        ("=09,", "1234", "[0,001,234]"),
+        ("<#08x", "255", "[0xff0000]"),
+        ("<010", "-1.5f", "[-1.5000000]"),
+        ("05", "-4", "[-0004]"),
+        ("05", "s:ab", "[ab000]"),
+        ("<05", "s:ab", "[ab000]"),
+        (">05", "s:ab", "[000ab]"),
+        ("<05c", "65", "[A0000]"),
+        ("-c", "65", "panic: ValueError: Sign not allowed with integer format specifier 'c'"),
+        (" c", "65", "panic: ValueError: Sign not allowed with integer format specifier 'c'"),
+        ("-5", "s:ab", "panic: ValueError: Sign, '=', '#' and grouping are not allowed with a string"),
+        ("=5", "s:ab", "panic: ValueError: Sign, '=', '#' and grouping are not allowed with a string"),
+    ];
+    for (mode, c) in every_mode_commands(&dir, "f.pat") {
+        for (spec, value, want) in cases {
+            let out = Command::new(c.get_program()).args(c.get_args()).args([spec, value]).current_dir(&dir).output().unwrap();
+            let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+            assert_eq!(text.lines().last().unwrap_or(""), *want, "{} {} {}", mode, spec, value);
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

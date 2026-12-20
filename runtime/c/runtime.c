@@ -3769,6 +3769,8 @@ typedef struct {
     char fill[8]; /* UTF-8 */
     char align;   /* 0: the type's default */
     char sign;
+    int sign_given; /* the sign written (`-` too): a string and `c` refuse it */
+    int zero_align; /* `=` from the `0` flag: a string keeps its default */
     int alt;
     int64_t width;
     char grouping; /* 0, ',' or '_' */
@@ -3797,10 +3799,12 @@ static FmtSpec fmt_parse(const char *s) {
     sp.sign = '-';
     sp.precision = -1;
     int64_t i = 0, n = (int64_t)strlen(s);
+    int fill_given = 0;
 #define IS_ALIGN(c) ((c) == '<' || (c) == '>' || (c) == '^' || (c) == '=')
     if (n > 0) {
         int l = utf8_len1((unsigned char)s[0]);
         if (l < n && IS_ALIGN(s[l])) {
+            fill_given = 1;
             memcpy(sp.fill, s, (size_t)l);
             sp.fill[l] = 0;
             sp.align = s[l];
@@ -3811,10 +3815,13 @@ static FmtSpec fmt_parse(const char *s) {
         }
     }
 #undef IS_ALIGN
-    if (i < n && (s[i] == '+' || s[i] == '-' || s[i] == ' ')) sp.sign = s[i++];
+    if (i < n && (s[i] == '+' || s[i] == '-' || s[i] == ' ')) { sp.sign = s[i++]; sp.sign_given = 1; }
     if (i < n && s[i] == '#') { sp.alt = 1; i++; }
     if (i < n && s[i] == '0') {
-        if (!sp.align) { strcpy(sp.fill, "0"); sp.align = '='; }
+        /* Python's: zeros fill unless a fill is given; with no alignment,
+         * they go after the sign (a string's stay on its right) */
+        if (!fill_given) strcpy(sp.fill, "0");
+        if (!sp.align) { sp.align = '='; sp.zero_align = 1; }
         i++;
     }
     /* a width or a precision over int64: Python's error */
@@ -3923,7 +3930,7 @@ static FBuf fmt_group(const char *d, int64_t nd, const FmtSpec *sp, int every, i
 
 static void *fmt_text(const char *text, const FmtSpec *sp) {
     if (sp->ty && sp->ty != 's') fmt_fail_code(sp->ty, "a string");
-    if (sp->sign != '-' || sp->align == '=' || sp->grouping || sp->alt)
+    if (sp->sign_given || (sp->align == '=' && !sp->zero_align) || sp->grouping || sp->alt)
         fmt_fail("Sign, '=', '#' and grouping are not allowed with a string");
     int64_t n = (int64_t)strlen(text);
     if (sp->precision >= 0) {
@@ -3936,7 +3943,7 @@ static void *fmt_text(const char *text, const FmtSpec *sp) {
     int64_t len = utf8_count(body.p, body.n);
     FBuf out = {0};
     int64_t pad = sp->width > len ? sp->width - len : 0;
-    char al = sp->align ? sp->align : '<';
+    char al = sp->align && !sp->zero_align ? sp->align : '<';
     int64_t left = al == '>' ? pad : al == '^' ? pad / 2 : 0;
     for (int64_t i = 0; i < left; i++) fb_str(&out, sp->fill);
     fb_add(&out, body.p, body.n);
@@ -4002,7 +4009,7 @@ void *pat_format(void *v, void *specv) {
             case 'c': {
                 /* Python's: the character aligned as a number (right,
                  * `0` pads it), with no sign, `#` or grouping */
-                if (sp.sign != '-') fmt_fail("Sign not allowed with integer format specifier 'c'");
+                if (sp.sign_given) fmt_fail("Sign not allowed with integer format specifier 'c'");
                 if (sp.alt) fmt_fail("Alternate form (#) not allowed with integer format specifier 'c'");
                 if (sp.grouping) {
                     char m[40];

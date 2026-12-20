@@ -513,8 +513,12 @@ sqrt` is allowed and redundant); a program's own definition of the name
   precision and no type is Python's `g` keeping a `.0`). `c` writes the
   int's character (0 to 0x10FFFF, not a surrogate), aligned as a number;
   with a sign, `#` or a grouping it is a ValueError, as Python's. Numbers align
-  right, the rest left; `0` pads after the sign, with the grouping when
-  there is one (`{1234:09,}` is `0,001,234`). The digits are the exact
+  right, the rest left; `0` pads a number after the sign, with the
+  grouping when there is one (`{1234:09,}` is `0,001,234`). With an
+  alignment, `0` makes zeros the fill unless a fill is written
+  (`{42:<05}` is `42000`, `{42:x<05}` is `42xxx`); a string padded by `0`
+  stays left (`{"ab":05}` is `ab000`). A sign written, `-` included, is a
+  ValueError with a string and with `c`, as Python's. The digits are the exact
   value's, correctly rounded (`{0.125:.2f}` is `0.12`, as Python). A
   width and a precision are at most 2,147,483,647 (Python's bound on a
   precision; a larger one is `width too big` or `precision too big`).
