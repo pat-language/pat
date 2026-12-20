@@ -1209,13 +1209,14 @@ struct Lowerer<'t> {
 }
 
 /// The deepest type argument an instance may have, and the most nodes
-/// its type arguments may hold together. A generic function, class or
-/// enum that uses itself at a larger type argument (`class Foo[T]: x:
-/// list[Foo[list[T]]]`, `def f[T](x: own T): f([move x])`) asks for
-/// instances at ever deeper types, without end; finitely many type
-/// constructors make every endless chain pass these bounds.
-const MAX_INSTANCE_DEPTH: usize = 40;
-const MAX_INSTANCE_NODES: usize = 4000;
+/// its type arguments may hold together. A generic function that calls
+/// itself at a larger type argument (`def f[T](x: own T): f([move
+/// x])`) asks for instances at ever deeper types, without end; finitely
+/// many type constructors make every endless chain pass these bounds. A
+/// type the program writes nests at most `parser::MAX_NESTING` deep,
+/// and a few generic layers over it stay well within four times that.
+const MAX_INSTANCE_DEPTH: usize = 4 * crate::parser::MAX_NESTING;
+const MAX_INSTANCE_NODES: usize = 100_000;
 
 /// Whether type arguments pass `MAX_INSTANCE_DEPTH` or
 /// `MAX_INSTANCE_NODES`.
