@@ -2502,3 +2502,16 @@ fn growing_generic_types_are_errors() {
         assert!(check_src(src).is_ok(), "{}: {:?}", src, check_src(src));
     }
 }
+
+/// A function value (a local, a nested `def`, a call's result) takes its
+/// arguments by position: a keyword is an error at the checker (every
+/// mode panicked at run time).
+#[test]
+fn function_values_take_no_keywords() {
+    let f = "def f(a: int, b: int) -> int:\n    return a + b\n\n";
+    let err = check_src(&format!("{}def main():\n    var g = f\n    print(g(1, b = 2))\n", f)).unwrap_err();
+    assert!(err.contains("`b=`: a function value is called with its arguments by position"), "{}", err);
+    let err = check_src("def main():\n    def inner(x: int, y: int) -> int:\n        return x - y\n    print(inner(5, y = 2))\n").unwrap_err();
+    assert!(err.contains("`y=`"), "{}", err);
+    assert!(check_src(&format!("{}def main():\n    print(f(1, b = 2))\n", f)).is_ok());
+}

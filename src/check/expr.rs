@@ -1744,6 +1744,12 @@ impl Checker {
                 // a keyword argument: its parameter's type, when the callee's
                 // parameter names are known (a function, a method)
                 let names = self.callee_param_names(func).filter(|ns| ns.len() == params.len());
+                // a function value's parameters have no names: its call
+                // takes its arguments by position
+                if names.is_none() && !keywords.is_empty() && self.is_function_value(func) {
+                    let (k, v) = &keywords[0];
+                    return Err(self.err(format!("`{}=`: a function value is called with its arguments by position (its parameters' names are not part of its type)", k), v.span));
+                }
                 for (k, v) in keywords {
                     let t = match (&v.kind, &names) {
                         (HirExprKind::Lambda { params: lps, var_params: lvs, body, .. }, Some(ns)) if ns.contains(k) => {
