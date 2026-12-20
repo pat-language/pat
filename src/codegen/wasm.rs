@@ -50,16 +50,51 @@ impl Ty {
     }
 }
 
-/// A function's return and parameter types.
-#[derive(Clone, PartialEq, Eq, Debug)]
+/// A function's return and parameter types, and whether a C result
+/// narrower than the IR's is a signed integer (`int`, `ssize_t`: a
+/// negative result sign-extends to the IR's i64; `size_t`, `uint32_t`
+/// zero-extend). Two signatures are equal by their types (the IR's
+/// declaration carries no signedness).
+#[derive(Clone, Debug)]
 pub(crate) struct Sig {
     pub ret: Ty,
     pub params: Vec<Ty>,
+    pub ret_signed: bool,
+}
+
+impl PartialEq for Sig {
+    fn eq(&self, other: &Sig) -> bool {
+        self.ret == other.ret && self.params == other.params
+    }
+}
+
+impl Eq for Sig {}
+
+impl Sig {
+    fn new(ret: Ty, params: Vec<Ty>) -> Sig {
+        Sig { ret, params, ret_signed: false }
+    }
 }
 
 /// The type of a C declaration (a return type, or a parameter with
 /// its name), lowered for wasm32.
 fn c_type(decl: &str) -> Option<Ty> {
+    c_type_signed(decl).map(|(t, _)| t)
+}
+
+/// `c_type`, and whether the type is a signed integer narrower than 64
+/// bits (`int`, `int32_t`, `ssize_t`, `char`, `int8_t`: signed on
+/// wasm32; `unsigned`, `uint32_t`, `size_t`, `uint8_t`, `bool` not).
+fn c_type_signed(decl: &str) -> Option<(Ty, bool)> {
+    let d = decl.trim();
+    let unsigned = d.split_whitespace().any(|w| w == "unsigned");
+    let t = c_type_word(d)?;
+    let first = d.split_whitespace().find(|w| *w != "const" && *w != "unsigned" && *w != "signed").unwrap_or("");
+    let signed = matches!(t, Ty::I32 | Ty::I8) && !unsigned && matches!(first, "int" | "int32_t" | "ssize_t" | "char" | "int8_t");
+    Some((t, signed))
+}
+
+fn c_type_word(decl: &str) -> Option<Ty> {
     let d = decl.trim();
     if d.contains('*') || d.contains("(*") {
         return Some(Ty::Ptr);
@@ -138,7 +173,7 @@ pub(crate) fn runtime_prototypes(src: &str) -> HashMap<String, Sig> {
         if !(tail.starts_with('{') || tail.starts_with(';')) {
             continue;
         }
-        let Some(ret) = c_type(head) else { continue };
+        let Some((ret, ret_signed)) = c_type_signed(head) else { continue };
         let ps = rest[open + 1..close].trim();
         let mut params = Vec::new();
         let mut ok = true;
@@ -151,7 +186,7 @@ pub(crate) fn runtime_prototypes(src: &str) -> HashMap<String, Sig> {
             }
         }
         if ok {
-            out.insert(name.to_string(), Sig { ret, params });
+            out.insert(name.to_string(), Sig { ret, params, ret_signed });
         }
     }
     out
@@ -192,7 +227,7 @@ fn parse_declare(line: &str) -> Option<(String, Sig)> {
             params.push(ir_type(p.split_whitespace().next()?)?);
         }
     }
-    Some((name, Sig { ret, params }))
+    Some((name, Sig::new(ret, params)))
 }
 
 fn is_ident(c: char) -> bool {
@@ -215,14 +250,18 @@ fn uses_of(ir: &str, name: &str) -> Vec<usize> {
     out
 }
 
-/// One argument or result conversion from the IR's type to C's.
-fn convert_in(from: Ty, to: Ty, v: &str, out: &str) -> Option<String> {
+/// One argument or result conversion from the IR's type to C's (or a
+/// C result's to the IR's): a narrower integer widens by its sign when
+/// `signed` (a C `int` result of -1 stays -1), else by zeros.
+fn convert_in(from: Ty, to: Ty, v: &str, out: &str, signed: bool) -> Option<String> {
     Some(match (from, to) {
         (a, b) if a == b => return Some(String::new()),
         (Ty::I64, Ty::Ptr) => format!("  {} = inttoptr i64 {} to i8*\n", out, v),
         (Ty::Ptr, Ty::I64) => format!("  {} = ptrtoint i8* {} to i64\n", out, v),
         (Ty::I64, Ty::I32) | (Ty::I64, Ty::I8) | (Ty::I32, Ty::I8) => format!("  {} = trunc {} {} to {}\n", out, from.ir(), v, to.ir()),
-        (Ty::I8, Ty::I32) | (Ty::I8, Ty::I64) | (Ty::I32, Ty::I64) => format!("  {} = zext {} {} to {}\n", out, from.ir(), v, to.ir()),
+        (Ty::I8, Ty::I32) | (Ty::I8, Ty::I64) | (Ty::I32, Ty::I64) => {
+            format!("  {} = {} {} {} to {}\n", out, if signed { "sext" } else { "zext" }, from.ir(), v, to.ir())
+        }
         _ => return None,
     })
 }
@@ -269,7 +308,7 @@ fn shim_calls(ir: &str, protos: &HashMap<String, Sig>, all: bool) -> Result<Stri
         for (i, (&f, &t)) in ir_sig.params.iter().zip(&c_sig.params).enumerate() {
             let v = format!("%a{}", i);
             let c = format!("%c{}", i);
-            match convert_in(f, t, &v, &c) {
+            match convert_in(f, t, &v, &c, false) {
                 Some(s) if s.is_empty() => args.push(format!("{} {}", t.ir(), v)),
                 Some(s) => {
                     body.push_str(&s);
@@ -286,7 +325,7 @@ fn shim_calls(ir: &str, protos: &HashMap<String, Sig>, all: bool) -> Result<Stri
             (c, i) if c == i => {
                 body.push_str(&format!("  %r = {}\n  ret {} %r\n", call, i.ir()));
             }
-            (c, i) => match convert_in(c, i, "%r", "%w") {
+            (c, i) => match convert_in(c, i, "%r", "%w", c_sig.ret_signed) {
                 Some(s) => body.push_str(&format!("  %r = {}\n{}  ret {} %w\n", call, s, i.ir())),
                 None => ok = false,
             },
@@ -410,6 +449,8 @@ fn extern_sig(f: &crate::ast::ExternFn) -> Option<Sig> {
         })
     }
     let ret = if f.ret.is_none() { Ty::Void } else { ty(&f.ret)? };
+    // a C int result is signed, as an intN's; a uintN's, a bool's not
+    let ret_signed = matches!(ffi_kind_of(&f.ret), Some(FfiKind::Int) | Some(FfiKind::IntN { signed: true, .. }));
     let params = f
         .params
         .iter()
@@ -418,7 +459,7 @@ fn extern_sig(f: &crate::ast::ExternFn) -> Option<Sig> {
             _ => None,
         })
         .collect::<Option<Vec<_>>>()?;
-    Some(Sig { ret, params })
+    Some(Sig { ret, params, ret_signed })
 }
 
 /// The libc functions the runtime library declares (runtime/*.pat), as
@@ -466,6 +507,14 @@ const LIBRARY_LIBC: &[(&str, Ty, &[Ty])] = &[
     ("strerror", Ty::Ptr, &[Ty::I32]),
 ];
 
+/// A LIBRARY_LIBC entry's signature: its integer result signed (`int`,
+/// `ssize_t`: `read`'s -1, `memcmp`'s order) but for the unsigned ones
+/// (`size_t`, zlib's `uLong`).
+fn library_libc_sig(name: &str, ret: Ty, params: &[Ty]) -> Sig {
+    let unsigned = matches!(name, "strlen" | "fwrite" | "compressBound" | "crc32");
+    Sig { ret, params: params.to_vec(), ret_signed: matches!(ret, Ty::I32 | Ty::I8) && !unsigned }
+}
+
 /// CORE-MATH's sources on wasm32 (runtime/vendor/core-math): WASI's
 /// fenv.h names no floating-point exception and no rounding mode but
 /// round-to-nearest (wasm has neither flags nor modes). The exceptions are
@@ -512,12 +561,12 @@ pub(crate) fn build(ir: &str, out: &Path, externs: &[&crate::ast::ExternFn], exp
     // 32 bits on wasm32)
     let alloc_fns = [("calloc", Ty::Ptr, vec![Ty::I32, Ty::I32]), ("realloc", Ty::Ptr, vec![Ty::Ptr, Ty::I32]), ("free", Ty::Void, vec![Ty::Ptr])];
     for (name, ret, params) in alloc_fns {
-        protos.insert(name.to_string(), Sig { ret, params });
+        protos.insert(name.to_string(), Sig::new(ret, params));
     }
     // the C functions the runtime library calls (runtime/*.pat, `__c_`
     // externs: its `int` is C's `size_t` there)
     for (name, ret, params) in LIBRARY_LIBC {
-        protos.insert(name.to_string(), Sig { ret: *ret, params: params.to_vec() });
+        protos.insert(name.to_string(), library_libc_sig(name, *ret, params));
     }
     for f in externs {
         if let Some(sig) = extern_sig(f) {
@@ -754,7 +803,7 @@ mod tests {
     #[test]
     fn prototypes_are_read_from_the_runtime() {
         let p = runtime_prototypes(&runtime_src());
-        assert_eq!(p["pat_box_int"], Sig { ret: Ty::Ptr, params: vec![Ty::I64] });
+        assert_eq!(p["pat_box_int"], Sig::new(Ty::Ptr, vec![Ty::I64]));
         assert_eq!(p["pat_index_get"].ret, Ty::Ptr);
         assert_eq!(p["pat_register_method"].params, vec![Ty::Ptr, Ty::Ptr, Ty::Ptr]);
         assert!(p.len() > 150, "{} prototypes", p.len());
@@ -779,12 +828,37 @@ mod tests {
     #[test]
     fn handles_cross_through_a_shim() {
         let mut protos = HashMap::new();
-        protos.insert("pat_list_get".to_string(), Sig { ret: Ty::Ptr, params: vec![Ty::Ptr, Ty::I64] });
+        protos.insert("pat_list_get".to_string(), Sig::new(Ty::Ptr, vec![Ty::Ptr, Ty::I64]));
         let ir = "declare i64 @pat_list_get(i64, i64)\n\ndefine i64 @f(i64 %l) {\n  %v = call i64 @pat_list_get(i64 %l, i64 0)\n  ret i64 %v\n}\n";
         let out = shim_runtime_calls(ir, &protos).unwrap();
         assert!(out.contains("declare i8* @pat_list_get(i8*, i64)"), "{}", out);
         assert!(out.contains("call i64 @pat_list_get.w(i64 %l, i64 0)"), "{}", out);
         assert!(out.contains("inttoptr i64 %a0 to i8*"), "{}", out);
         assert!(out.contains("ptrtoint i8* %r to i64"), "{}", out);
+    }
+
+    /// A C result narrower than the IR's widens by its C type's sign: a
+    /// signed `int` (`ssize_t`, `int32_t`, `char`) sign-extends, an
+    /// unsigned one (`size_t`, `uint32_t`, `unsigned int`, `bool`)
+    /// zero-extends.
+    #[test]
+    fn narrow_results_widen_by_their_sign() {
+        let p = runtime_prototypes("int pat_s(void);\nssize_t pat_ss(void);\nint32_t pat_s32(void);\nchar pat_c(void);\nuint32_t pat_u(void);\nsize_t pat_z(void);\nunsigned int pat_ui(void);\nbool pat_b(void);\n");
+        for n in ["pat_s", "pat_ss", "pat_s32", "pat_c"] {
+            assert!(p[n].ret_signed, "{}", n);
+        }
+        for n in ["pat_u", "pat_z", "pat_ui", "pat_b"] {
+            assert!(!p[n].ret_signed, "{}", n);
+        }
+        let ir = "declare i64 @pat_s(i64)\n\ndefine i64 @f() {\n  %v = call i64 @pat_s(i64 0)\n  ret i64 %v\n}\n";
+        let mut protos = HashMap::new();
+        protos.insert("pat_s".to_string(), Sig { ret: Ty::I32, params: vec![Ty::I32], ret_signed: true });
+        let out = shim_runtime_calls(ir, &protos).unwrap();
+        assert!(out.contains("sext i32 %r to i64"), "{}", out);
+        protos.insert("pat_s".to_string(), Sig { ret: Ty::I32, params: vec![Ty::I32], ret_signed: false });
+        let out = shim_runtime_calls(ir, &protos).unwrap();
+        assert!(out.contains("zext i32 %r to i64"), "{}", out);
+        assert!(library_libc_sig("read", Ty::I32, &[]).ret_signed && library_libc_sig("memcmp", Ty::I32, &[]).ret_signed);
+        assert!(!library_libc_sig("crc32", Ty::I32, &[]).ret_signed && !library_libc_sig("strlen", Ty::I32, &[]).ret_signed);
     }
 }
