@@ -820,3 +820,122 @@ fn augmented_assignment_evaluates_its_index_once() {
     let src = "var calls = 0\n\ndef nxt() -> int:\n    calls += 1\n    return calls - 1\n\ndef main():\n    var c = [0, 0, 0, 0]\n    c[nxt()] += 10\n    print(c, calls)\n";
     assert_eq!(run(src).unwrap(), "[10, 0, 0, 0] 1\n");
 }
+
+/// std.ptr: `free` nulls every copy and ends an `own ptr`'s ownership
+/// (no second free at the drop, a second `free` does nothing); a
+/// `resize` moves every copy and keeps the ownership.
+#[test]
+fn ptr_free_and_resize_share_one_address() {
+    let src = "\
+extern \"C\":
+    fn malloc(size: int) -> own ptr[int]
+
+def main():
+    unsafe:
+        var p = malloc(16)
+        var q = p
+        p[1] = 5
+        p.free()
+        print(p.is_null(), q.is_null())
+        p.free()
+        var r = malloc(8)
+        r[0] = 3
+        var s = r.resize(4096)
+        s[4095] = 4
+        print(r.addr() == s.addr(), r[0] + r[4095])
+";
+    assert_eq!(run_mir(src).unwrap(), "true true\ntrue 7\n");
+    let src = "\
+def main():
+    unsafe:
+        var p: ptr[int] = alloc(4)
+        var q = p
+        p.free()
+        print(q[0])
+";
+    assert_eq!(run_mir(src).unwrap_err(), "panic: RuntimeError: access through a null pointer");
+}
+
+/// std.ptr: address arithmetic that overflows, and a byte range read
+/// through a null pointer, panic instead of reaching memory; a negative
+/// index through an offset pointer reads back, as in C.
+#[test]
+fn ptr_address_arithmetic_is_checked() {
+    let src = "\
+def main():
+    unsafe:
+        var p: ptr[int] = alloc(4)
+        p[2] = 9
+        print(p.offset(3)[-1])
+        print(p[4611686018427387904])
+";
+    assert_eq!(run_mir(src).unwrap_err(), "panic: RuntimeError: pointer arithmetic overflows");
+    for call in ["to_str(3)", "to_bytes(3)", "parse_float(0, 3)"] {
+        let src = format!("def main():\n    unsafe:\n        var p: ptr[uint8] = null()\n        print(p.{})\n", call);
+        assert_eq!(run_mir(&src).unwrap_err(), "panic: RuntimeError: access through a null pointer", "{}", call);
+    }
+    let src = "def main():\n    unsafe:\n        var p: ptr[uint8] = null()\n        print(p.to_str(0), p.to_bytes(0), p.parse_float(0, 0))\n";
+    assert_eq!(run_mir(src).unwrap(), " [] None\n");
+}
+
+/// `text_ptr()` of a temporary keeps the string alive with the pointer.
+#[test]
+fn text_ptr_keeps_its_string() {
+    let src = "\
+def main():
+    unsafe:
+        var t = str(1234567).text_ptr()
+        var u = t.offset(2)
+        var junk = [str(i) for i in range(100)]
+        print(t.to_str(7), u.to_str(5), len(junk))
+";
+    assert_eq!(run_mir(src).unwrap(), "1234567 34567 100\n");
+}
+
+/// simd operands of different lane counts, and a lane count outside
+/// 1, 2, 4 .. 64, are TypeErrors (the checker rejects both; a native
+/// call that skips it gets an error, not a crash).
+#[test]
+fn simd_lane_counts_are_checked() {
+    let mut interp = Interp::new();
+    let lanes = |n: usize| Value::Simd(Rc::new(vec![Value::Int(1); n]));
+    for (a, b) in [(2, 4), (4, 2)] {
+        assert!(interp.eval_binop(crate::ast::BinOp::Add, lanes(a), lanes(b)).is_err());
+    }
+    assert!(interp.eval_binop(crate::ast::BinOp::Add, lanes(4), Value::Int(1)).is_ok());
+    for n in [-1i64, 0, 3, 128] {
+        assert!(super::builtins::bi_simd(&mut interp, vec![Value::Int(1), Value::Int(n)]).is_err(), "{}", n);
+    }
+    assert!(super::builtins::m_simd_maximum(&mut interp, lanes(2), vec![lanes(4)]).is_err());
+    assert!(super::builtins::m_simd_saturating_add(&mut interp, lanes(4), vec![lanes(2)]).is_err());
+    assert!(super::builtins::m_simd_shift_lanes(&mut interp, lanes(2), vec![Value::Int(i64::MIN)]).is_ok());
+}
+
+/// load_npy on malformed and hostile headers (tests/data/npy): an
+/// IoError, never a panic or an array larger than the file.
+#[test]
+fn load_npy_rejects_hostile_headers() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/npy");
+    let load = |name: &str, rank: i64| {
+        let mut interp = Interp::new();
+        let path = dir.join(name).to_string_lossy().into_owned();
+        let v = super::array::bi_load_npy(&mut interp, vec![Value::Str(Rc::new(path)), Value::Int('f' as i64), Value::Int(rank)]).ok().unwrap();
+        interp.display_value(&v).ok().unwrap()
+    };
+    assert!(load("ok.npy", 1).starts_with("Ok("));
+    for (name, rank, what) in [
+        ("huge.npy", 1, "the shape is too large"),
+        ("big.npy", 1, "truncated data"),
+        ("zero_huge.npy", 3, "the shape is too large"),
+        ("digits.npy", 1, "malformed shape in the header"),
+        ("negative.npy", 1, "malformed shape in the header"),
+        ("dims33.npy", 1, "more than 32 dimensions"),
+        ("descr_utf8.npy", 1, "holds a ? array"),
+        ("descr_long.npy", 1, "holds a ? array"),
+        ("short_header.npy", 1, "truncated header"),
+        ("trunc.npy", 1, "truncated data"),
+    ] {
+        let out = load(name, rank);
+        assert!(out.starts_with("Err(IoError(") && out.contains(what), "{}: {}", name, out);
+    }
+}

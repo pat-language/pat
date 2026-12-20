@@ -108,15 +108,23 @@ def __array_alloc[T](kind: int, rank: int, shape: ptr[int]) -> ndarray[T, 1]:
         var d: ptr[int] = alloc(12)
         var sh: ptr[int] = alloc(rank)
         var st: ptr[int] = alloc(rank)
+        # the count, the strides (a zero extent counted as one, as
+        # NumPy's check does) and the bytes all fit in an int
         var size = 1
+        var span = 1
         for i in range(rank):
             var e = shape[i]
             if e < 0:
                 panic("RuntimeError: a negative ndarray extent")
-            if e > 0 and size > 9223372036854775807 / e:
+            if e > 0 and span > 9223372036854775807 / e:
                 panic("RuntimeError: ndarray too large")
             sh[i] = e
             size = size * e
+            if e > 0:
+                span = span * e
+        var width = __array_width(kind)
+        if span > 9223372036854775807 / width:
+            panic("RuntimeError: ndarray too large")
         var step = 1
         var k = rank - 1
         while k >= 0:
@@ -127,7 +135,9 @@ def __array_alloc[T](kind: int, rank: int, shape: ptr[int]) -> ndarray[T, 1]:
         var n = size
         if n == 0:
             n = 1
-        var data: ptr[uint8] = alloc(n * __array_width(kind))
+        var data: ptr[uint8] = alloc(n * width)
+        if data.is_null():
+            panic("out of memory")
         d[0] = kind
         d[1] = rank
         d[2] = size

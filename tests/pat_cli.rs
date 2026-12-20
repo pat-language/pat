@@ -3223,6 +3223,87 @@ fn notebook_state_keeps_every_kind_of_value() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A state file whose values are malformed or hostile (the value
+/// codec's bytes, or the metadata around them): the cell runs as it
+/// would without a state, and the kernel neither crashes nor binds a
+/// value larger than its memory. Each case: an array claiming 2^61
+/// elements, an enum claiming 2^61 payload values, a class whose field
+/// names outnumber its fields, a list nested 100,000 deep, a value name
+/// with a NUL byte, and a byte range that overflows.
+#[test]
+fn notebook_state_rejects_hostile_values() {
+    use serde_json::json;
+    let dir = std::env::temp_dir().join(format!("pat_nb_hostile_{}", std::process::id()));
+    let _ = std::fs::create_dir_all(&dir);
+    let w = |out: &mut Vec<u8>, x: i64| out.extend_from_slice(&x.to_le_bytes());
+    let ws = |out: &mut Vec<u8>, s: &str| {
+        out.extend_from_slice(&(s.len() as i64).to_le_bytes());
+        out.extend_from_slice(s.as_bytes());
+    };
+    // the runtime's tags (runtime/c/internal.h)
+    let (tag_int, tag_none, tag_list, tag_class, tag_enum, tag_array) = (0, 4, 5, 6, 10, 37);
+    let mut cases: Vec<(&str, Vec<u8>, serde_json::Value, serde_json::Value)> = Vec::new();
+    let mut array = Vec::new();
+    for x in [tag_array, 'f' as i64, 1, 1 << 61] {
+        w(&mut array, x);
+    }
+    cases.push(("array", array, json!("v"), json!(0)));
+    let mut en = Vec::new();
+    w(&mut en, tag_enum);
+    ws(&mut en, "Option");
+    ws(&mut en, "Some");
+    w(&mut en, (1 << 61) + 1);
+    for _ in 0..4 {
+        w(&mut en, tag_none);
+    }
+    cases.push(("enum", en, json!("v"), json!(0)));
+    let mut class = Vec::new();
+    w(&mut class, tag_class);
+    ws(&mut class, "P");
+    ws(&mut class, "a,b,c");
+    ws(&mut class, "i");
+    w(&mut class, 1);
+    w(&mut class, 7);
+    cases.push(("class", class, json!("v"), json!(0)));
+    let mut deep = Vec::new();
+    for _ in 0..100_000 {
+        w(&mut deep, tag_list);
+        w(&mut deep, 'b' as i64);
+        w(&mut deep, 1);
+    }
+    w(&mut deep, tag_int);
+    w(&mut deep, 1);
+    cases.push(("deep", deep, json!("v"), json!(0)));
+    let mut one = Vec::new();
+    w(&mut one, tag_int);
+    w(&mut one, 5);
+    cases.push(("nul name", one.clone(), json!("v\u{0}w"), json!(0)));
+    cases.push(("range", one, json!("v"), json!(u64::MAX)));
+    let mut requests = Vec::new();
+    let mut whats = Vec::new();
+    for (what, blob, name, at) in cases {
+        let len = if at == json!(0) { json!(blob.len()) } else { json!(2) };
+        let cell = json!({"source": "var v = 1\n", "restorable": true, "reads": [], "binds": ["v"], "mutates": [], "values": [{"name": name, "at": at, "len": len}], "output": "", "ms": 0.0});
+        let meta = json!({"cells": [cell], "summaries": {}}).to_string();
+        let mut file = b"PATNB01\n".to_vec();
+        file.extend_from_slice(&(meta.len() as u64).to_le_bytes());
+        file.extend_from_slice(meta.as_bytes());
+        file.extend_from_slice(&blob);
+        let path = dir.join(format!("{}.state", what.replace(' ', "_")));
+        std::fs::write(&path, file).unwrap();
+        let path = path.to_string_lossy().to_string();
+        requests.push(json!({"op": "open_state", "path": path, "cells": ["var v = 1\n"]}));
+        requests.push(json!({"op": "state"}));
+        whats.push(what);
+    }
+    let answers = kernel_session(&requests);
+    for (k, what) in whats.iter().enumerate() {
+        assert_eq!(answers[2 * k]["ran"], json!([0]), "{}: {}", what, answers[2 * k]);
+        assert!(answers[2 * k + 1]["state"].to_string().contains("\"v\""), "{}: {}", what, answers[2 * k + 1]);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A spawned task whose function returns none, joined: its outcome is
 /// `Ok` of a null payload, which the runtime read as a future (a
 /// segfault in every compiled mode); in the JIT and a release build.
@@ -11413,6 +11494,40 @@ fn ptr_to_bytes_in_every_mode() {
         }
         let _ = std::fs::remove_dir_all(&dir);
     }
+}
+
+/// `p.free()` and `p.resize(n)` (tests/data/ptr/free_resize.pat): an
+/// `own ptr` freed by hand is null for every holder and not freed again
+/// at its drop; one resized owns the new room and frees it once; alloc's
+/// memory resized keeps its values, box elements included. The same in
+/// every mode.
+#[test]
+fn ptr_free_and_resize_in_every_mode() {
+    let src = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/ptr/free_resize.pat")).unwrap();
+    let want = "0 30 20\n7\n42 false false\ntrue true\n11\nkept moved\n";
+    runs_in_every_mode("free_resize", &src, want);
+}
+
+/// load_npy and map_npy on malformed and hostile .npy files
+/// (tests/data/npy, written by make.py; read by hostile.pat): each an
+/// IoError with the same message in every mode, checked before anything
+/// is allocated — never a panic, nor an array larger than its memory.
+#[test]
+fn npy_hostile_files_in_every_mode() {
+    let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/npy");
+    let dir = std::env::temp_dir().join(format!("pat_cli_npy_hostile_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    for e in std::fs::read_dir(&data).unwrap().flatten() {
+        std::fs::copy(e.path(), dir.join(e.file_name())).unwrap();
+    }
+    let want = std::fs::read_to_string(data.join("hostile.txt")).unwrap();
+    for (mode, mut c) in every_mode_commands(&dir, "hostile.pat") {
+        let out = c.output().unwrap();
+        assert!(out.status.success(), "{}: {}", mode, String::from_utf8_lossy(&out.stderr));
+        assert_eq!(String::from_utf8_lossy(&out.stdout), want, "{}", mode);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// STARTTLS (tests/data/tls/starttls.pat): a connection greeted in

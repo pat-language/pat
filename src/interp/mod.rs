@@ -96,8 +96,9 @@ pub enum Value {
     Type(Rc<TypeVal>),
     Module(Rc<HashMap<String, Value>>),
     Native(Rc<NativeVal>),
-    /// A raw C pointer (`ptr[T]`); `owned` is shared by every copy of the
-    /// value (an `own ptr` passed to C is released for all of them).
+    /// A raw C pointer (`ptr[T]`); its address and ownership are shared
+    /// by every copy of the value (an `own ptr` passed to C is released
+    /// for all of them; a `free` nulls them all).
     Ptr(PtrVal),
     /// An `extern "C"` function, resolved in the process with dlsym.
     ExternFn(Rc<ExternFnVal>),
@@ -105,10 +106,37 @@ pub enum Value {
 
 #[derive(Clone)]
 pub struct PtrVal {
-    pub addr: usize,
-    pub owned: Rc<std::cell::Cell<bool>>,
+    /// the address and the ownership, one cell for every copy
+    pub cell: Rc<PtrCell>,
     /// what its elements are (std.ptr's indexing; from its type)
     pub elem: Option<PtrElem>,
+}
+
+/// What every copy of a pointer value shares.
+pub struct PtrCell {
+    /// the address: 0 once freed (`p.free()`), the new one after
+    /// `p.resize(n)`
+    pub addr: std::cell::Cell<usize>,
+    /// an `own ptr`: freed when its last binding drops
+    pub owned: std::cell::Cell<bool>,
+    /// the string a `text_ptr()` points into, kept alive while the
+    /// pointer is
+    pub keep: Option<Rc<String>>,
+}
+
+impl PtrVal {
+    /// A pointer of its own (no other copy).
+    pub fn new(addr: usize, owned: bool, elem: Option<PtrElem>) -> PtrVal {
+        PtrVal { cell: Rc::new(PtrCell { addr: std::cell::Cell::new(addr), owned: std::cell::Cell::new(owned), keep: None }), elem }
+    }
+
+    pub fn addr(&self) -> usize {
+        self.cell.addr.get()
+    }
+
+    pub fn owned(&self) -> bool {
+        self.cell.owned.get()
+    }
 }
 
 pub struct ExternFnVal {
@@ -117,6 +145,8 @@ pub struct ExternFnVal {
     pub ret: crate::ast::FfiKind,
     /// The fixed-width type the result has, if it has one.
     pub ret_num: Option<crate::num::Num>,
+    /// A `ptr[T]` result's elements, when T is a scalar type.
+    pub ret_elem: Option<PtrElem>,
     pub addr: usize,
 }
 
@@ -785,7 +815,7 @@ fn truthy(v: &Value) -> bool {
 
 fn value_eq(a: &Value, b: &Value) -> bool {
     match (a, b) {
-        (Value::Ptr(x), Value::Ptr(y)) => x.addr == y.addr,
+        (Value::Ptr(x), Value::Ptr(y)) => x.addr() == y.addr(),
         (Value::Int(x), Value::Int(y)) => x == y,
         (Value::Float(x), Value::Float(y)) => x == y,
         // an int and a float compare as numbers (a generic's instance:
@@ -968,7 +998,7 @@ pub fn to_display(v: &Value) -> String {
             NativeVal::Gen(_) => "<generator>".to_string(),
             _ => "<native>".to_string(),
         },
-        Value::Ptr(p) => if p.addr == 0 { "<null>" } else { "<ptr>" }.to_string(),
+        Value::Ptr(p) => if p.addr() == 0 { "<null>" } else { "<ptr>" }.to_string(),
         Value::ExternFn(f) => format!("<fn {}>", f.name),
     }
 }
@@ -1135,7 +1165,10 @@ pub struct Interp {
     checker: Option<crate::check::Checker>,
     /// the values of box type stored through a `ptr[T]`, by address
     /// (src/interp/ptr.rs)
-    ptr_boxes: HashMap<usize, Value>,
+    ptr_boxes: std::collections::BTreeMap<usize, Value>,
+    /// the bytes of each block `alloc` and `resize` made (a free drops
+    /// its box elements' entries)
+    ptr_blocks: HashMap<usize, usize>,
     /// The `var T` params the last returning function rebound: the
     /// function, and each param's position and final value (written back
     /// to the call's argument place)
@@ -1169,7 +1202,8 @@ impl Interp {
             events: aio::Events::default(),
             poisoned_locks: Vec::new(),
             checker: None,
-            ptr_boxes: HashMap::new(),
+            ptr_boxes: std::collections::BTreeMap::new(),
+            ptr_blocks: HashMap::new(),
             var_out: None,
             gen_yielders: Vec::new(),
         };
@@ -1883,9 +1917,11 @@ impl Interp {
             }
             Value::Ptr(p) => {
                 // `own ptr[T]`: freed on drop with the C allocator
-                if p.owned.get() && p.addr != 0 {
-                    p.owned.set(false);
-                    ffi::free_ptr(p.addr);
+                // (every copy is null then: a later access panics)
+                if p.owned() && p.addr() != 0 {
+                    p.cell.owned.set(false);
+                    ffi::free_ptr(p.addr());
+                    p.cell.addr.set(0);
                 }
             }
             // a task's last handle: its result goes with it, as the

@@ -879,7 +879,7 @@ pub(crate) fn bi_gather(_interp: &mut Interp, args: Vec<Value>) -> InterpResult<
 /// An Event's handle (a `ptr[uint8]` in runtime/std/future.pat).
 fn event_handle(args: &[Value]) -> InterpResult<usize> {
     match args.first() {
-        Some(Value::Ptr(p)) => Ok(p.addr),
+        Some(Value::Ptr(p)) => Ok(p.addr()),
         _ => Err(type_error("an Event's handle".to_string())),
     }
 }
@@ -889,7 +889,7 @@ pub(crate) fn bi_event_new(interp: &mut Interp, _args: Vec<Value>) -> InterpResu
     interp.events.last += 1;
     let h = interp.events.last;
     interp.events.states.insert(h, (false, Vec::new()));
-    Ok(Value::Ptr(PtrVal { addr: h, owned: Rc::new(std::cell::Cell::new(false)), elem: None }))
+    Ok(Value::Ptr(PtrVal::new(h, false, None)))
 }
 
 /// `__event_free(e)`: its state let go.

@@ -103,6 +103,14 @@ fn is_library_fn(name: &str) -> bool {
     name.starts_with("__") && !name.starts_with("__entry__.") && !name.starts_with("__lambda") && !name.starts_with("__nested") && !name.starts_with("__default") && !name.starts_with(crate::mir_gen::BODY_PREFIX)
 }
 
+/// The receiver of a pointer's `free` or `resize` (`ptr_receiver`).
+enum PtrRecv {
+    /// the address
+    Raw(Value),
+    /// the box holding it, and whether to release the box after use
+    Box(Value, bool),
+}
+
 /// Cranelift's inliner, directed to the runtime library's functions: a
 /// call of one whose body is small enough is replaced by the body (its
 /// own calls considered in turn), up to a budget per function.
@@ -807,6 +815,10 @@ struct RuntimeFns {
     ptr_null: FuncId,
     unbox_ptr: FuncId,
     ptr_release: FuncId,
+    /// std.ptr's free and resize: through a box, and resize's raw
+    ptr_free: FuncId,
+    ptr_realloc: FuncId,
+    ptr_resize: FuncId,
     str_cstr: FuncId,
     str_from_cstr: FuncId,
     unbox_float: FuncId,
@@ -1040,6 +1052,9 @@ fn declare_runtime_fns<M: Module>(module: &mut M) -> Result<RuntimeFns, String> 
         ptr_null: declare_rt(module, "pat_ptr_null", &[], Some(p))?,
         unbox_ptr: declare_rt(module, "pat_unbox_ptr", &[p], Some(p))?,
         ptr_release: declare_rt(module, "pat_ptr_release", &[p], None)?,
+        ptr_free: declare_rt(module, "pat_ptr_free", &[p], None)?,
+        ptr_realloc: declare_rt(module, "pat_ptr_realloc", &[p, types::I64, types::I64], Some(p))?,
+        ptr_resize: declare_rt(module, "pat_ptr_resize", &[p, types::I64, types::I64], Some(p))?,
         str_cstr: declare_rt(module, "pat_str_cstr", &[p], Some(p))?,
         str_from_cstr: declare_rt(module, "pat_str_from_cstr", &[p], Some(p))?,
         unbox_float: declare_rt(module, "pat_unbox_float", &[p], Some(types::F64))?,
@@ -9399,6 +9414,37 @@ impl<M: Module> Codegen<M> {
         Ok(Some(out))
     }
 
+    /// The receiver of a pointer's `free` or `resize`: the box that holds
+    /// it (a class's box field, an `own ptr`'s value) and whether to
+    /// release it after the call, or the raw address.
+    fn ptr_receiver(&mut self, builder: &mut FunctionBuilder, p: &crate::mir::MirExpr, vars: &Vars) -> Result<PtrRecv, String> {
+        if let MirExprKind::Attr { value, name } = &p.kind {
+            if let Some(i) = self.field_index(value, name) {
+                if matches!(value.kind, MirExprKind::Name(_)) && self.field_is_box(value, i) {
+                    // the field's box, borrowed: the object is retained
+                    // over the call when it is a temporary
+                    let (v, vrel) = self.lower_boxed(builder, value, vars)?;
+                    let slot = self.field_slot_addr(builder, v, i);
+                    let b = builder.ins().load(types::I64, MemFlagsData::new(), slot, 0);
+                    let b = if vrel {
+                        let b = self.retain(builder, b)?;
+                        self.release(builder, v)?;
+                        return Ok(PtrRecv::Box(b, true));
+                    } else {
+                        b
+                    };
+                    return Ok(PtrRecv::Box(b, false));
+                }
+            }
+        }
+        let tv = self.lower_expr(builder, p, vars)?;
+        if tv.repr == Repr::Boxed {
+            let owned = self.owns(p, tv, vars);
+            return Ok(PtrRecv::Box(tv.v, owned));
+        }
+        Ok(PtrRecv::Raw(self.tv_to_raw(builder, tv, false, Repr::Ptr)?))
+    }
+
     /// The methods of a `ptr[T]` (std.ptr).
     fn lower_ptr_method(
         &mut self,
@@ -9446,17 +9492,37 @@ impl<M: Module> Codegen<M> {
                     None => self.ptr_load(builder, at, r, false)?,
                 }
             }
+            // a pointer held in a box (an `own ptr`'s) is freed or moved
+            // through the box: every holder sees the change, and an
+            // `own ptr` frees once (spec/stdlib.md §std.ptr)
             ("resize", [n]) => {
-                let p = self.lower_as(builder, value, Repr::Ptr, vars)?;
+                let recv = self.ptr_receiver(builder, value, vars)?;
                 let n = self.lower_as(builder, n, Repr::Int, vars)?;
-                let one = builder.ins().iconst(types::I64, 1);
-                let n = builder.ins().smax(n, one);
-                let bytes = builder.ins().imul_imm(n, w);
-                TV { v: self.call_rt1(builder, self.rt.realloc, &[p, bytes])?, repr: Repr::Ptr }
+                let width = builder.ins().iconst(types::I64, w);
+                let q = match recv {
+                    PtrRecv::Raw(p) => self.call_rt1(builder, self.rt.ptr_realloc, &[p, n, width])?,
+                    PtrRecv::Box(b, rel) => {
+                        let q = self.call_rt1(builder, self.rt.ptr_resize, &[b, n, width])?;
+                        if rel {
+                            self.release(builder, b)?;
+                        }
+                        q
+                    }
+                };
+                TV { v: q, repr: Repr::Ptr }
             }
             ("free", []) => {
-                let p = self.lower_as(builder, value, Repr::Ptr, vars)?;
-                self.call_rt(builder, self.rt.free, &[p])?;
+                match self.ptr_receiver(builder, value, vars)? {
+                    PtrRecv::Raw(p) => {
+                        self.call_rt(builder, self.rt.free, &[p])?;
+                    }
+                    PtrRecv::Box(b, rel) => {
+                        self.call_rt(builder, self.rt.ptr_free, &[b])?;
+                        if rel {
+                            self.release(builder, b)?;
+                        }
+                    }
+                }
                 Self::boxed(self.call_rt1(builder, self.rt.box_none, &[])?)
             }
             _ => return Ok(None),

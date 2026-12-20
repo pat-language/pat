@@ -1293,11 +1293,22 @@ The functions over native arrays (spec/types.md, *Native arrays*):
 - `save_npy(path: str, a: ndarray[T, N]) -> Result[none, IoError]` —
   NumPy's `.npy` format (version 1.0, little-endian, C order; NumPy
   writes the same bytes); a `bfloat16` array has no `.npy` dtype (an
-  `IoError`)
+  `IoError`), nor does a shape whose text passes 8,191 bytes (`too
+  many dimensions for a .npy header`)
 - `load_npy(path: str) -> Result[ndarray[T, N], IoError]` — T and N
   from the expected type (`var a: ndarray[float32, 2] =
   load_npy(p)?`); a file of another dtype or rank, or in Fortran order,
-  is an `IoError` naming what it holds
+  is an `IoError` naming what it holds. The header's `shape` is
+  decimal extents in parentheses, separated by commas (a trailing one
+  allowed), at most 32 of them; the file is checked before anything is
+  allocated, and each of these is an `IoError` naming the file, the same
+  in every mode: a malformed shape (`malformed shape in the header`:
+  a sign, a missing comma, an extent over int64), more than 32
+  extents, extents whose element count, strides or bytes overflow
+  int64 (`the shape is too large`; a zero extent counts as one, as in
+  NumPy's check), and fewer data bytes than the shape needs
+  (`truncated data`). The header is read up to its first NUL byte; a
+  `descr` other than 1 to 15 printable ASCII characters reads as `?`
 - `map_npy(path: str) -> Result[ndarray[T, N], IoError]` — like
   `load_npy`, but the file is mapped read-only (`mmap`) rather than read:
   a large file costs no copy, and writing an element panics. (The
@@ -1804,10 +1815,16 @@ resize and SIGINT when ^C is typed.
     the slot held is not released: the program manages what it stores);
     `p.take(i) -> T` moves the value out (a box type's reference is the
     caller's: the slot no longer counts as holding it)
-  - `p.resize(n: int) -> ptr[T]` — the values moved to room for `n` (C
-    `realloc`; the room past the old values is not zeroed); `p` is no
-    longer valid
-  - `p.free()` — gives the memory back (the values in it are not released)
+  - `p.resize(n: int) -> ptr[T]` — the values moved to room for `n`
+    values, at least one (C `realloc`; the room past the old values is
+    not zeroed); a size whose bytes overflow, or no memory, panics
+    `RuntimeError: out of memory`. `p` is no longer valid, but for an
+    `own ptr`: it follows the values to the new room and keeps owning
+    them (the drop frees the new room, once)
+  - `p.free()` — gives the memory back (the values in it are not
+    released). An `own ptr`'s free ends its ownership: `p` is null
+    after it and the drop frees nothing more. The free of a null
+    pointer does nothing
   - `p.offset(n: int) -> ptr[T]` — the address of the value at index `n`
   - `p.prefetch(i: int)` — a hint that the value at index `i` will be
     read soon: compiled programs ask the processor to load its cache line
@@ -1840,7 +1857,12 @@ resize and SIGINT when ^C is typed.
     behaviour
 - no bounds are checked: an index outside what was allocated, a freed
   pointer, or a box element read before it is stored is undefined
-  behaviour, as in C
+  behaviour, as in C. The interpreter panics with a `RuntimeError`
+  where it can tell: an access through a null pointer, address
+  arithmetic that overflows, and an access after a `free`: it keeps
+  one address for every copy of a pointer value, so a free nulls them
+  all (and a resize moves them all). A box element read before it is
+  stored is `none` there, and `text_ptr()` keeps its string alive
 
 ## std.dataframe — columnar data frames (phase 1: eager, delimited text, in memory)
 

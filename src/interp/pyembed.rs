@@ -87,12 +87,12 @@ fn load() -> InterpResult<Rc<Py>> {
 }
 
 fn ptr(addr: usize) -> Value {
-    Value::Ptr(PtrVal { addr, owned: Rc::new(std::cell::Cell::new(false)), elem: None })
+    Value::Ptr(PtrVal::new(addr, false, None))
 }
 
 fn addr_of(v: &Value) -> usize {
     match v {
-        Value::Ptr(p) => p.addr,
+        Value::Ptr(p) => p.addr(),
         _ => 0,
     }
 }

@@ -2,6 +2,12 @@
 //! §std.ptr): scalars in real memory at their width, as the compiled
 //! modes keep them; a box type's elements, which are interpreter values
 //! and not addresses, in a table keyed by their address.
+//!
+//! What the compiled modes leave undefined the interpreter makes a
+//! panic where it can tell: an access through a null pointer, address
+//! arithmetic that overflows, and an access through a pointer after a
+//! `free` (every copy of the value is null then). A `resize` moves every
+//! copy to the new room, and an `own ptr` keeps owning it.
 
 use super::{exception, type_error, InterpResult, Interp, PtrVal, Signal, Value};
 use crate::check::Type;
@@ -86,11 +92,26 @@ fn null_access() -> Signal {
     Signal::Panic(exception("RuntimeError", "access through a null pointer"))
 }
 
+fn out_of_range() -> Signal {
+    Signal::Panic(exception("RuntimeError", "pointer arithmetic overflows"))
+}
+
+fn out_of_memory() -> Signal {
+    Signal::Panic(exception("RuntimeError", "out of memory"))
+}
+
+/// The address `i` elements of `width` bytes from `addr` (a negative
+/// `i` goes back, as C's `p[-1]` does): an error when it overflows.
+fn offset_addr(addr: usize, i: i64, width: usize) -> InterpResult<usize> {
+    let at = addr as i128 + i as i128 * width as i128;
+    usize::try_from(at).ok().filter(|&a| a != 0).ok_or_else(out_of_range)
+}
+
 impl Interp {
     /// A pointer to the elements of type `t` (`alloc` / `ptr_at`'s).
     pub(crate) fn ptr_new(&mut self, t: Option<&Type>, addr: usize) -> InterpResult<Value> {
         let elem = t.and_then(PtrElem::of).ok_or_else(unknown_elem)?;
-        Ok(Value::Ptr(PtrVal { addr, owned: Rc::new(std::cell::Cell::new(false)), elem: Some(elem) }))
+        Ok(Value::Ptr(PtrVal::new(addr, false, Some(elem))))
     }
 
     /// `alloc(n)`: room for n elements, zeroed.
@@ -102,17 +123,48 @@ impl Interp {
         };
         let p = unsafe { calloc(n.max(1), elem.width()) };
         if p.is_null() {
-            return Err(Signal::Panic(exception("RuntimeError", "out of memory")));
+            return Err(out_of_memory());
         }
+        // calloc checked n * width; a box element of the new room is
+        // not stored yet, whatever the address held before
+        let bytes = n.max(1) * elem.width();
+        self.ptr_boxes_purge(p as usize, bytes);
+        self.ptr_blocks.insert(p as usize, bytes);
         self.ptr_new(t, p as usize)
+    }
+
+    /// The box elements' table entries of a block dropped.
+    fn ptr_boxes_purge(&mut self, addr: usize, bytes: usize) {
+        let keys: Vec<usize> = self.ptr_boxes.range(addr..addr.saturating_add(bytes)).map(|(k, _)| *k).collect();
+        for k in keys {
+            self.ptr_boxes.remove(&k);
+        }
     }
 
     fn slot(p: &PtrVal, i: i64) -> InterpResult<(usize, PtrElem)> {
         let elem = p.elem.ok_or_else(unknown_elem)?;
-        if p.addr == 0 {
+        if p.addr() == 0 {
             return Err(null_access());
         }
-        Ok(((p.addr as i64 + i * elem.width() as i64) as usize, elem))
+        Ok((offset_addr(p.addr(), i, elem.width())?, elem))
+    }
+
+    /// The `n` bytes from byte `i` of a pointer, for a copy out of them:
+    /// the empty slice for `n <= 0`; a null pointer or an overflowing
+    /// range is an error.
+    fn ptr_bytes(p: &PtrVal, i: i64, n: i64) -> InterpResult<&'static [u8]> {
+        if n <= 0 {
+            return Ok(&[]);
+        }
+        if p.addr() == 0 {
+            return Err(null_access());
+        }
+        let at = offset_addr(p.addr(), i, 1)?;
+        at.checked_add(n as usize).ok_or_else(out_of_range)?;
+        // SAFETY: as in C, the program promises the n bytes are its
+        // memory (spec/stdlib.md §std.ptr); the address is not null and
+        // the range does not wrap
+        Ok(unsafe { std::slice::from_raw_parts(at as *const u8, n as usize) })
     }
 
     /// `p[i]` (a box element: a new reference, the table keeps its own);
@@ -123,7 +175,7 @@ impl Interp {
             let w = lane.elem().width();
             let mut lanes = Vec::with_capacity(n as usize);
             for j in 0..n as usize {
-                let q = PtrVal { addr: at + j * w, owned: Rc::new(std::cell::Cell::new(false)), elem: Some(lane.elem()) };
+                let q = PtrVal::new(at + j * w, false, Some(lane.elem()));
                 lanes.push(self.ptr_read(&q, 0, false)?);
             }
             return Ok(Value::Simd(Rc::new(lanes)));
@@ -164,7 +216,7 @@ impl Interp {
         if let (PtrElem::Simd(lane, n), Value::Simd(lanes)) = (elem, &v) {
             let w = lane.elem().width();
             for (j, x) in lanes.iter().take(n as usize).enumerate() {
-                let q = PtrVal { addr: at + j * w, owned: Rc::new(std::cell::Cell::new(false)), elem: Some(lane.elem()) };
+                let q = PtrVal::new(at + j * w, false, Some(lane.elem()));
                 self.ptr_write(&q, 0, x.clone())?;
             }
             return Ok(());
@@ -198,6 +250,55 @@ impl Interp {
         Ok(())
     }
 
+    /// `p.free()`: the memory given back once; every copy of `p` is null
+    /// then and owns nothing (an `own ptr`'s drop frees nothing more).
+    /// A null pointer's free does nothing, as C's.
+    fn ptr_free(&mut self, p: &PtrVal) {
+        let addr = p.addr();
+        p.cell.addr.set(0);
+        p.cell.owned.set(false);
+        if addr == 0 {
+            return;
+        }
+        if let Some(bytes) = self.ptr_blocks.remove(&addr) {
+            self.ptr_boxes_purge(addr, bytes);
+        }
+        unsafe { free(addr as *mut u8) };
+    }
+
+    /// `p.resize(n)`: the values moved to room for n (at least one);
+    /// every copy of `p` moves with them, and an `own ptr` keeps owning
+    /// them. The result is `p`.
+    fn ptr_resize(&mut self, p: &PtrVal, n: i64) -> InterpResult<Value> {
+        let elem = p.elem.ok_or_else(unknown_elem)?;
+        let bytes = (n.max(1) as usize).checked_mul(elem.width()).filter(|&b| b <= isize::MAX as usize).ok_or_else(out_of_memory)?;
+        let addr = p.addr();
+        let q = unsafe { realloc(addr as *mut u8, bytes) } as usize;
+        if q == 0 {
+            return Err(out_of_memory());
+        }
+        // the box elements' table entries follow their values; those
+        // past the new end go, and the new room holds none
+        let old = self.ptr_blocks.remove(&addr).unwrap_or(if addr == 0 { 0 } else { bytes });
+        if elem == PtrElem::Boxed && addr != 0 {
+            let moved: Vec<(usize, Value)> = {
+                let keys: Vec<usize> = self.ptr_boxes.range(addr..addr.saturating_add(old)).map(|(k, _)| *k).collect();
+                keys.into_iter().filter_map(|k| self.ptr_boxes.remove(&k).map(|v| (k - addr, v))).collect()
+            };
+            for (off, v) in moved {
+                if off < bytes {
+                    self.ptr_boxes.insert(q + off, v);
+                }
+            }
+        }
+        if bytes > old {
+            self.ptr_boxes_purge(q + old, bytes - old);
+        }
+        self.ptr_blocks.insert(q, bytes);
+        p.cell.addr.set(q);
+        Ok(Value::Ptr(p.clone()))
+    }
+
     /// The pointer methods (`resize`, `free`, `offset`, `addr`, `take`,
     /// `meta`, `data`, `set_data`).
     pub(crate) fn ptr_method(&mut self, p: &PtrVal, name: &str, args: &[Value]) -> InterpResult<Value> {
@@ -206,12 +307,14 @@ impl Interp {
             _ => Err(type_error(format!("ptr.{}: expected an int", name))),
         };
         match name {
-            "addr" => Ok(Value::Int(p.addr as i64)),
+            "addr" => Ok(Value::Int(p.addr() as i64)),
             // a hint: the interpreter's reads are not the bottleneck
             "prefetch" => int_arg().map(|_| Value::None),
             "offset" => {
                 let (at, _) = Self::slot(p, int_arg()?)?;
-                Ok(Value::Ptr(PtrVal { addr: at, owned: Rc::new(std::cell::Cell::new(false)), elem: p.elem }))
+                // a pointer into a string keeps the string alive too
+                let cell = super::PtrCell { addr: std::cell::Cell::new(at), owned: std::cell::Cell::new(false), keep: p.cell.keep.clone() };
+                Ok(Value::Ptr(PtrVal { cell: Rc::new(cell), elem: p.elem }))
             }
             "take" => self.ptr_read(p, int_arg()?, true),
             // an access of a memory class: an alias hint for the compilers
@@ -227,11 +330,11 @@ impl Interp {
                     [Value::Int(i), Value::Int(j)] => (*i, *j),
                     _ => return Err(type_error("ptr.parse_float: expected two ints".to_string())),
                 };
-                let v = if j < i {
+                let v = if j <= i {
                     None
                 } else {
-                    let bytes = unsafe { std::slice::from_raw_parts((p.addr as *const u8).offset(i as isize), (j - i) as usize) };
-                    super::builtins::parse_float_bytes(bytes)
+                    let n = j.checked_sub(i).ok_or_else(out_of_range)?;
+                    super::builtins::parse_float_bytes(Self::ptr_bytes(p, i, n)?)
                 };
                 Ok(match v {
                     Some(f) => crate::interp::enum_val("Option", "Some", vec![Value::Float(f)]),
@@ -239,38 +342,20 @@ impl Interp {
                 })
             }
             "to_str" => {
-                let n = int_arg()?.max(0) as usize;
-                let bytes = unsafe { std::slice::from_raw_parts(p.addr as *const u8, n) };
+                let bytes = Self::ptr_bytes(p, 0, int_arg()?)?;
                 let s = std::str::from_utf8(bytes).map_err(|_| Signal::Panic(exception("RuntimeError", "ptr.to_str: the bytes are not UTF-8")))?;
                 Ok(Value::Str(Rc::new(s.to_string())))
             }
             "to_bytes" => {
-                let n = int_arg()?.max(0) as usize;
-                let bytes: &[u8] = if n == 0 { &[] } else { unsafe { std::slice::from_raw_parts(p.addr as *const u8, n) } };
+                let bytes = Self::ptr_bytes(p, 0, int_arg()?)?;
                 let items: Vec<Value> = bytes.iter().map(|&b| Value::IntN(crate::num::Num::U8, b as i64)).collect();
                 Ok(Value::List(Rc::new(std::cell::RefCell::new(items))))
             }
             "free" => {
-                unsafe { free(p.addr as *mut u8) };
+                self.ptr_free(p);
                 Ok(Value::None)
             }
-            "resize" => {
-                let elem = p.elem.ok_or_else(unknown_elem)?;
-                let n = int_arg()?.max(1) as usize;
-                let q = unsafe { realloc(p.addr as *mut u8, n * elem.width()) } as usize;
-                if q == 0 {
-                    return Err(Signal::Panic(exception("RuntimeError", "out of memory")));
-                }
-                // the box elements' table entries follow their values
-                if elem == PtrElem::Boxed && q != p.addr {
-                    for i in 0..n {
-                        if let Some(v) = self.ptr_boxes.remove(&(p.addr + i * 8)) {
-                            self.ptr_boxes.insert(q + i * 8, v);
-                        }
-                    }
-                }
-                Ok(Value::Ptr(PtrVal { addr: q, owned: Rc::new(std::cell::Cell::new(false)), elem: p.elem }))
-            }
+            "resize" => self.ptr_resize(p, int_arg()?),
             _ => Err(type_error(format!("ptr has no method `{}`", name))),
         }
     }

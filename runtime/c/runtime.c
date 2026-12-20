@@ -1421,7 +1421,11 @@ typedef struct {
     const unsigned char *p;
     size_t at, len;
     int bad;
+    int depth; /* the containers open around the value read */
 } VRead;
+
+/* the containers a decoded value nests at most (each a call deep) */
+#define VREAD_MAX_DEPTH 10000
 
 static int64_t vr_i64(VRead *r) {
     int64_t x = 0;
@@ -1437,7 +1441,7 @@ static int64_t vr_i64(VRead *r) {
 /* a string (malloc'd), NULL when the bytes end */
 static char *vr_str(VRead *r) {
     int64_t n = vr_i64(r);
-    if (r->bad || n < 0 || r->at + (size_t)n > r->len) {
+    if (r->bad || n < 0 || (uint64_t)n > r->len - r->at) {
         r->bad = 1;
         return NULL;
     }
@@ -1449,7 +1453,29 @@ static char *vr_str(VRead *r) {
     return s;
 }
 
+static void *value_dec1(VRead *r);
+
+/* a value of the bytes (a new reference), NULL when they are not one */
 static void *value_dec(VRead *r) {
+    if (r->depth >= VREAD_MAX_DEPTH) {
+        r->bad = 1;
+        return NULL;
+    }
+    r->depth++;
+    void *v = value_dec1(r);
+    r->depth--;
+    return v;
+}
+
+/* the count of the comma-separated names of a class's field list */
+static int64_t field_count(const char *names) {
+    if (!*names) return 0;
+    int64_t n = 1;
+    for (; *names; names++) n += *names == ',';
+    return n;
+}
+
+static void *value_dec1(VRead *r) {
     int64_t tag = vr_i64(r);
     if (r->bad) return NULL;
     switch (tag) {
@@ -1512,7 +1538,7 @@ static void *value_dec(VRead *r) {
     case TAG_CLASS: {
         char *name = vr_str(r), *fields = vr_str(r), *kinds = vr_str(r);
         int64_t n = vr_i64(r);
-        if (!name || !fields || !kinds || r->bad || n < 0 || (int64_t)strlen(kinds) != n) {
+        if (!name || !fields || !kinds || r->bad || n < 0 || (int64_t)strlen(kinds) != n || field_count(fields) != n) {
             free(name);
             free(fields);
             free(kinds);
@@ -1541,12 +1567,15 @@ static void *value_dec(VRead *r) {
     case TAG_ENUM: {
         char *en = vr_str(r), *var = vr_str(r);
         int64_t n = vr_i64(r);
-        if (!en || !var || r->bad || n < 0) {
+        /* each value of the payload takes 8 bytes at least (its tag) */
+        if (!en || !var || r->bad || n < 0 || (uint64_t)n > (r->len - r->at) / 8) {
             free(en);
             free(var);
+            r->bad = 1;
             return NULL;
         }
         Slot *payload = n > 0 ? (Slot *)malloc((size_t)n * sizeof(Slot)) : NULL;
+        if (n > 0 && !payload) pat_panic_msg("out of memory");
         for (int64_t i = 0; i < n; i++) {
             void *x = value_dec(r);
             if (!x) {
@@ -1568,15 +1597,20 @@ static void *value_dec(VRead *r) {
         char kind = (char)vr_i64(r);
         int64_t rank = vr_i64(r);
         if (r->bad || rank < 0 || rank > 64) return NULL;
-        int64_t shape[64];
-        int64_t size = 1;
-        for (int64_t d = 0; d < rank; d++) {
-            shape[d] = vr_i64(r);
-            if (shape[d] < 0) r->bad = 1;
-            size *= shape[d];
+        if (kind_tag(kind) < 0) {
+            r->bad = 1;
+            return NULL;
         }
-        size_t bytes = (size_t)size * kind_width(kind);
-        if (r->bad || r->at + bytes > r->len) return NULL;
+        int64_t shape[64];
+        for (int64_t d = 0; d < rank; d++) shape[d] = vr_i64(r);
+        int64_t size;
+        size_t bytes;
+        /* the extents and the bytes they take are checked before any
+         * allocation: a malformed encoding is not a value */
+        if (r->bad || array_extent_bytes(kind, rank, shape, &size, &bytes) != 0 || bytes > r->len - r->at) {
+            r->bad = 1;
+            return NULL;
+        }
         void *a = array_alloc(kind, rank, shape);
         memcpy(((ArrayData *)((Obj *)a)->u.ar)->data, r->p + r->at, bytes);
         r->at += bytes;
@@ -1592,7 +1626,8 @@ static void *value_dec(VRead *r) {
 /* the value of bytes `pat_value_encode` wrote (a new reference), NULL
  * when they are not one */
 void *pat_value_decode(const unsigned char *p, int64_t len) {
-    VRead r = {p, 0, (size_t)len, 0};
+    if (len < 0) return NULL;
+    VRead r = {p, 0, (size_t)len, 0, 0};
     void *v = value_dec(&r);
     if (v && (r.bad || r.at != r.len)) {
         pat_release(v);
@@ -2098,6 +2133,42 @@ void *pat_unbox_ptr(void *v) {
 void pat_ptr_release(void *v) {
     Obj *o = (Obj *)v;
     if (o->tag == TAG_PTR) ((PtrData *)o->u.pt)->owned = 0;
+}
+
+/* p.free() of a pointer held in a box (an `own ptr`'s): the memory given
+ * back once, the box null and owning nothing — every holder of the box
+ * sees null, and its drop frees nothing more */
+void pat_ptr_free(void *v) {
+    Obj *o = (Obj *)v;
+    if (o->tag != TAG_PTR) pat_panic_msg("TypeError: expected a ptr");
+    PtrData *pd = (PtrData *)o->u.pt;
+    void *p = pd->p;
+    pd->p = NULL;
+    pd->owned = 0;
+    free(p);
+}
+
+/* p.resize(n) of w-byte elements: the values moved to room for n (at
+ * least one), with C's realloc; the room's bytes overflowing, or no
+ * memory, panics */
+void *pat_ptr_realloc(void *p, int64_t n, int64_t w) {
+    int64_t bytes;
+    if (n < 1) n = 1;
+    if (__builtin_mul_overflow(n, w, &bytes) || (uint64_t)bytes > (uint64_t)(SIZE_MAX >> 1)) pat_panic_msg("RuntimeError: out of memory");
+    void *q = realloc(p, (size_t)bytes);
+    if (!q) pat_panic_msg("RuntimeError: out of memory");
+    return q;
+}
+
+/* p.resize(n) of a pointer held in a box: the box follows the values to
+ * their new room and keeps its ownership (an `own ptr` frees the new
+ * room on drop, once) */
+void *pat_ptr_resize(void *v, int64_t n, int64_t w) {
+    Obj *o = (Obj *)v;
+    if (o->tag != TAG_PTR) pat_panic_msg("TypeError: expected a ptr");
+    PtrData *pd = (PtrData *)o->u.pt;
+    pd->p = pat_ptr_realloc(pd->p, n, w);
+    return pd->p;
 }
 
 /* a pat str as a C string (NUL-terminated; valid while the str lives) */
@@ -6194,21 +6265,42 @@ const char *tag_name(uint64_t tag) {
 
 ArrayData *array_of(void *v) { return (ArrayData *)((Obj *)v)->u.ar; }
 
+/* the element count of extents and the bytes they take at a kind's
+ * width (*size, *bytes): 0, or ARRAY_NEGATIVE for a negative extent,
+ * ARRAY_TOO_LARGE when the count, the bytes or a stride overflows. A
+ * zero extent counts as one in the overflow check, as NumPy's does: an
+ * empty array's strides fit too. */
+int array_extent_bytes(char kind, int64_t rank, const int64_t *shape, int64_t *size, size_t *bytes) {
+    int64_t n = 1, span = 1;
+    for (int64_t d = 0; d < rank; d++) {
+        if (shape[d] < 0) return ARRAY_NEGATIVE;
+        if (__builtin_mul_overflow(n, shape[d], &n)) return ARRAY_TOO_LARGE;
+        if (__builtin_mul_overflow(span, shape[d] > 0 ? shape[d] : 1, &span)) return ARRAY_TOO_LARGE;
+    }
+    int64_t b;
+    if (__builtin_mul_overflow(span, (int64_t)kind_width(kind), &b) || (uint64_t)b > (uint64_t)SIZE_MAX) return ARRAY_TOO_LARGE;
+    *size = n;
+    *bytes = (size_t)n * kind_width(kind);
+    return 0;
+}
+
 void *array_alloc(char kind, int64_t rank, const int64_t *shape) {
+    int64_t size;
+    size_t bytes;
+    int bad = array_extent_bytes(kind, rank, shape, &size, &bytes);
+    if (bad == ARRAY_NEGATIVE) pat_panic_msg("RuntimeError: a negative ndarray extent");
+    if (bad == ARRAY_TOO_LARGE) pat_panic_msg("RuntimeError: ndarray too large");
     ArrayData *ad = (ArrayData *)calloc(1, sizeof(ArrayData)); /* the pads zero */
     if (!ad) pat_panic_msg("out of memory");
     ad->kind = kind;
     ad->rank = rank;
     ad->shape = (int64_t *)malloc((size_t)(rank > 0 ? rank : 1) * sizeof(int64_t));
     if (!ad->shape) pat_panic_msg("out of memory");
-    ad->size = 1;
-    for (int64_t d = 0; d < rank; d++) {
-        if (shape[d] < 0) pat_panic_msg("RuntimeError: a negative ndarray extent");
-        ad->shape[d] = shape[d];
-        if (__builtin_mul_overflow(ad->size, shape[d], &ad->size)) pat_panic_msg("RuntimeError: ndarray too large");
-    }
+    ad->size = size;
+    for (int64_t d = 0; d < rank; d++) ad->shape[d] = shape[d];
     ad->strides = (int64_t *)malloc((size_t)(rank > 0 ? rank : 1) * sizeof(int64_t));
     if (!ad->strides) pat_panic_msg("out of memory");
+    /* the extents' product, zeros counted as ones, fits (above) */
     for (int64_t d = rank - 1, step = 1; d >= 0; d--) {
         ad->strides[d] = step;
         step *= ad->shape[d] > 0 ? ad->shape[d] : 1;
@@ -6219,8 +6311,7 @@ void *array_alloc(char kind, int64_t rank, const int64_t *shape) {
     ad->map_len = 0;
     ad->contiguous = 1;
     ad->readonly = 0;
-    size_t bytes = (size_t)(ad->size > 0 ? ad->size : 1) * kind_width(kind);
-    ad->data = (Slot *)calloc(1, bytes);
+    ad->data = (Slot *)calloc(1, bytes > 0 ? bytes : kind_width(kind));
     if (!ad->data) pat_panic_msg("out of memory");
     Obj *o = box(TAG_ARRAY);
     o->u.ar = ad;

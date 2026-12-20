@@ -648,11 +648,11 @@ pub(crate) fn bi_str_make(_interp: &mut Interp, args: Vec<Value>) -> InterpResul
     let (Some(Value::Ptr(p)), Some(Value::Int(n))) = (args.first(), args.get(1)) else {
         return Err(type_error("__str_make() takes a pointer and a length".to_string()));
     };
-    if p.addr == 0 || *n < 0 {
+    if p.addr() == 0 || *n < 0 {
         return Ok(Value::Str(Rc::new(String::new())));
     }
     // SAFETY: std.process passes a C string and its strlen
-    let bytes = unsafe { std::slice::from_raw_parts(p.addr as *const u8, *n as usize) };
+    let bytes = unsafe { std::slice::from_raw_parts(p.addr() as *const u8, *n as usize) };
     Ok(Value::Str(Rc::new(String::from_utf8_lossy(bytes).into_owned())))
 }
 
@@ -675,7 +675,7 @@ pub(crate) fn bi_file_of(_interp: &mut Interp, args: Vec<Value>) -> InterpResult
     let Some(Value::Ptr(p)) = args.first() else {
         return Err(type_error("__file_of() takes a stream".to_string()));
     };
-    if p.addr == 0 {
+    if p.addr() == 0 {
         return Err(Signal::Panic(exception("RuntimeError", "__file_of: no stream")));
     }
     // SAFETY: a FILE* from fdopen; its descriptor is duplicated before
@@ -683,7 +683,7 @@ pub(crate) fn bi_file_of(_interp: &mut Interp, args: Vec<Value>) -> InterpResult
     // free one from there: the same, unless another thread took it in
     // between), so `fdopen(fd).fileno() == fd` as in the compiled modes
     let fd = unsafe {
-        let f = p.addr as *mut std::ffi::c_void;
+        let f = p.addr() as *mut std::ffi::c_void;
         let orig = fileno(f);
         let tmp = fcntl(orig, F_DUPFD_CLOEXEC, 0 as std::ffi::c_int);
         fclose(f);
@@ -764,7 +764,8 @@ fn local_utc_offset(_t: i64) -> i64 {
 /// x in every lane, or the lanes of a list of N values
 pub(crate) fn bi_simd(_interp: &mut Interp, args: Vec<Value>) -> InterpResult<Value> {
     let n = match args.get(1) {
-        Some(Value::Int(n)) => *n as usize,
+        Some(Value::Int(n)) if (1..=64).contains(n) && (*n as u64).is_power_of_two() => *n as usize,
+        Some(Value::Int(n)) => return Err(type_error(format!("a simd has 1, 2, 4, .. 64 lanes, not {}", n))),
         _ => return Err(type_error("simd() needs its lane count".to_string())),
     };
     Ok(Value::Simd(Rc::new(match &args[0] {
@@ -782,7 +783,8 @@ pub(crate) fn bi_simd(_interp: &mut Interp, args: Vec<Value>) -> InterpResult<Va
 /// `v.sum()`, `v.min()`, `v.max()` of a simd (integer lanes wrap)
 fn simd_reduce(interp: &mut Interp, recv: Value, op: &str) -> InterpResult<Value> {
     let Value::Simd(l) = recv else { unreachable!() };
-    let mut acc = l[0].clone();
+    let Some(first) = l.first() else { return Err(type_error("a simd of no lanes".to_string())) };
+    let mut acc = first.clone();
     for x in l.iter().skip(1) {
         acc = match op {
             "sum" => interp.simd_lane_op(crate::ast::BinOp::Add, acc, x.clone())?,
@@ -799,9 +801,19 @@ fn simd_reduce(interp: &mut Interp, recv: Value, op: &str) -> InterpResult<Value
     Ok(acc)
 }
 
+/// Two simd operands of one lane count (the checker's promise, kept
+/// here too: a TypeError, not a crash).
+fn same_lanes(a: &[Value], b: &[Value]) -> InterpResult<()> {
+    if a.len() != b.len() {
+        return Err(type_error(format!("simd operands of {} and {} lanes", a.len(), b.len())));
+    }
+    Ok(())
+}
+
 /// `a.maximum(b)` / `a.minimum(b)`: lane by lane, `x if x > y else y`
 fn simd_extreme(interp: &mut Interp, recv: Value, args: Vec<Value>, max: bool) -> InterpResult<Value> {
     let (Value::Simd(a), Some(Value::Simd(b))) = (recv, args.into_iter().next()) else { unreachable!() };
+    same_lanes(&a, &b)?;
     let mut out = Vec::with_capacity(a.len());
     for (x, y) in a.iter().zip(b.iter()) {
         let op = if max { crate::ast::CompOp::Gt } else { crate::ast::CompOp::Lt };
@@ -823,6 +835,7 @@ pub(crate) fn m_simd_minimum(i: &mut Interp, recv: Value, args: Vec<Value>) -> I
 /// clamped to the lane type's range
 fn simd_saturating(recv: Value, args: Vec<Value>, add: bool) -> InterpResult<Value> {
     let (Value::Simd(a), Some(Value::Simd(b))) = (recv, args.into_iter().next()) else { unreachable!() };
+    same_lanes(&a, &b)?;
     let lane = |x: &Value, y: &Value| -> Value {
         let exact = |p: i128, q: i128| if add { p + q } else { p - q };
         match (x, y) {
@@ -849,14 +862,22 @@ pub(crate) fn m_simd_saturating_sub(_i: &mut Interp, recv: Value, args: Vec<Valu
 /// enter
 pub(crate) fn m_simd_shift_lanes(_i: &mut Interp, recv: Value, args: Vec<Value>) -> InterpResult<Value> {
     let (Value::Simd(a), Some(Value::Int(k))) = (recv, args.into_iter().next()) else { unreachable!() };
-    let zero = match &a[0] {
+    let Some(first) = a.first() else { return Ok(Value::Simd(a)) };
+    let zero = match first {
         Value::Int(_) => Value::Int(0),
         Value::IntN(k, _) => Value::IntN(*k, 0),
         Value::FloatN(k, _) => Value::FloatN(*k, 0.0),
         _ => Value::Float(0.0),
     };
     let n = a.len() as i64;
-    Ok(Value::Simd(Rc::new((0..n).map(|i| if i - k >= 0 && i - k < n { a[(i - k) as usize].clone() } else { zero.clone() }).collect())))
+    Ok(Value::Simd(Rc::new(
+        (0..n)
+            .map(|i| match i.checked_sub(k) {
+                Some(j) if (0..n).contains(&j) => a[j as usize].clone(),
+                _ => zero.clone(),
+            })
+            .collect(),
+    )))
 }
 
 pub(crate) fn m_simd_sum(i: &mut Interp, recv: Value, _args: Vec<Value>) -> InterpResult<Value> {
@@ -924,12 +945,12 @@ math_fns!(
 
 /// `null() -> ptr[T]`
 pub(crate) fn bi_null(_interp: &mut Interp, _args: Vec<Value>) -> InterpResult<Value> {
-    Ok(Value::Ptr(PtrVal { addr: 0, owned: Rc::new(std::cell::Cell::new(false)), elem: None }))
+    Ok(Value::Ptr(PtrVal::new(0, false, None)))
 }
 
 pub(crate) fn m_ptr_is_null(_i: &mut Interp, recv: Value, _args: Vec<Value>) -> InterpResult<Value> {
     match recv {
-        Value::Ptr(p) => Ok(Value::Bool(p.addr == 0)),
+        Value::Ptr(p) => Ok(Value::Bool(p.addr() == 0)),
         _ => unreachable!(),
     }
 }
@@ -2076,9 +2097,10 @@ pub(crate) fn m_str_byte_len(_i: &mut Interp, recv: Value, _args: Vec<Value>) ->
 /// `s.text_ptr()`: the address of the string's bytes, read in place.
 pub(crate) fn m_str_text_ptr(_i: &mut Interp, recv: Value, _args: Vec<Value>) -> InterpResult<Value> {
     match recv {
+        // the string kept alive with the pointer: `str(x).text_ptr()`
+        // reads a temporary's bytes safely in the interpreter
         Value::Str(s) => Ok(Value::Ptr(PtrVal {
-            addr: s.as_ptr() as usize,
-            owned: Rc::new(std::cell::Cell::new(false)),
+            cell: Rc::new(super::PtrCell { addr: std::cell::Cell::new(s.as_ptr() as usize), owned: std::cell::Cell::new(false), keep: Some(s.clone()) }),
             elem: Some(super::ptr::PtrElem::Num(crate::num::Num::U8)),
         })),
         _ => unreachable!(),

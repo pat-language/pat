@@ -454,6 +454,9 @@ impl Interp {
         // simd: lane by lane, a scalar operand in every lane
         if matches!(l, Value::Simd(_)) || matches!(r, Value::Simd(_)) {
             let n = match (&l, &r) {
+                (Value::Simd(a), Value::Simd(b)) if a.len() != b.len() => {
+                    return Err(type_error(format!("simd operands of {} and {} lanes", a.len(), b.len())));
+                }
                 (Value::Simd(a), _) => a.len(),
                 (_, Value::Simd(b)) => b.len(),
                 _ => 0,

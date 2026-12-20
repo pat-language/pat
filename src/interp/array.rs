@@ -108,15 +108,14 @@ fn array_val(kind: char, shape: Vec<i64>, data: Vec<Value>) -> Value {
     Value::Array(Rc::new(ArrayVal { kind, shape, strides, offset: 0, data: Rc::new(RefCell::new(data)), readonly: false }))
 }
 
-fn size_of(shape: &[i64]) -> InterpResult<usize> {
-    let mut n: i64 = 1;
-    for &d in shape {
-        if d < 0 {
-            return Err(panic("RuntimeError", "a negative ndarray extent"));
-        }
-        n = n.checked_mul(d).ok_or_else(|| panic("RuntimeError", "ndarray too large"))?;
+/// The element count of an array of a kind and extents; the compiled
+/// modes' checks: a negative extent, and a count, strides or bytes that
+/// overflow (a zero extent counted as one, as NumPy's check does) panic.
+fn size_of(kind: char, shape: &[i64]) -> InterpResult<usize> {
+    if shape.iter().any(|&d| d < 0) {
+        return Err(panic("RuntimeError", "a negative ndarray extent"));
     }
-    Ok(n as usize)
+    npy_bytes(shape, kind_width(kind)).map(|b| b / kind_width(kind)).ok_or_else(|| panic("RuntimeError", "ndarray too large"))
 }
 
 fn shape_text(shape: &[i64]) -> String {
@@ -166,8 +165,9 @@ pub(crate) fn bi_ndarray1(_i: &mut Interp, args: Vec<Value>) -> InterpResult<Val
         drop(l);
         cur = next;
     }
-    let mut data = Vec::with_capacity(size_of(&shape)?);
-    if size_of(&shape)? > 0 {
+    let n = size_of(kind, &shape)?;
+    let mut data = Vec::with_capacity(n);
+    if n > 0 {
         fill(kind, &shape, &args[0], 0, &mut data)?;
     }
     Ok(array_val(kind, shape, data))
@@ -197,7 +197,7 @@ pub(crate) fn bi_ndarray2(_i: &mut Interp, args: Vec<Value>) -> InterpResult<Val
         v => vec![int_of(v)?],
     };
     let x = elem(kind, &args[1])?;
-    let n = size_of(&shape)?;
+    let n = size_of(kind, &shape)?;
     Ok(array_val(kind, shape, vec![x; n]))
 }
 
@@ -1292,6 +1292,10 @@ pub(crate) fn bi_save_npy(_i: &mut Interp, args: Vec<Value>) -> InterpResult<Val
     let a = array_of(&args[1]);
     let Some(descr) = npy_descr(a.kind) else { return Ok(npy_err(path, "bfloat16 has no .npy dtype")) };
     let dims: Vec<String> = a.shape.iter().map(|d| d.to_string()).collect();
+    // the C runtime's room for the shape's text ("2, 3, " and its NUL)
+    if dims.iter().map(|d| d.len() + 2).sum::<usize>() >= 8192 {
+        return Ok(npy_err(path, "too many dimensions for a .npy header"));
+    }
     let shape = if dims.len() == 1 { format!("{},", dims[0]) } else { dims.join(", ") };
     let header = format!("{{'descr': '{}', 'fortran_order': False, 'shape': ({}), }}", descr, shape);
     // the header pads with spaces to a multiple of 64 bytes, ending in a newline
@@ -1312,12 +1316,78 @@ pub(crate) fn bi_save_npy(_i: &mut Interp, args: Vec<Value>) -> InterpResult<Val
     })
 }
 
+/// The dimensions a .npy file's shape may have (the C runtime's).
+const NPY_MAX_DIMS: usize = 32;
+
+/// The `'shape'` of a .npy header: `(d0, d1, )` with decimal extents, a
+/// trailing comma allowed (the C runtime's `npy_shape`, byte for byte).
+/// `Err(false)` when malformed (an extent that is not a decimal integer
+/// or overflows int64), `Err(true)` when it has more than NPY_MAX_DIMS.
+fn npy_shape(h: &[u8]) -> Result<Vec<i64>, bool> {
+    let Some(i) = find_bytes(h, b"'shape'") else { return Err(false) };
+    let Some(open) = h[i..].iter().position(|&c| c == b'(') else { return Err(false) };
+    let mut s = i + open + 1;
+    let at = |k: usize| h.get(k).copied().unwrap_or(0);
+    let mut shape = Vec::new();
+    loop {
+        while at(s) == b' ' {
+            s += 1;
+        }
+        if at(s) == b')' {
+            return Ok(shape);
+        }
+        if !at(s).is_ascii_digit() {
+            return Err(false);
+        }
+        let mut v: i64 = 0;
+        while at(s).is_ascii_digit() {
+            v = v.checked_mul(10).and_then(|v| v.checked_add((at(s) - b'0') as i64)).ok_or(false)?;
+            s += 1;
+        }
+        if shape.len() == NPY_MAX_DIMS {
+            return Err(true);
+        }
+        shape.push(v);
+        while at(s) == b' ' {
+            s += 1;
+        }
+        if at(s) == b',' {
+            s += 1;
+        } else if at(s) != b')' {
+            return Err(false);
+        }
+    }
+}
+
+fn find_bytes(h: &[u8], what: &[u8]) -> Option<usize> {
+    h.windows(what.len()).position(|w| w == what)
+}
+
+/// The bytes an array of these extents takes at a width: None when the
+/// count, the bytes or a stride overflows (a zero extent counted as one,
+/// as NumPy's check does) — the C runtime's `array_extent_bytes`.
+fn npy_bytes(shape: &[i64], w: usize) -> Option<usize> {
+    let mut n: i64 = 1;
+    let mut span: i64 = 1;
+    for &d in shape {
+        if d < 0 {
+            return None;
+        }
+        n = n.checked_mul(d)?;
+        span = span.checked_mul(d.max(1))?;
+    }
+    span.checked_mul(w as i64)?;
+    usize::try_from(n).ok()?.checked_mul(w)
+}
+
 /// load_npy(path) (`__load_npy(path, kind, rank)`): the file's dtype and
-/// rank must be the expected type's.
+/// rank must be the expected type's. The header is read as the C
+/// runtime reads it (a C string: up to its first NUL byte), and a
+/// malformed one is an IoError with the compiled modes' message.
 pub(crate) fn bi_load_npy(_i: &mut Interp, args: Vec<Value>) -> InterpResult<Value> {
     let Value::Str(path) = &args[0] else { return Err(type_error("load_npy() path must be str".to_string())) };
     let kind = int_of(&args[1])? as u8 as char;
-    let rank = int_of(&args[2])? as usize;
+    let rank = int_of(&args[2])?;
     let Ok(bytes) = std::fs::read(path.as_str()) else { return Ok(npy_err(path, "cannot open")) };
     if bytes.len() < 8 || &bytes[..6] != b"\x93NUMPY" {
         return Ok(npy_err(path, "not a .npy file"));
@@ -1333,45 +1403,49 @@ pub(crate) fn bi_load_npy(_i: &mut Interp, args: Vec<Value>) -> InterpResult<Val
         }
         (u32::from_le_bytes([bytes[8], bytes[9], bytes[10], bytes[11]]) as usize, 12)
     };
-    if bytes.len() < start + hlen {
+    if bytes.len() - start < hlen {
         return Ok(npy_err(path, "truncated header"));
     }
-    let h = String::from_utf8_lossy(&bytes[start..start + hlen]).into_owned();
-    let descr = h
-        .find("'descr'")
-        .and_then(|i| h[i + 7..].find('\'').map(|j| i + 7 + j + 1))
-        .and_then(|s| h[s..].find('\'').map(|e| h[s..s + e].to_string()))
-        .unwrap_or_default();
-    let fortran = h.contains("'fortran_order': True");
-    let mut shape = Vec::new();
-    if let Some(i) = h.find("'shape'") {
-        if let Some(open) = h[i..].find('(') {
-            let rest = &h[i + open + 1..];
-            let close = rest.find(')').unwrap_or(rest.len());
-            for part in rest[..close].split(',') {
-                if let Ok(d) = part.trim().parse::<i64>() {
-                    shape.push(d);
+    let h = &bytes[start..start + hlen];
+    let h = &h[..h.iter().position(|&c| c == 0).unwrap_or(h.len())];
+    // a descr of 1 to 15 printable characters, or none
+    let mut descr: &[u8] = b"";
+    if let Some(d) = find_bytes(h, b"'descr'") {
+        if let Some(q) = h[d + 7..].iter().position(|&c| c == b'\'').map(|q| d + 7 + q) {
+            if let Some(e) = h[q + 1..].iter().position(|&c| c == b'\'') {
+                if e < 16 {
+                    descr = &h[q + 1..q + 1 + e];
                 }
             }
         }
     }
+    if descr.iter().any(|&c| !(0x20..=0x7e).contains(&c)) {
+        descr = b"";
+    }
+    let descr = std::str::from_utf8(descr).unwrap_or("");
+    let fortran = find_bytes(h, b"'fortran_order': True").is_some();
+    let shape = match npy_shape(h) {
+        Ok(s) => s,
+        Err(many) => return Ok(npy_err(path, if many { "the shape has more than 32 dimensions" } else { "malformed shape in the header" })),
+    };
     let want = npy_descr(kind);
-    let dtype_ok = want.map_or(false, |w| descr.len() > 1 && descr[1..] == w[1..] && matches!(&descr[..1], "<" | "|" | "="));
-    if !dtype_ok || shape.len() != rank || fortran {
+    let b = descr.as_bytes();
+    let dtype_ok = want.is_some_and(|w| !b.is_empty() && b[1..] == w.as_bytes()[1..] && matches!(b[0], b'<' | b'|' | b'='));
+    if !dtype_ok || shape.len() as i64 != rank || fortran {
         let msg = if fortran {
             "Fortran-order arrays are not read".to_string()
         } else {
-            format!("holds a {} array of rank {}, not the {} of rank {} expected", descr, shape.len(), want.unwrap_or("?"), rank)
+            format!("holds a {} array of rank {}, not the {} of rank {} expected", if descr.is_empty() { "?" } else { descr }, shape.len(), want.unwrap_or("?"), rank)
         };
         return Ok(npy_err(path, &msg));
     }
-    let n = size_of(&shape)?;
     let w = kind_width(kind);
+    let Some(nbytes) = npy_bytes(&shape, w) else { return Ok(npy_err(path, "the shape is too large")) };
     let body = &bytes[start + hlen..];
-    if body.len() < n * w {
+    if body.len() < nbytes {
         return Ok(npy_err(path, "truncated data"));
     }
-    let data = (0..n).map(|i| elem_from(kind, &body[i * w..(i + 1) * w])).collect();
+    let data = body[..nbytes].chunks_exact(w).map(|b| elem_from(kind, b)).collect();
     Ok(enum_val("Result", "Ok", vec![array_val(kind, shape, data)]))
 }
 

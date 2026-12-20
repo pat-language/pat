@@ -934,6 +934,9 @@ int64_t pat_pow_int(int64_t a, int64_t b);
 void *pat_propagate(void *v);
 void *pat_ptr_null(void);
 void pat_ptr_release(void *v);
+void pat_ptr_free(void *v);
+void *pat_ptr_realloc(void *p, int64_t n, int64_t w);
+void *pat_ptr_resize(void *v, int64_t n, int64_t w);
 void *pat_py_eval(void *expr);
 void *pat_py_run(void *code);
 void pat_raise_obj(void *e);
@@ -1080,6 +1083,10 @@ void task_unbox(TaskData *t);
 /* added by the cross-file fixup */
 void *arr_first(ArrayData *ad);
 void *array_alloc(char kind, int64_t rank, const int64_t *shape);
+/* array_extent_bytes's verdicts */
+#define ARRAY_NEGATIVE 1
+#define ARRAY_TOO_LARGE 2
+int array_extent_bytes(char kind, int64_t rank, const int64_t *shape, int64_t *size, size_t *bytes);
 ArrayData *array_of(void *v);
 void *pat_array_extern(int64_t kind, int64_t rank, const int64_t *shape, void *data, int64_t readonly, void (*release)(void *), void *ctx);
 int64_t bits_of_box(void *v, char kind);

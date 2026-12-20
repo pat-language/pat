@@ -2849,6 +2849,31 @@ int64_t *pat_stdin_cell(void) {
 }
 
 
+/* An array's extents as text in buf (cap bytes, NUL-terminated), each
+ * followed by `sep`: "2, 3, " — less the last separator unless `keep`
+ * is set, or a rank-1 array's (whose comma makes Python's tuple, "3,"),
+ * whose space only goes. Returns the length, or -1 when the text does
+ * not fit (nothing is written past buf). */
+static int64_t extents_text(const ArrayData *ad, const char *sep, int keep, char *buf, size_t cap) {
+    size_t at = 0;
+    buf[0] = 0;
+    for (int64_t d = 0; d < ad->rank; d++) {
+        int n = snprintf(buf + at, cap - at, "%lld%s", (long long)ad->shape[d], sep);
+        if (n < 0 || (size_t)n >= cap - at) {
+            buf[0] = 0;
+            return -1;
+        }
+        at += (size_t)n;
+    }
+    if (!keep && ad->rank > 0) {
+        size_t drop = strlen(sep);
+        if (ad->rank == 1) drop = drop > 1 ? drop - 1 : 0; /* (3,) */
+        at -= drop;
+        buf[at] = 0;
+    }
+    return (int64_t)at;
+}
+
 #ifndef __wasi__
 
 /* ----- std.python: embedding libpython (loaded at run time) -----
@@ -3094,16 +3119,15 @@ void *pat_py_set_array(void *name, void *a) {
         snprintf(msg, sizeof msg, "%s has no NumPy dtype", py_elem_type(ad->kind));
         return py_value_error(msg);
     }
+    char code[4096], dims[3072];
+    if (extents_text(ad, ",", 1, dims, sizeof dims) < 0) return py_value_error("the array has too many dimensions for NumPy");
+    int at = snprintf(code, sizeof code, "__import__('numpy').frombuffer(m, dtype='%s').reshape((%s)).copy()", descr, dims);
+    if (at < 0 || (size_t)at >= sizeof code) return py_value_error("the array has too many dimensions for NumPy");
     void *c = ad->contiguous ? pat_retain(a) : array_clone(ad);
     ArrayData *cd = array_of(c);
     static char empty;
     size_t bytes = (size_t)cd->size * kind_width(cd->kind);
     char *data = bytes ? (char *)arr_first(cd) : &empty;
-    char code[1024];
-    int at = snprintf(code, sizeof code, "__import__('numpy').frombuffer(m, dtype='%s').reshape((", descr);
-    for (int64_t d = 0; d < cd->rank; d++)
-        at += snprintf(code + at, sizeof code - (size_t)at, "%lld,", (long long)cd->shape[d]);
-    snprintf(code + at, sizeof code - (size_t)at, ")).copy()");
     PyObj mv = py_MemoryViewFromMemory(data, (ssize_t)bytes, PY_BUF_READ);
     if (!mv) {
         pat_release(c);
@@ -3734,13 +3758,14 @@ void *pat_save_npy(void *path, void *a) {
     ArrayData *ad = array_of(a);
     const char *descr = npy_descr(ad->kind);
     if (!descr) return npy_err(p, "bfloat16 has no .npy dtype");
-    char shape[512], header[1024];
-    size_t at = 0;
-    for (int64_t d = 0; d < ad->rank; d++) at += (size_t)snprintf(shape + at, sizeof shape - at, "%lld, ", (long long)ad->shape[d]);
-    if (ad->rank > 1) at -= 2; /* (2, 3) — a rank-1 shape keeps its comma: (3,) */
-    else if (at > 0) at -= 1;
-    shape[at] = 0;
+    /* (2, 3) — a rank-1 shape keeps its comma: (3,). A version 1.0
+     * header holds 65,535 bytes: the shape's text is bounded well below */
+    char shape[8192], header[8448];
+    if (extents_text(ad, ", ", 0, shape, sizeof shape) < 0) return npy_err(p, "too many dimensions for a .npy header");
     int n = snprintf(header, sizeof header, "{'descr': '%s', 'fortran_order': False, 'shape': (%s), }", descr, shape);
+    if (n < 0 || (size_t)n >= sizeof header) return npy_err(p, "too many dimensions for a .npy header");
+    size_t bytes;
+    if (__builtin_mul_overflow((size_t)ad->size, kind_width(ad->kind), &bytes)) return npy_err(p, "the array is too large");
     /* the header pads with spaces to a multiple of 64 bytes, ending in a newline */
     size_t total = 10 + (size_t)n + 1;
     size_t pad = (64 - total % 64) % 64;
@@ -3751,7 +3776,6 @@ void *pat_save_npy(void *path, void *a) {
     int ok = fwrite(pre, 1, 10, f) == 10 && fwrite(header, 1, (size_t)n, f) == (size_t)n;
     for (size_t i = 0; ok && i < pad; i++) ok = fputc(' ', f) != EOF;
     ok = ok && fputc('\n', f) != EOF;
-    size_t bytes = (size_t)ad->size * kind_width(ad->kind);
     void *c = ad->contiguous ? pat_retain(a) : array_clone(ad);
     ok = ok && (bytes == 0 || fwrite(arr_first(array_of(c)), 1, bytes, f) == bytes);
     pat_release(c);
@@ -3760,11 +3784,41 @@ void *pat_save_npy(void *path, void *a) {
     return pat_result_ok(pat_box_none());
 }
 
+/* the dimensions a .npy file's shape may have */
+#define NPY_MAX_DIMS 32
+
+/* the 'shape' of a .npy header: "(d0, d1, )" with decimal extents, a
+ * trailing comma allowed. The count of extents into shape (at most
+ * NPY_MAX_DIMS), -1 when the shape is malformed (an extent that is not
+ * a decimal integer or overflows int64), -2 when it has more extents. */
+static int64_t npy_shape(const char *h, int64_t *shape) {
+    const char *s = strstr(h, "'shape'");
+    s = s ? strchr(s, '(') : NULL;
+    if (!s) return -1;
+    s++;
+    int64_t nd = 0;
+    for (;;) {
+        while (*s == ' ') s++;
+        if (*s == ')') return nd;
+        if (*s < '0' || *s > '9') return -1;
+        int64_t v = 0;
+        for (; *s >= '0' && *s <= '9'; s++)
+            if (__builtin_mul_overflow(v, (int64_t)10, &v) || __builtin_add_overflow(v, (int64_t)(*s - '0'), &v)) return -1;
+        if (nd == NPY_MAX_DIMS) return -2;
+        shape[nd++] = v;
+        while (*s == ' ') s++;
+        if (*s == ',') s++;
+        else if (*s != ')') return -1;
+    }
+}
+
 /* load_npy(path) (__load_npy(path, kind, rank)) -> Result[ndarray, IoError]:
  * the file's dtype and rank must be the expected type's */
 /* open a .npy file and read its header: the file positioned at the
- * elements and their extents, or NULL with *err the Result to return */
-static FILE *npy_open(const char *p, char kind, int64_t rank, int64_t *shape, void **err) {
+ * elements, their extents in shape (NPY_MAX_DIMS of room) and the bytes
+ * they take in *bytes, checked against what the file holds; or NULL
+ * with *err the Result to return. A malformed header is an IoError. */
+static FILE *npy_open(const char *p, char kind, int64_t rank, int64_t *shape, size_t *bytes, void **err) {
     files_settle();
     *err = NULL;
     FILE *f = fopen(p, "rb");
@@ -3782,29 +3836,43 @@ static FILE *npy_open(const char *p, char kind, int64_t rank, int64_t *shape, vo
         if (fread(pre + 8, 1, 4, f) != 4) { pat_fclose(f); *err = npy_err(p, "truncated header"); return NULL; }
         hlen = (size_t)pre[8] | (size_t)pre[9] << 8 | (size_t)pre[10] << 16 | (size_t)pre[11] << 24;
     }
+    /* the bytes after the header's length: the header, then the data
+     * (unknown on a stream that does not seek: its reads tell) */
+    size_t left = SIZE_MAX;
+    long start = ftell(f), end = -1;
+    if (start >= 0 && fseek(f, 0, SEEK_END) == 0) {
+        end = ftell(f);
+        if (fseek(f, start, SEEK_SET) != 0) { pat_fclose(f); *err = npy_err(p, "cannot read"); return NULL; }
+        if (end >= start) left = (size_t)(end - start);
+    }
+    if (hlen > left) { pat_fclose(f); *err = npy_err(p, "truncated header"); return NULL; }
     char *h = (char *)malloc(hlen + 1);
     if (!h) pat_panic_msg("out of memory");
     if (fread(h, 1, hlen, f) != hlen) { free(h); pat_fclose(f); { *err = npy_err(p, "truncated header"); return NULL; } }
     h[hlen] = 0;
-    /* 'descr': '<f8', 'fortran_order': False, 'shape': (2, 3) */
+    if (left != SIZE_MAX) left -= hlen;
+    /* 'descr': '<f8', 'fortran_order': False, 'shape': (2, 3): a descr
+     * of 1 to 15 printable characters, or none */
     char descr[16] = { 0 };
     const char *d = strstr(h, "'descr'");
     const char *q = d ? strchr(d + 7, '\'') : NULL;
     if (q) {
         const char *e = strchr(q + 1, '\'');
         if (e && (size_t)(e - q - 1) < sizeof descr) memcpy(descr, q + 1, (size_t)(e - q - 1));
+        for (const char *c = descr; *c; c++)
+            if (*c < 0x20 || *c > 0x7e) {
+                descr[0] = 0;
+                break;
+            }
     }
     int fortran = strstr(h, "'fortran_order': True") != NULL;
-    int64_t nd = 0;
-    const char *s = strstr(h, "'shape'");
-    s = s ? strchr(s, '(') : NULL;
-    while (s && *s && *s != ')' && nd < 32) {
-        s++;
-        while (*s == ' ') s++;
-        if (*s >= '0' && *s <= '9') shape[nd++] = strtoll(s, (char **)&s, 10);
-        while (*s && *s != ',' && *s != ')') s++;
-    }
+    int64_t nd = npy_shape(h, shape);
     free(h);
+    if (nd < 0) {
+        pat_fclose(f);
+        *err = npy_err(p, nd == -2 ? "the shape has more than 32 dimensions" : "malformed shape in the header");
+        return NULL;
+    }
     const char *want = npy_descr(kind);
     /* a one-byte dtype may be written '|' or '<'; '=' is native (little-endian here) */
     int dtype_ok = want && descr[0] && (strcmp(descr + 1, want + 1) == 0) && (descr[0] == '<' || descr[0] == '|' || descr[0] == '=');
@@ -3812,8 +3880,21 @@ static FILE *npy_open(const char *p, char kind, int64_t rank, int64_t *shape, vo
         pat_fclose(f);
         char msg[256];
         if (fortran) snprintf(msg, sizeof msg, "Fortran-order arrays are not read");
-        else snprintf(msg, sizeof msg, "holds a %s array of rank %lld, not the %s of rank %lld expected", descr, (long long)nd, want ? want : "?", (long long)rank);
+        else snprintf(msg, sizeof msg, "holds a %s array of rank %lld, not the %s of rank %lld expected", descr[0] ? descr : "?", (long long)nd, want ? want : "?", (long long)rank);
         { *err = npy_err(p, msg); return NULL; }
+    }
+    /* the elements' bytes, checked before any allocation: a hostile
+     * shape is an error, not an array larger than its memory */
+    int64_t size;
+    if (array_extent_bytes(kind, rank, shape, &size, bytes) != 0) {
+        pat_fclose(f);
+        *err = npy_err(p, "the shape is too large");
+        return NULL;
+    }
+    if (*bytes > left) {
+        pat_fclose(f);
+        *err = npy_err(p, "truncated data");
+        return NULL;
     }
     return f;
 }
@@ -3822,13 +3903,13 @@ void *pat_load_npy(void *path, void *kind_box, void *rank_box) {
     const char *p = str_arg(path, "path");
     char kind = (char)pat_unbox_int(kind_box);
     int64_t rank = pat_unbox_int(rank_box);
-    int64_t shape[32];
+    int64_t shape[NPY_MAX_DIMS];
+    size_t bytes;
     void *err;
-    FILE *f = npy_open(p, kind, rank, shape, &err);
+    FILE *f = npy_open(p, kind, rank, shape, &bytes, &err);
     if (!f) return err;
     void *out = array_alloc(kind, rank, shape);
     ArrayData *ad = array_of(out);
-    size_t bytes = (size_t)ad->size * kind_width(kind);
     int ok = bytes == 0 || fread(ad->data, 1, bytes, f) == bytes;
     pat_fclose(f);
     if (!ok) {
@@ -3850,21 +3931,21 @@ void *pat_map_npy(void *path, void *kind_box, void *rank_box) {
     const char *p = str_arg(path, "path");
     char kind = (char)pat_unbox_int(kind_box);
     int64_t rank = pat_unbox_int(rank_box);
-    int64_t shape[32];
+    int64_t shape[NPY_MAX_DIMS];
+    size_t bytes;
     void *err;
-    FILE *f = npy_open(p, kind, rank, shape, &err);
+    /* npy_open checks the elements' bytes against the file's */
+    FILE *f = npy_open(p, kind, rank, shape, &bytes, &err);
     if (!f) return err;
     long start = ftell(f);
     fseek(f, 0, SEEK_END);
     long end = ftell(f);
-    void *out = array_alloc(kind, rank, shape);
-    ArrayData *ad = array_of(out);
-    size_t bytes = (size_t)ad->size * kind_width(kind);
     if (start < 0 || end < start || (size_t)(end - start) < bytes) {
         pat_fclose(f);
-        pat_release(out);
         return npy_err(p, "truncated data");
     }
+    void *out = array_alloc(kind, rank, shape);
+    ArrayData *ad = array_of(out);
     void *m = mmap(NULL, (size_t)end, PROT_READ, MAP_PRIVATE, fileno(f), 0);
     pat_fclose(f);
     if (m == MAP_FAILED) {
@@ -5076,11 +5157,31 @@ int64_t pat_gz_deflate(const uint8_t *src, int64_t n, int64_t level, int64_t *ou
     size_t cap = (size_t)deflateBound(&z, (uLong)n) + 64;
     uint8_t *buf = (uint8_t *)malloc(cap);
     if (!buf) pat_panic_msg("out of memory");
+    /* zlib counts in uInt: the input and the room are given 1 GiB at a
+       time (pat_gz_inflate's chunks), so an input over 4 GiB is whole */
     z.next_in = (Bytef *)src;
-    z.avail_in = (uInt)n;
     z.next_out = buf;
-    z.avail_out = (uInt)cap;
-    int r = deflate(&z, Z_FINISH);
+    size_t in_left = n > 0 ? (size_t)n : 0, out_left = cap;
+    int r;
+    for (;;) {
+        if (z.avail_in == 0 && in_left > 0) {
+            uInt k = in_left > 0x40000000u ? 0x40000000u : (uInt)in_left;
+            z.avail_in = k;
+            in_left -= k;
+        }
+        if (z.avail_out == 0 && out_left > 0) {
+            uInt k = out_left > 0x40000000u ? 0x40000000u : (uInt)out_left;
+            z.avail_out = k;
+            out_left -= k;
+        }
+        r = deflate(&z, in_left == 0 ? Z_FINISH : Z_NO_FLUSH);
+        if (r == Z_STREAM_END) break;
+        if (r != Z_OK && r != Z_BUF_ERROR) break;
+        /* no room left at all (deflateBound's promise broken), or no
+           progress possible: a failure, not a loop */
+        if (z.avail_out == 0 && out_left == 0) break;
+        if (r == Z_BUF_ERROR && z.avail_in == 0 && in_left == 0) break;
+    }
     size_t len = z.total_out;
     deflateEnd(&z);
     if (r != Z_STREAM_END) pat_panic_msg("gzip: deflate failed");

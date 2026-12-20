@@ -62,6 +62,32 @@ impl Value {
 /// A state file's first bytes.
 const STATE_MAGIC: &[u8; 8] = b"PATNB01\n";
 
+/// A state file's parts (`save_state`'s layout): the metadata (JSON)
+/// and the blob of the values' bytes; None when the bytes are not one.
+pub fn split_state(bytes: &[u8]) -> Option<(serde_json::Value, &[u8])> {
+    if bytes.len() < 16 || &bytes[..8] != STATE_MAGIC {
+        return None;
+    }
+    let n = usize::try_from(u64::from_le_bytes(bytes[8..16].try_into().ok()?)).ok()?;
+    if n > bytes.len() - 16 {
+        return None;
+    }
+    let meta = serde_json::from_slice(&bytes[16..16 + n]).ok()?;
+    Some((meta, &bytes[16 + n..]))
+}
+
+/// A saved cell's values: each name (one a C string can carry) and its
+/// bytes in the blob (a range inside it); None when one is malformed.
+pub fn saved_values<'a>(cell: &serde_json::Value, blob: &'a [u8]) -> Option<Vec<(String, &'a [u8])>> {
+    let mut found = Vec::new();
+    for v in cell["values"].as_array().map(|a| a.as_slice()).unwrap_or_default() {
+        let name = v["name"].as_str().filter(|n| !n.contains('\0'))?.to_string();
+        let (at, len) = (usize::try_from(v["at"].as_u64()?).ok()?, usize::try_from(v["len"].as_u64()?).ok()?);
+        found.push((name, blob.get(at..at.checked_add(len)?)?));
+    }
+    Some(found)
+}
+
 /// What a cell reads and writes of the state (the names earlier cells
 /// bound or defined).
 #[derive(Debug, Default, Clone)]
@@ -462,16 +488,7 @@ impl Notebook {
     /// The cells run, in order.
     pub fn open_state(&mut self, path: &str, sources: &[String]) -> Result<Vec<usize>, String> {
         let bytes = std::fs::read(path).map_err(|e| format!("cannot read {}: {}", path, e))?;
-        let bad = || format!("{} is not a notebook state", path);
-        if bytes.len() < 16 || &bytes[..8] != STATE_MAGIC {
-            return Err(bad());
-        }
-        let n = u64::from_le_bytes(bytes[8..16].try_into().unwrap()) as usize;
-        if 16 + n > bytes.len() {
-            return Err(bad());
-        }
-        let meta: serde_json::Value = serde_json::from_slice(&bytes[16..16 + n]).map_err(|_| bad())?;
-        let blob = &bytes[16 + n..];
+        let (meta, blob) = split_state(&bytes).ok_or_else(|| format!("{} is not a notebook state", path))?;
         let saved = meta["cells"].as_array().cloned().unwrap_or_default();
         let set = |v: &serde_json::Value| -> BTreeSet<String> { v.as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default() };
         self.reset();
@@ -494,17 +511,15 @@ impl Notebook {
                     return None;
                 }
                 let mut values = Vec::new();
-                for v in c["values"].as_array().cloned().unwrap_or_default() {
-                    let (at, len) = (v["at"].as_u64()? as usize, v["len"].as_u64()? as usize);
-                    let bytes = blob.get(at..at + len)?;
-                    let x = unsafe { (self.rt.decode)(bytes.as_ptr(), len as i64) };
+                for (name, bytes) in saved_values(c, blob)? {
+                    let x = unsafe { (self.rt.decode)(bytes.as_ptr(), bytes.len() as i64) };
                     if x.is_null() {
                         for (_, y) in values {
                             unsafe { (self.rt.release)(Value::ptr(&y)) };
                         }
                         return None;
                     }
-                    values.push((v["name"].as_str()?.to_string(), Value(x)));
+                    values.push((name, Value(x)));
                 }
                 Some((fx, values, c.clone()))
             });

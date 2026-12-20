@@ -86,6 +86,7 @@ In an annotation (`var x: T = ...`, a field), a bare `T` is owned.
 
       @staticmethod
       def origin() -> P:
+
           return P(0)
   ```
 - Class decorators: `@copy` (all fields `Copy` → the class is `Copy`),
@@ -687,7 +688,11 @@ int `n` is the matrix power, `a ** -1` the inverse (see std.array).
   dimension (its depth is N; lists of unequal lengths panic) or a
   `range`; `ndarray(shape, fill)` takes an int (rank 1) or a tuple of N
   ints and the value of every element. T comes from the elements, the
-  fill value, or the expected type.
+  fill value, or the expected type. A negative extent panics
+  (`RuntimeError: a negative ndarray extent`), and so do extents whose
+  element count, strides or bytes overflow int64 (`RuntimeError:
+  ndarray too large`; a zero extent counts as one there, as in NumPy's
+  check)
 - **Indexing**: `a[i, j]` reads or writes an element, one int per
   dimension (a negative one counts from the end; out of bounds panics).
   `len(a)` is the first extent.

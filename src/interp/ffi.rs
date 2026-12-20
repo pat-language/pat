@@ -88,7 +88,7 @@ pub(crate) fn symbol_in(handle: usize, name: &str) -> Option<usize> {
 
 /// A callable over a C function at `addr` with the given signature.
 pub(crate) fn extern_at(name: &str, addr: usize, params: Vec<FfiKind>, ret: FfiKind) -> ExternFnVal {
-    ExternFnVal { name: name.to_string(), params, ret, ret_num: None, addr }
+    ExternFnVal { name: name.to_string(), params, ret, ret_num: None, ret_elem: None, addr }
 }
 
 extern "C" {
@@ -156,7 +156,29 @@ pub(crate) fn resolve(f: &ExternFn) -> InterpResult<Value> {
         )));
     }
     let ret_num = crate::codegen::num_of_type_expr(&f.ret);
-    Ok(Value::ExternFn(Rc::new(ExternFnVal { name: f.name.clone(), params, ret, ret_num, addr })))
+    let ret_elem = ptr_elem_of_type_expr(&f.ret);
+    Ok(Value::ExternFn(Rc::new(ExternFnVal { name: f.name.clone(), params, ret, ret_num, ret_elem, addr })))
+}
+
+/// The elements of a declared `ptr[T]` / `own ptr[T]` of a scalar T
+/// (what the result is indexed as), None for any other type.
+fn ptr_elem_of_type_expr(t: &Option<crate::ast::TypeExpr>) -> Option<super::PtrElem> {
+    use crate::ast::TypeExpr;
+    use super::PtrElem;
+    match t {
+        Some(TypeExpr::Own(inner)) => ptr_elem_of_type_expr(&Some((**inner).clone())),
+        Some(TypeExpr::Generic { name, args }) if name == "ptr" && args.len() == 1 => match &args[0] {
+            TypeExpr::Name(n) => match n.as_str() {
+                "int" => Some(PtrElem::Int),
+                "float" => Some(PtrElem::Float),
+                "bool" => Some(PtrElem::Bool),
+                "char" => Some(PtrElem::Char),
+                n => crate::num::Num::from_name(n).map(PtrElem::Num),
+            },
+            _ => None,
+        },
+        _ => None,
+    }
 }
 
 enum Raw {
@@ -192,10 +214,10 @@ pub(crate) fn call(f: &ExternFnVal, args: Vec<Value>) -> InterpResult<Value> {
                 keep.push(c);
             }
             (FfiKind::Ptr { owned }, Value::Ptr(p)) => {
-                ints.push(p.addr as i64);
+                ints.push(p.addr() as i64);
                 if *owned {
                     // ownership transfers to C: no free at scope end
-                    p.owned.set(false);
+                    p.cell.owned.set(false);
                 }
             }
             (k, other) => {
@@ -233,7 +255,7 @@ pub(crate) fn call(f: &ExternFnVal, args: Vec<Value>) -> InterpResult<Value> {
             }
         }
         (FfiKind::Ptr { owned }, Raw::I(i)) => {
-            Value::Ptr(PtrVal { addr: i as usize, owned: Rc::new(std::cell::Cell::new(owned && i != 0)), elem: None })
+            Value::Ptr(PtrVal::new(i as usize, owned && i != 0, f.ret_elem))
         }
         (FfiKind::None, _) => Value::None,
         _ => Value::None,
