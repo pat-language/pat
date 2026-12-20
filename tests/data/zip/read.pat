@@ -37,6 +37,8 @@ def main():
         "z64.zip",
         "cp437.zip",
         "badcrc.zip",
+        "big.zip",
+        "bigsize.zip",
         "cut.zip",
         "missing.zip",
         "read.pat",

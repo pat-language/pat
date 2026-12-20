@@ -2,8 +2,9 @@
 in the current directory: plain.zip (stored, deflated, empty, a
 directory, a UTF-8 name, bzip2), z64.zip (ZIP64 extra fields and end
 records, forced), cp437.zip (a name without the UTF-8 flag), badcrc.zip
-(a stored entry's byte changed), cut.zip (plain.zip cut short), and
-expected.txt (what read.pat prints: each entry as Python reads it)."""
+(a stored entry's byte changed), cut.zip (plain.zip cut short), big.zip
+(entries over 1 MiB), bigsize.zip (plain.zip with an entry's size made
+2 GiB in its central directory), and expected.txt (what read.pat prints: each entry as Python reads it)."""
 import zipfile
 
 data = bytes((i * 7 + i // 13) % 256 for i in range(20000))
@@ -46,6 +47,26 @@ raw[info.header_offset + 30 + len("stored.bin") + 100] ^= 1
 open("badcrc.zip", "wb").write(bytes(raw))
 open("cut.zip", "wb").write(open("plain.zip", "rb").read()[:5000])
 
+# entries over the first room a whole read takes (1 MiB), stored and
+# deflated, one of them of that room's size exactly (zipfile's limits
+# back to theirs: no ZIP64 there)
+zipfile.ZIP64_LIMIT = (1 << 31) - 1
+zipfile.ZIP_FILECOUNT_LIMIT = (1 << 16) - 1
+noise = bytes((i * i * 31 + i // 7) % 251 for i in range(1200001))
+with zipfile.ZipFile("big.zip", "w") as z:
+    add(z, "s.bin", noise, zipfile.ZIP_STORED)
+    add(z, "d.bin", noise + text, zipfile.ZIP_DEFLATED)
+    add(z, "m.bin", data[:16384] * 64, zipfile.ZIP_DEFLATED)
+
+# deflated.txt's size in the central directory made 2 GiB less 36,646
+# bytes: read and found short, with no room of that size taken first
+raw = bytearray(open("plain.zip", "rb").read())
+at = raw.find(b"PK\x01\x02")
+while raw[at + 46 : at + 46 + len("deflated.txt")] != b"deflated.txt":
+    at = raw.find(b"PK\x01\x02", at + 1)
+raw[at + 24 : at + 28] = (2147447002).to_bytes(4, "little")
+open("bigsize.zip", "wb").write(bytes(raw))
+
 
 
 def line(i, rest):
@@ -56,10 +77,12 @@ def line(i, rest):
 # what read.pat prints, each entry as Python reads it (the sum of its
 # bytes), the errors as std.zip words them
 with open("expected.txt", "w") as out:
-    for f in ["plain.zip", "z64.zip", "cp437.zip", "badcrc.zip"]:
+    for f in ["plain.zip", "z64.zip", "cp437.zip", "badcrc.zip", "big.zip", "bigsize.zip"]:
         out.write(f"== {f}\n")
         for i in zipfile.ZipFile(f).infolist():
-            if i.compress_type == zipfile.ZIP_BZIP2:
+            if f == "bigsize.zip" and i.filename == "deflated.txt":
+                rest = f'IoError("zip read {i.filename} in {f}: {len(text)} bytes where the archive gives {i.file_size}")'
+            elif i.compress_type == zipfile.ZIP_BZIP2:
                 rest = f'IoError("zip read {i.filename} in {f}: compression method 12 is not supported (stored and deflated are)")'
             elif f == "badcrc.zip" and i.filename == "stored.bin":
                 rest = f'IoError("zip read {i.filename} in {f}: bad CRC-32")'

@@ -24,6 +24,10 @@ extern "C":
 # the compressed bytes read from the archive at a time
 ZIP_CHUNK = 65536
 
+# the most room a whole entry's read starts with (it doubles as the
+# bytes come)
+ZIP_FIRST_ROOM = 1048576
+
 # the code points of bytes 128 to 255 in code page 437, the names' encoding
 # when an entry's UTF-8 flag (bit 11) is clear (Python's zipfile)
 ZIP_CP437 = [
@@ -506,18 +510,27 @@ class ZipEntryReader:
             return s
 
     def __read_buffer(var self) -> ptr[uint8] throws IoError:
-        """All the entry's bytes, in one buffer of its size (and one
-        more byte), freed by the caller; `__made` is their count.
+        """All the entry's bytes, in one buffer freed by the caller;
+        `__made` is their count. The buffer starts at the entry's size
+        and one more byte, at most ZIP_FIRST_ROOM, and doubles as the
+        bytes come, up to that: a size the archive claims is not
+        allocated before its bytes are there (`__fill` refuses more
+        than the size).
 
         returns: the buffer.
         throws IoError: as `read`.
         """
         unsafe:
-            var cap = self.__size + 1
+            var cap = ZIP_FIRST_ROOM
+            if self.__size >= 0 and self.__size < ZIP_FIRST_ROOM:
+                cap = self.__size + 1
             var buf: ptr[uint8] = alloc(cap)
             var k = 0
             try:
                 while true:
+                    if k == cap:
+                        cap = cap * 2 if cap < self.__size + 1 - cap else self.__size + 1
+                        buf = buf.resize(cap)
                     var r = self.__fill(buf.offset(k), cap - k)
                     if r == 0:
                         break
@@ -722,7 +735,7 @@ def __zip_directory(fd: int, size: int, where: str) -> list[ZipEntry] throws IoE
                 cd_size = __zip_u64(loc, 40)
                 cd_at = __zip_u64(loc, 48)
             loc.free()
-        if cd_at < 0 or cd_size < 0 or cd_at + cd_size > size:
+        if cd_at < 0 or cd_size < 0 or cd_size > size or cd_at > size - cd_size:
             raise IoError(f"{where}: not a zip file (its central directory is outside it)")
     var entries: list[ZipEntry] = []
     unsafe:
