@@ -1136,7 +1136,7 @@ impl Lowerer {
                             own,
                         );
                     }
-                    unreachable!()
+                    return Err(self.err(format!("internal: `{}`'s fold over its arguments ended without a call", name)));
                 }
             }
             "sum" => match (args.len(), kw.as_slice()) {
@@ -1173,7 +1173,8 @@ impl Lowerer {
                 (3, true) => call("__zip3", self.lower_exprs(args)?),
                 _ => return bad(self, "two or three iterables"),
             },
-            _ => unreachable!(),
+            // BUILTINS lists a name this match does not lower
+            _ => return Err(self.err(format!("internal: no lowering of the builtin `{}`", name))),
         })
     }
 }
@@ -1648,7 +1649,7 @@ impl Lowerer {
             StmtKind::Extern { abi, fns } => HirStmtKind::Extern { abi: abi.clone(), fns: fns.clone() },
             StmtKind::Unsafe { body } => HirStmtKind::Unsafe { body: self.lower_stmts(body)? },
             // intercepted in lower_stmt (desugared to a scope node)
-            StmtKind::With { .. } => unreachable!("with is desugared in lower_stmt"),
+            StmtKind::With { .. } => return Err(self.err("internal: a `with` statement reached lower_stmt_kind (lower_stmt desugars it)")),
         })
     }
 
@@ -1916,10 +1917,10 @@ impl Lowerer {
             ExprKind::Propagate(e) => HirExprKind::Propagate { expr: Box::new(self.lower_expr(e)?) },
             // intercepted in lower_expr (desugared to scope nodes)
             ExprKind::ListComp { .. } | ExprKind::DictComp { .. } => {
-                unreachable!("comprehensions are desugared in lower_expr")
+                return Err(self.err("internal: a comprehension reached lower_expr_kind (lower_expr desugars it)"));
             }
             // f-strings are intercepted in lower_expr
-            ExprKind::Str { fstring: true, .. } => unreachable!("f-strings are desugared in lower_expr"),
+            ExprKind::Str { fstring: true, .. } => return Err(self.err("internal: an f-string reached lower_expr_kind (lower_expr desugars it)")),
         })
     }
 

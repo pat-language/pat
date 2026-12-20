@@ -2466,3 +2466,39 @@ fn python_str_method_names_hint_pat_ones() {
         assert!(err.contains(&format!("has no attribute or method `{}`", py)) && err.contains(&format!("Python's `{}` is pat's `{}`", py, pat)), "{}", err);
     }
 }
+
+/// `Iterable[T]`, `Iterator[T]` and `GpuBuffer[T]` are types without a
+/// constructor: a call is an error naming them, as `Iterable(xs)` is.
+#[test]
+fn native_types_without_constructor_are_not_called() {
+    for t in ["Iterable", "Iterator", "GpuBuffer"] {
+        let err = check_src(&format!("def main():\n    xs = [1, 2]\n    it = {}[int](xs)\n", t)).unwrap_err();
+        assert!(err.contains(&format!("undefined name `{}`", t)), "{}", err);
+    }
+}
+
+/// A generic class or enum whose field (or payload) leads back to it at
+/// a larger type argument, directly or through another, would need
+/// instances without end: an error at that field. A field at the same
+/// argument, or a larger one that does not lead back, is fine.
+#[test]
+fn growing_generic_types_are_errors() {
+    for (src, want) in [
+        ("class Foo[T]:\n    x: Foo[list[T]]\n", "field `x` of `Foo` uses `Foo[list[T]]`"),
+        ("class Foo[T]:\n    x: list[Foo[list[T]]]\n", "field `x` of `Foo` uses `Foo[list[T]]`"),
+        ("class A[T]:\n    b: Option[B[T]]\n\nclass B[T]:\n    a: list[A[tuple[T, T]]]\n", "field `a` of `B` uses `A[(T, T)]`"),
+        ("enum E[T]:\n    A(list[E[Option[T]]])\n    B\n", "variant `A` of `E` uses `E[Option[T]]`"),
+    ] {
+        let err = check_src(src).unwrap_err();
+        assert!(err.contains(want) && err.contains("ever larger types"), "{}: {}", src, err);
+    }
+    for src in [
+        "class Tree[T]:\n    value: T\n    kids: list[Tree[T]]\n",
+        "class A[T]:\n    b: Option[B[T]]\n\nclass B[T]:\n    a: list[A[T]]\n",
+        "class P[T]:\n    x: Q[list[T]]\n\nclass Q[T]:\n    y: T\n",
+        "class S[K, V]:\n    other: Option[S[V, K]]\n",
+        "enum L[T]:\n    Cons(T, L[T])\n    Nil\n",
+    ] {
+        assert!(check_src(src).is_ok(), "{}: {:?}", src, check_src(src));
+    }
+}

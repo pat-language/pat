@@ -241,6 +241,32 @@ impl Package {
 }
 
 impl<'a> Loader<'a> {
+    /// Load a module's imports (`load`'s, for a module in progress):
+    /// each import's key and its loaded module's.
+    fn load_imports(&mut self, path: &Path, pkg: &Package, ast0: &Module) -> Result<HashMap<String, String>, LoadError> {
+        let mut imports = HashMap::new();
+        for (dotted, span) in user_imports(ast0) {
+            let dep_key = dotted.join(".");
+            let Some((dep, key_of_dep, dep_pkg)) = self.resolve_import(path, pkg, &dotted) else {
+                if let Some((_, why)) = self.missing.iter().find(|(n, _)| *n == dotted[0]) {
+                    return Err(LoadError::at(path, span, format!("cannot import `{}`: {}", dep_key, why)));
+                }
+                return Err(LoadError::at(
+                    path,
+                    span,
+                    format!(
+                        "cannot import `{}`: no file {} (modules resolve from their package's directory)",
+                        dep_key,
+                        pkg.dir.join(dotted.join("/")).with_extension("pat").display()
+                    ),
+                ));
+            };
+            let loaded = self.load(&dep, key_of_dep, dep_pkg, Some((path, span)))?;
+            imports.insert(dep_key, loaded);
+        }
+        Ok(imports)
+    }
+
     /// Where `a.b` lives, the key it loads under, and its package: a
     /// dependency's `<dir>/b.pat` when `a` is a dependency; else
     /// `<dir>/a/b.pat` in the importer's package; else — when a module is
@@ -298,7 +324,9 @@ impl<'a> Loader<'a> {
                 .chain(std::iter::once(&canon))
                 .map(|p| p.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default())
                 .collect();
-            let (importer, span) = from.unwrap();
+            // a module in progress is reached again by an import (`from`
+            // is the importer); the entry itself, without one, at its file
+            let (importer, span) = from.unwrap_or((path, Span::default()));
             return Err(LoadError::at(importer, span, format!("import cycle: {}", chain.join(" -> "))));
         }
         // a first parse to discover the imports; the module is parsed
@@ -306,29 +334,15 @@ impl<'a> Loader<'a> {
         // (its index in the final, post-order list)
         let (ast0, _) = parse_file(path, 0, self.read)?;
         self.in_progress.push(canon.clone());
-        let mut imports = HashMap::new();
-        for (dotted, span) in user_imports(&ast0) {
-            let dep_key = dotted.join(".");
-            let Some((dep, key_of_dep, dep_pkg)) = self.resolve_import(path, &pkg, &dotted) else {
-                if let Some((_, why)) = self.missing.iter().find(|(n, _)| *n == dotted[0]) {
-                    return Err(LoadError::at(path, span, format!("cannot import `{}`: {}", dep_key, why)));
-                }
-                return Err(LoadError::at(
-                    path,
-                    span,
-                    format!(
-                        "cannot import `{}`: no file {} (modules resolve from their package's directory)",
-                        dep_key,
-                        pkg.dir.join(dotted.join("/")).with_extension("pat").display()
-                    ),
-                ));
-            };
-            let loaded = self.load(&dep, key_of_dep, dep_pkg, Some((path, span)))?;
-            imports.insert(dep_key, loaded);
-        }
+        // the imports, loaded first; the module leaves `in_progress`
+        // whether they load or not
+        let imports = self.load_imports(path, &pkg, &ast0);
         self.in_progress.pop();
+        let imports = imports?;
         if let Some(other) = self.keys.get(&key) {
-            let (importer, span) = from.expect("the entry's key is unique");
+            // the entry is loaded first, its key the first taken: a key
+            // already taken is an import's (`from` is its importer)
+            let (importer, span) = from.unwrap_or((path, Span::default()));
             return Err(LoadError::at(
                 importer,
                 span,

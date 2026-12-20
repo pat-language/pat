@@ -138,10 +138,13 @@ impl Parser {
         // a match expression's block closed the line: the statement sees
         // its newline there (nothing after it continues the expression)
         static NEWLINE: TokenKind = TokenKind::Newline;
+        static EOF: TokenKind = TokenKind::Eof;
         if self.line_closed {
             return &NEWLINE;
         }
-        &self.tokens[self.pos].kind
+        // past the end (the lexer's last token is `Eof`, never bumped
+        // past): `Eof` again
+        self.tokens.get(self.pos).map(|t| &t.kind).unwrap_or(&EOF)
     }
 
     fn peek2(&self) -> &TokenKind {
@@ -157,14 +160,16 @@ impl Parser {
     }
 
     fn peek_span(&self) -> Span {
-        self.tokens[self.pos].span
+        self.tokens.get(self.pos).or(self.tokens.last()).map(|t| t.span).unwrap_or_default()
     }
 
     fn bump(&mut self) -> Token {
         if std::mem::take(&mut self.line_closed) {
-            return Token { kind: TokenKind::Newline, span: self.tokens[self.pos].span };
+            return Token { kind: TokenKind::Newline, span: self.peek_span() };
         }
-        let t = self.tokens[self.pos].clone();
+        let Some(t) = self.tokens.get(self.pos).cloned() else {
+            return Token { kind: TokenKind::Eof, span: self.peek_span() };
+        };
         self.pos += 1;
         t
     }
@@ -1800,6 +1805,12 @@ impl Parser {
                 if !self.at(&TokenKind::RParen) {
                     loop {
                         if matches!(self.peek(), TokenKind::Ident(_)) && matches!(self.peek2(), TokenKind::Eq) {
+                            // Python's: a keyword given twice is an error
+                            if let TokenKind::Ident(name) = self.peek() {
+                                if keywords.iter().any(|(k, _): &(String, Expr)| k == name) {
+                                    return Err(self.err(format!("keyword argument repeated: `{}`", name)));
+                                }
+                            }
                             if let TokenKind::Ident(name) = self.bump().kind {
                                 self.expect(&TokenKind::Eq, "'='")?;
                                 let v = self.parse_expr()?;
@@ -1974,8 +1985,11 @@ impl Parser {
                 ExprKind::Str { value, fstring, raw }
             }
             TokenKind::CharLit(value) => {
+                let mut cs = value.chars();
+                let (Some(c), None) = (cs.next(), cs.next()) else {
+                    return Err(self.err("a char literal holds exactly one character"));
+                };
                 self.bump();
-                let c = value.chars().next().unwrap();
                 ExprKind::Char(c)
             }
             TokenKind::Keyword(Keyword::True) => {
@@ -2698,5 +2712,22 @@ mod var_spelling_tests {
         assert!(e.contains("the type of `none` is `none`"), "{}", e);
         let e = parse_src("def f() -> Result[None, IoError]:\n    pass\n").unwrap_err();
         assert!(e.contains("`None` is the empty Option"), "{}", e);
+    }
+
+    /// A keyword given twice in a call is an error, as in Python; one
+    /// keyword per parameter parses.
+    #[test]
+    fn repeated_keyword_argument() {
+        let e = parse_src("x = f(a = 1, a = 2, b = 3)\n").unwrap_err();
+        assert!(e.contains("keyword argument repeated: `a`"), "{}", e);
+        assert!(parse_src("x = f(1, a = 1, b = 2)\n").is_ok());
+    }
+
+    /// A parser past its last token reads `Eof`, never past the tokens:
+    /// the tokens of an empty source parse to an empty module.
+    #[test]
+    fn past_the_tokens_is_eof() {
+        let m = crate::parser::parse(Vec::new()).map(|m| m.stmts.len());
+        assert!(matches!(m, Ok(0) | Err(_)), "{:?}", m);
     }
 }

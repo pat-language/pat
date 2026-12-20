@@ -1354,6 +1354,11 @@ impl Checker {
             return Ok(None);
         };
         let is_class = self.classes.contains_key(name);
+        // a native type without a constructor (`Iterable[T]`, a parameter
+        // type) is not called
+        if is_class && !self.constructors.contains_key(name) {
+            return Err(self.err(format!("undefined name `{}` (`{}[...]` is a type, not a constructor)", name, name), callee.span));
+        }
         if tps.is_empty() {
             return Err(self.err(format!("`{0}` has no type parameters: call it `{0}(...)`", name), index.span));
         }
@@ -1947,7 +1952,9 @@ impl Checker {
         keywords: &[(String, HirExpr)],
         span: Span,
     ) -> CResult<Type> {
-        let kind = self.constructors.get(name).cloned().unwrap();
+        let Some(kind) = self.constructors.get(name).cloned() else {
+            return Err(self.err(format!("undefined name `{}` (`{}` is a type, not a constructor)", name, name), span));
+        };
         // std.gpu's cooperative matrices exist only inside a @kernel body
         if matches!(
             kind,

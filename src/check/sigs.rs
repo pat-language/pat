@@ -556,6 +556,19 @@ fn plain_type(t: &TypeExpr) -> Type {
 mod tests {
     use super::*;
 
+    /// Every native type's method in src/stdlib.rs's table has a
+    /// signature `plain_type` reads (it panics on a shape the tables do
+    /// not use, naming it): a table entry is checked here, not at the
+    /// first program that calls it.
+    #[test]
+    fn native_method_tables_read() {
+        for m in crate::stdlib::RT_METHODS {
+            let t = std::panic::catch_unwind(|| plain_type(&crate::stdlib::sig_type(m.sig)));
+            assert!(matches!(t, Ok(Type::Function(..))), "{}.{}: {}", m.ty, m.name, m.sig);
+            assert!(builtin_method(&Type::Class(m.ty.to_string(), vec![]), m.name).is_some(), "{}.{}", m.ty, m.name);
+        }
+    }
+
     #[test]
     fn method_names_have_signatures() {
         let int = || Box::new(Type::Int);

@@ -573,8 +573,9 @@ impl<'a> Ck<'a> {
                 // statement's, once done (a handle it ends is ended:
                 // `join` re-raising its task's error has joined it)
                 self.tries.push((self.depth() + 1, None));
-                self.stmts_in(body, st.span, true)?;
-                let (_, raised) = self.tries.pop().unwrap();
+                let r = self.stmts_in(body, st.span, true);
+                let (_, raised) = self.tries.pop().unwrap_or_default();
+                r?;
                 if let Some(o) = orelse {
                     self.stmts_in(o, st.span, true)?;
                 }

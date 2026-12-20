@@ -187,8 +187,11 @@ impl Num {
             sign | ((ex + bias) as u64) << m | frac >> (52 - m)
         } else {
             // a subnormal of the kind (a normal f64): its significand
-            // shifted below the kind's smallest exponent
-            sign | ((1u64 << 52) | frac) >> (52 - m as i64 + (1 - bias - ex)) as u32
+            // shifted below the kind's smallest exponent (a value below
+            // the kind's smallest subnormal, which a carried value never
+            // is, keeps its sign only)
+            let shift = 52 - m as i64 + (1 - bias - ex);
+            sign | u32::try_from(shift).ok().and_then(|s| ((1u64 << 52) | frac).checked_shr(s)).unwrap_or(0)
         }
     }
 
@@ -712,7 +715,8 @@ pub fn math1(name: &str, x: f64) -> f64 {
         "floor" => x.floor(),
         "fabs" => x.abs(),
         "ceil" => x.ceil(),
-        _ => x.trunc(),
+        "trunc" => x.trunc(),
+        _ => panic!("`{}` is not a std.math function of one float", name),
     }
 }
 
@@ -739,6 +743,31 @@ pub fn math_pred(name: &str, x: f64) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// runtime/c/math.c's `pat_math1_f32` switches on a function's
+    /// position in MATH1: each position computes the function of its
+    /// name (the float function's result, rounded to float32, agrees
+    /// within a few float32 ulps).
+    #[test]
+    fn math1_f32_positions_match_math1() {
+        for name in MATH1 {
+            for x in [0.37f32, 0.81, -0.23] {
+                let want = math1(name, x as f64) as f32;
+                let got = math1_f32(name, x);
+                let close = (got.is_nan() && want.is_nan()) || (got - want).abs() <= 4.0 * f32::EPSILON * want.abs().max(f32::MIN_POSITIVE);
+                assert!(close, "{}({}): pat_math1_f32 gives {}, math1 {}", name, x, got, want);
+            }
+        }
+    }
+
+    /// A value below a float kind's smallest subnormal (not a carried
+    /// value) gives its sign, no shift past the word.
+    #[test]
+    fn float_to_bits_below_the_kind() {
+        assert_eq!(Num::F16.float_to_bits(1e-300), 0);
+        assert_eq!(Num::F16.float_to_bits(-1e-300), 0x8000);
+        assert_eq!(Num::F32.float_to_bits(1e-300), 0);
+    }
 
     #[test]
     fn integers_fit_and_wrap() {

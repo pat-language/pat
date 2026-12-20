@@ -2934,6 +2934,7 @@ impl Checker {
         for stmt in &module.stmts {
             self.collect_stmt(stmt)?;
         }
+        self.check_finite_types(&module.stmts)?;
         // what spawned work can reach: the functions' bodies, the `var`
         // globals
         for stmt in &module.stmts {
@@ -3277,6 +3278,108 @@ impl Checker {
                 _ => {}
             }
         }
+    }
+
+    /// The generic classes and enums have finitely many instances: no
+    /// field or payload uses its own class or enum, directly or through
+    /// others, at a type argument that holds a type parameter inside a
+    /// larger type (`x: list[Foo[list[T]]]` in `class Foo[T]`: `Foo[int]`
+    /// needs `Foo[list[int]]`, which needs `Foo[list[list[int]]]`, ...).
+    /// Each use of a generic class or enum in a field's type links the
+    /// type parameters its argument holds to the argument's position; an
+    /// argument larger than the bare parameter is a growing link; a
+    /// growing link on a cycle is the error, at its field.
+    fn check_finite_types(&self, stmts: &[HirStmt]) -> CResult<()> {
+        type Node = (String, usize);
+        // (from, to, growing, span, the use's text)
+        let mut edges: Vec<(Node, Node, bool, Span, String, String)> = Vec::new();
+        fn uses(t: &Type, out: &mut Vec<(String, Vec<Type>)>) {
+            match t {
+                Type::Class(n, args) | Type::Enum(n, args) => {
+                    out.push((n.clone(), args.clone()));
+                    args.iter().for_each(|a| uses(a, out));
+                }
+                Type::Simd(a, b) | Type::Array(a, b) | Type::Dict(a, b) | Type::Result(a, b) | Type::Variadic(a, b) => {
+                    uses(a, out);
+                    uses(b, out);
+                }
+                Type::List(a) | Type::Set(a) | Type::Option(a) | Type::Task(a) | Type::Future(a) | Type::Ptr(a) | Type::Ref(a) | Type::MutRef(a) | Type::Own(a) => uses(a, out),
+                Type::Tuple(ts) => ts.iter().for_each(|a| uses(a, out)),
+                Type::Function(ps, r) => {
+                    ps.iter().for_each(|a| uses(a, out));
+                    uses(r, out);
+                }
+                _ => {}
+            }
+        }
+        fn holds(t: &Type, p: &str) -> bool {
+            match t {
+                Type::TypeParam(n) => n == p,
+                Type::Class(_, ts) | Type::Enum(_, ts) | Type::Tuple(ts) => ts.iter().any(|x| holds(x, p)),
+                Type::Simd(a, b) | Type::Array(a, b) | Type::Dict(a, b) | Type::Result(a, b) | Type::Variadic(a, b) => holds(a, p) || holds(b, p),
+                Type::List(a) | Type::Set(a) | Type::Option(a) | Type::Task(a) | Type::Future(a) | Type::Ptr(a) | Type::Ref(a) | Type::MutRef(a) | Type::Own(a) => holds(a, p),
+                Type::Function(ps, r) => ps.iter().any(|x| holds(x, p)) || holds(r, p),
+                _ => false,
+            }
+        }
+        let link = |owner: &str, tps: &[String], field: &str, t: &Type, span: Span, edges: &mut Vec<(Node, Node, bool, Span, String, String)>| {
+            let mut found = Vec::new();
+            uses(t, &mut found);
+            for (g, args) in found {
+                for (j, a) in args.iter().enumerate() {
+                    for (i, p) in tps.iter().enumerate() {
+                        if holds(a, p) {
+                            let growing = !matches!(a, Type::TypeParam(n) if n == p);
+                            edges.push(((owner.to_string(), i), (g.clone(), j), growing, span, field.to_string(), fmt_type(&Type::Class(g.clone(), args.clone()))));
+                        }
+                    }
+                }
+            }
+        };
+        for stmt in stmts {
+            match &stmt.kind {
+                HirStmtKind::ClassDef(c) if !c.type_params.is_empty() => {
+                    let tps: Vec<String> = c.type_params.iter().map(|p| p.name.clone()).collect();
+                    for f in &c.fields {
+                        link(&c.name, &tps, &format!("field `{}` of `{}`", f.name, c.name), &self.resolve_type(&f.ty, &tps), f.span, &mut edges);
+                    }
+                }
+                HirStmtKind::EnumDef(e) if !e.type_params.is_empty() => {
+                    let tps: Vec<String> = e.type_params.iter().map(|p| p.name.clone()).collect();
+                    for v in &e.variants {
+                        for pt in &v.payload {
+                            link(&e.name, &tps, &format!("variant `{}` of `{}`", v.name, e.name), &self.resolve_type(pt, &tps), stmt.span, &mut edges);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        let reaches = |from: &Node, to: &Node| -> bool {
+            let mut seen: HashSet<Node> = HashSet::new();
+            let mut todo = vec![from.clone()];
+            while let Some(n) = todo.pop() {
+                if &n == to {
+                    return true;
+                }
+                if seen.insert(n.clone()) {
+                    todo.extend(edges.iter().filter(|e| e.0 == n).map(|e| e.1.clone()));
+                }
+            }
+            false
+        };
+        for (from, to, growing, span, field, shown) in &edges {
+            if *growing && reaches(to, from) {
+                return Err(self.err(
+                    format!(
+                        "{} uses `{}`, which leads back to `{}` at a larger type argument: `{}` would need instances at ever larger types (a generic class or enum is made once per type argument)",
+                        field, shown, from.0, from.0
+                    ),
+                    *span,
+                ));
+            }
+        }
+        Ok(())
     }
 
     fn collect_stmt(&mut self, stmt: &HirStmt) -> CResult<()> {

@@ -294,6 +294,7 @@ pub fn lower_typed_with_globals(module: &HirModule, types: Option<&crate::check:
         pending_types: Vec::new(),
         pending_type_classes: Vec::new(),
         type_instances: TypeInstances::default(),
+        growing: None,
         unit_variants: module
             .stmts
             .iter()
@@ -1201,6 +1202,41 @@ struct Lowerer<'t> {
     pending_type_classes: Vec<(String, HirClass, TypeEnv)>,
     /// every type instance lowered, for the typing (src/mir_typer.rs)
     type_instances: TypeInstances,
+    /// the first instance asked for at a type past `MAX_INSTANCE_TYPE`
+    /// (a generic that uses itself at a larger type argument): the
+    /// lowering's error
+    growing: Option<Unsupported>,
+}
+
+/// The deepest type argument an instance may have, and the most nodes
+/// its type arguments may hold together. A generic function, class or
+/// enum that uses itself at a larger type argument (`class Foo[T]: x:
+/// list[Foo[list[T]]]`, `def f[T](x: own T): f([move x])`) asks for
+/// instances at ever deeper types, without end; finitely many type
+/// constructors make every endless chain pass these bounds.
+const MAX_INSTANCE_DEPTH: usize = 40;
+const MAX_INSTANCE_NODES: usize = 4000;
+
+/// Whether type arguments pass `MAX_INSTANCE_DEPTH` or
+/// `MAX_INSTANCE_NODES`.
+pub(crate) fn instance_types_too_large(args: &[crate::check::Type]) -> bool {
+    fn walk(t: &crate::check::Type, depth: usize, nodes: &mut usize) -> bool {
+        use crate::check::Type as T;
+        *nodes += 1;
+        if depth > MAX_INSTANCE_DEPTH || *nodes > MAX_INSTANCE_NODES {
+            return true;
+        }
+        let d = depth + 1;
+        match t {
+            T::Simd(a, b) | T::Array(a, b) | T::Dict(a, b) | T::Result(a, b) | T::Variadic(a, b) => walk(a, d, nodes) || walk(b, d, nodes),
+            T::List(a) | T::Set(a) | T::Option(a) | T::Task(a) | T::Future(a) | T::Ptr(a) | T::Ref(a) | T::MutRef(a) | T::Own(a) => walk(a, d, nodes),
+            T::Tuple(ts) | T::Class(_, ts) | T::Enum(_, ts) => ts.iter().any(|x| walk(x, d, nodes)),
+            T::Function(ps, r) => ps.iter().any(|x| walk(x, d, nodes)) || walk(r, d, nodes),
+            _ => false,
+        }
+    }
+    let mut nodes = 0;
+    args.iter().any(|t| walk(t, 1, &mut nodes))
 }
 
 /// The type arguments of an instance, by type parameter.
@@ -2226,9 +2262,32 @@ impl Lowerer<'_> {
         Ok(())
     }
 
+    /// Whether an instance of `name` at these type arguments is past
+    /// `MAX_INSTANCE_DEPTH` or `MAX_INSTANCE_NODES`; the first such is
+    /// kept as the lowering's error (`growing`).
+    fn too_large(&mut self, name: &str, args: &[crate::check::Type]) -> bool {
+        if !instance_types_too_large(args) {
+            return false;
+        }
+        if self.growing.is_none() {
+            let mut shown = crate::check::fmt_type(&crate::check::Type::Class(name.to_string(), args.to_vec()));
+            if shown.chars().count() > 120 {
+                shown = format!("{}...", shown.chars().take(120).collect::<String>());
+            }
+            self.growing = Some(unsupported(&format!(
+                "`{}` is asked for at ever larger type arguments (`{}`): a generic function or method that calls itself at a larger type argument (`f([x])` in `def f[T](x: own T)`) has no finite set of instances (one is made per type argument)",
+                name, shown
+            )));
+        }
+        true
+    }
+
     /// Lower the instances asked for (lowering one may ask for more).
     fn drain_instances(&mut self, stmts: &mut Vec<MirStmt<HirExpr>>) -> Result<(), Unsupported> {
         loop {
+            if let Some(e) = self.growing.take() {
+                return Err(e);
+            }
             if let Some((class, name, f, env)) = self.pending_methods.pop() {
                 let saved = std::mem::replace(&mut self.type_env, env.clone());
                 let lifted = self.lifted.len();
@@ -2297,7 +2356,12 @@ impl Lowerer<'_> {
                 r?;
                 continue;
             }
-            let Some((name, f, values, types)) = self.pending.pop() else { break };
+            let Some((name, f, values, types)) = self.pending.pop() else {
+                if let Some(e) = self.growing.take() {
+                    return Err(e);
+                }
+                break;
+            };
             let saved = std::mem::take(&mut self.value_env);
             self.value_env = values.iter().map(|(n, t, v)| (n.clone(), (t.clone(), *v))).collect();
             // an instance at type arguments too: its types substituted
@@ -2623,6 +2687,9 @@ impl Lowerer<'_> {
             env.insert(key, t.clone());
             shown.push(t);
         }
+        if self.too_large(fname, &shown) {
+            return None;
+        }
         let inst = instance_name(fname, &shown);
         if self.instances.insert(inst.clone()) {
             if let Some(p) = self.func_params.get(fname).cloned() {
@@ -2655,7 +2722,7 @@ impl Lowerer<'_> {
         };
         let f = self.generic_methods.get(&(base_class.clone(), name.to_string()))?.clone();
         let args = self.concrete(self.types?.values(call)?)?;
-        if args.len() != f.type_params.len() {
+        if args.len() != f.type_params.len() || self.too_large(&format!("{}.{}", base_class, name), &args) {
             return None;
         }
         // a generic class's: into its instance, under its type arguments
@@ -2704,7 +2771,7 @@ impl Lowerer<'_> {
     /// arguments, asked for once.
     fn type_fn_instance_of(&mut self, fname: &str, args: Vec<crate::check::Type>) -> Option<String> {
         let f = self.generic_fns.get(fname)?.clone();
-        if args.len() != f.type_params.len() {
+        if args.len() != f.type_params.len() || self.too_large(fname, &args) {
             return None;
         }
         let inst = instance_name(fname, &args);
@@ -2740,7 +2807,7 @@ impl Lowerer<'_> {
     /// arguments, asked for once.
     fn type_class_instance_of(&mut self, cname: &str, args: Vec<crate::check::Type>) -> Option<String> {
         let c = self.generic_classes.get(cname)?.clone();
-        if args.len() != c.type_params.len() {
+        if args.len() != c.type_params.len() || self.too_large(cname, &args) {
             return None;
         }
         let inst = crate::check::fmt_type(&crate::check::Type::Class(cname.to_string(), args.clone()));
@@ -3168,6 +3235,9 @@ impl Lowerer<'_> {
             let Some(i) = ps.iter().position(|(pn, _)| pn == k) else {
                 return Err(unsupported(&format!("`{}` has no parameter `{}`", n, k)));
             };
+            if slots[i].is_some() {
+                return Err(unsupported(&format!("`{}` is given twice in a call of `{}`", k, n)));
+            }
             slots[i] = Some(v.clone());
         }
         let mut full = Vec::new();

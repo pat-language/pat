@@ -11809,3 +11809,44 @@ def main():
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Programs the compiler refuses in every mode, with an error and no
+/// crash: a keyword argument given twice (Python's "keyword argument
+/// repeated"), a call of a type without a constructor (`Iterable[int](xs)`),
+/// a generic class whose field leads back to it at a larger type argument,
+/// and a generic function that calls itself at a larger one (each would
+/// need instances without end).
+#[test]
+fn refused_programs_in_every_mode() {
+    let dir = std::env::temp_dir().join(format!("pat_cli_refused_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let head = "\"\"\"Refused.\"\"\"\n\n";
+    let cases = [
+        (
+            "def f(a: int, b: int) -> int:\n    \"\"\"Sum.\n\n    a: one.\n    b: two.\n    returns: the sum.\n    \"\"\"\n    return a + b\n\ndef main():\n    \"\"\"Run.\"\"\"\n    print(f(a = 1, a = 2, b = 3))\n",
+            "keyword argument repeated: `a`",
+        ),
+        ("def main():\n    \"\"\"Run.\"\"\"\n    xs = [1, 2]\n    it = Iterable[int](xs)\n    print(1)\n", "undefined name `Iterable`"),
+        (
+            "class Foo[T]:\n    \"\"\"A growing class.\n\n    x: its field.\n    \"\"\"\n    x: list[Foo[list[T]]]\n\ndef main():\n    \"\"\"Run.\"\"\"\n    v = Foo[int]([])\n    print(type_desc(v))\n",
+            "would need instances at ever larger types",
+        ),
+        (
+            "def f[T](x: own T, n: int) -> int:\n    \"\"\"Nest.\n\n    x: a value.\n    n: the depth.\n    returns: n.\n    \"\"\"\n    if n == 0:\n        return 0\n    return f([move x], n - 1) + 1\n\ndef main():\n    \"\"\"Run.\"\"\"\n    print(f(1, 3))\n",
+            "is asked for at ever larger type arguments",
+        ),
+    ];
+    for (body, want) in cases {
+        std::fs::write(dir.join("r.pat"), format!("{}{}", head, body)).unwrap();
+        for args in [&["run", "r.pat"][..], &["run", "--interp", "r.pat"][..]] {
+            let out = Command::new(env!("CARGO_BIN_EXE_pat")).args(args).current_dir(&dir).output().unwrap();
+            let err = String::from_utf8_lossy(&out.stderr);
+            assert!(!out.status.success() && err.contains(want) && !err.contains("panicked") && !err.contains("overflow"), "{:?} {}: {}", args, want, err);
+        }
+        let out = Command::new(env!("CARGO_BIN_EXE_patc")).args(["r.pat", "-o", "rbin"]).current_dir(&dir).output().unwrap();
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success() && err.contains(want) && !err.contains("panicked"), "patc {}: {}", want, err);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
