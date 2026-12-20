@@ -583,6 +583,10 @@ void pat_panic_msg(const char *msg) {
         snprintf(g_panic_oom_text, sizeof g_panic_oom_text, "%s", msg);
         copy = g_panic_oom_text;
     }
+    pat_panic_take(copy);
+}
+
+void pat_panic_take(char *copy) {
     /* panics unwind: run the drops of every frame on the shadow stack
      * (a drop that panics itself does not recurse into the walk) */
     if (!t_in_panic_walk) {

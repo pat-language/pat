@@ -1732,9 +1732,10 @@ static int gen_run(GenData *g) {
     stack_give(g->stack);
     g->stack = NULL;
     if (g->panic) {
+        /* the resumer panics again with the text, which it now owns */
         char *m = g->panic;
         g->panic = NULL;
-        pat_panic_msg(m);
+        pat_panic_take(m);
     }
     return g->error ? 2 : 0;
 }

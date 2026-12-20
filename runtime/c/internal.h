@@ -468,6 +468,9 @@ void *pat_class_new(const char *class_name, const char *field_names, int64_t nfi
 void *pat_clone(void *v);
 
 void pat_panic_msg(const char *msg);
+/* pat_panic_msg of a text the caller hands over (malloc'd, or a panic's
+ * text as the runtime keeps it: freed by pat_panic_text_free) */
+void pat_panic_take(char *m);
 /* free a panic's text (the static one of an out-of-memory panic stays) */
 void pat_panic_text_free(char *m);
 /* PAT_DEBUG_PTR=1: compiled std.ptr dereferences check for a null pointer
