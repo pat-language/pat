@@ -522,13 +522,23 @@ impl Interp {
                         if *b < 0 {
                             return Err(type_error("negative exponent".to_string()));
                         }
-                        a.checked_pow(*b as u32).ok_or_else(|| Signal::Panic(exception("RuntimeError", "integer overflow")))?
+                        // an exponent past u32 (taken whole: `as u32` made
+                        // 2 ** 2**32 one): only 0, 1 and -1 stay in range
+                        match u32::try_from(*b) {
+                            Ok(e) => a.checked_pow(e),
+                            Err(_) if *a == 0 || *a == 1 => Some(*a),
+                            Err(_) if *a == -1 => Some(if b % 2 == 0 { 1 } else { -1 }),
+                            Err(_) => None,
+                        }
+                        .ok_or_else(|| Signal::Panic(exception("RuntimeError", "integer overflow")))?
                     }
                     BitXor => a ^ b,
                     BitAnd => a & b,
                     BitOr => a | b,
-                    Shl => a.checked_shl(*b as u32).ok_or_else(|| Signal::Panic(exception("RuntimeError", "shift overflow")))?,
-                    Shr => a.checked_shr(*b as u32).ok_or_else(|| Signal::Panic(exception("RuntimeError", "shift overflow")))?,
+                    // the count taken whole (`as u32` made 1 << 2**32 a
+                    // shift by 0)
+                    Shl => u32::try_from(*b).ok().and_then(|s| a.checked_shl(s)).ok_or_else(|| Signal::Panic(exception("RuntimeError", "shift overflow")))?,
+                    Shr => u32::try_from(*b).ok().and_then(|s| a.checked_shr(s)).ok_or_else(|| Signal::Panic(exception("RuntimeError", "shift overflow")))?,
                 };
                 return Ok(Value::Int(v));
             }

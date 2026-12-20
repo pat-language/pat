@@ -1067,3 +1067,10 @@ fn regex_group_count_from_the_c_library() {
     let src = "from std.re import regex\n\ndef main():\n    match regex(\"(a)(b(c))?d\"):\n        case Ok(r):\n            print(r.groups(\"abcd\"))\n            print(r.groups(\"ad\"))\n        case Err(e):\n            print(e.message())\n";
     assert_eq!(run(src).unwrap(), "Some([abcd, a, bc, c])\nSome([ad, a, , ])\n");
 }
+
+/// `2 ** 2**32` is an overflow, not `2 ** 0`.
+#[test]
+fn pow_by_a_big_exponent_overflows() {
+    let err = run("def main():\n    var e = 4294967296\n    print(2 ** e)\n").unwrap_err();
+    assert!(err.contains("integer overflow"), "{}", err);
+}

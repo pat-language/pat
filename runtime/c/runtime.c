@@ -2312,13 +2312,13 @@ double pat_floordiv_float(double a, double b) {
 /* a ** b of ints: checked (the interpreter's checked_pow) */
 int64_t pat_pow_int(int64_t a, int64_t b) {
     if (b < 0) pat_panic_msg("TypeError: negative exponent");
-    uint32_t e = (uint32_t)b;
-    /* |a| <= 1: no overflow possible */
-    if (a == 0) return e == 0 ? 1 : 0;
+    /* the exponent whole (2 ** 2**32 is no 2 ** 0); |a| <= 1: no
+       overflow possible; any other base overflows within 63 steps */
+    if (a == 0) return b == 0 ? 1 : 0;
     if (a == 1) return 1;
-    if (a == -1) return e % 2 == 0 ? 1 : -1;
+    if (a == -1) return b % 2 == 0 ? 1 : -1;
     int64_t r = 1;
-    for (uint32_t i = 0; i < e; i++) {
+    for (int64_t i = 0; i < b; i++) {
         if (__builtin_mul_overflow(r, a, &r)) pat_panic_msg("RuntimeError: integer overflow");
     }
     return r;

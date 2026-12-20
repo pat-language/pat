@@ -12039,3 +12039,11 @@ fn finally_replaces_the_body_raise_in_every_mode() {
 fn generator_close_panic_in_every_mode() {
     data_program_in_every_mode("try", "close_panic", Some("panic: closing failed"));
 }
+
+/// tests/data/num/big_counts.pat: an int exponent or shift count past
+/// 32 bits is taken whole in every mode (`0 ** 2**32` is 0, `1 << 2**32`
+/// a shift overflow; both read the count modulo 2**32 before).
+#[test]
+fn big_exponents_and_shifts_in_every_mode() {
+    data_program_in_every_mode("num", "big_counts", Some("RuntimeError: shift overflow"));
+}
