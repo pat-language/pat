@@ -1393,9 +1393,20 @@ fn prune_unreached_methods(m: &mut crate::mir::MirModule) -> usize {
     drop.len()
 }
 
-/// The library functions the backends call by name (an instance's base
-/// name): kept whether the program's MIR names them or not.
+/// The library functions the backends call by a name of their own (an
+/// instance's base name): kept, with every instance, whether the
+/// program's MIR names them or not.
 const BACKEND_CALLED: &[&str] = &["__tuple_alloc", "__tuple_field"];
+
+/// The library functions a backend calls in place of, or beside, a
+/// function the program reaches: (the reached instance's base name, the
+/// function kept with it, whether it is kept at the same instance). A
+/// list's element read (`__list_get__T`) may be read borrowed
+/// (`__list_box_at`, lir/lower.rs's lower_recv) and written back when a
+/// `var` parameter gives it a new value (`__list_set__T`). The test
+/// `backend_called_library_functions_are_kept` reads lower.rs for every
+/// name it calls the library by: each is in BACKEND_CALLED or here.
+const BACKEND_COMPANIONS: &[(&str, &str, bool)] = &[("__list_get", "__list_box_at", false), ("__list_get", "__list_set", true)];
 
 /// The library instances a list, set or dict literal is built with: the
 /// constructor's and the one adding an element (an entry). Elements
@@ -1425,6 +1436,17 @@ pub(crate) fn literal_instances(expr: &crate::mir::MirExpr) -> Option<(String, S
 /// and the program's generic functions as written that no call reaches
 /// (its calls call their instances): the JIT compiles only what the
 /// program can run.
+///
+/// The invariant: a function is dropped only when no `Name` in the
+/// kept code names it and it is no backend's own (BACKEND_CALLED,
+/// BACKEND_COMPANIONS of a reached function). A
+/// function value — stored in a list, passed, returned — is a `Name`
+/// where its address is taken, so it stays; a method called through the
+/// runtime's table is prune_unreached_methods' to keep. A call a backend
+/// makes by a name of its own must be in BACKEND_CALLED: a pruned one is
+/// a build error ("the runtime library has no ..."), never a silent
+/// change. Every example built and run by both backends (tools/sweep.sh)
+/// checks it.
 fn prune_unreached_library(m: &mut crate::mir::MirModule) {
     use crate::mir::MirStmtKind as K;
     use std::collections::HashSet;
@@ -1451,33 +1473,17 @@ fn prune_unreached_library(m: &mut crate::mir::MirModule) {
     let visit = |s: &crate::mir::MirStmt, reached: &mut HashSet<String>| {
         crate::mir_expr::each_stmt_expr(s, &mut |e| {
             if let crate::mir::MirExprKind::Name(n) = &e.kind {
-                // a list's element read: the backends may read it
-                // borrowed (lir/lower.rs, lower_recv)
-                if n.starts_with("__list_get__") {
-                    reached.insert("__list_box_at".to_string());
+                for (base, kept, same) in BACKEND_COMPANIONS {
+                    // `__list_get__int`: `__list_box_at`, `__list_set__int`
+                    if let Some(inst) = n.strip_prefix(base).filter(|r| r.starts_with("__")) {
+                        reached.insert(if *same { format!("{}{}", kept, inst) } else { kept.to_string() });
+                    }
                 }
                 reached.insert(n.clone());
             }
             if let Some((new, add)) = literal_instances(e) {
                 reached.insert(new);
                 reached.insert(add);
-            }
-            // a list's element passed to a call, or a method's receiver:
-            // a `var` parameter's (`var self`'s) write-back sets it
-            if let crate::mir::MirExprKind::Call { args, func, .. } = &e.kind {
-                let receiver = match &func.kind {
-                    crate::mir::MirExprKind::Attr { value, .. } => Some(&**value),
-                    _ => None,
-                };
-                for a in args.iter().chain(receiver) {
-                    if let crate::mir::MirExprKind::Call { func, .. } = &a.kind {
-                        if let crate::mir::MirExprKind::Name(g) = &func.kind {
-                            if let Some(t) = g.strip_prefix("__list_get__") {
-                                reached.insert(format!("__list_set__{}", t));
-                            }
-                        }
-                    }
-                }
             }
         })
     };
@@ -4617,6 +4623,26 @@ mod tests {
         for (out, code) in wrapped {
             assert_eq!((out.as_str(), code), ("-9223372036854775808\n", Some(0)));
         }
+    }
+
+    /// Every runtime library function a backend calls by a name of its
+    /// own (src/lir/lower.rs) is one prune_unreached_library keeps
+    /// (BACKEND_CALLED): pruned, the call would not build.
+    #[test]
+    fn backend_called_library_functions_are_kept() {
+        let src = include_str!("../lir/lower.rs");
+        let mut named: Vec<String> = Vec::new();
+        for pat in ["call_library(builder, \"", "instance_name(\"", "replacen(\"__list_get__\", \""] {
+            for (at, _) in src.match_indices(pat) {
+                let rest = &src[at + pat.len()..];
+                let name = &rest[..rest.find('"').unwrap()];
+                named.push(name.trim_end_matches('_').to_string());
+            }
+        }
+        assert!(named.len() >= 4, "{:?}", named);
+        let kept = |n: &str| BACKEND_CALLED.contains(&n) || BACKEND_COMPANIONS.iter().any(|(_, k, _)| *k == n);
+        let missing: Vec<&String> = named.iter().filter(|n| !kept(n)).collect();
+        assert!(missing.is_empty(), "called by the backend, not in BACKEND_CALLED: {:?}", missing);
     }
 
     /// A build error is written `FILE:LINE:COL: error: message` (fixed
