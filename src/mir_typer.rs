@@ -13,7 +13,10 @@ use std::collections::HashMap;
 pub struct Typer<'a> {
     types: Option<&'a ExprTypes>,
     /// the bindings in scope, innermost last; the module's at the bottom
-    scopes: Vec<HashMap<String, Type>>,
+    /// the names bound in each scope, innermost last, with their types
+    /// (None: a binding of a type not known here, which still shadows an
+    /// outer name of the same spelling)
+    scopes: Vec<HashMap<String, Option<Type>>>,
     /// the functions the MIR lifted (`__lambda<n>`: a lambda, or a
     /// comprehension evaluated on the spot): their types, from their
     /// bodies' returns
@@ -67,19 +70,19 @@ impl<'a> Typer<'a> {
     }
 
     fn bind(&mut self, name: &str, t: Option<Type>) {
-        if let (Some(t), Some(scope)) = (t, self.scopes.last_mut()) {
+        if let Some(scope) = self.scopes.last_mut() {
             scope.insert(name.to_string(), t);
         }
     }
 
+    /// A name's type: the innermost binding's (an unknown one is
+    /// unknown, not an outer name's), else a lifted function's, else the
+    /// module-level name's.
     fn lookup(&self, name: &str) -> Option<Type> {
-        self.scopes
-            .iter()
-            .rev()
-            .find_map(|s| s.get(name))
-            .or_else(|| self.lifted.get(name))
-            .or_else(|| self.types.and_then(|t| t.name_type(name)))
-            .cloned()
+        if let Some(t) = self.scopes.iter().rev().find_map(|s| s.get(name)) {
+            return t.clone();
+        }
+        self.lifted.get(name).or_else(|| self.types.and_then(|t| t.name_type(name))).cloned()
     }
 
     pub fn module(&mut self, m: MirModule<HirExpr>) -> MirModule {
@@ -88,7 +91,10 @@ impl<'a> Typer<'a> {
             if let MirStmtKind::Let { name, value, .. } = &s.kind {
                 let widened = self.types.is_some_and(|t| t.is_widened(value));
                 let t = if widened { Some(Type::Float) } else { self.types.and_then(|t| t.get(value)).cloned() };
-                self.bind(name, t);
+                // (one not known here: the checker's type of the name)
+                if t.is_some() {
+                    self.bind(name, t);
+                }
             }
         }
         self.hints = self.name_hints(&m.stmts);

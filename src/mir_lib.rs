@@ -690,7 +690,7 @@ impl Rewriter<'_> {
                 call("__fmt_str", typed(s, Type::Str))
             }
             // a Channel: `Channel(<items queued>)`; an Atomic: `Atomic(<value>)`
-            Type::Class(..) if crate::mir::shared_of(&t).is_some() => match crate::mir::shared_of(&t).unwrap() {
+            Type::Class(..) if let Some(shared) = crate::mir::shared_of(&t) => match shared {
                 (_, Some(item)) => {
                     let f = instance_name("__fmt_chan", &[crate::mir::library_elem(item)]);
                     self.call_named(f, vec![b.clone(), x.clone()], Some(Type::None), span)
@@ -699,7 +699,7 @@ impl Rewriter<'_> {
             },
             // a Mutex or an RwLock: `Mutex(<value>)`; an Arc, an Rc or a
             // guard: the value behind it
-            Type::Class(n, _) if crate::mir::sync_of(&t).is_some() => match crate::mir::sync_deref_call(&t) {
+            Type::Class(n, _) if let Some((_, held)) = crate::mir::sync_of(&t) => match crate::mir::sync_deref_call(&t) {
                 Some((f, inner)) if (self.has)(&f) => {
                     let ft = Type::Function(vec![t.clone()], Box::new(inner.clone()));
                     let v = MirExpr { kind: MirExprKind::Call { func: Box::new(typed(MirExprKind::Name(f), ft)), args: vec![x.clone()], keywords: vec![] }, ty: Some(inner), span };
@@ -707,7 +707,7 @@ impl Rewriter<'_> {
                 }
                 Some(_) => None,
                 None => {
-                    let v = crate::mir::library_elem(crate::mir::sync_of(&t).unwrap().1);
+                    let v = crate::mir::library_elem(held);
                     let name = MirExpr { kind: MirExprKind::Str(n.clone()), ty: Some(Type::Str), span };
                     self.call_named(instance_name("__fmt_lock", &[t.clone(), v]), vec![b.clone(), x.clone(), name], Some(Type::None), span)
                 }
@@ -722,7 +722,7 @@ impl Rewriter<'_> {
         };
         direct.unwrap_or_else(|| {
             let boxed = MirExprKind::Call { func: Box::new(typed(MirExprKind::Name("__box".to_string()), Type::Function(vec![t.clone()], Box::new(Type::Int)))), args: vec![x], keywords: vec![] };
-            call("__fmt_boxed", typed(boxed, Type::Int)).expect("runtime/std/fmt.pat")
+            call("__fmt_boxed", typed(boxed, Type::Int)).expect("FMT_CORE is linked (has_fmt)")
         })
     }
 
@@ -745,7 +745,7 @@ impl Rewriter<'_> {
         };
         let text = |me: &Self, s: &str| {
             let lit = MirExpr { kind: MirExprKind::Str(s.to_string()), ty: Some(Type::Str), span };
-            let call = me.call_named("__fmt_str".to_string(), vec![b.clone(), lit], Some(Type::None), span).expect("runtime/std/fmt.pat");
+            let call = me.call_named("__fmt_str".to_string(), vec![b.clone(), lit], Some(Type::None), span).expect("FMT_CORE is linked (has_fmt)");
             MirStmt { kind: MirStmtKind::Expr { expr: call }, span }
         };
         out.push(text(self, open));
@@ -1027,6 +1027,13 @@ impl Rewriter<'_> {
                 self.call_named(f.to_string(), all, ty, span)
             }
         }
+    }
+
+    /// Whether runtime/std/fmt.pat's core (`FMT_CORE`) is linked: the
+    /// rewrites of `print` and `__fmt_value` call these functions
+    /// without asking again.
+    fn has_fmt(&self) -> bool {
+        FMT_CORE.iter().all(|n| (self.has)(n))
     }
 
     fn call_named(&self, name: String, args: Vec<MirExpr>, ty: Option<Type>, span: crate::lexer::Span) -> Option<MirExpr> {
@@ -1351,7 +1358,7 @@ impl Rewriter<'_> {
             // `print(a, b)`: formatted into a buffer, written as one line
             K::Expr { expr: MirExpr { kind: MirExprKind::Call { func, args, keywords }, .. } }
                 if keywords.is_empty()
-                    && (self.has)("__print_buf")
+                    && self.has_fmt()
                     && matches!(&func.kind, MirExprKind::Name(n) if (n == "print" || n == "eprint") && !self.defined.contains(n)) =>
             {
                 let err = matches!(&func.kind, MirExprKind::Name(n) if n == "eprint");
@@ -1362,18 +1369,18 @@ impl Rewriter<'_> {
                 let buf_t = Type::Ptr(Box::new(Type::Int));
                 let b = MirExpr { kind: MirExprKind::Name(format!("__pb{}", self.counter)), ty: Some(buf_t.clone()), span };
                 let MirExprKind::Name(bn) = &b.kind else { unreachable!() };
-                let new = self.call_named("__buf_new".to_string(), vec![], Some(buf_t), span).expect("runtime/std/fmt.pat");
+                let new = self.call_named("__buf_new".to_string(), vec![], Some(buf_t), span).expect("FMT_CORE is linked (has_fmt)");
                 out.push(MirStmt { kind: K::Let { mutable: false, name: bn.clone(), value: new }, span });
                 for (i, a) in args.iter().enumerate() {
                     if i > 0 {
                         let space = MirExpr { kind: MirExprKind::Int(32), ty: Some(Type::Int), span };
-                        let c = self.call_named("__buf_byte".to_string(), vec![b.clone(), space], Some(Type::None), span).expect("runtime/std/fmt.pat");
+                        let c = self.call_named("__buf_byte".to_string(), vec![b.clone(), space], Some(Type::None), span).expect("FMT_CORE is linked (has_fmt)");
                         out.push(MirStmt { kind: K::Expr { expr: c }, span });
                     }
                     self.fmt_stmts(b.clone(), a.clone(), span, out);
                 }
                 let e = MirExpr { kind: MirExprKind::Bool(err), ty: Some(Type::Bool), span };
-                let c = self.call_named("__print_buf".to_string(), vec![b, e], Some(Type::None), span).expect("runtime/std/fmt.pat");
+                let c = self.call_named("__print_buf".to_string(), vec![b, e], Some(Type::None), span).expect("FMT_CORE is linked (has_fmt)");
                 out.push(MirStmt { kind: K::Expr { expr: c }, span });
                 return;
             }
@@ -1381,7 +1388,7 @@ impl Rewriter<'_> {
             K::Expr { expr: MirExpr { kind: MirExprKind::Call { func, args, keywords }, .. } }
                 if keywords.is_empty()
                     && args.len() == 2
-                    && (self.has)("__fmt_boxed")
+                    && self.has_fmt()
                     && matches!(&func.kind, MirExprKind::Name(n) if n == "__fmt_value")
                     && args[1].ty.as_ref().map(crate::codegen::strip_qual).and_then(crate::mir::fmt_parts).is_some() =>
             {
@@ -2217,45 +2224,38 @@ impl Rewriter<'_> {
             // an ndarray's element, view, operators, methods and
             // constructors (runtime/std/array.pat)
             MirExprKind::Index { value, index } if array_of(value).is_some() => self.array_index(value, index, e.ty.clone(), span),
-            MirExprKind::Slice { value, lower, upper } if array_of(value).is_some() => {
-                let (elem, _) = array_of(value).unwrap();
+            MirExprKind::Slice { value, lower, upper } if let Some((elem, _)) = array_of(value) => {
                 let lo = lower.as_deref().cloned().unwrap_or_else(|| int_lit(0, span));
                 let hi = upper.as_deref().cloned().unwrap_or_else(|| int_lit(i64::MAX as i128, span));
                 self.call("__array_view", &elem, vec![(**value).clone(), int_list(vec![int_lit(1, span), lo, hi], span)], e.ty.clone(), span)
             }
-            MirExprKind::BinOp { op: crate::ast::BinOp::Pow, l, r } if array_of(l).is_some() => {
-                let (elem, _) = array_of(l).unwrap();
+            MirExprKind::BinOp { op: crate::ast::BinOp::Pow, l, r } if let Some((elem, _)) = array_of(l) => {
                 self.call("__array_pow", &elem, vec![(**l).clone(), (**r).clone()], e.ty.clone(), span)
             }
             MirExprKind::BinOp { op, l, r } if array_of(l).is_some() || array_of(r).is_some() => self.array_arith(*op, l, r, e.ty.clone(), span),
-            MirExprKind::UnaryOp { op: crate::ast::UnOp::Neg, e: x } if array_of(x).is_some() => {
-                let (elem, _) = array_of(x).unwrap();
+            MirExprKind::UnaryOp { op: crate::ast::UnOp::Neg, e: x } if let Some((elem, _)) = array_of(x) => {
                 self.call("__array_neg", &elem, vec![(**x).clone()], e.ty.clone(), span)
             }
             MirExprKind::Call { func, args, keywords } if keywords.is_empty() && self.array_call(func, args, e.ty.clone(), span).is_some() => {
                 self.array_call(func, args, e.ty.clone(), span)
             }
-            MirExprKind::Index { value, index } if dict_kv(value).is_some() => {
-                let kv = dict_kv(value).unwrap();
+            MirExprKind::Index { value, index } if let Some(kv) = dict_kv(value) => {
                 self.call_named(instance_name("__dict_fetch", &kv), vec![(**value).clone(), (**index).clone()], e.ty.clone(), span)
             }
             // `s[i]` of a string (runtime/core/str.pat)
             MirExprKind::Index { value, index } if is_str(value) && matches!(index.ty.as_ref().map(crate::codegen::strip_qual), Some(Type::Int)) => {
                 self.call_named("__str_index".to_string(), vec![(**value).clone(), (**index).clone()], Some(Type::Char), span)
             }
-            MirExprKind::Index { value, index } if list_elem(value).is_some() && unchecked_list(index).is_some() => {
-                let (i, items) = unchecked_list(index).unwrap();
-                self.call("__list_uget", &list_elem(value).unwrap(), vec![items.clone(), i.clone()], e.ty.clone(), span)
+            MirExprKind::Index { value, index } if let (Some(elem), Some((i, items))) = (list_elem(value), unchecked_list(index)) => {
+                self.call("__list_uget", &elem, vec![items.clone(), i.clone()], e.ty.clone(), span)
             }
-            MirExprKind::Index { value, index } if list_elem(value).is_some() && checked_list(index).is_some() => {
-                let (i, items, n) = checked_list(index).unwrap();
-                self.call("__list_cget", &list_elem(value).unwrap(), vec![(**value).clone(), items.clone(), n.clone(), i.clone()], e.ty.clone(), span)
+            MirExprKind::Index { value, index } if let (Some(elem), Some((i, items, n))) = (list_elem(value), checked_list(index)) => {
+                self.call("__list_cget", &elem, vec![(**value).clone(), items.clone(), n.clone(), i.clone()], e.ty.clone(), span)
             }
             MirExprKind::Index { value, index } => list_elem(value)
                 .and_then(|elem| self.call("__list_get", &elem, vec![(**value).clone(), (**index).clone()], e.ty.clone(), span)),
             // `x in s`, `x not in s`
-            MirExprKind::Compare { ops, operands } if ops.len() == 1 && matches!(ops[0], crate::ast::CompOp::In | crate::ast::CompOp::NotIn) && operands.len() == 2 && set_elem(&operands[1]).map_or(false, |t| item_fits(&operands[0], &t)) => {
-                let t = set_elem(&operands[1]).unwrap();
+            MirExprKind::Compare { ops, operands } if ops.len() == 1 && matches!(ops[0], crate::ast::CompOp::In | crate::ast::CompOp::NotIn) && operands.len() == 2 && let Some(t) = set_elem(&operands[1]).filter(|t| item_fits(&operands[0], t)) => {
                 let has = self.call("__set_has", &t, vec![operands[1].clone(), operands[0].clone()], Some(Type::Bool), span);
                 match (has, ops[0]) {
                     (Some(h), crate::ast::CompOp::NotIn) => Some(MirExpr { kind: MirExprKind::Not(Box::new(h)), ty: Some(Type::Bool), span }),
@@ -2390,7 +2390,7 @@ impl Rewriter<'_> {
                 })
             }
             // the formatter of a value's type (runtime/std/fmt.pat)
-            MirExprKind::Call { func, args, keywords } if keywords.is_empty() && args.len() == 2 && matches!(&func.kind, MirExprKind::Name(n) if n == "__fmt_value") && (self.has)("__fmt_boxed") => {
+            MirExprKind::Call { func, args, keywords } if keywords.is_empty() && args.len() == 2 && matches!(&func.kind, MirExprKind::Name(n) if n == "__fmt_value") && self.has_fmt() => {
                 Some(self.fmt_value(args[0].clone(), args[1].clone(), span))
             }
             // an f-string's piece, `str(x)`: the value as `print` writes it
@@ -2430,10 +2430,11 @@ impl Rewriter<'_> {
             // std.fs and std.io's functions (runtime/std/fs.pat)
             MirExprKind::Call { func, args, keywords }
                 if keywords.is_empty()
-                    && matches!(&func.kind, MirExprKind::Name(n) if library_fn(n, args.len()).is_some() && !self.defined.contains(n)) =>
+                    && let MirExprKind::Name(n) = &func.kind
+                    && !self.defined.contains(n)
+                    && let Some(f) = library_fn(n, args.len()) =>
             {
-                let MirExprKind::Name(n) = &func.kind else { unreachable!() };
-                self.call_named(library_fn(n, args.len()).unwrap().to_string(), args.clone(), e.ty.clone(), span)
+                self.call_named(f.to_string(), args.clone(), e.ty.clone(), span)
             }
             // `set()`, `set(it)`
             MirExprKind::Call { func, args, keywords } if keywords.is_empty() && matches!(&func.kind, MirExprKind::Name(n) if n == "set") => {
@@ -2447,9 +2448,7 @@ impl Rewriter<'_> {
                 }
             }
             // a set's methods (`clone` below: a deep copy)
-            MirExprKind::Call { func, args, keywords } if keywords.is_empty() && matches!(&func.kind, MirExprKind::Attr { value, name } if set_elem(value).is_some() && name != "clone") => {
-                let MirExprKind::Attr { value, name } = &func.kind else { unreachable!() };
-                let t = set_elem(value).unwrap();
+            MirExprKind::Call { func, args, keywords } if keywords.is_empty() && let MirExprKind::Attr { value, name } = &func.kind && name != "clone" && let Some(t) = set_elem(value) => {
                 crate::mir::method_op(crate::mir::SET_METHODS, name, args.len()).and_then(|op| {
                     let mut all = vec![(**value).clone()];
                     all.extend(args.iter().cloned());
@@ -2493,8 +2492,7 @@ impl Rewriter<'_> {
                 })
             }
             // `k in d`, `k not in d`
-            MirExprKind::Compare { ops, operands } if ops.len() == 1 && matches!(ops[0], crate::ast::CompOp::In | crate::ast::CompOp::NotIn) && operands.len() == 2 && dict_kv(&operands[1]).map_or(false, |kv| item_fits(&operands[0], &kv[0])) => {
-                let kv = dict_kv(&operands[1]).unwrap();
+            MirExprKind::Compare { ops, operands } if ops.len() == 1 && matches!(ops[0], crate::ast::CompOp::In | crate::ast::CompOp::NotIn) && operands.len() == 2 && let Some(kv) = dict_kv(&operands[1]).filter(|kv| item_fits(&operands[0], &kv[0])) => {
                 let has = self.call_named(instance_name("__dict_has", &kv), vec![operands[1].clone(), operands[0].clone()], Some(Type::Bool), span);
                 match (has, ops[0]) {
                     (Some(h), crate::ast::CompOp::NotIn) => Some(MirExpr { kind: MirExprKind::Not(Box::new(h)), ty: Some(Type::Bool), span }),
@@ -2510,9 +2508,7 @@ impl Rewriter<'_> {
                 _ => None,
             },
             // a dict's methods (`clone` below: a deep copy)
-            MirExprKind::Call { func, args, keywords } if keywords.is_empty() && matches!(&func.kind, MirExprKind::Attr { value, name } if dict_kv(value).is_some() && name != "clone") => {
-                let MirExprKind::Attr { value, name } = &func.kind else { unreachable!() };
-                let kv = dict_kv(value).unwrap();
+            MirExprKind::Call { func, args, keywords } if keywords.is_empty() && let MirExprKind::Attr { value, name } = &func.kind && name != "clone" && let Some(kv) = dict_kv(value) => {
                 crate::mir::method_op(crate::mir::DICT_METHODS, name, args.len()).and_then(|op| {
                     let mut all = vec![(**value).clone()];
                     all.extend(args.iter().cloned());
@@ -2540,8 +2536,7 @@ impl Rewriter<'_> {
                 }
             }
             // `xs.map(f)`, `o.and_then(f)`, ...: the library's instance
-            MirExprKind::Call { func, args, .. } if crate::mir::higher_order_instance(e).is_some() => {
-                let (f, ts) = crate::mir::higher_order_instance(e).unwrap();
+            MirExprKind::Call { func, args, .. } if let Some((f, ts)) = crate::mir::higher_order_instance(e) => {
                 let MirExprKind::Attr { value, .. } = &func.kind else { unreachable!() };
                 let mut all = vec![(**value).clone()];
                 all.extend(args.iter().cloned());
@@ -2577,11 +2572,11 @@ impl Rewriter<'_> {
             // a Mutex's `lock()`, an RwLock's `read()` / `write()`, a
             // guard's `get()` / `set(v)`
             MirExprKind::Call { func, args, keywords }
-                if keywords.is_empty() && matches!(&func.kind, MirExprKind::Attr { value, .. } if value.ty.as_ref().map(crate::codegen::strip_qual).and_then(crate::mir::sync_of).is_some()) =>
+                if keywords.is_empty()
+                    && let MirExprKind::Attr { value, name } = &func.kind
+                    && let Some(t) = value.ty.as_ref().map(crate::codegen::strip_qual).cloned()
+                    && let Some((n, inner)) = crate::mir::sync_of(&t) =>
             {
-                let MirExprKind::Attr { value, name } = &func.kind else { unreachable!() };
-                let t = crate::codegen::strip_qual(value.ty.as_ref().unwrap()).clone();
-                let (n, inner) = crate::mir::sync_of(&t).unwrap();
                 let v = crate::mir::library_elem(inner);
                 match (n, name.as_str(), args.as_slice()) {
                     ("Mutex" | "RwLock", _, []) => crate::mir::sync_guard(&t, name).and_then(|(g, kind)| {
@@ -3069,6 +3064,10 @@ impl Rewriter<'_> {
 
 /// The functions a versioned loop's body may call besides the library's
 /// own (`__...`): they take and return scalars, and reach no list.
+/// runtime/std/fmt.pat's functions the `print` and `__fmt_value`
+/// rewrites call unconditionally (`has_fmt`).
+const FMT_CORE: &[&str] = &["__print_buf", "__buf_new", "__buf_byte", "__fmt_str", "__fmt_boxed"];
+
 const SCALAR_CALLS: &[&str] = &["abs", "min", "max", "sqrt", "exp", "log", "log2", "log10", "sin", "cos", "tan", "atan", "atan2", "floor", "ceil", "fabs", "float", "int", "round", "pow", "hypot", "fma"];
 
 /// Does a loop body call nothing that could reach a list: the library's
@@ -3187,5 +3186,17 @@ fn each_stmt_expr_mut(st: &mut MirStmt, f: &mut dyn FnMut(&mut MirExpr)) {
         }
         K::Block { block: b } | K::Unsafe { body: b } => block(b, f),
         _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    /// runtime/std/fmt.pat defines every function of `FMT_CORE`.
+    #[test]
+    fn fmt_core_is_defined_by_fmt_pat() {
+        let src = include_str!("../runtime/std/fmt.pat");
+        for n in super::FMT_CORE {
+            assert!(src.contains(&format!("\ndef {}(", n)), "runtime/std/fmt.pat defines no `{}`", n);
+        }
     }
 }

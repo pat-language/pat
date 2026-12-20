@@ -1141,7 +1141,9 @@ fn library_files_for(hir: &crate::hir::HirModule) -> Vec<usize> {
 
 /// The file id of the runtime library's file `i` (its spans carry it).
 pub(crate) fn library_file_id(i: usize) -> usize {
-    usize::MAX - 1 - i
+    let id = usize::MAX - 1 - i;
+    debug_assert!(crate::lexer::is_internal_file(id));
+    id
 }
 
 /// Whether a span is in one of the runtime library's domain modules
@@ -4509,6 +4511,19 @@ fn compile_parts(texts: &[String]) -> Result<Vec<PathBuf>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every runtime library file's id, and the type formatters' after
+    /// them, is internal (`lexer::is_internal_file`), with room for a
+    /// library many times larger; a program's module ids are not.
+    #[test]
+    fn library_file_ids_are_internal() {
+        for i in 0..=RUNTIME_LIBRARY.len() + 10_000 {
+            assert!(crate::lexer::is_internal_file(library_file_id(i)), "{}", i);
+        }
+        for f in 0..10_000 {
+            assert!(!crate::lexer::is_internal_file(f));
+        }
+    }
 
     /// A build error is written `FILE:LINE:COL: error: message` (fixed
     /// bug: `pat build` and `patc` wrote `FILE: error: LINE:COL: message`).

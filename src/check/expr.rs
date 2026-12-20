@@ -2356,7 +2356,7 @@ impl Checker {
     /// near usize::MAX)? That code is trusted: it may touch private fields
     /// (the generated Display/clone bodies read every field).
     pub(crate) fn is_internal_file(&self, file: usize) -> bool {
-        file >= usize::MAX / 2
+        crate::lexer::is_internal_file(file)
     }
 
     fn check_attr(&mut self, vt: &Type, name: &str, span: Span) -> CResult<Type> {

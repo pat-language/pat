@@ -739,3 +739,83 @@ fn inline_loops(m: &mut MirModule) {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Which statement kinds the inliner keeps (`plain_stmt`), and which
+    /// of those bind a name or hold a block (`bound_names` and
+    /// `rename_block` must walk them). The match has no wildcard: a new
+    /// statement kind is placed here, and in the three walks, before
+    /// the crate builds.
+    fn kind_of(k: &MirStmtKind) -> (&'static str, bool) {
+        use MirStmtKind as K;
+        match k {
+            K::Let { .. } | K::BorrowRef { .. } => ("binds", true),
+            K::For { .. } => ("binds and nests", true),
+            K::If { .. } | K::While { .. } | K::Block { .. } | K::Unsafe { .. } => ("nests", true),
+            K::Assign { .. } | K::AugAssign { .. } | K::Assert { .. } | K::Return { .. } | K::Raise { .. } | K::Expr { .. } | K::Panic { .. } | K::Break | K::Continue | K::Pass => ("leaf", true),
+            K::LetUnwrap { .. } | K::Move { .. } | K::Del { .. } | K::Import { .. } | K::ImportFrom { .. } | K::FuncDef(_) | K::ClassDef(_) | K::EnumDef(_) | K::TraitDef(_) | K::OperatorDef { .. } | K::Try { .. } | K::Extern { .. } => ("kept out", false),
+        }
+    }
+
+    fn name(n: &str) -> MirExpr {
+        MirExpr { kind: MirExprKind::Name(n.to_string()), ty: Some(Type::Int), span: Default::default() }
+    }
+
+    fn st(kind: MirStmtKind) -> MirStmt {
+        MirStmt { kind, span: Default::default() }
+    }
+
+    /// A block binding `inner` and using it.
+    fn inner(n: &str) -> MirBlock {
+        MirBlock { stmts: vec![st(MirStmtKind::Let { mutable: true, name: n.to_string(), value: name("v") }), st(MirStmtKind::Expr { expr: name(n) })], drops: vec![n.to_string()] }
+    }
+
+    /// Every kind `plain_stmt` keeps: what it binds, at any depth, is what
+    /// `bound_names` finds and what `rename_block` renames, uses and
+    /// drops included.
+    #[test]
+    fn inliner_walks_agree() {
+        use MirStmtKind as K;
+        let samples = vec![
+            K::Let { mutable: false, name: "a".into(), value: name("v") },
+            K::BorrowRef { mutable: false, from: "v".into(), to: "b".into() },
+            K::For { targets: vec!["t".into()], mutable: false, iter: name("v"), body: inner("f") },
+            K::If { cond: name("v"), body: inner("i1"), elifs: vec![(name("v"), inner("i2"))], orelse: Some(inner("i3")) },
+            K::While { cond: name("v"), body: inner("w") },
+            K::Block { block: inner("k") },
+            K::Unsafe { body: inner("u") },
+            K::Assign { target: name("v"), value: name("v") },
+            K::Expr { expr: name("v") },
+            K::Break,
+            K::Pass,
+        ];
+        let want: HashSet<String> = ["a", "b", "t", "f", "i1", "i2", "i3", "w", "k", "u"].iter().map(|s| s.to_string()).collect();
+        let mut b = MirBlock { stmts: samples.into_iter().map(st).collect(), drops: vec![] };
+        for s in &b.stmts {
+            let (what, kept) = kind_of(&s.kind);
+            assert!(kept && plain_stmt(s), "{} kind not kept: {:?}", what, s.kind);
+        }
+        let mut found = HashSet::new();
+        bound_names(&b, &mut found);
+        assert_eq!(found, want);
+        rename_block(&mut b, &want, "z_");
+        let mut renamed = HashSet::new();
+        bound_names(&b, &mut renamed);
+        assert_eq!(renamed, want.iter().map(|n| format!("z_{}", n)).collect::<HashSet<_>>());
+        // every use of a bound name is renamed too
+        let mut left = Vec::new();
+        for s in b.stmts.iter_mut() {
+            stmt_exprs_mut(s, &mut |e: &mut MirExpr| {
+                if let MirExprKind::Name(n) = &e.kind {
+                    if want.contains(n) {
+                        left.push(n.clone());
+                    }
+                }
+            });
+        }
+        assert!(left.is_empty(), "uses left unrenamed: {:?}", left);
+    }
+}

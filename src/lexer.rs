@@ -6,6 +6,14 @@
 
 use std::fmt;
 
+/// Whether a span's file id is the runtime library's or the compiler's
+/// own (the library's files count down from `usize::MAX - 1`,
+/// codegen::library_file_id; a program's modules count up from 0): the
+/// one test of "library or generated code" every pass shares.
+pub fn is_internal_file(file: usize) -> bool {
+    file >= usize::MAX / 2
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct Span {
     pub start: usize, // byte offset

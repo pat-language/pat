@@ -412,7 +412,7 @@ pub fn lower_typed_with_globals(module: &HirModule, types: Option<&crate::check:
         let defined: HashSet<String> = module
             .stmts
             .iter()
-            .filter(|s| s.span.file < usize::MAX - 64)
+            .filter(|s| !crate::lexer::is_internal_file(s.span.file))
             .flat_map(|s| match &s.kind {
                 HirStmtKind::FuncDef(f) => vec![f.name.clone()],
                 HirStmtKind::Extern { fns, .. } => fns.iter().map(|f| f.name.clone()).collect(),
@@ -2501,9 +2501,9 @@ impl Lowerer<'_> {
                         }
                     }
                     // a list's method: its operation at the element type
-                    (MirExprKind::Attr { value, name }, args) if list_method_op(name, args.len()).is_some() => {
+                    (MirExprKind::Attr { value, name }, args) if let Some(op) = list_method_op(name, args.len()) => {
                         if let Some(Type::List(x)) = value.ty.as_ref().map(crate::codegen::strip_qual) {
-                            fmts.push((list_method_op(name, args.len()).unwrap().to_string(), vec![library_elem(x)]));
+                            fmts.push((op.to_string(), vec![library_elem(x)]));
                         }
                     }
                     _ => {}
@@ -4064,8 +4064,8 @@ impl Lowerer<'_> {
                 return self.lower_expr(out, &block, hoist);
             }
             // a comparison of an instance with a `Compare` impl: its method
-            HirExprKind::Compare { ops, operands } if ops.len() == 1 && operands.len() == 2 && self.types.and_then(|t| t.compare_method(expr.span)).is_some() => {
-                let name = self.types.and_then(|t| t.compare_method(expr.span)).unwrap().to_string();
+            HirExprKind::Compare { ops, operands } if ops.len() == 1 && operands.len() == 2 && let Some(method) = self.types.and_then(|t| t.compare_method(expr.span)) => {
+                let name = method.to_string();
                 // `x in c`: `c.contains(x)` (`not in`: its negation)
                 let contains = matches!(ops[0], crate::ast::CompOp::In | crate::ast::CompOp::NotIn);
                 let (recv, arg) = if contains { (&operands[1], &operands[0]) } else { (&operands[0], &operands[1]) };
