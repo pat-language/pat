@@ -33,6 +33,14 @@ fn entry() -> &'static Path {
     })
 }
 
+/// A directory of this process's own for a target's files (`name` tells
+/// the targets apart), made once.
+pub fn scratch_dir(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("pat-fuzz-{}-{}", name, std::process::id()));
+    let _ = std::fs::create_dir_all(&dir);
+    dir
+}
+
 /// Load the program whose entry is `src`, lint its modules, link it and
 /// add the runtime library (std), as `pat check` does. None when a step
 /// refuses it.

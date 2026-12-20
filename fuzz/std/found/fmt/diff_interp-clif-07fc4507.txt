@@ -1,0 +1,21 @@
+parser: fmt
+finding: diff:interp-clif
+reproduce: tools/fuzz_std.sh -p fmt -s 2 --case 91
+input: 2 bytes minimised from 23
+--- interp: status 0, 0.09 s, 44 MB
+stdout:
+
+
+stderr:
+
+--- clif: status 1, 0.03 s, 18 MB
+stdout:
+
+stderr:
+panic: ValueError: Sign, '=', '#' and grouping are not allowed with a string
+--- llvm: status 1, 0.03 s, 17 MB
+stdout:
+
+stderr:
+panic: ValueError: Sign, '=', '#' and grouping are not allowed with a string
+cases with this finding: 120

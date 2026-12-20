@@ -18,7 +18,8 @@
 #   tools/fuzz_std.sh -p re -s 7 --case 123   # one case again
 #
 # Options: -n cases per parser (2000), -s seed (1), -p parsers (all:
-# json,yaml,toml,csv,gzip,bgzf,tabix,re,datetime,codec,numbers,parquet),
+# json,yaml,toml,csv,gzip,bgzf,tabix,re,datetime,codec,numbers,parquet,
+# npy,zip,fmt,value),
 # -j parallel cases (the CPU count), -m modes (interp,clif,llvm),
 # -w work directory (a new temporary one), --case N (one case again),
 # -o found directory (fuzz/std/found). PAT and PATC name the binaries
@@ -29,7 +30,7 @@ PAT=${PAT:-$ROOT/target/release/pat}
 PATC=${PATC:-$ROOT/target/release/patc}
 CASES=2000
 SEED=1
-PARSERS=json,yaml,toml,csv,gzip,bgzf,tabix,re,datetime,codec,numbers,parquet
+PARSERS=json,yaml,toml,csv,gzip,bgzf,tabix,re,datetime,codec,numbers,parquet,npy,zip,fmt,value
 JOBS=$(sysctl -n hw.ncpu 2>/dev/null || nproc)
 MODES=interp,clif,llvm
 WORK=
@@ -45,7 +46,7 @@ while [ $# -gt 0 ]; do
     -w) WORK=$2; shift 2 ;;
     -o) FOUND=$2; shift 2 ;;
     --case) ONE=$2; shift 2 ;;
-    -h|--help) sed -n '2,27p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,28p' "$0"; exit 0 ;;
     *) echo "fuzz_std: unknown option $1" >&2; exit 2 ;;
   esac
 done
@@ -66,6 +67,14 @@ cp "$ROOT"/tests/data/bgzf/t.vcf.gz.tbi "$WORK/seeds/tabix/"
 cp "$ROOT"/tests/data/bgzf/t.bed.gz "$WORK/seeds/gzip/"
 cp "$ROOT"/tests/data/bgzf/t.bed.gz "$WORK/seeds/bgzf/"
 cp "$ROOT"/tests/data/csv/nan_inf.csv "$WORK/seeds/csv/"
+cp "$ROOT"/tests/data/npy/*.npy "$WORK/seeds/npy/"
+# the zip archives tests/data/zip/make.py writes (Python's zipfile)
+mkdir -p "$WORK/seeds/zip"
+if command -v python3 > /dev/null; then
+  (cd "$WORK/seeds/zip" && python3 "$ROOT/tests/data/zip/make.py" > /dev/null && rm -f expected.txt)
+else
+  echo "fuzz_std: no python3: the zip parser has no seeds" >&2
+fi
 
 # the harnesses, compiled in the two compiled modes
 build() {

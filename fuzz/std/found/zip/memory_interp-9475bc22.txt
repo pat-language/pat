@@ -1,0 +1,59 @@
+parser: zip
+finding: memory:interp
+reproduce: tools/fuzz_std.sh -p zip -s 1 --case 202
+input: 27532 bytes minimised from 27532
+--- interp: status 0, 0.50 s, 1008 MB
+stdout:
+[stored.bin, deflated.txt, empty.txt, dir/, dir/été.txt, bz.txt]
+stored.bin 20000 20000 0 (2020, 5, 17, 13, 45, 58) 3920751419 false zip read stored.bin in CASE: bad CRC-32
+text zip read stored.bin in CASE: bad CRC-32
+deflated.txt 2147447002 6893 8 (2021, 12, 31, 23, 59, 2) 263474934 false zip read deflated.txt in CASE: 28890 bytes where the archive gives 2147447002
+text zip read deflated.txt in CASE: 28890 bytes where the archive gives 2147447002
+empty.txt 0 2 8 (1980, 1, 1, 0, 0, 0) 0 false 0 0
+text 0 0
+dir/ 0 0 0 (2022, 2, 2, 2, 2, 2) 0 true 0 0
+text 0 0
+dir/été.txt 5 7 8 (2020, 5, 17, 13, 45, 58) 2561491637 false 5 662
+text 4 5
+bz.txt 5 44 12 (2020, 5, 17, 13, 45, 58) 2176600849 false zip read bz.txt in CASE: compression method 12 is not supported (stored and deflated are)
+text zip read bz.txt in CASE: compression method 12 is not supported (stored and deflated are)
+
+stderr:
+
+--- clif: status 0, 0.03 s, 21 MB
+stdout:
+[stored.bin, deflated.txt, empty.txt, dir/, dir/été.txt, bz.txt]
+stored.bin 20000 20000 0 (2020, 5, 17, 13, 45, 58) 3920751419 false zip read stored.bin in CASE: bad CRC-32
+text zip read stored.bin in CASE: bad CRC-32
+deflated.txt 2147447002 6893 8 (2021, 12, 31, 23, 59, 2) 263474934 false zip read deflated.txt in CASE: 28890 bytes where the archive gives 2147447002
+text zip read deflated.txt in CASE: 28890 bytes where the archive gives 2147447002
+empty.txt 0 2 8 (1980, 1, 1, 0, 0, 0) 0 false 0 0
+text 0 0
+dir/ 0 0 0 (2022, 2, 2, 2, 2, 2) 0 true 0 0
+text 0 0
+dir/été.txt 5 7 8 (2020, 5, 17, 13, 45, 58) 2561491637 false 5 662
+text 4 5
+bz.txt 5 44 12 (2020, 5, 17, 13, 45, 58) 2176600849 false zip read bz.txt in CASE: compression method 12 is not supported (stored and deflated are)
+text zip read bz.txt in CASE: compression method 12 is not supported (stored and deflated are)
+
+stderr:
+
+--- llvm: status 0, 0.03 s, 21 MB
+stdout:
+[stored.bin, deflated.txt, empty.txt, dir/, dir/été.txt, bz.txt]
+stored.bin 20000 20000 0 (2020, 5, 17, 13, 45, 58) 3920751419 false zip read stored.bin in CASE: bad CRC-32
+text zip read stored.bin in CASE: bad CRC-32
+deflated.txt 2147447002 6893 8 (2021, 12, 31, 23, 59, 2) 263474934 false zip read deflated.txt in CASE: 28890 bytes where the archive gives 2147447002
+text zip read deflated.txt in CASE: 28890 bytes where the archive gives 2147447002
+empty.txt 0 2 8 (1980, 1, 1, 0, 0, 0) 0 false 0 0
+text 0 0
+dir/ 0 0 0 (2022, 2, 2, 2, 2, 2) 0 true 0 0
+text 0 0
+dir/été.txt 5 7 8 (2020, 5, 17, 13, 45, 58) 2561491637 false 5 662
+text 4 5
+bz.txt 5 44 12 (2020, 5, 17, 13, 45, 58) 2176600849 false zip read bz.txt in CASE: compression method 12 is not supported (stored and deflated are)
+text zip read bz.txt in CASE: compression method 12 is not supported (stored and deflated are)
+
+stderr:
+
+cases with this finding: 1

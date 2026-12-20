@@ -23,6 +23,9 @@ It needs [cargo-fuzz](https://github.com/rust-fuzz/cargo-fuzz)
 | `check` | one module, linted, linked with std and checked: errors are fine, a panic is not |
 | `fmt` | `patfmt` never panics; a text it formats still parses; `fmt(fmt(x)) == fmt(x)` |
 | `mir` | a checked program lowered to MIR and LIR, with no code generated: no panic |
+| `manifest` | a `pat.toml` read as `pat` reads it (the project, its pat version, its native libraries): errors, no panic |
+| `lock` | a `pat.lock` read and checked: errors, no panic; a lock read is written back to a text that reads again as the same text |
+| `notebook` | a notebook state file split into its metadata and blob, and each saved value located in the blob: no panic |
 
 A target reads at most 64 KB of UTF-8; longer inputs are skipped.
 
@@ -33,6 +36,12 @@ patui, patapi, patsql, patcli, patedit, patorch, patlearn): checkouts
 given as arguments, or else those beside the pat checkout. A file over
 64 KB is split at top-level definitions. `fuzz/pat.dict` holds the
 keywords, operators and other tokens.
+
+The manifest, lock and notebook targets read files, not pat sources:
+their seeds go to `fuzz/file_seeds/<target>/` (pat.toml and pat.lock
+files from pat and the checkouts beside it, two notebook state files),
+and their runs name that directory: `cargo fuzz run -O lock corpus/lock
+file_seeds/lock -- -max_total_time=600`.
 
 **Run a target** from `fuzz/`, after gathering the seeds once (the corpus
 grows in `corpus/<target>`, crashes go to `artifacts/<target>/`):
@@ -71,11 +80,20 @@ tools/fuzz_std.sh -p re -s 7 --case 123   # one case again
 - **Harnesses:** `fuzz/std/harness/<parser>.pat`, one a parser: json,
   yaml, toml, csv (`read_csv` and `csv_reader`), gzip, bgzf, tabix, re (pattern
   and text), datetime, codec (base64, hex, UTF-8), numbers (`parse_int`,
-  `parse_float`) and parquet. Each prints a digest of what it read, or the
-  error the API promises; it panics where a round trip or two readers
-  disagree.
+  `parse_float`), parquet, npy (`load_npy` and `map_npy` as fifteen
+  element types and ranks, and `save_npy`'s round trip), zip (`zip_open`,
+  each entry read whole, in chunks and as text), fmt (the format-spec
+  parser and formatter, `format(x, spec)`: a spec, a type and a value a
+  case) and value (the C runtime's value codec, which notebook state
+  files hold: decoded, encoded, and stable from then on). Each prints a
+  digest of what it read, or the error the API promises; it panics where
+  a round trip or two readers disagree. (`format`'s promised error is a
+  `ValueError` panic: for fmt the driver compares that panic's message
+  between the modes, as an output.)
 - **Seeds:** written by `fuzz/std/make_seeds.pat`, plus the repository's
-  test data (`tests/data/yaml`, `tests/data/bgzf`, `tests/data/csv`).
+  test data (`tests/data/yaml`, `tests/data/bgzf`, `tests/data/csv`,
+  `tests/data/npy`) and the archives `tests/data/zip/make.py` writes
+  (with python3).
 - **Mutator:** `fuzz/std/fuzz_std.pat`, a pat program. A case is made from
   the run's seed, the parser and its number alone, so `--case N` makes it
   again. It stacks one to eight byte mutations: bit flips, interesting

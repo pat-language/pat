@@ -727,6 +727,39 @@ v0.1.0 and v0.3.0:
     and `\uXXXX`; an unknown escape keeps its backslash (spec/grammar.md).
     patfmt writes these characters back as their escapes.
 
+  - *Hostile files and memory safety*: `load_npy` and `map_npy` check
+    a file's header before anything is allocated: a malformed shape,
+    more than 32 extents, extents whose count, strides or bytes
+    overflow, and fewer data bytes than the shape needs are IoErrors,
+    with the same message in every mode (a crafted shape made an array
+    larger than its memory in the compiled modes, and the interpreter
+    panicked). `save_npy` and `py_set_array` build their texts within
+    their buffers. A notebook's state file is checked the same way: a
+    value whose counts, extents, field names or nesting do not fit its
+    bytes makes its cell run again. An array's extents whose strides or
+    bytes overflow panic (`ndarray too large`) in every mode. gzip's
+    deflate takes inputs over 4 GiB, and a zip entry's whole read
+    grows with its bytes instead of taking the size its archive claims
+    first. A format spec's width or precision over 2,147,483,647 is a
+    ValueError (`width too big`, `precision too big`) in every mode: a
+    huge width aborted the interpreter, and a precision over 65,535
+    panicked there. `format(n, "c")` is Python's in every mode: the
+    character aligned as a number (`05c` pads with zeros), a sign, `#`
+    or grouping a ValueError (the compiled modes took it for a string);
+    an unknown code beyond ASCII is named whole in the error.
+  - *std.ptr's free and resize*: an `own ptr`'s `free()` ends its
+    ownership (it was freed again at its drop), and `resize(n)` moves
+    the ownership to the new room (the drop freed the old one); a
+    resize whose bytes overflow, or that finds no memory, panics. The
+    interpreter keeps one address for every copy of a pointer value (a
+    free nulls them all, a resize moves them all), checks its address
+    arithmetic and a byte range's null pointer, forgets a freed block's
+    box elements, and keeps a `text_ptr()`'s string alive; an `extern`
+    function's `ptr[T]` result of a scalar T can be indexed there.
+  - *Fuzzing*: std's fuzzer gains the npy, zip, fmt (format specs) and
+    value (the value codec) harnesses, and cargo-fuzz the manifest,
+    lock and notebook state targets.
+
   **Behaviour changes.** std.fs's IoError texts changed: `cannot read
   x` is now `read x: <reason> (os error N)`, and likewise for the other
   operations (spec/stdlib.md, std.fs). `open` of a directory is an

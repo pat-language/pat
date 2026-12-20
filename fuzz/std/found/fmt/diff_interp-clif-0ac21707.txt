@@ -1,0 +1,20 @@
+parser: fmt
+finding: diff:interp-clif
+reproduce: tools/fuzz_std.sh -p fmt -s 3 --case 39
+input: 2 bytes minimised from 36
+--- interp: status 1, 0.09 s, 44 MB
+stdout:
+
+stderr:
+panic: ValueError: Unknown format code 'é'
+--- clif: status 1, 0.03 s, 18 MB
+stdout:
+
+stderr:
+panic: ValueError: Unknown format code '�'
+--- llvm: status 1, 0.03 s, 17 MB
+stdout:
+
+stderr:
+panic: ValueError: Unknown format code '�'
+cases with this finding: 137

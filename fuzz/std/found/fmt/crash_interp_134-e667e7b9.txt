@@ -1,0 +1,22 @@
+parser: fmt
+finding: crash:interp:134
+reproduce: tools/fuzz_std.sh -p fmt -s 1 --case 685
+input: 14 bytes minimised from 48
+--- interp: status 134, 0.26 s, 44 MB
+stdout:
+
+stderr:
+memory allocation of 72036854775807 bytes failed
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+time: command terminated abnormally
+--- clif: status 1, 5.04 s, 1 MB
+stdout:
+
+stderr:
+time: command terminated abnormally
+--- llvm: status 1, 5.03 s, 1 MB
+stdout:
+
+stderr:
+time: command terminated abnormally
+cases with this finding: 3

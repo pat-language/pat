@@ -222,7 +222,9 @@ def classify(parser: str, runs: list[Run]) -> list[str]:
     var found: list[str] = []
     for r in runs:
         var limit = MEMORY if r.mode == "interp" else MEMORY_ASAN
-        if r.secs >= float(TIMEOUT) - 0.2 or r.status == 137:
+        if promised(parser, r):
+            pass
+        elif r.secs >= float(TIMEOUT) - 0.2 or r.status == 137:
             found.append("timeout:" + r.mode)
         elif r.err.contains("AddressSanitizer"):
             var line = first_line_with(r.err, "ERROR: AddressSanitizer")
@@ -243,12 +245,37 @@ def classify(parser: str, runs: list[Run]) -> list[str]:
             )
         if r.rss > limit:
             found.append("memory:" + r.mode)
-    # outputs compared between the modes that ended cleanly
-    var clean = [i for i in range(len(runs)) if runs[i].status == 0 and not (parser == "parquet" and runs[i].mode == "interp")]
+    # outputs compared between the modes that ended cleanly or with the
+    # panic the API promises (its message part of the output)
+    var clean = [i for i in range(len(runs)) if (runs[i].status == 0 or promised(parser, runs[i])) and not (parser == "parquet" and runs[i].mode == "interp")]
     for k in range(1, len(clean)):
-        if runs[clean[k]].out != runs[clean[0]].out:
+        if shown(runs[clean[k]]) != shown(runs[clean[0]]):
             found.append("diff:" + runs[clean[0]].mode + "-" + runs[clean[k]].mode)
     return found
+
+def promised(parser: str, r: Run) -> bool:
+    """Did a run end with the panic its API promises: `format`'s
+    ValueError for a spec that does not apply (the fmt harness)?
+
+    parser: the parser.
+    r: the run.
+    returns: whether it did, in time.
+    """
+    return (
+        parser == "fmt"
+        and r.status != 0
+        and r.status < 128
+        and r.secs < float(TIMEOUT) - 0.2
+        and first_line_with(r.err, "panic:").starts_with("panic: ValueError: ")
+    )
+
+def shown(r: Run) -> str:
+    """What a run showed: its output, and the panic line it ended with.
+
+    r: the run.
+    returns: the text compared between the modes.
+    """
+    return r.out + "\n" + first_line_with(r.err, "panic:")
 
 def spliced(a: list[uint8], i: int, piece: list[uint8], j: int) -> list[uint8]:
     """Bytes with a range replaced, Python's `a[:i] + piece + a[j:]`.
@@ -517,6 +544,68 @@ def tokens_of(parser: str) -> list[str]:
     if parser == "numbers":
         common.extend(["e", "E", "+", ".", "inf", "nan", "_", "0x", "1e-400", "٣", " "])
         return common
+    if parser == "npy":
+        common.extend(
+            [
+                "'descr': ",
+                "'<f8'",
+                "'|u1'",
+                "'<i4'",
+                "'<f2'",
+                "'fortran_order': True",
+                "'shape': ",
+                "(",
+                ")",
+                ", ",
+                ",)",
+                "()",
+                "0, ",
+                "4611686018427387904",
+                "9223372036854775807",
+                "2305843009213693952, ",
+            ],
+        )
+        return common
+    if parser == "zip":
+        common.extend(
+            ["PK\x03\x04", "PK\x01\x02", "PK\x05\x06", "PK\x06\x06", "PK\x06\a", "\x01\0"],
+        )
+        return common
+    if parser == "fmt":
+        common.extend(
+            [
+                "<",
+                ">",
+                "^",
+                "=",
+                "+",
+                "#",
+                "0",
+                ",",
+                "_",
+                ".",
+                "d",
+                "x",
+                "X",
+                "b",
+                "o",
+                "c",
+                "e",
+                "f",
+                "g",
+                "%",
+                "s",
+                "int\n",
+                "float\n",
+                "uint64\n",
+                "float16\n",
+                "1e308",
+                "-0.0",
+                "nan",
+                "1114112",
+            ],
+        )
+        return common
     return common
 
 def seeds_of(dir: str) -> list[list[uint8]] throws IoError:
@@ -781,7 +870,7 @@ def main() throws IoError, ValueError:
         if k not in opts:
             print(f"fuzz_std: --{k} is required")
             return
-    var parsers = opts.get("parsers").unwrap_or("json,yaml,toml,csv,gzip,bgzf,tabix,re,datetime,codec,numbers,parquet").split(
+    var parsers = opts.get("parsers").unwrap_or("json,yaml,toml,csv,gzip,bgzf,tabix,re,datetime,codec,numbers,parquet,npy,zip,fmt,value").split(
         ",",
     )
     var cases = opts.get("cases").unwrap_or("2000").parse_int().unwrap_or(2000)
