@@ -4911,8 +4911,9 @@ fn split_release_builds_rebuild_what_changed() {
 /// the C runtime's (`"target-cpu"`, `"target-features"`): every
 /// `define` of the LLVM IR refers to the module's attribute group, so
 /// the runtime's helpers inline into the program (LLVM inlines only
-/// into a caller with the callee's features). Where `cc` is not clang
-/// the IR carries none, and the build is as before.
+/// into a caller with the callee's features). A release build compiles
+/// with a clang (`ir_cc`: `cc` when it reads LLVM IR, else `clang` on
+/// the PATH), so the group is there whatever `cc` is.
 #[test]
 fn release_ir_carries_the_runtime_target_attributes() {
     let dir = std::env::temp_dir().join(format!("pat_cli_attrs_{}", std::process::id()));
@@ -4927,15 +4928,10 @@ fn release_ir_carries_the_runtime_target_attributes() {
     let ir = std::fs::read_to_string(dir.join("m.ll")).unwrap();
     let defines: Vec<&str> = ir.lines().filter(|l| l.starts_with("define ")).collect();
     assert!(!defines.is_empty());
-    let clang = Command::new("cc").arg("--version").output().map(|o| String::from_utf8_lossy(&o.stdout).contains("clang")).unwrap_or(false);
-    if clang {
-        let group = ir.lines().find(|l| l.starts_with("attributes #0 = {")).expect("no attribute group");
-        assert!(group.contains("\"target-cpu\"="), "{}", group);
-        for d in &defines {
-            assert!(d.ends_with(" #0 {"), "{}", d);
-        }
-    } else {
-        assert!(!ir.contains("attributes #0"));
+    let group = ir.lines().find(|l| l.starts_with("attributes #0 = {")).expect("no attribute group");
+    assert!(group.contains("\"target-cpu\"="), "{}", group);
+    for d in &defines {
+        assert!(d.ends_with(" #0 {"), "{}", d);
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
