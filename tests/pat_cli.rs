@@ -9192,7 +9192,7 @@ fn a_float_beyond_an_integer_type_panics_in_every_mode() {
 /// NaN 0x7ff8000000000000) and NA and an empty field leave a column float.
 #[test]
 fn read_df_reads_nan_and_infinity_as_floats_in_every_mode() {
-    let dir = std::env::temp_dir().join(format!("pat_cli_df_nan_{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("pat_cli_df_nan_inf_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/csv");

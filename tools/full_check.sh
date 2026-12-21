@@ -33,4 +33,4 @@ if [ -n "${PAT_LINUX_HOST:-}" ]; then
     rsync -a --delete -e "ssh -o ServerAliveInterval=30 -o ServerAliveCountMax=4" --exclude target --exclude .git ./ "$PAT_LINUX_HOST:$dir/" || li=1
     ssh -o ServerAliveInterval=30 -o ServerAliveCountMax=4 "$PAT_LINUX_HOST" "export PATH=\$HOME/bin:\$HOME/.cargo/bin:\$PATH; cd $dir && cargo build 2>&1 | grep -E '^error'; tools/sweep.sh > /tmp/linux_sw.txt 2>&1; sw=\$?; echo LINUX SW \$(grep -c 'jit=same clif=same llvm=same' /tmp/linux_sw.txt)/\$(grep -c . /tmp/linux_sw.txt); grep -v 'jit=same clif=same llvm=same' /tmp/linux_sw.txt; cargo test --release --no-fail-fast > /tmp/linux_tests.txt 2>&1; te=\$?; grep -E '^test result|FAILED|panicked' /tmp/linux_tests.txt | sed 's/^/LINUX /' | head -20; [ \$sw -eq 0 ] && [ \$te -eq 0 ]" || li=1
 fi
-if [ $sw -eq 0 ] && [ $as -eq 0 ] && [ $wa -eq 0 ] && [ $te -eq 0 ] && [ $li -eq 0 ]; then echo "CHECK PASSED"; else echo "CHECK FAILED"; fi
+if [ $sw -eq 0 ] && [ $as -eq 0 ] && [ $wa -eq 0 ] && [ $te -eq 0 ] && [ $li -eq 0 ]; then echo "CHECK PASSED"; else echo "CHECK FAILED"; exit 1; fi
