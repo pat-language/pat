@@ -4815,25 +4815,37 @@ int64_t pat_pty_wait(int64_t fd, int64_t write, int64_t stop) {
  * -1. Once the pty is hung up (a byte in its stop pipe), what the
  * program still writes is read and dropped meanwhile, as a closed
  * terminal drops it: on macOS a process ending cannot close its
- * terminal while output it wrote waits there unread. SIGHUP goes to the
- * program and its process group again every 200 ms until it ends: an
+ * terminal while output it wrote waits there unread. While the program
+ * stays silent, SIGHUP goes to it and its process group again, 200 ms
+ * after the hangup, then at doubling intervals up to 6.4 s: an
  * interactive shell lets one through unheeded at some moments of its
  * work (macOS's sh under patedit's tests), and the pid stays its own
- * until this reaps it. */
+ * until this reaps it. A program that wrote since the last SIGHUP is
+ * running its handler and gets none: dash starts its trap again, nested,
+ * at each SIGHUP, and a trap writing to the terminal under SIGHUP every
+ * 200 ms overflowed its stack (SIGSEGV) in 15 runs of 15. */
 int64_t pat_pty_reap(int64_t pid, int64_t fd, int64_t stop) {
     struct pollfd s = { (int)stop, POLLIN, 0 };
     if (stop < 0 || fd < 0 || poll(&s, 1, 0) <= 0) return pat_proc_wait(pid);
+    int64_t next = 20, gap = 20; /* in 10 ms polls */
+    int wrote = 0;
     for (int64_t n = 1;; n++) {
         int64_t st = pat_proc_poll(pid);
         if (st != -2) return st;
         uint8_t buf[4096];
         while (read((int)fd, buf, sizeof buf) > 0) {
+            wrote = 1;
         }
         struct pollfd p = { (int)fd, POLLIN, 0 };
         poll(&p, 1, 10);
-        if (n % 20 == 0) {
-            kill((pid_t)pid, SIGHUP);
-            kill(-(pid_t)pid, SIGHUP);
+        if (n == next) {
+            if (!wrote) {
+                kill((pid_t)pid, SIGHUP);
+                kill(-(pid_t)pid, SIGHUP);
+            }
+            wrote = 0;
+            if (gap < 640) gap *= 2;
+            next = n + gap;
         }
     }
 }

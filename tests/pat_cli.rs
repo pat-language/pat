@@ -3409,7 +3409,7 @@ async def run() throws IoError:
     j.hangup()
     await until(j, "never")
     print("ended", j.wait(), perf_counter() - t0 < 4.0)
-    var o = start_pty(["sh", "-c", "trap 'i=0; while [ $i -lt 2000 ]; do echo xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx; i=$((i+1)); done; exit 3' HUP; echo READY; while :; do sleep 0.1; done"])?
+    var o = start_pty(["sh", "-c", "trap 'i=0; while [ $i -lt 20000 ]; do echo xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx; i=$((i+1)); done; exit 3' HUP; echo READY; while :; do sleep 0.1; done"])?
     await until(o, "READY")
     o.hangup()
     print("drained", o.wait())
