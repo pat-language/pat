@@ -12,6 +12,10 @@
 //! generator's body pushes its yielder when it starts and after each
 //! `yield`, and pops it at each `yield` and at its end, so `__yield`
 //! always finds the running one on top.
+//!
+//! A generator's frames hold its interpreter's place: it runs only from
+//! the interpreter that made it, still at that place (`Home`); resumed
+//! from anywhere else it is refused, and dropped it never runs.
 
 use super::*;
 use corosensei::stack::DefaultStack;
@@ -36,6 +40,8 @@ pub struct GenVal {
     /// the coroutine (taken out while it runs, gone at its end)
     co: RefCell<Option<GenCoro>>,
     state: Cell<State>,
+    /// the interpreter that made it, and where
+    home: Home,
 }
 
 impl Drop for GenVal {
@@ -67,18 +73,34 @@ pub(crate) fn bi_gen_new(interp: &mut Interp, mut args: Vec<Value>) -> InterpRes
         return Err(type_error("__gen_new takes the body".to_string()));
     }
     let body = args.remove(0);
+    let home = interp.home();
     let ip: *mut Interp = interp;
     let stack = DefaultStack::new(GEN_STACK_SIZE).map_err(|_| Signal::Panic(exception("RuntimeError", "out of memory (generator stack)")))?;
     let co = Coroutine::with_stack(stack, move |y: &GenYielder, _first: Option<Value>| {
-        // SAFETY: the interpreter outlives the generators it runs, and
-        // only the running coroutine touches it
+        // SAFETY: the body runs only inside `run`, which resumes the
+        // coroutine only for the interpreter of `home`, still at `ip`
+        // (`is_home`), and holds it mutably borrowed for the resume: the
+        // body is the only code touching it meanwhile. A coroutine never
+        // resumed is dropped without running.
         let interp = unsafe { &mut *ip };
         interp.gen_yielders.push(y as *const _);
-        let r = interp.call_value(body, args, vec![]);
-        interp.gen_yielders.pop();
-        r
+        let _pop = PopYielder(ip);
+        interp.call_value(body, args, vec![])
     });
-    Ok(Value::Native(Rc::new(NativeVal::Gen(GenVal { co: RefCell::new(Some(co)), state: Cell::new(State::Fresh) }))))
+    Ok(Value::Native(Rc::new(NativeVal::Gen(GenVal { co: RefCell::new(Some(co)), state: Cell::new(State::Fresh), home }))))
+}
+
+/// Pops the body's yielder when the body ends, returning or unwinding:
+/// `gen_yielders` never keeps the yielder of a stack that is gone.
+struct PopYielder(*mut Interp);
+
+impl Drop for PopYielder {
+    fn drop(&mut self) {
+        // SAFETY: made and dropped on the generator's body's stack while
+        // that body runs, for its interpreter at its home (see
+        // `bi_gen_new`)
+        unsafe { (*self.0).gen_yielders.pop() };
+    }
 }
 
 /// `__yield(v)`: suspend the running generator with `v`; resumed, raise
@@ -88,7 +110,10 @@ pub(crate) fn bi_yield(interp: &mut Interp, args: Vec<Value>) -> InterpResult<Va
     let Some(y) = interp.gen_yielders.pop() else {
         return Err(Signal::Panic(exception("RuntimeError", "yield outside a running generator")));
     };
-    // SAFETY: the yielder lives as long as its coroutine's body runs
+    // SAFETY: an entry of `gen_yielders` is the yielder of a generator
+    // whose body is running (pushed when it starts and after each
+    // `yield`, popped here before it suspends and by `PopYielder` when
+    // it ends), so it lives on a stack that is alive
     let thrown = unsafe { (*y).suspend(v) };
     interp.gen_yielders.push(y);
     match thrown {
@@ -99,12 +124,16 @@ pub(crate) fn bi_yield(interp: &mut Interp, args: Vec<Value>) -> InterpResult<Va
 
 /// Run the generator to its next `yield` (its item), or its end (None);
 /// `thrown` is raised at the `yield` it waits at. The error it ends
-/// with is raised here.
-fn run(g: &GenVal, thrown: Option<Value>) -> InterpResult<Option<Value>> {
+/// with is raised here. Only the interpreter that made it, still where
+/// it was then, runs it.
+fn run(i: &mut Interp, g: &GenVal, thrown: Option<Value>) -> InterpResult<Option<Value>> {
     match g.state.get() {
         State::Running => return Err(Signal::Panic(exception("ValueError", "generator already executing"))),
         State::Done => return Ok(None),
         _ => {}
+    }
+    if !i.is_home(g.home) {
+        return Err(Signal::Panic(exception("RuntimeError", "generator resumed by another interpreter than the one that made it, or after that interpreter moved")));
     }
     let Some(mut co) = g.co.borrow_mut().take() else { return Ok(None) };
     g.state.set(State::Running);
@@ -133,13 +162,13 @@ fn option(item: Option<Value>) -> Value {
 }
 
 /// `g.next()`: the next item, None at the end.
-pub(crate) fn m_gen_next(_i: &mut Interp, recv: Value, _args: Vec<Value>) -> InterpResult<Value> {
-    Ok(option(run(gen_of(&recv)?, None)?))
+pub(crate) fn m_gen_next(i: &mut Interp, recv: Value, _args: Vec<Value>) -> InterpResult<Value> {
+    Ok(option(run(i, gen_of(&recv)?, None)?))
 }
 
 /// `g.throw(e)`: `e` raised at the `yield` it waits at; the next item, or
 /// None. A generator not started, or ended, raises `e` at once.
-pub(crate) fn m_gen_throw(_i: &mut Interp, recv: Value, args: Vec<Value>) -> InterpResult<Value> {
+pub(crate) fn m_gen_throw(i: &mut Interp, recv: Value, args: Vec<Value>) -> InterpResult<Value> {
     let g = gen_of(&recv)?;
     let e = args.into_iter().next().unwrap_or(Value::None);
     if matches!(g.state.get(), State::Fresh | State::Done) {
@@ -147,12 +176,12 @@ pub(crate) fn m_gen_throw(_i: &mut Interp, recv: Value, args: Vec<Value>) -> Int
         g.co.borrow_mut().take();
         return Err(Signal::Raise(e));
     }
-    Ok(option(run(g, Some(e))?))
+    Ok(option(run(i, g, Some(e))?))
 }
 
 /// close(): GeneratorExit raised at the `yield` it waits at; the other
 /// error it ends with is raised here, a `yield` instead is a fault.
-fn close(g: &GenVal) -> InterpResult<()> {
+fn close(i: &mut Interp, g: &GenVal) -> InterpResult<()> {
     if g.state.get() == State::Fresh {
         g.state.set(State::Done);
         g.co.borrow_mut().take();
@@ -160,7 +189,7 @@ fn close(g: &GenVal) -> InterpResult<()> {
     if g.state.get() != State::Suspended {
         return Ok(());
     }
-    match run(g, Some(exception("GeneratorExit", ""))) {
+    match run(i, g, Some(exception("GeneratorExit", ""))) {
         Ok(Some(_)) => Err(Signal::Panic(exception("RuntimeError", "generator ignored GeneratorExit"))),
         Ok(None) => Ok(()),
         Err(Signal::Raise(Value::Exception(x))) if x.type_name == "GeneratorExit" => Ok(()),
@@ -168,20 +197,23 @@ fn close(g: &GenVal) -> InterpResult<()> {
     }
 }
 
-pub(crate) fn m_gen_close(_i: &mut Interp, recv: Value, _args: Vec<Value>) -> InterpResult<Value> {
-    close(gen_of(&recv)?)?;
+pub(crate) fn m_gen_close(i: &mut Interp, recv: Value, _args: Vec<Value>) -> InterpResult<Value> {
+    close(i, gen_of(&recv)?)?;
     Ok(Value::None)
 }
 
 impl Interp {
     /// A generator's last holder lets go: closed if it waits at a
     /// `yield` (an error its close raises is reported, never swallowed; a
-    /// panic is raised after the statement letting it go).
+    /// panic is raised after the statement letting it go). One of
+    /// another interpreter, or made before this one moved, cannot run:
+    /// it keeps its stack, as a generator dropped outside the
+    /// interpreter.
     pub(crate) fn drop_generator(&mut self, g: &GenVal) {
-        if g.state.get() != State::Suspended {
+        if g.state.get() != State::Suspended || !self.is_home(g.home) {
             return;
         }
-        match close(g) {
+        match close(self, g) {
             Ok(()) => {}
             Err(sig @ Signal::Raise(_)) => {
                 let line = format!("generator closed with an error: {}\n", self.signal_message(&sig));

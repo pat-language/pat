@@ -9,7 +9,10 @@
 //!
 //! The coroutines are stackful (corosensei). They reach the interpreter
 //! through a raw pointer: exactly one of them, or the scheduler, runs at
-//! a time, on the interpreter's thread.
+//! a time, on the interpreter's thread. An executor lives for one
+//! `block_on` call, on the stack of the context making it, and resumes
+//! its coroutines only for the interpreter that started it still at the
+//! same place (`Home`).
 
 use super::*;
 use corosensei::stack::DefaultStack;
@@ -162,6 +165,9 @@ pub struct Exec {
     seq: u64,
     /// unique among the executors (an Event's waiters carry it)
     id: u64,
+    /// the interpreter running it, and where (its coroutines' frames
+    /// hold that place)
+    home: Option<Home>,
 }
 
 /// std.future's Events: each one's flag and waiters (the coroutine and
@@ -201,8 +207,13 @@ impl Interp {
         let ex = self.exec_mut();
         let id = ex.coros.len();
         let co = Coroutine::with_stack(stack, move |y: &Yielder<(), ()>, ()| {
-            // SAFETY: the interpreter outlives its executor's coroutines,
-            // and only the running coroutine touches it
+            // SAFETY: the coroutine belongs to the executor of this
+            // interpreter running now; `coro_resume` resumes it only for
+            // the executor's home interpreter, still at the place it was
+            // when `exec_block_on` started the executor — `ip`, as the
+            // executor and its coroutines are made and run within that
+            // one call — and holds it mutably borrowed for the resume:
+            // the body is the only code touching it meanwhile
             let interp = unsafe { &mut *ip };
             interp.exec_mut().coros[id].yielder = y as *const _;
             interp.await_value(fut)
@@ -217,13 +228,18 @@ impl Interp {
         let ex = self.exec_mut();
         let id = ex.current.expect("a running coroutine");
         let y = ex.coros[id].yielder;
-        // SAFETY: the yielder lives as long as its coroutine's body runs
+        // SAFETY: coroutine `id` is the executor's current one, so its
+        // body runs: its yielder, set when that body started, is on its
+        // live stack
         unsafe { (*y).suspend(()) };
     }
 
     /// Run one coroutine until it suspends or ends. A panic ends the
     /// executor at once (as the runtime's does: nothing else runs).
     fn coro_resume(&mut self, id: usize) -> Option<Signal> {
+        if !self.exec_mut().home.is_some_and(|h| self.is_home(h)) {
+            return Some(Signal::Panic(exception("RuntimeError", "a future resumed after its interpreter moved")));
+        }
         let mut co = self.exec_mut().coros[id].co.take().expect("a live coroutine");
         let saved = self.exec_mut().current.replace(id);
         let r = co.resume(());
@@ -312,7 +328,8 @@ impl Interp {
         self.events.last_exec += 1;
         let id = self.events.last_exec;
         self.events.running.push(id);
-        let saved = self.exec.replace(Box::new(Exec { id, ..Exec::default() }));
+        let home = Some(self.home());
+        let saved = self.exec.replace(Box::new(Exec { id, home, ..Exec::default() }));
         let result = self.exec_loop(fut);
         self.exec = saved;
         self.events.running.pop();

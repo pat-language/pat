@@ -1160,3 +1160,68 @@ fn ordering_of_fixed_width_ints() {
     assert_eq!(expr::value_ord(&Value::Int(5), &i), Some(Greater));
     assert_eq!(expr::value_ord(&u, &Value::Int(5)), Some(Greater));
 }
+
+/// A snippet's evaluation, its error's message on failure.
+fn eval_msg(interp: &mut Interp, src: &str) -> Result<Option<String>, String> {
+    match interp.eval_snippet(src) {
+        Ok(v) => Ok(v.map(|v| to_display(&v))),
+        Err(sig) => Err(interp.signal_message(&sig)),
+    }
+}
+
+/// A generator suspended at a `yield` is resumed only by the interpreter
+/// that started it, where it started it: one moved since is refused (the
+/// generator's stack points at the place it left), and the place it left
+/// is never written to.
+#[test]
+fn generator_resumed_after_its_interpreter_moved_is_refused() {
+    let mut first = Box::new(Interp::new());
+    eval_msg(&mut first, "def count() -> Iterator[int]:\n    yield 1\n    print(\"resumed\")\n    yield 2\n").unwrap();
+    eval_msg(&mut first, "var g = count()\n").unwrap();
+    assert!(matches!(eval_msg(&mut first, "g.next()\n"), Ok(Some(_))));
+    // the interpreter moves; a fresh one takes its place
+    let mut moved = Box::new(std::mem::replace(&mut *first, Interp::new()));
+    let r = eval_msg(&mut moved, "g.next()\n");
+    assert_eq!(first.output(), "", "the generator wrote to the interpreter at its old place");
+    let err = r.expect_err("a generator resumed from another place");
+    assert!(err.contains("moved"), "{}", err);
+    // a generator of another interpreter is refused too
+    let mut other = Interp::new();
+    let gv = moved.eval_snippet("g\n").ok().flatten().expect("the generator");
+    let r = gen::m_gen_next(&mut other, gv, vec![]);
+    assert!(r.is_err(), "a generator resumed by another interpreter");
+    assert_eq!(other.output(), "");
+}
+
+/// A task suspended across snippets (left blocked by a deadlock) is
+/// resumed only where its interpreter was when it started.
+#[test]
+fn task_resumed_after_its_interpreter_moved_is_refused() {
+    let mut first = Box::new(Interp::new());
+    eval_msg(&mut first, "def worker(c: Channel[int]) -> int:\n    c.recv()\n    print(\"received\")\n    return 0\n").unwrap();
+    eval_msg(&mut first, "var c: Channel[int] = Channel(1)\n").unwrap();
+    let r = eval_msg(&mut first, "var t = spawn worker(c)\n");
+    assert!(r.as_ref().is_err_and(|e| e.contains("deadlock")), "{:?}", r);
+    let mut moved = Box::new(std::mem::replace(&mut *first, Interp::new()));
+    let r = eval_msg(&mut moved, "c.send(5)\n");
+    assert_eq!(first.output(), "", "the task wrote to the interpreter at its old place");
+    let err = r.expect_err("a task resumed from another place");
+    assert!(err.contains("moved"), "{}", err);
+}
+
+/// A generator outliving the place its interpreter left (the old box
+/// freed) is refused before it touches that place.
+#[test]
+fn generator_resumed_after_its_interpreter_box_freed_is_refused() {
+    let mut first = Box::new(Interp::new());
+    eval_msg(&mut first, "def count() -> Iterator[int]:\n    yield 1\n    print(\"resumed\")\n    yield 2\n").unwrap();
+    eval_msg(&mut first, "var g = count()\n").unwrap();
+    assert!(matches!(eval_msg(&mut first, "g.next()\n"), Ok(Some(_))));
+    // the old box is freed at the block's end
+    let mut moved = {
+        let old = first;
+        Box::new(*old)
+    };
+    let err = eval_msg(&mut moved, "g.next()\n").expect_err("a generator resumed from a freed place");
+    assert!(err.contains("moved"), "{}", err);
+}

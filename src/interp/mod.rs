@@ -1206,9 +1206,26 @@ pub struct Interp {
     /// to the call's argument place)
     var_out: Option<(Rc<MirFuncVal>, Vec<(usize, Value)>)>,
     /// the running generators' yielders, the innermost last
-    /// (src/interp/gen.rs)
+    /// (src/interp/gen.rs): each one lives on the stack of a generator
+    /// whose body is running (it is popped before the generator
+    /// suspends and when its body ends or unwinds)
     gen_yielders: Vec<*const gen::GenYielder>,
+    /// unique among the interpreters of the process (see `Home`)
+    id: u64,
 }
+
+/// Where a coroutine (a generator, a task, a future of an executor)
+/// reaches its interpreter: the one that started it, at the place it
+/// was then. The coroutine's frames hold that place; it is resumed only
+/// by that interpreter at that place (`Interp::is_home`), so an
+/// interpreter moved or dropped since, or another one, never runs it.
+#[derive(Clone, Copy)]
+pub(crate) struct Home {
+    id: u64,
+    at: *const Interp,
+}
+
+static NEXT_INTERP_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
 impl Interp {
     pub fn new() -> Interp {
@@ -1238,9 +1255,22 @@ impl Interp {
             ptr_blocks: HashMap::new(),
             var_out: None,
             gen_yielders: Vec::new(),
+            id: NEXT_INTERP_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
         };
         interp.install_prelude();
         interp
+    }
+
+    /// This interpreter, here: the home of the coroutines it starts now.
+    pub(crate) fn home(&self) -> Home {
+        Home { id: self.id, at: self }
+    }
+
+    /// Is this the interpreter that started a coroutine of home `h`,
+    /// still at the place it was then? (Only then may it be resumed: its
+    /// frames hold that place.)
+    pub(crate) fn is_home(&self, h: Home) -> bool {
+        self.id == h.id && std::ptr::eq(self, h.at)
     }
 
     /// Write the program's output to the process's streams as it goes,

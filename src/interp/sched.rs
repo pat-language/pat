@@ -23,6 +23,10 @@
 //! A wait inside a future driven by `block_on` suspends that future's
 //! coroutine; its executor, with nothing else ready, makes the context
 //! wait for any of its futures' waits (src/interp/aio.rs).
+//!
+//! A task's frames hold its interpreter's place: it is resumed only by
+//! that interpreter still at the place where the task started (`Home`);
+//! resumed after the interpreter moved, the task ends with a fault.
 
 use super::*;
 use corosensei::stack::DefaultStack;
@@ -89,6 +93,8 @@ struct Ctx {
     co: Option<TaskCoro>,
     /// its yielder while its body runs
     yielder: *const Yielder<(), ()>,
+    /// where its interpreter was when it started (none before)
+    home: Option<Home>,
     /// the async executor it was driving when it was suspended
     exec: Option<Box<aio::Exec>>,
     /// the task's handle (none for main)
@@ -123,7 +129,7 @@ pub(crate) struct Sched {
 impl Default for Sched {
     fn default() -> Sched {
         Sched {
-            ctxs: vec![Ctx { state: State::Running, co: None, yielder: std::ptr::null(), exec: None, task: None, label: "main".to_string() }],
+            ctxs: vec![Ctx { state: State::Running, co: None, yielder: std::ptr::null(), home: None, exec: None, task: None, label: "main".to_string() }],
             cur: 0,
             prefer: None,
             last_yield: 0,
@@ -178,6 +184,7 @@ impl Interp {
             state: State::Queued(work),
             co: None,
             yielder: std::ptr::null(),
+            home: None,
             exec: None,
             task: Some(t.clone()),
             label,
@@ -284,7 +291,9 @@ impl Interp {
         if me != 0 {
             self.sched.prefer = prefer;
             let y = self.sched.ctxs[me].yielder;
-            // SAFETY: the yielder lives as long as its coroutine's body runs
+            // SAFETY: context `me` is running, so its body runs (main,
+            // the only one without a coroutine, is context 0): its
+            // yielder, set when that body started, is on its live stack
             unsafe { (*y).suspend(()) };
             return Ok(());
         }
@@ -299,7 +308,13 @@ impl Interp {
                 self.sched.ctxs[0].state = State::Running;
                 return Ok(());
             }
-            prefer = self.resume_task(n)?;
+            prefer = match self.resume_task(n) {
+                Ok(p) => p,
+                Err(e) => {
+                    self.sched.ctxs[0].state = State::Running;
+                    return Err(e);
+                }
+            };
         }
     }
 
@@ -311,13 +326,22 @@ impl Interp {
             let ip: *mut Interp = self;
             let stack = DefaultStack::new(TASK_STACK_SIZE).map_err(|_| fault("cannot allocate a task's stack"))?;
             let co = Coroutine::with_stack(stack, move |y: &Yielder<(), ()>, ()| {
-                // SAFETY: the interpreter outlives its tasks' coroutines,
-                // and only the running one touches it
+                // SAFETY: the coroutine belongs to this interpreter's
+                // context `n` (it goes with the interpreter, never
+                // resumed then) and is resumed only below, by this
+                // interpreter still at `ip` (`is_home` of the context's
+                // home), which stays mutably borrowed for the resume:
+                // the body is the only code touching it meanwhile
                 let interp = unsafe { &mut *ip };
                 interp.sched.ctxs[n].yielder = y as *const _;
                 interp.run_work(work)
             });
             self.sched.ctxs[n].co = Some(co);
+            self.sched.ctxs[n].home = Some(self.home());
+        } else if let Some(h) = self.sched.ctxs[n].home {
+            if !self.is_home(h) {
+                return Err(self.task_moved(n));
+            }
         }
         self.sched.ctxs[n].state = State::Running;
         let mut co = self.sched.ctxs[n].co.take().expect("a task's stack");
@@ -348,6 +372,21 @@ impl Interp {
                 Ok(joiner)
             }
         }
+    }
+
+    /// Task `n` cannot resume (its interpreter moved since it started):
+    /// it ends with that fault, its stack kept (never run again), and its
+    /// joiners wake to it.
+    fn task_moved(&mut self, n: usize) -> Signal {
+        let sig = fault(&format!("{} resumed after its interpreter moved", self.sched.ctxs[n].label));
+        if let Some(t) = &self.sched.ctxs[n].task {
+            *t.result.borrow_mut() = Some(Err(sig.clone()));
+        }
+        self.sched.ctxs[n].state = State::Done;
+        // the executor it drove: its futures' frames hold the old place too
+        std::mem::forget(self.sched.ctxs[n].exec.take());
+        self.wake(|w| matches!(w, Wait::Join(t) | Wait::End(t) if *t == n));
+        sig
     }
 
     /// `deadlock: main joins task 1 (worker); task 1 (worker) receives
