@@ -10195,10 +10195,10 @@ def main() throws ValueError:
 }
 
 /// csv_reader carries a record's quote state from line to line: a
-/// 400 KB file whose quote never closes reads as one record in well
-/// under 5 seconds, in every mode (the interpreter takes 0.2 to 0.6 s
-/// alone, more beside the other tests; rescanning the record at each
-/// line took minutes); quoted line breaks, doubled quotes, blank lines
+/// 400 KB file whose quote never closes reads as one record in under
+/// 30 seconds, in every mode (the interpreter takes 0.2 to 0.6 s alone
+/// on the Mac, over 5 s beside the other tests on a CI runner;
+/// rescanning the record at each line took minutes); quoted line breaks, doubled quotes, blank lines
 /// and CRLF read as before. The program imports csv_reader alone: its
 /// module links csv_split's.
 #[test]
@@ -10223,7 +10223,7 @@ def main() throws IoError:
     for rec in csv_reader("big.csv", ',')?:
         n += 1
         print(len(rec), rec[0], rec[1].byte_len())
-    print(n, (time_ns() - t0) < 5000000000)
+    print(n, (time_ns() - t0) < 30000000000)
     var r = csv_reader("ok.csv", ',')?
     for rec in r:
         print(rec, r.line)
