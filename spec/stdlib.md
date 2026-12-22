@@ -1728,6 +1728,88 @@ runtime's C functions).
     descriptor (os error 9)")`; another mode panics
   - `close_fd(fd: int) -> Result[none, IoError]` — close a descriptor
     (Python's `os.close`): the parent's copy of the end it passed
+- Raw descriptors, for a loop that waits on several pipes and sockets at
+  once without tasks (an event loop of its own, a relay between two
+  streams). A started child's pipes are among them: `p.stdout.fileno()`,
+  `p.stdin.fileno()` (the `File`s still own them; read the descriptor
+  only, not the `File` too). Every descriptor made here is
+  close-on-exec.
+  - `poll_fds(read: list[int], write: list[int], timeout: float = -1.0)
+    -> Result[(list[int], list[int]), IoError]` — wait until some
+    descriptors of `read` can be read or some of `write` written
+    (Python's `select.select`, over `poll`: any descriptor number), at
+    most `timeout` seconds (0: a look; negative: no limit). The ready
+    ones of each list, in their order; both empty at the timeout or when
+    a signal ended the wait. An error, a hangup of the other end, or a
+    descriptor that is not open counts as ready: the read or write then
+    reports it. A negative descriptor is left out; two empty lists make
+    a sleep
+  - `read_fd(fd: int, n: int) -> Result[Option[str], IoError]` — at
+    most `n` bytes (16 MiB a call), as text with ill-formed UTF-8
+    replaced (Python's `os.read`): `Some("")` at the end of the stream,
+    `None` when a non-blocking descriptor has nothing yet (EAGAIN) or a
+    signal arrived (EINTR)
+  - `read_fd_bytes(fd: int, n: int) -> Result[Option[list[uint8]],
+    IoError]` — the same, the bytes as they are (`Some([])` at the end)
+  - `write_fd(fd: int, s: str, start: int = 0) -> Result[Option[int],
+    IoError]` — write the text's bytes from byte `start`, as many as the
+    descriptor takes now (Python's `os.write`): `Some(count)`, the next
+    call going on from `start + count`; `None` when a non-blocking
+    descriptor is full or a signal arrived. A `start` outside the text
+    panics
+  - `write_fd_bytes(fd: int, b: list[uint8], start: int = 0) ->
+    Result[Option[int], IoError]` — the same for bytes
+  - `set_blocking(fd: int, blocking: bool) -> Result[none, IoError]` —
+    Python's `os.set_blocking`
+  - `socketpair() -> Result[(int, int), IoError]` — two connected Unix
+    domain stream sockets, blocking (Python's `socket.socketpair`)
+  - `listen_unix_fd(path: str) -> Result[int, IoError]` — a Unix domain
+    stream socket bound at `path` and listening, non-blocking (std.net's
+    `listen_unix` is the `Listener` for async code). An existing path is
+    `IoError("listen_unix_fd p: Address already in use (os error
+    48)")` (98 on Linux): remove a stale one first
+  - `connect_unix_fd(path: str) -> Result[int, IoError]` — a blocking
+    socket connected to `path`; nothing listening there is an `IoError`
+    (no such file, or connection refused)
+  - `accept_fd(fd: int) -> Result[Option[int], IoError]` — the next
+    connection of a listening socket, blocking; `None` when none waits
+    on a non-blocking listener, or one was aborted before it was taken
+  - `open_fd(path: str, mode: str = "r", perm: int = 0o600, follow: bool
+    = true) -> Result[int, IoError]` — a file as a descriptor (Python's
+    `os.open`), for `read_at` and `write_at`: `"r"` reads, `"r+"` reads
+    and writes an existing file (never truncated), `"x"` creates a new
+    file with the permission bits `perm` (less the umask) and writes it;
+    an existing path there, a link included, is an `IoError`. `follow =
+    false` refuses a symbolic link as the last component (`IoError`,
+    ELOOP). Another mode panics
+  - `read_at(fd: int, offset: int, n: int) -> Result[list[uint8],
+    IoError]` — at most `n` bytes at `offset` (Python's `os.pread`; `[]`
+    at the end of the file); the descriptor's position is left alone
+  - `write_at(fd: int, b: list[uint8], offset: int) -> Result[none,
+    IoError]` — all of `b` at `offset` (Python's `os.pwrite`, repeated
+    until all is written)
+  - A write to a pipe or socket whose reader is gone is
+    `IoError(".. Broken pipe (os error 32)")`: `write_fd` ignores
+    SIGPIPE from its first call, and the sockets made here raise none
+    where the system lets a socket say so (macOS, the BSDs)
+- `exe_path() -> Result[str, IoError]` — the running executable's
+  absolute path, links resolved: the program's own after `pat build`,
+  the `pat` executable under `pat run` (`argv()` holds the arguments
+  alone)
+- `getpid() -> int` — this process's id (Python's `os.getpid`)
+- `setsid() -> Result[int, IoError]` — start a new session (Python's
+  `os.setsid`) that this process leads, in a new process group, with no
+  controlling terminal: the terminal or ssh connection that started it
+  no longer sends it SIGHUP. The session's id (this process's); a
+  process that already leads a process group gets `IoError("setsid:
+  Operation not permitted (os error 1)")`
+- `signal_process(pid: int, sig: int) -> Result[none, IoError]` — send a
+  signal by process id (Python's `os.kill`; 0 or a negative pid is a
+  process group, as `kill`); no such process is `IoError("signal_process
+  123: No such process (os error 3)")`
+- `process_exists(pid: int) -> bool` — whether a process exists
+  (`kill(pid, 0)`): running, or ended and not yet collected by its
+  parent; another user's counts. False for a pid of 0 or below
 - `interrupt_process(pid: int)` — SIGINT to a process by its id (a
   thread that does not own the `Process` interrupts it)
 - `getuid() -> int` — this process's real user id (Python's

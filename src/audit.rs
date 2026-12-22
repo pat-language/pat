@@ -67,7 +67,8 @@ use Cap::*;
 
 /// The std functions that reach outside the process, by module (the
 /// spec's table). Every other std name has no capability. `open` and
-/// `gz_open` are fs-read or fs-write by their mode (`MODE_FNS`).
+/// `gz_open` and `open_fd` are fs-read or fs-write by their mode
+/// (`MODE_FNS`).
 pub const STD_FNS: &[(&str, &str, &[Cap])] = &[
     ("process", "start_process", &[Process]),
     ("process", "run_process", &[Process]),
@@ -75,6 +76,12 @@ pub const STD_FNS: &[(&str, &str, &[Cap])] = &[
     ("process", "env_var", &[EnvRead]),
     ("process", "set_env", &[EnvWrite]),
     ("process", "unset_env", &[EnvWrite]),
+    ("process", "signal_process", &[Process]),
+    ("process", "setsid", &[Process]),
+    ("process", "open_fd", &[FsRead]),
+    ("process", "listen_unix_fd", &[Net]),
+    ("process", "connect_unix_fd", &[Net]),
+    ("process", "accept_fd", &[Net]),
     ("pty", "start_pty", &[Pty, Process]),
     ("net", "connect", &[Net]),
     ("net", "listen", &[Net]),
@@ -143,7 +150,7 @@ pub const STD_FNS: &[(&str, &str, &[Cap])] = &[
 /// The std functions whose mode argument (the second) decides between
 /// reading and writing: a literal holding `w`, `a`, `x` or `+` writes; a
 /// mode that is not a literal counts as writing.
-const MODE_FNS: &[&str] = &["open", "gz_open"];
+const MODE_FNS: &[&str] = &["open", "gz_open", "open_fd"];
 
 /// The C functions whose second argument is a mode (`"rb"`, `"wb"`):
 /// a call with a literal mode reads or writes by it.
@@ -182,6 +189,12 @@ const C_FNS: &[(&str, &[Cap])] = &[
     ("pat_proc_interrupt", &[Process]),
     ("pat_proc_wait", &[Process]),
     ("pat_proc_poll", &[Process]),
+    ("pat_proc_signal", &[Process]),
+    ("pat_proc_setsid", &[Process]),
+    ("pat_fd_open", &[FsRead, FsWrite]),
+    ("pat_fd_listen_unix", &[Net]),
+    ("pat_fd_connect_unix", &[Net]),
+    ("pat_fd_accept", &[Net]),
     ("kill", &[Process]),
     ("pat_pty_start", &[Pty, Process]),
     ("pat_pty_resize", &[Pty]),

@@ -491,7 +491,7 @@ Every std module, decided:
 
 | module | uses | the rest |
 |---|---|---|
-| std.process | `start_process`, `run_process`, `interrupt_process` and every method of `Process`: process. `env_var`: env-read. `set_env`, `unset_env`: env-write | `ProcessOutput`, `getuid`, `pipe`, `fdopen`, `close_fd`: none (descriptors this process holds; passing one to a child is `start_process`'s) |
+| std.process | `start_process`, `run_process`, `interrupt_process`, `signal_process`, `setsid` and every method of `Process`: process. `env_var`: env-read. `set_env`, `unset_env`: env-write. `open_fd`: fs-read, or fs-write by its mode (as `open`). `listen_unix_fd`, `connect_unix_fd`, `accept_fd`: net | `ProcessOutput`, `getuid`, `getpid`, `exe_path`, `process_exists`, `pipe`, `fdopen`, `close_fd`, `poll_fds`, `read_fd`, `read_fd_bytes`, `write_fd`, `write_fd_bytes`, `set_blocking`, `socketpair`, `read_at`, `write_at`: none (descriptors this process holds; passing one to a child is `start_process`'s) |
 | std.pty | `start_pty`: pty and process; every method of `Pty`: pty | |
 | std.net | `connect`, `listen`, `connect_unix`, `listen_unix`, `tls_connect`, every method of `Conn`, `Listener`, `TlsConn` and `TlsListener`: net. `tls_listen`: net and fs-read (its certificate and key) | the CA files a TLS client reads to verify a server: part of net |
 | std.http | `http_get`, `http_request`: net | `HttpResponse`'s methods: none |

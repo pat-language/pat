@@ -1,4 +1,6 @@
 # names: start_process run_process env_var set_env unset_env interrupt_process getuid pipe fdopen close_fd Process ProcessOutput
+# names: poll_fds read_fd read_fd_bytes write_fd write_fd_bytes set_blocking socketpair open_fd read_at write_at
+# names: listen_unix_fd connect_unix_fd accept_fd exe_path getpid setsid signal_process process_exists
 # calls: fs fmt
 """std.process for the compiled modes: child processes on pipes, and the
 environment. A child's stdin, stdout and stderr are `File`s (std.fs):
@@ -31,6 +33,21 @@ extern "C":
     fn __c_pat_pipe(out: ptr[int]) -> int
     fn __c_pat_close_fd(fd: int) -> int
     fn __c_pat_fd_check(fd: int) -> int
+    fn __c_pat_fd_poll(fds: ptr[int], want: ptr[int], n: int, timeout_ms: int) -> int
+    fn __c_pat_fd_read(fd: int, buf: ptr[uint8], n: int) -> int
+    fn __c_pat_fd_write(fd: int, p: ptr[uint8], n: int) -> int
+    fn __c_pat_fd_set_blocking(fd: int, blocking: int) -> int
+    fn __c_pat_fd_socketpair(out: ptr[int]) -> int
+    fn __c_pat_fd_open(path: str, how: int, perm: int, follow: int) -> int
+    fn __c_pat_fd_pread(fd: int, buf: ptr[uint8], n: int, off: int) -> int
+    fn __c_pat_fd_pwrite(fd: int, p: ptr[uint8], n: int, off: int) -> int
+    fn __c_pat_fd_listen_unix(path: str) -> int
+    fn __c_pat_fd_connect_unix(path: str) -> int
+    fn __c_pat_fd_accept(fd: int) -> int
+    fn __c_pat_proc_exe_path(buf: ptr[uint8], n: int) -> int
+    fn __c_pat_proc_getpid() -> int
+    fn __c_pat_proc_setsid() -> int
+    fn __c_pat_proc_signal(pid: int, sig: int) -> int
 
 class Process:
     """A child process.
@@ -423,3 +440,388 @@ def unset_env(name: str):
         panic("unset_env: bad name `" + name + "`")
     unsafe:
         __c_unsetenv(name)
+
+def __fd_again(e: int) -> bool:
+    """Whether an errno means "not now": nothing to read yet, no room to
+    write yet, or a signal arrived (EAGAIN: 35 on macOS and the BSDs, 11
+    on Linux; EINTR: 4 on both).
+
+    e: the errno.
+    returns: whether it does.
+    """
+    return e == 35 or e == 11 or e == 4
+
+def poll_fds(
+    read: list[int],
+    write: list[int],
+    timeout: float = -1.0,
+) -> Result[(list[int], list[int]), IoError]:
+    """Wait until some descriptors are ready (Python's `select.select`, by
+    `poll`: any descriptor number): those of `read` to be read, those of
+    `write` to be written. A descriptor with an error, whose other end
+    hung up, or that is not open counts as ready: the read or write then
+    reports it. A negative descriptor is left out.
+
+    read: the descriptors to read.
+    write: the descriptors to write.
+    timeout: the most seconds to wait (0: none, a look; negative: no
+        limit). Empty lists make it a sleep.
+    returns: the ready descriptors of `read` and of `write`, in their
+        order (both empty at the timeout, or when a signal ended the
+        wait), or an IoError.
+    """
+    var n = len(read) + len(write)
+    var ms = -1
+    if timeout >= 0.0:
+        ms = __proc_ms(timeout)
+    unsafe:
+        var fds: ptr[int] = alloc(n + 1)
+        var want: ptr[int] = alloc(n + 1)
+        for i in range(len(read)):
+            fds[i] = read[i]
+            want[i] = 1
+        for i in range(len(write)):
+            fds[len(read) + i] = write[i]
+            want[len(read) + i] = 2
+        var r = __c_pat_fd_poll(fds, want, n, ms)
+        var ready_r: list[int] = []
+        var ready_w: list[int] = []
+        for i in range(len(read)):
+            if want[i] != 0:
+                ready_r.append(read[i])
+        for i in range(len(write)):
+            if want[len(read) + i] != 0:
+                ready_w.append(write[i])
+        fds.free()
+        want.free()
+        if r < 0:
+            return Err(__os_error("poll", -r))
+        return Ok((ready_r, ready_w))
+
+def read_fd(fd: int, n: int) -> Result[Option[str], IoError]:
+    """Read at most `n` bytes from a descriptor (Python's `os.read`), as
+    text: ill-formed UTF-8 replaced by U+FFFD, a character cut at the
+    end of the read included (`read_fd_bytes` keeps the bytes as they
+    are).
+
+    fd: the descriptor.
+    n: the most bytes to read (at most 16 MiB a call).
+    returns: Some(the text), "" at the end of the stream; None when a
+        non-blocking descriptor has nothing yet (or a signal arrived);
+        or an IoError.
+    """
+    var size = (16777216 if n > 16777216 else n) if n > 0 else 1
+    unsafe:
+        var buf: ptr[uint8] = alloc(size)
+        var r = __c_pat_fd_read(fd, buf, size)
+        if r < 0:
+            buf.free()
+            if __fd_again(-r):
+                return Ok(None)
+            return Err(__os_error(f"read_fd {fd}", -r))
+        var s = __str_make_lossy(buf, r)
+        buf.free()
+        return Ok(Some(s))
+
+def read_fd_bytes(fd: int, n: int) -> Result[Option[list[uint8]], IoError]:
+    """Read at most `n` bytes from a descriptor (Python's `os.read`), as
+    they are.
+
+    fd: the descriptor.
+    n: the most bytes to read (at most 16 MiB a call).
+    returns: Some(the bytes), [] at the end of the stream; None when a
+        non-blocking descriptor has nothing yet (or a signal arrived);
+        or an IoError.
+    """
+    var size = (16777216 if n > 16777216 else n) if n > 0 else 1
+    unsafe:
+        var buf: ptr[uint8] = alloc(size)
+        var r = __c_pat_fd_read(fd, buf, size)
+        if r < 0:
+            buf.free()
+            if __fd_again(-r):
+                return Ok(None)
+            return Err(__os_error(f"read_fd {fd}", -r))
+        var out: list[uint8] = []
+        for i in range(r):
+            out.append(buf[i])
+        buf.free()
+        return Ok(Some(out))
+
+def write_fd(fd: int, s: str, start: int = 0) -> Result[Option[int], IoError]:
+    """Write the bytes of a text from a byte offset, as many as the
+    descriptor takes now (Python's `os.write`): a later call goes on
+    from `start` + the count. A write to a pipe or socket whose reader
+    is gone is an IoError (EPIPE): the program ignores SIGPIPE from its
+    first call.
+
+    fd: the descriptor.
+    s: the text.
+    start: the first byte to write.
+    returns: Some(how many bytes were written); None when a
+        non-blocking descriptor is full (or a signal arrived); or an
+        IoError.
+    A `start` outside the text is a fault (a panic).
+    """
+    var n = s.byte_len()
+    if start < 0 or start > n:
+        panic(f"IndexError: write_fd: start {start} outside a text of {n} bytes")
+    unsafe:
+        var r = __c_pat_fd_write(fd, s.text_ptr().offset(start), n - start)
+        if r < 0:
+            if __fd_again(-r):
+                return Ok(None)
+            return Err(__os_error(f"write_fd {fd}", -r))
+        return Ok(Some(r))
+
+def write_fd_bytes(fd: int, b: list[uint8], start: int = 0) -> Result[Option[int], IoError]:
+    """Write bytes from an offset, as many as the descriptor takes now
+    (Python's `os.write`), as `write_fd`.
+
+    fd: the descriptor.
+    b: the bytes.
+    start: the first byte to write.
+    returns: Some(how many bytes were written); None when a
+        non-blocking descriptor is full (or a signal arrived); or an
+        IoError.
+    A `start` outside the bytes is a fault (a panic).
+    """
+    var n = len(b)
+    if start < 0 or start > n:
+        panic(f"IndexError: write_fd_bytes: start {start} outside {n} bytes")
+    unsafe:
+        var buf: ptr[uint8] = alloc(n - start + 1)
+        for i in range(n - start):
+            buf[i] = b[start + i]
+        var r = __c_pat_fd_write(fd, buf, n - start)
+        buf.free()
+        if r < 0:
+            if __fd_again(-r):
+                return Ok(None)
+            return Err(__os_error(f"write_fd {fd}", -r))
+        return Ok(Some(r))
+
+def set_blocking(fd: int, blocking: bool) -> Result[none, IoError]:
+    """Make a descriptor blocking or not (Python's `os.set_blocking`): a
+    read or write of a non-blocking one answers at once.
+
+    fd: the descriptor.
+    blocking: false for non-blocking.
+    returns: Ok, or an IoError (`set_blocking 9: Bad file descriptor (os
+        error 9)`).
+    """
+    unsafe:
+        var rc = __c_pat_fd_set_blocking(fd, 1 if blocking else 0)
+        if rc != 0:
+            return Err(__os_error(f"set_blocking {fd}", rc))
+        return Ok(none)
+
+def socketpair() -> Result[(int, int), IoError]:
+    """Two connected Unix domain stream sockets (Python's
+    `socket.socketpair`): what is written to either is read from the
+    other. Both are close-on-exec and blocking.
+
+    returns: the two descriptors, or an IoError (too many open files).
+    """
+    unsafe:
+        var out: ptr[int] = alloc(2)
+        var rc = __c_pat_fd_socketpair(out)
+        var a = out[0]
+        var b = out[1]
+        out.free()
+        if rc != 0:
+            return Err(__os_error("socketpair", rc))
+        return Ok((a, b))
+
+def open_fd(
+    path: str,
+    mode: str = "r",
+    perm: int = 0o600,
+    follow: bool = true,
+) -> Result[int, IoError]:
+    """Open a file as a descriptor (Python's `os.open`), for `read_at`
+    and `write_at`. Close-on-exec; `close_fd` closes it.
+
+    path: the file.
+    mode: "r" to read; "r+" to read and write an existing file (never
+        truncated); "x" to create a new file and write it (an existing
+        path, a link included, is an IoError).
+    perm: the permission bits of a file "x" creates (the umask applies).
+    follow: false refuses a symbolic link as the path's last component
+        (an IoError, ELOOP).
+    returns: the descriptor, or an IoError (`open_fd x: No such file or
+        directory (os error 2)`).
+    Another mode is a fault (a panic).
+    """
+    var how = 0
+    if mode == "r+":
+        how = 1
+    elif mode == "x":
+        how = 2
+    elif mode != "r":
+        panic("TypeError: unknown open_fd mode `" + mode + "`")
+    unsafe:
+        var fd = __c_pat_fd_open(path, how, perm, 1 if follow else 0)
+        if fd < 0:
+            return Err(__os_error(f"open_fd {path}", -fd))
+        return Ok(fd)
+
+def read_at(fd: int, offset: int, n: int) -> Result[list[uint8], IoError]:
+    """Read at most `n` bytes of a file at an offset (Python's
+    `os.pread`), the descriptor's own position left alone.
+
+    fd: the descriptor.
+    offset: where to read.
+    n: the most bytes to read (at most 16 MiB a call).
+    returns: the bytes ([] at the end of the file), or an IoError.
+    """
+    var size = (16777216 if n > 16777216 else n) if n > 0 else 1
+    unsafe:
+        var buf: ptr[uint8] = alloc(size)
+        var r = __c_pat_fd_pread(fd, buf, size, offset)
+        if r < 0:
+            buf.free()
+            return Err(__os_error(f"read_at {fd}", -r))
+        var out: list[uint8] = []
+        for i in range(r):
+            out.append(buf[i])
+        buf.free()
+        return Ok(out)
+
+def write_at(fd: int, b: list[uint8], offset: int) -> Result[none, IoError]:
+    """Write all of the bytes at an offset of a file (Python's
+    `os.pwrite`, repeated until all are written), the descriptor's own
+    position left alone.
+
+    fd: the descriptor.
+    b: the bytes.
+    offset: where to write them.
+    returns: Ok, or an IoError (the disk is full).
+    """
+    var n = len(b)
+    unsafe:
+        var buf: ptr[uint8] = alloc(n + 1)
+        for i in range(n):
+            buf[i] = b[i]
+        var rc = __c_pat_fd_pwrite(fd, buf, n, offset)
+        buf.free()
+        if rc != 0:
+            return Err(__os_error(f"write_at {fd}", rc))
+        return Ok(none)
+
+def listen_unix_fd(path: str) -> Result[int, IoError]:
+    """A Unix domain stream socket bound at a path and listening, as a
+    descriptor (std.net's `listen_unix` gives a `Listener` for async
+    code): non-blocking, so `accept_fd` answers at once; close-on-exec.
+
+    path: the socket's path (an existing one is an IoError: remove a
+        stale one first).
+    returns: the descriptor, or an IoError (`listen_unix_fd p: Address
+        already in use (os error 48)`).
+    """
+    unsafe:
+        var fd = __c_pat_fd_listen_unix(path)
+        if fd < 0:
+            return Err(__os_error(f"listen_unix_fd {path}", -fd))
+        return Ok(fd)
+
+def connect_unix_fd(path: str) -> Result[int, IoError]:
+    """A Unix domain stream socket connected to a path, as a descriptor:
+    blocking, close-on-exec.
+
+    path: the listening socket's path.
+    returns: the descriptor, or an IoError (no such file, or connection
+        refused: nothing listens there).
+    """
+    unsafe:
+        var fd = __c_pat_fd_connect_unix(path)
+        if fd < 0:
+            return Err(__os_error(f"connect_unix_fd {path}", -fd))
+        return Ok(fd)
+
+def accept_fd(fd: int) -> Result[Option[int], IoError]:
+    """The next connection of a listening socket (`listen_unix_fd`), as a
+    descriptor: blocking, close-on-exec.
+
+    fd: the listening socket.
+    returns: Some(the connection); None when none waits (a
+        non-blocking listener), or a connection was aborted before it
+        was taken; or an IoError.
+    """
+    unsafe:
+        var c = __c_pat_fd_accept(fd)
+        if c < 0:
+            # ECONNABORTED: 53 on macOS and the BSDs, 103 on Linux
+            if __fd_again(-c) or -c == 53 or -c == 103:
+                return Ok(None)
+            return Err(__os_error(f"accept_fd {fd}", -c))
+        return Ok(Some(c))
+
+def exe_path() -> Result[str, IoError]:
+    """The running executable's absolute path, links resolved: the
+    program's own under `pat build`, the `pat` executable under `pat
+    run` (`argv()` holds the arguments alone).
+
+    returns: the path, or an IoError.
+    """
+    unsafe:
+        var buf: ptr[uint8] = alloc(4096)
+        var n = __c_pat_proc_exe_path(buf, 4096)
+        if n < 0:
+            buf.free()
+            return Err(__os_error("exe_path", -n))
+        var s = __str_make_lossy(buf, n)
+        buf.free()
+        return Ok(s)
+
+def getpid() -> int:
+    """This process's id (Python's `os.getpid`).
+
+    returns: the pid.
+    """
+    unsafe:
+        return __c_pat_proc_getpid()
+
+def setsid() -> Result[int, IoError]:
+    """Start a new session (Python's `os.setsid`): this process leads it
+    and a new process group, with no controlling terminal, so the
+    terminal or connection that started it no longer reaches it (its
+    hangup sends no SIGHUP here).
+
+    returns: the session's id (this process's), or an IoError (`setsid:
+        Operation not permitted (os error 1)` for a process that already
+        leads a process group).
+    """
+    unsafe:
+        var r = __c_pat_proc_setsid()
+        if r < 0:
+            return Err(__os_error("setsid", -r))
+        return Ok(r)
+
+def signal_process(pid: int, sig: int) -> Result[none, IoError]:
+    """Send a signal to a process by its id (Python's `os.kill`).
+
+    pid: its process id (0 or negative: a process group, as `kill`).
+    sig: the signal's number (15 SIGTERM, 9 SIGKILL, 1 SIGHUP).
+    returns: Ok, or an IoError (`signal_process 123: No such process (os
+        error 3)`).
+    """
+    unsafe:
+        var rc = __c_pat_proc_signal(pid, sig)
+        if rc != 0:
+            return Err(__os_error(f"signal_process {pid}", rc))
+        return Ok(none)
+
+def process_exists(pid: int) -> bool:
+    """Whether a process exists (`kill(pid, 0)`): running, or ended and
+    not collected yet by its parent. A process of another user counts.
+
+    pid: its process id (0 or negative: false).
+    returns: whether it exists.
+    """
+    if pid <= 0:
+        return false
+    unsafe:
+        # EPERM (1): it exists, another user's
+        var rc = __c_pat_proc_signal(pid, 0)
+        return rc == 0 or rc == 1

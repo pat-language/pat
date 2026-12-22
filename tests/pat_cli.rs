@@ -10553,6 +10553,247 @@ def main() throws IoError:
     print(f"other open descriptors: {others}")
 "#;
 
+/// std.process's raw descriptors (ISSUES #55): `poll_fds` on a pipe pair
+/// (an empty pipe waits out its 0.3 s timeout; at most 10 s allowed),
+/// a non-blocking read that would block (None), then data, then the end;
+/// ill-formed UTF-8 replaced by `read_fd` and `decode_utf8_lossy`; a
+/// socketpair round trip, and EPIPE (not SIGPIPE) once the other end is
+/// closed; a child's pipes through `fileno()`; `setsid` in a child (then
+/// EPERM); `process_exists` on this process, a live child and a reaped
+/// one; `open_fd`, `read_at`, `write_at`; a Unix socket's descriptors;
+/// `exe_path` against `realpath(argv()[0])`. The same output in the four
+/// modes; the wasm target refuses std.process.
+#[test]
+fn raw_descriptors_in_every_mode() {
+    let dir = std::env::temp_dir().join(format!("pat_cli_raw_fds_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("fds.pat"), RAW_FDS).unwrap();
+    let want = RAW_FDS_OUT;
+    let pat_bin = env!("CARGO_BIN_EXE_pat");
+    let mut runs: Vec<(String, Vec<String>)> = Vec::new();
+    for mode in [&["run"][..], &["run", "--interp"][..]] {
+        let mut argv: Vec<String> = vec![pat_bin.to_string()];
+        argv.extend(mode.iter().map(|a| a.to_string()));
+        argv.push("fds.pat".to_string());
+        let mut full = argv.clone();
+        full.extend(argv);
+        runs.push((mode.join(" "), full));
+    }
+    for (suffix, flags) in [("dev", &[][..]), ("rel", &["--release"][..])] {
+        let st = Command::new(env!("CARGO_BIN_EXE_patc")).args(["fds.pat", "-o", &format!("fds_{}", suffix)]).args(flags).current_dir(&dir).output().unwrap();
+        assert!(st.status.success(), "{}: {}", suffix, String::from_utf8_lossy(&st.stderr));
+        let exe = dir.join(format!("fds_{}", suffix)).display().to_string();
+        runs.push((format!("patc {:?}", flags), vec![exe.clone(), exe]));
+    }
+    for (mode, argv) in runs {
+        let _ = std::fs::remove_file(dir.join("data.bin"));
+        let _ = std::fs::remove_file(dir.join("s.sock"));
+        let st = Command::new(&argv[0]).args(&argv[1..]).current_dir(&dir).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&st.stdout), want, "{}: {}", mode, String::from_utf8_lossy(&st.stderr));
+        assert!(st.status.success(), "{}: {}", mode, String::from_utf8_lossy(&st.stderr));
+    }
+    let st = Command::new(env!("CARGO_BIN_EXE_patc")).args(["fds.pat", "-o", "f.wasm", "--target", "wasm"]).current_dir(&dir).output().unwrap();
+    let err = String::from_utf8_lossy(&st.stderr).to_string();
+    if !(err.contains("needs a WASI sysroot") || err.contains("needs wasm-ld")) {
+        assert!(!st.status.success());
+        assert!(err.contains("does not support std.process (child processes, pipes, descriptors) yet"), "{}", err);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+const RAW_FDS_OUT: &str = "poll an empty pipe: ([], []) waited true\npoll the write end: true\nread an empty pipe: None\nwrite: Some(4)\npoll: true\nread: Some(data)\nread ill-formed: true\nread at the end: true\nsocketpair: Some([255, 65])\nsocketpair back: Some(pong)\nwrite to a closed socket: true\ndecode_utf8_lossy: true\ncat ready: 1\ncat: Some(through the descriptor\n)\nsetsid: leads its session true\nsetsid again: setsid: Operation not permitted (os error 1)\nthis process exists: true\na live child exists: true\nkilled: 137\nan ended child exists: false\nsignal_process on an ended child: true\nread_at: [9, 0, 0, 0, 1, 2, 3] [2] []\ncreated twice: true\nr+: [9, 7, 0]\naccept with none waiting: None\nlistener ready: 1\nserver read: Some(hello)\nlistened twice: true\nconnect to nothing: true\nexe_path: true\n";
+
+const RAW_FDS: &str = r#""""std.process's raw descriptors, run as a parent (the arguments: the
+command that runs this program) or as its child (a last argument
+`child`)."""
+
+from std.args import argv
+from std.time import perf_counter
+from std.crypto import decode_utf8_lossy
+from std.process import (
+    pipe,
+    close_fd,
+    start_process,
+    run_process,
+    poll_fds,
+    read_fd,
+    read_fd_bytes,
+    write_fd,
+    write_fd_bytes,
+    set_blocking,
+    socketpair,
+    open_fd,
+    read_at,
+    write_at,
+    listen_unix_fd,
+    connect_unix_fd,
+    accept_fd,
+    exe_path,
+    getpid,
+    setsid,
+    signal_process,
+    process_exists,
+)
+
+
+def child() throws IoError:
+    """Leave the session, twice.
+
+    throws IoError: never.
+    """
+    match setsid():
+        case Ok(sid):
+            print(f"setsid: leads its session {sid == getpid()}")
+        case Err(e):
+            print(f"setsid failed: {e.message()}")
+    match setsid():
+        case Ok(_):
+            print("setsid again: done")
+        case Err(e):
+            print(f"setsid again: {e.message()}")
+
+
+def pipes() throws IoError:
+    """poll_fds, a read that would block, then data, then the end.
+
+    throws IoError: a pipe failed.
+    """
+    var r, w = pipe()?
+    var t0 = perf_counter()
+    var got = poll_fds([r], [], 0.3)?
+    var waited = perf_counter() - t0
+    print(f"poll an empty pipe: {got} waited {waited >= 0.25 and waited < 10.0}")
+    print(f"poll the write end: {poll_fds([], [w], 0.0)? == ([], [w])}")
+    set_blocking(r, false)?
+    print(f"read an empty pipe: {read_fd(r, 100)?}")
+    print(f"write: {write_fd(w, "xdata", 1)?}")
+    print(f"poll: {poll_fds([r, -1], [], 10.0)? == ([r], [])}")
+    print(f"read: {read_fd(r, 100)?}")
+    write_fd_bytes(w, [uint8(0x61), uint8(0xff), uint8(0x62)])?
+    poll_fds([r], [], 10.0)?
+    print(f"read ill-formed: {read_fd(r, 100)? == Some("a\ufffdb")}")
+    close_fd(w)?
+    poll_fds([r], [], 10.0)?
+    print(f"read at the end: {read_fd(r, 100)? == Some("")}")
+    close_fd(r)?
+    var a, b = socketpair()?
+    write_fd_bytes(a, [uint8(0xff), uint8(0x41)])?
+    print(f"socketpair: {read_fd_bytes(b, 10)?}")
+    write_fd(b, "pong")?
+    print(f"socketpair back: {read_fd(a, 10)?}")
+    close_fd(a)?
+    match write_fd(b, "lost"):
+        case Ok(n):
+            print(f"write to a closed socket: {n}")
+        case Err(e):
+            print(f"write to a closed socket: {e.message().contains("(os error 32)")}")
+    close_fd(b)?
+    print(f"decode_utf8_lossy: {decode_utf8_lossy([uint8(0x61), uint8(0xc3), uint8(0x62)]) == "a\ufffdb"}")
+
+
+def children(cmd: list[str]) throws IoError:
+    """A child's pipes through their descriptors, setsid in a child,
+    process_exists on a live and an ended child.
+
+    cmd: the command that runs this program.
+    throws IoError: a child failed.
+    """
+    var p = start_process(["cat"])?
+    write_fd(p.stdin.fileno(), "through the descriptor\n")?
+    var ready = poll_fds([p.stdout.fileno()], [], 10.0)?
+    print(f"cat ready: {len(ready[0])}")
+    print(f"cat: {read_fd(p.stdout.fileno(), 100)?}")
+    p.wait()
+    var c = cmd.clone()
+    c.append("child")
+    var out = run_process(c)?
+    print(out.out.trim())
+    print(f"this process exists: {process_exists(getpid())}")
+    var s = start_process(["sleep", "30"])?
+    print(f"a live child exists: {process_exists(s.pid)}")
+    signal_process(s.pid, 9)?
+    print(f"killed: {s.wait()}")
+    print(f"an ended child exists: {process_exists(s.pid)}")
+    match signal_process(s.pid, 0):
+        case Ok(_):
+            print("signal_process on an ended child: Ok")
+        case Err(e):
+            print(f"signal_process on an ended child: {e.message().contains("(os error 3)")}")
+
+
+def files() throws IoError:
+    """open_fd, read_at and write_at.
+
+    throws IoError: a file failed.
+    """
+    var fd = open_fd("data.bin", "x", 0o600)?
+    write_at(fd, [uint8(1), uint8(2), uint8(3)], 4)?
+    write_at(fd, [uint8(9)], 0)?
+    close_fd(fd)?
+    var rd = open_fd("data.bin")?
+    print(f"read_at: {read_at(rd, 0, 100)?} {read_at(rd, 5, 1)?} {read_at(rd, 7, 4)?}")
+    close_fd(rd)?
+    match open_fd("data.bin", "x"):
+        case Ok(_):
+            print("created twice")
+        case Err(e):
+            print(f"created twice: {e.message().contains("(os error 17)")}")
+    var rw = open_fd("data.bin", "r+", 0o600, false)?
+    write_at(rw, [uint8(7)], 1)?
+    print(f"r+: {read_at(rw, 0, 3)?}")
+    close_fd(rw)?
+
+
+def sockets() throws IoError:
+    """A Unix socket's descriptors: listen, accept, connect.
+
+    throws IoError: a socket failed.
+    """
+    var l = listen_unix_fd("s.sock")?
+    print(f"accept with none waiting: {accept_fd(l)?}")
+    var c = connect_unix_fd("s.sock")?
+    var ready = poll_fds([l], [], 10.0)?
+    print(f"listener ready: {len(ready[0])}")
+    var srv = -1
+    match accept_fd(l)?:
+        case Some(fd):
+            srv = fd
+        case None:
+            print("accept: none")
+    write_fd(c, "hello")?
+    print(f"server read: {read_fd(srv, 100)?}")
+    match listen_unix_fd("s.sock"):
+        case Ok(_):
+            print("listened twice")
+        case Err(e):
+            print(f"listened twice: {e.message().contains("Address already in use")}")
+    match connect_unix_fd("none.sock"):
+        case Ok(_):
+            print("connected to nothing")
+        case Err(e):
+            print(f"connect to nothing: {e.message().contains("(os error 2)")}")
+    close_fd(c)?
+    close_fd(srv)?
+    close_fd(l)?
+
+
+def main() throws IoError:
+    """Each part, or the child's.
+
+    throws IoError: a failure.
+    """
+    var args = argv()
+    if len(args) > 0 and args[len(args) - 1] == "child":
+        child()
+        return
+    pipes()
+    children(args)
+    files()
+    sockets()
+    print(f"exe_path: {exe_path()? == realpath(args[0])?}")
+"#;
+
 /// std.crypto's Ed25519 on RFC 8032's test vectors (section 7.1, all
 /// five): each seed gives its public key and its signature, which
 /// verifies; another message or S + L in place of S does not. The same

@@ -4146,6 +4146,11 @@ int main(int argc, char **argv) {
 #include <signal.h>
 #include <sys/wait.h>
 #include <fcntl.h>
+#if defined(__APPLE__)
+#include <mach-o/dyld.h>
+#elif defined(__FreeBSD__)
+#include <sys/sysctl.h>
+#endif
 extern char **environ;
 #if defined(__GLIBC__)
 /* in glibc since 2.29; declared only under _GNU_SOURCE before 2.34 */
@@ -4221,6 +4226,251 @@ int64_t pat_close_fd(int64_t fd) { return close((int)fd) ? errno : 0; }
 /* Is a descriptor open (fdopen's check before the stream is made)? 0, or
  * the errno (EBADF). */
 int64_t pat_fd_check(int64_t fd) { return fcntl((int)fd, F_GETFD) < 0 ? errno : 0; }
+
+/* ----- std.process's raw descriptors: poll, reads and writes that do
+ * not wait, socket pairs and Unix sockets, files at an offset ----- */
+
+/* A write to a pipe or a socket whose reader is gone is an error (EPIPE),
+ * not the end of the program: the first write ignores SIGPIPE, as a
+ * child's start does. */
+static void fd_no_sigpipe(void) {
+    static int done = 0;
+    if (!__atomic_load_n(&done, __ATOMIC_RELAXED)) {
+        signal(SIGPIPE, SIG_IGN);
+        __atomic_store_n(&done, 1, __ATOMIC_RELAXED);
+    }
+}
+
+/* A socket that says itself it raises no SIGPIPE (macOS, the BSDs). */
+static void fd_sock_nosigpipe(int fd) {
+#ifdef SO_NOSIGPIPE
+    int one = 1;
+    setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof one);
+#else
+    (void)fd;
+#endif
+}
+
+/* std.process's poll_fds(): wait until some of the `n` descriptors of
+ * `fds` are ready, at most `timeout_ms` (no limit when negative).
+ * want[i] is 1 to wait for fds[i] to be readable, 2 writable; it becomes
+ * 1 when the descriptor is ready for that (POLLIN or POLLOUT, or an
+ * error, a hangup or a descriptor that is not open: the read or write
+ * then reports it), 0 when not. A negative descriptor is left out. The
+ * count of ready descriptors (0 at the timeout, or when a signal ended
+ * the wait), or -errno. */
+int64_t pat_fd_poll(const int64_t *fds, int64_t *want, int64_t n, int64_t timeout_ms) {
+    struct pollfd one[1];
+    struct pollfd *p = n <= 1 ? one : (struct pollfd *)malloc(sizeof(struct pollfd) * (size_t)n);
+    if (!p) return -ENOMEM;
+    for (int64_t i = 0; i < n; i++) {
+        p[i].fd = (int)fds[i];
+        p[i].events = want[i] == 2 ? POLLOUT : POLLIN;
+        p[i].revents = 0;
+    }
+    int r = poll(p, (nfds_t)n, timeout_ms < 0 ? -1 : (timeout_ms > INT32_MAX ? INT32_MAX : (int)timeout_ms));
+    int e = errno;
+    int64_t ready = 0;
+    for (int64_t i = 0; i < n; i++) {
+        int hit = r > 0 && (p[i].revents & (p[i].events | POLLERR | POLLHUP | POLLNVAL)) != 0;
+        want[i] = hit;
+        ready += hit;
+    }
+    if (p != one) free(p);
+    if (r < 0) return e == EINTR ? 0 : -e;
+    return ready;
+}
+
+/* std.process's read_fd(): what a descriptor has, at most n bytes: the
+ * count (0 at the end), or -errno (EAGAIN: nothing there yet on a
+ * non-blocking descriptor). */
+int64_t pat_fd_read(int64_t fd, uint8_t *buf, int64_t n) {
+    ssize_t r = read((int)fd, buf, (size_t)n);
+    return r < 0 ? -(int64_t)errno : (int64_t)r;
+}
+
+/* std.process's write_fd(): as many of the n bytes at p as the
+ * descriptor takes now: the count, or -errno (EAGAIN: full). */
+int64_t pat_fd_write(int64_t fd, const uint8_t *p, int64_t n) {
+    fd_no_sigpipe();
+    ssize_t r = write((int)fd, p, (size_t)n);
+    return r < 0 ? -(int64_t)errno : (int64_t)r;
+}
+
+/* std.process's set_blocking(): 0, or the errno */
+int64_t pat_fd_set_blocking(int64_t fd, int64_t blocking) {
+    int fl = fcntl((int)fd, F_GETFL, 0);
+    if (fl < 0) return errno;
+    fl = blocking ? (fl & ~O_NONBLOCK) : (fl | O_NONBLOCK);
+    return fcntl((int)fd, F_SETFL, fl) < 0 ? errno : 0;
+}
+
+/* std.process's socketpair(): two connected Unix domain stream sockets,
+ * close-on-exec, in out[0] and out[1]. 0, or the errno. */
+int64_t pat_fd_socketpair(int64_t *out) {
+    int fd[2];
+    pthread_mutex_lock(&g_spawn_mu);
+    if (socketpair(AF_UNIX, SOCK_STREAM, 0, fd)) {
+        int e = errno;
+        pthread_mutex_unlock(&g_spawn_mu);
+        return e;
+    }
+    fcntl(fd[0], F_SETFD, FD_CLOEXEC);
+    fcntl(fd[1], F_SETFD, FD_CLOEXEC);
+    pthread_mutex_unlock(&g_spawn_mu);
+    fd_sock_nosigpipe(fd[0]);
+    fd_sock_nosigpipe(fd[1]);
+    out[0] = fd[0];
+    out[1] = fd[1];
+    return 0;
+}
+
+/* std.process's open_fd(): how 0 reads, 1 reads and writes an existing
+ * file, 2 creates a new one for writing with the permission bits `perm`
+ * (an existing path, a link included, is EEXIST); `follow` 0 refuses a
+ * link as the last component (ELOOP). Close-on-exec. The descriptor, or
+ * -errno. */
+int64_t pat_fd_open(const char *path, int64_t how, int64_t perm, int64_t follow) {
+    int flags = how == 0 ? O_RDONLY : how == 1 ? O_RDWR : (O_WRONLY | O_CREAT | O_EXCL);
+    if (!follow) flags |= O_NOFOLLOW;
+    int fd = open(path, flags | O_CLOEXEC, (mode_t)(perm & 07777));
+    return fd < 0 ? -(int64_t)errno : fd;
+}
+
+/* std.process's read_at(): at most n bytes at offset `off` of a file:
+ * the count (0 at the end), or -errno. */
+int64_t pat_fd_pread(int64_t fd, uint8_t *buf, int64_t n, int64_t off) {
+    for (;;) {
+        ssize_t r = pread((int)fd, buf, (size_t)n, (off_t)off);
+        if (r >= 0) return (int64_t)r;
+        if (errno != EINTR) return -(int64_t)errno;
+    }
+}
+
+/* std.process's write_at(): all of the n bytes at p, at offset `off` of
+ * a file. 0, or the errno. */
+int64_t pat_fd_pwrite(int64_t fd, const uint8_t *p, int64_t n, int64_t off) {
+    while (n > 0) {
+        ssize_t r = pwrite((int)fd, p, (size_t)n, (off_t)off);
+        if (r < 0) {
+            if (errno == EINTR) continue;
+            return errno;
+        }
+        p += r;
+        off += r;
+        n -= r;
+    }
+    return 0;
+}
+
+/* A Unix domain stream socket, close-on-exec: the descriptor, or -errno
+ * (ENAMETOOLONG for a path its address cannot hold). */
+static int fd_unix_socket(const char *path, struct sockaddr_un *a) {
+    memset(a, 0, sizeof *a);
+    a->sun_family = AF_UNIX;
+    if (strlen(path) >= sizeof a->sun_path) return -ENAMETOOLONG;
+    strcpy(a->sun_path, path);
+    pthread_mutex_lock(&g_spawn_mu);
+    int fd = socket(AF_UNIX, SOCK_STREAM, 0);
+    int e = errno;
+    if (fd >= 0) fcntl(fd, F_SETFD, FD_CLOEXEC);
+    pthread_mutex_unlock(&g_spawn_mu);
+    if (fd < 0) return -e;
+    fd_sock_nosigpipe(fd);
+    return fd;
+}
+
+/* std.process's listen_unix_fd(): a Unix domain stream socket bound at
+ * a path and listening, non-blocking (accept_fd answers at once). The
+ * descriptor, or -errno (EADDRINUSE: the path exists). */
+int64_t pat_fd_listen_unix(const char *path) {
+    struct sockaddr_un a;
+    int fd = fd_unix_socket(path, &a);
+    if (fd < 0) return fd;
+    if (bind(fd, (struct sockaddr *)&a, sizeof a) < 0 || listen(fd, 128) < 0) {
+        int e = errno;
+        close(fd);
+        return -e;
+    }
+    fcntl(fd, F_SETFL, fcntl(fd, F_GETFL, 0) | O_NONBLOCK);
+    return fd;
+}
+
+/* std.process's connect_unix_fd(): a blocking Unix domain stream socket
+ * connected to a path. The descriptor, or -errno (ENOENT, ECONNREFUSED:
+ * nothing listens there). */
+int64_t pat_fd_connect_unix(const char *path) {
+    struct sockaddr_un a;
+    int fd = fd_unix_socket(path, &a);
+    if (fd < 0) return fd;
+    for (;;) {
+        if (connect(fd, (struct sockaddr *)&a, sizeof a) == 0) return fd;
+        if (errno != EINTR) break;
+    }
+    int e = errno;
+    close(fd);
+    return -e;
+}
+
+/* std.process's accept_fd(): the next connection of a listening socket,
+ * close-on-exec and blocking. The descriptor, or -errno (EAGAIN: none
+ * waits on a non-blocking listener). */
+int64_t pat_fd_accept(int64_t fd) {
+    pthread_mutex_lock(&g_spawn_mu);
+    int c = accept((int)fd, NULL, NULL);
+    int e = errno;
+    if (c >= 0) fcntl(c, F_SETFD, FD_CLOEXEC);
+    pthread_mutex_unlock(&g_spawn_mu);
+    if (c < 0) return -e;
+    /* a listener's O_NONBLOCK passes to the connection on the BSDs and
+     * macOS, not on Linux: blocking on every system */
+    fcntl(c, F_SETFL, fcntl(c, F_GETFL, 0) & ~O_NONBLOCK);
+    fd_sock_nosigpipe(c);
+    return c;
+}
+
+/* std.process's exe_path(): the running executable's absolute path,
+ * links resolved, into buf (n bytes): its length, or -errno. */
+int64_t pat_proc_exe_path(uint8_t *buf, int64_t n) {
+    char raw[4096];
+#if defined(__APPLE__)
+    uint32_t size = sizeof raw;
+    if (_NSGetExecutablePath(raw, &size) != 0) return -ENAMETOOLONG;
+#elif defined(__FreeBSD__)
+    int mib[4] = {CTL_KERN, KERN_PROC, KERN_PROC_PATHNAME, -1};
+    size_t size = sizeof raw;
+    if (sysctl(mib, 4, raw, &size, NULL, 0) != 0) return -(int64_t)errno;
+#else
+    ssize_t len = readlink("/proc/self/exe", raw, sizeof raw - 1);
+    if (len < 0) return -(int64_t)errno;
+    raw[len] = 0;
+#endif
+    char *real = realpath(raw, NULL);
+    if (!real) return -(int64_t)errno;
+    size_t len_ = strlen(real);
+    if ((int64_t)len_ > n) {
+        free(real);
+        return -ENAMETOOLONG;
+    }
+    memcpy(buf, real, len_);
+    free(real);
+    return (int64_t)len_;
+}
+
+/* std.process's getpid() */
+int64_t pat_proc_getpid(void) { return (int64_t)getpid(); }
+
+/* std.process's setsid(): the new session's id (this process's), or
+ * -errno (EPERM: this process already leads a process group). */
+int64_t pat_proc_setsid(void) {
+    pid_t s = setsid();
+    return s < 0 ? -(int64_t)errno : (int64_t)s;
+}
+
+/* std.process's signal_process() and process_exists() (signal 0): 0, or
+ * the errno (ESRCH: no such process; EPERM: one this user may not
+ * signal). */
+int64_t pat_proc_signal(int64_t pid, int64_t sig) { return kill((pid_t)pid, (int)sig) < 0 ? errno : 0; }
 
 #if !defined(__APPLE__)
 #include <dirent.h>
