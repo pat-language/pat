@@ -1,7 +1,8 @@
-# Builds and tests the compiler on every push to main, every pull
-# request into main and on demand (`gh workflow run CI`), on Linux
-# (x86-64) and macOS (arm64): `cargo build`, `cargo test`, then the
-# four-mode sweep (tools/sweep.sh: every example
+# Builds and tests the compiler: on Linux (x86-64) at every push to
+# main and every pull request into main; on Linux and macOS (arm64)
+# every Monday and on demand (`gh workflow run CI`). The full check
+# covers macOS before each push. Each job runs `cargo build`,
+# `cargo test`, then the four-mode sweep (tools/sweep.sh: every example
 # in the interpreter, the JIT, Cranelift and LLVM, outputs identical).
 #
 # The runners have no GPU, no WASI toolchain and no cross sysroot: the
@@ -17,6 +18,8 @@ on:
   pull_request:
     branches: [main]
   workflow_dispatch:
+  schedule:
+    - cron: "0 4 * * 1"
 
 permissions:
   contents: read
@@ -31,7 +34,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        os: ${{ fromJSON((github.event_name == 'push' || github.event_name == 'pull_request')
+          && '["ubuntu-latest"]' || '["ubuntu-latest", "macos-latest"]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 150
     env:
