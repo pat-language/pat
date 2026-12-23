@@ -154,7 +154,7 @@ impl Interp {
         if unwinding {
             super::unwinding(true);
         }
-        self.drop_mir_names(env, &block.drops);
+        self.drop_mir_names(env, &block.drops, matches!(result, Err(Signal::Panic(_))));
         if unwinding {
             super::unwinding(false);
         }
@@ -187,7 +187,7 @@ impl Interp {
     /// Run the static drop list: owned bindings in reverse declaration
     /// order. Bindings already moved out or `del`et are skipped (their
     /// slot is empty — no double drop).
-    fn drop_mir_names(&mut self, env: &Rc<Env>, drops: &[String]) {
+    fn drop_mir_names(&mut self, env: &Rc<Env>, drops: &[String], panicking: bool) {
         // the owned bindings are taken out first, then every other
         // binding of the ending scope (its borrows) lets go: a value
         // whose only remaining holder is this scope is dropped, one a
@@ -196,7 +196,15 @@ impl Interp {
         // away (`x = y`, then `take(y)`): the value goes with it, as
         // the compiled modes release the borrow's reference (an `own
         // ptr` is freed by its owner only)
-        let owned: Vec<Value> = drops.iter().filter_map(|name| env.take_if_present(name)).collect();
+        let mut owned: Vec<Value> = drops.iter().filter_map(|name| env.take_if_present(name)).collect();
+        // a panic unwinds the function's own values first, then what its
+        // caller holds for it (a temporary argument it borrows): the
+        // compiled modes walk their frames innermost first
+        if panicking {
+            for v in std::mem::take(&mut owned) {
+                self.run_drop(v);
+            }
+        }
         for v in env.take_values() {
             if !matches!(v, Value::Ptr(_)) {
                 self.run_drop(v);
@@ -247,7 +255,21 @@ impl Interp {
             }
             MirStmtKind::Assign { target, value } => {
                 let v = self.eval_mir_expr(env, value)?;
-                self.assign_mir_place(env, target, v)
+                if matches!(target.kind, MirExprKind::Name(_)) {
+                    return self.assign_mir_place(env, target, v);
+                }
+                // a place that fails (an index out of bounds, one whose
+                // evaluation raises) lets the value go
+                let held = v.clone();
+                let r = self.assign_mir_place(env, target, v);
+                if r.is_err() {
+                    self.drop_held(vec![held]);
+                } else {
+                    // (a store whose old value's drop emptied the place's
+                    // holder: the statement was the last to hold it)
+                    self.done_with(held, None);
+                }
+                r
             }
             MirStmtKind::AugAssign { target, op, value } => {
                 // `c[f()] += v` evaluates the index once (Python's rule,
@@ -604,7 +626,9 @@ impl Interp {
     /// After a call of `f` with `args`: the `var` params its function
     /// rebound, written back to the argument places (a name, a field, an
     /// element).
-    fn write_back_var_params(&mut self, env: &Rc<Env>, f: Value, callee: &MirExpr, args: &[MirExpr]) -> InterpResult<()> {
+    /// A panic abandons what was not written back yet: a field or an
+    /// element keeps its value, and the new one goes.
+    fn write_back_var_params(&mut self, env: &Rc<Env>, f: Value, callee: &MirExpr, args: &[MirExpr], panicking: bool) -> InterpResult<()> {
         let Some((func, out)) = self.var_out.take() else { return Ok(()) };
         // the function called, and how many leading params are not the
         // call's arguments (a closure's captures)
@@ -625,7 +649,9 @@ impl Interp {
                 _ => None,
             };
             let Some(a) = receiver.or_else(|| i.checked_sub(lead).and_then(|j| args.get(j))) else { continue };
-            if matches!(a.kind, MirExprKind::Name(_) | MirExprKind::Attr { .. } | MirExprKind::Index { .. }) {
+            if panicking && !matches!(a.kind, MirExprKind::Name(_)) {
+                self.drop_held(vec![v]);
+            } else if matches!(a.kind, MirExprKind::Name(_) | MirExprKind::Attr { .. } | MirExprKind::Index { .. }) {
                 self.assign_mir_place(env, a, v)?;
             }
         }
@@ -658,6 +684,37 @@ impl Interp {
             }
         }
         super::unwinding(false);
+    }
+
+    /// A runtime function returned (or failed): the receiver and the
+    /// arguments it was lent, each dropped if nothing holds it any more
+    /// (first to last, as the compiled modes release them after the
+    /// call; last to first on a panic, as they unwind).
+    fn args_done(&mut self, recv: Value, lent: Vec<Value>, r: &InterpResult<Value>) {
+        let out = r.as_ref().ok();
+        if r.is_err() {
+            super::unwinding(true);
+            for v in lent.into_iter().rev() {
+                self.done_with(v, out);
+            }
+            self.done_with(recv, out);
+            super::unwinding(false);
+        } else {
+            for v in lent {
+                self.done_with(v, out);
+            }
+            self.done_with(recv, out);
+        }
+    }
+
+    /// A temporary its consumer is done with: dropped when nothing else
+    /// holds it (a place's value has its place; `out`, the consumer's
+    /// result, may be a part of it). A pointer read out of it is not
+    /// counted: the value then stays.
+    fn done_with(&mut self, v: Value, out: Option<&Value>) {
+        if !matches!(v, Value::Ptr(_)) && !matches!(out, Some(Value::Ptr(_))) {
+            self.run_drop(v);
+        }
     }
 
     // ----- expressions -----
@@ -890,9 +947,26 @@ impl Interp {
                         };
                     }
                 }
+                // `print` takes its arguments one by one: each evaluated,
+                // its text made, let go
+                let printed = matches!(&f, Value::Builtin(n, _) if n == "print" || n == "eprint");
                 let mut argv = Vec::new();
                 for a in args {
-                    let v = self.eval_held(env, a, &mut argv)?;
+                    let mut v = match self.eval_held(env, a, &mut argv) {
+                        Ok(v) => v,
+                        Err(s) => {
+                            // the function value goes last: a temporary
+                            // receiver, held by the bound method made for
+                            // the call
+                            self.drop_held(vec![f]);
+                            return Err(s);
+                        }
+                    };
+                    if printed {
+                        let text = self.display_value(&v);
+                        self.done_with(v, None);
+                        v = Value::Str(Rc::new(text?));
+                    }
                     argv.push(v);
                 }
                 // the keywords' values held with the arguments while the
@@ -904,13 +978,13 @@ impl Interp {
                 }
                 let kwargs: Vec<(String, Value)> = keywords.iter().map(|(n, _)| n.clone()).zip(argv.split_off(n_pos)).collect();
                 self.var_out = None;
-                // a receiver moved into its method (`own self`): the bound
-                // method made for the call lets it go, so the method holds
-                // it alone and its scope's end drops it
+                // the bound method made for the call lets its receiver go:
+                // the method holds alone one moved into it (`own self`) or
+                // a temporary, and its scope's end drops it
                 let mut f = f;
                 let moved_recv = matches!(&func.kind, MirExprKind::Attr { value, .. } if matches!(value.kind, MirExprKind::Move { .. }));
                 let alone = match &f {
-                    Value::BoundMethod(bm) => moved_recv && Rc::strong_count(bm) == 1 && Rc::weak_count(bm) == 0,
+                    Value::BoundMethod(bm) => (moved_recv || kwargs.is_empty()) && Rc::strong_count(bm) == 1 && Rc::weak_count(bm) == 0,
                     _ => false,
                 };
                 let r = match &mut f {
@@ -926,15 +1000,32 @@ impl Interp {
                             }
                             BoundKind::Native(m) => {
                                 let m = *m;
-                                m(self, recv, argv)
+                                if moved_recv {
+                                    m(self, recv, argv)
+                                } else {
+                                    // the runtime's method borrows its
+                                    // receiver and its arguments: what it
+                                    // did not keep goes after it
+                                    let lent = argv.clone();
+                                    let r = m(self, recv.clone(), argv);
+                                    self.args_done(recv, lent, &r);
+                                    r
+                                }
                             }
                         }
                     }
-                    _ => self.call_value(f.clone(), argv, kwargs),
+                    // (what a constructor took is held by its value)
+                    Value::MirFunction(_) | Value::MirClosure(_) | Value::BoundMethod(_) => self.call_value(f.clone(), argv, kwargs),
+                    _ => {
+                        let lent = argv.clone();
+                        let r = self.call_value(f.clone(), argv, kwargs);
+                        self.args_done(Value::None, lent, &r);
+                        r
+                    }
                 };
                 // a raise leaves the callee's writes made so far, as a
                 // place written in place does
-                let wb = self.write_back_var_params(env, f, func, args);
+                let wb = self.write_back_var_params(env, f, func, args, matches!(r, Err(Signal::Panic(_))));
                 match r {
                     Ok(v) => {
                         // a task handle the call let go unended (in a
@@ -952,7 +1043,8 @@ impl Interp {
             }
             MirExprKind::Attr { value, name } => {
                 let v = self.eval_mir_expr(env, value)?;
-                let attr = self.eval_attr(v, name)?;
+                let attr = self.eval_attr(v.clone(), name)?;
+                self.done_with(v, Some(&attr));
                 // a `var self` method requires a mutable (`var`) receiver
                 // binding (spec/ownership.md)
                 if let (Some(n), Value::BoundMethod(bm)) = (hir_root_name(value), &attr) {
@@ -994,7 +1086,9 @@ impl Interp {
                 if let (Value::Ptr(p), Value::Int(i)) = (&v, &i) {
                     return self.ptr_read(p, *i, false);
                 }
-                self.index_get(v, i)
+                let r = self.index_get(v.clone(), i);
+                self.args_done(v, Vec::new(), &r);
+                r
             }
             MirExprKind::Slice { value, lower: lo_expr, upper: hi_expr } => {
                 let v = self.eval_mir_expr(env, value)?;
@@ -1043,7 +1137,9 @@ impl Interp {
             }
             MirExprKind::Display { expr } => {
                 let v = self.eval_mir_expr(env, expr)?;
-                Ok(Value::Str(Rc::new(self.display_value(&v)?)))
+                let text = self.display_value(&v);
+                self.done_with(v, None);
+                Ok(Value::Str(Rc::new(text?)))
             }
             // lambda lifting: create a closure over the lifted function
             // with the captured values (a shared-borrow snapshot taken

@@ -1928,6 +1928,14 @@ impl Interp {
                     }
                 }
             }
+            // a method bound for a call that did not take place
+            Value::BoundMethod(bm) => {
+                if let Ok(bm) = Rc::try_unwrap(bm) {
+                    if !matches!(bm.receiver, Value::Ptr(_)) {
+                        self.run_drop(bm.receiver);
+                    }
+                }
+            }
             // a future never driven: its arguments let go with it
             Value::MirFuture(f) => {
                 if let Ok(f) = Rc::try_unwrap(f) {

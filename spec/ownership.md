@@ -19,6 +19,12 @@ checker enforces the rules at compile time; borrows have zero runtime cost.
   those (a list, set, dict, tuple, Option, Result, an enum's payload, a
   class's field, an Arc, Rc or Mutex). Plain memory stays until the process
   ends.
+- A statement's temporaries of those types go with them: the arguments and
+  the receiver a call was given, the operands and the elements evaluated
+  before the one that panicked. Each is dropped once, the last evaluated
+  first, after the values of the function called and before the locals of the
+  function that evaluated them. An argument an `own` parameter took is the
+  called function's to drop.
 - `del x` drops the value early; the binding becomes unusable.
 
 ## 2. Assignment

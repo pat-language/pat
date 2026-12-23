@@ -151,6 +151,45 @@ struct WriteBack {
     extra: Vec<(String, VarSlot)>,
     target: WriteTarget,
     release: Vec<Value>,
+    /// `slot` is in the panic frame: NULLed before its value is let go
+    framed: bool,
+}
+
+/// The panic frame's slots for a function's owned temporaries (a call's
+/// arguments and receiver, a literal's elements, an operand) whose type
+/// can run a `drop`: a slot holds the value while its consumer does, and
+/// NULL otherwise. The slots are NULLed and registered at the function's
+/// entry, so what a slot holds is right on every path; a temporary of a
+/// type without a `drop` takes none and costs nothing.
+#[derive(Default)]
+struct TempSlots {
+    /// where the entry block takes the registrations (after its
+    /// `pat_frame_push`); none: the function has no panic frame
+    entry: Option<usize>,
+    /// a temporary's value → the slot that holds it
+    of: HashMap<Value, StackSlot>,
+    /// every slot: itself, the word's offset, its index in the frame
+    regs: Vec<(StackSlot, i32, i64)>,
+    /// the slots the statements being lowered took, by index
+    live: Vec<TempSlot>,
+    /// the slots of the statements before, to take again
+    free: Vec<(i64, StackSlot)>,
+    /// the index after the last binding's (a temporary's is above it:
+    /// the frame is walked from the last to the first, and a statement's
+    /// temporaries go before the locals)
+    floor: i64,
+    /// lowering a program's function (not a trampoline or a wrapper)
+    body: bool,
+}
+
+/// A temporary's slot in use.
+struct TempSlot {
+    index: i64,
+    slot: StackSlot,
+    /// its consumer may still hold it on an error's way out
+    held: bool,
+    /// a word of an argument's own aggregate or box: not taken again
+    own: bool,
 }
 
 /// A trampoline's `var` parameter to give back after the call.
@@ -327,6 +366,9 @@ fn build_program<M: Module>(
         borrowed_params: HashSet::new(),
         moved_slots: HashSet::new(),
         pending_temps: Vec::new(),
+        temps: TempSlots::default(),
+        top_body: false,
+        self_can_drop: None,
         frame_pushed: false,
         frame_n: 0,
         frame_names: HashMap::new(),
@@ -1278,6 +1320,15 @@ struct Codegen<M: Module> {
     /// `emit_drops_all` (always a terminal path: return, raise, error
     /// propagation) when a later sub-expression raised first
     pending_temps: Vec<Value>,
+    /// the owned temporaries a panic must drop, each in a slot of the
+    /// function's panic frame while its consumer holds it
+    temps: TempSlots,
+    /// lowering the body of the module's entry point itself (not a
+    /// function lifted out of it): its frame holds temporaries only
+    top_body: bool,
+    /// can the class of the method being defined run a `drop`? (none: not
+    /// a method)
+    self_can_drop: Option<bool>,
     /// the parameters of the function being lowered that are shared
     /// borrows (not `var`, not `own`, never rebound or shadowed in the
     /// body), `self` of a `def m(self)` included: no argument of a call
@@ -1633,7 +1684,11 @@ impl<M: Module> Codegen<M> {
                 break;
             }
         }
-        let needs = p.needs || p.owning.iter().any(|n| p.can.get(n).copied().unwrap_or(true));
+        // a method's `self`, lent: its class's answer
+        if let (false, Some(can)) = (p.owning.contains("self"), self.self_can_drop) {
+            p.can.insert("self".to_string(), can);
+        }
+        let needs = p.needs || p.owning.iter().any(|n| p.can.get(n).copied().unwrap_or(true)) || self.holds_temps(&f.body.stmts, &p.can);
         (p.can, needs)
     }
 
@@ -1643,7 +1698,7 @@ impl<M: Module> Codegen<M> {
     fn frame_registers(&self, name: &str) -> Result<bool, String> {
         // the module's top-level statements have no frame: what they bind
         // lives as long as the program
-        if self.in_top && !self.frame_pushed {
+        if self.top_body || (self.in_top && !self.frame_pushed) {
             return Ok(false);
         }
         let can = self.frame_names.get(name).copied().unwrap_or(true);
@@ -1655,6 +1710,9 @@ impl<M: Module> Codegen<M> {
         Ok(can)
     }
 }
+
+/// sizeof(PatFrame) (runtime/c): prev, inl[8], slots, nslots, cap.
+const PANIC_FRAME_BYTES: u32 = 96;
 
 fn new_slot(builder: &mut FunctionBuilder) -> StackSlot {
     builder.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 8, 3))
@@ -2080,7 +2138,7 @@ impl<M: Module> Codegen<M> {
         let name = format!("__chain{}", i);
         chain_vars.insert(name.clone(), vs);
         let held = if repr == Repr::Boxed {
-            self.guard_temp(builder, v)?;
+            self.guard_temp(builder, v, e)?;
             Some(v)
         } else {
             None
@@ -2175,6 +2233,333 @@ impl<M: Module> Codegen<M> {
         let i = builder.ins().iconst(types::I64, self.frame_n);
         self.call_rt(builder, self.rt.frame_add, &[addr, i])?;
         self.frame_n += 1;
+        self.temps.floor = self.frame_n;
+        Ok(())
+    }
+
+    // ----- temporaries a panic drops -----
+
+    /// Can releasing this expression's value, a temporary, run a `drop`?
+    /// (`names`: whether each binding's value can. A closure drops what
+    /// it captured.)
+    fn temp_can_drop(&self, e: &crate::mir::MirExpr, names: &HashMap<String, bool>) -> bool {
+        let named = |n: &String| names.get(n).or_else(|| self.drop_types.globals.get(n)).copied().unwrap_or(true);
+        match &e.kind {
+            MirExprKind::Int(_)
+            | MirExprKind::Float(_)
+            | MirExprKind::NumLit(..)
+            | MirExprKind::Str(_)
+            | MirExprKind::Char(_)
+            | MirExprKind::Bool(_)
+            | MirExprKind::None
+            | MirExprKind::Display { .. } => false,
+            // a simd's lane, an array's element, a str's character
+            MirExprKind::Index { value, .. }
+                if matches!(value.ty.as_ref().map(crate::codegen::strip_qual), Some(crate::check::Type::Simd(..) | crate::check::Type::Array(..) | crate::check::Type::Str)) =>
+            {
+                false
+            }
+            // a variant without a payload, a function
+            MirExprKind::Name(n) if !names.contains_key(n) && (matches!(self.variants.get(n), Some((_, 0))) || self.funcs.contains_key(n)) => false,
+            // its payload's answer (`x == Ok(2)` leaves the error's type open)
+            MirExprKind::Call { func, args, .. } if matches!(&func.kind, MirExprKind::Name(n) if matches!(n.as_str(), "Ok" | "Err" | "Some")) => {
+                args.iter().any(|a| self.temp_can_drop(a, names))
+            }
+            MirExprKind::ClosureNew { captures, .. } => captures.iter().any(named),
+            MirExprKind::Name(n) | MirExprKind::Move { name: n } if e.ty.is_none() => named(n),
+            _ => self.drop_types.can_drop_opt(e.ty.as_ref()),
+        }
+    }
+
+    /// Does lowering these statements hold a temporary that can run a
+    /// `drop`? (Nested functions excepted: each has a frame of its own.)
+    fn holds_temps(&self, b: &[crate::mir::MirStmt], names: &HashMap<String, bool>) -> bool {
+        use crate::mir::MirStmtKind as K;
+        // a value held while another expression runs or its consumer does
+        let held = |e: &crate::mir::MirExpr| self.temp_held(e, false, names) || self.holds_temps_in(e, names);
+        let within = |e: &crate::mir::MirExpr| self.holds_temps_in(e, names);
+        let block = |b: &MirBlock| self.holds_temps(&b.stmts, names);
+        b.iter().any(|st| match &st.kind {
+            K::Let { value: e, .. } | K::Expr { expr: e } | K::Return { value: Some(e) } | K::Raise { value: e } => within(e),
+            K::LetUnwrap { value: e, .. } => held(e),
+            K::Assign { target, value } | K::AugAssign { target, value, .. } => match &target.kind {
+                MirExprKind::Name(_) => within(value),
+                _ => held(value) || within(target),
+            },
+            K::Assert { test, msg } => within(test) || msg.as_ref().is_some_and(held),
+            K::Panic { msg } => msg.as_ref().is_some_and(held),
+            K::If { cond, body, elifs, orelse } => {
+                within(cond) || block(body) || elifs.iter().any(|(c, b)| within(c) || block(b)) || orelse.as_ref().is_some_and(block)
+            }
+            K::While { cond, body } => within(cond) || block(body),
+            K::For { iter, body, .. } => within(iter) || block(body),
+            // (the body is lifted)
+            K::Try { handlers, orelse, finally, .. } => {
+                handlers.iter().any(|h| block(&h.body)) || orelse.as_ref().is_some_and(block) || finally.as_ref().is_some_and(block)
+            }
+            K::Block { block: b } | K::Unsafe { body: b } => block(b),
+            _ => false,
+        })
+    }
+
+    /// `holds_temps` of an expression's operands, at any depth.
+    fn holds_temps_in(&self, e: &crate::mir::MirExpr, names: &HashMap<String, bool>) -> bool {
+        let operands: Vec<&crate::mir::MirExpr> = match &e.kind {
+            // lifted: a function of its own, given its captures
+            MirExprKind::Lambda { .. } => return false,
+            MirExprKind::ClosureNew { captures, .. } => {
+                return captures.iter().any(|n| names.get(n).or_else(|| self.drop_types.globals.get(n)).copied().unwrap_or(true));
+            }
+            MirExprKind::Spawn { .. } => return true,
+            // the function or the method named is not a value held; its
+            // receiver is
+            MirExprKind::Call { func, args, keywords } => {
+                let callee: Option<&crate::mir::MirExpr> = match &func.kind {
+                    MirExprKind::Name(_) => None,
+                    MirExprKind::Attr { value, .. } => Some(value),
+                    _ => Some(func),
+                };
+                callee.into_iter().chain(args.iter()).chain(keywords.iter().map(|(_, x)| x)).collect()
+            }
+            _ => e.children(),
+        };
+        let taken = self.takes_operands(e);
+        let owned = self.owned_operands(e);
+        operands.iter().enumerate().any(|(i, x)| {
+            // a borrowed box is held too when a later operand calls
+            // something
+            let later = operands[i + 1..].iter().any(|y| !Self::calls_nothing(y));
+            let held = !(taken || owned.get(i).copied().unwrap_or(false)) || operands[i + 1..].iter().any(|y| !Self::inert(y));
+            (held && self.temp_held(x, later, names)) || self.holds_temps_in(x, names)
+        })
+    }
+
+    /// A constructor's call or a literal: it only takes its operands,
+    /// each held while the ones after it are evaluated.
+    fn takes_operands(&self, e: &crate::mir::MirExpr) -> bool {
+        match &e.kind {
+            MirExprKind::List(_) | MirExprKind::Set(_) | MirExprKind::Tuple(_) | MirExprKind::Dict(_) => true,
+            MirExprKind::Call { func, .. } => {
+                matches!(&func.kind, MirExprKind::Name(n) if !self.funcs.contains_key(n) && (self.variants.contains_key(n) || self.classes.contains_key(n)))
+            }
+            _ => false,
+        }
+    }
+
+    /// Which operands (a method's receiver first) a call of a known
+    /// function hands over, to an `own` parameter: each is held while the
+    /// ones after it are evaluated, then the callee's.
+    fn owned_operands(&self, e: &crate::mir::MirExpr) -> Vec<bool> {
+        let MirExprKind::Call { func, .. } = &e.kind else { return Vec::new() };
+        let fid = match &func.kind {
+            MirExprKind::Name(n) => self.funcs.get(n).copied(),
+            MirExprKind::Attr { value, name } => self.static_type_name(value).and_then(|t| self.method_fids.get(&(t, name.to_string()))).map(|m| m.0),
+            _ => None,
+        };
+        fid.and_then(|f| self.own_params.get(&f.as_u32())).cloned().unwrap_or_default()
+    }
+
+    /// Can evaluating `e` neither panic nor raise (a name, a literal, a
+    /// closure)?
+    fn inert(e: &crate::mir::MirExpr) -> bool {
+        matches!(
+            e.kind,
+            MirExprKind::Int(_)
+                | MirExprKind::Float(_)
+                | MirExprKind::NumLit(..)
+                | MirExprKind::Str(_)
+                | MirExprKind::Char(_)
+                | MirExprKind::Bool(_)
+                | MirExprKind::None
+                | MirExprKind::Name(_)
+                | MirExprKind::Move { .. }
+                | MirExprKind::ClosureNew { .. }
+        )
+    }
+
+    /// `cover` for an operand a constructor or a literal takes: held
+    /// while `later`, the operands after it, are evaluated.
+    fn cover_taken<'e>(&mut self, builder: &mut FunctionBuilder, v: Value, e: &crate::mir::MirExpr, later: impl IntoIterator<Item = &'e crate::mir::MirExpr>) -> Result<bool, String> {
+        if later.into_iter().all(Self::inert) {
+            return Ok(false);
+        }
+        self.cover(builder, v, e)
+    }
+
+    /// Is this operand a value its consumer holds a reference of its own
+    /// to, that can run a `drop`? A name is lent unless a later operand
+    /// calls something, or its value is held by layout (an enum's, a
+    /// tuple's aggregate), whose box is a fresh one; a global's is read
+    /// with a reference of the statement's own.
+    fn temp_held(&self, e: &crate::mir::MirExpr, later: bool, names: &HashMap<String, bool>) -> bool {
+        use crate::check::Type as T;
+        let lent = matches!(&e.kind, MirExprKind::Name(n) if names.contains_key(n))
+            && !later
+            && matches!(e.ty.as_ref().map(crate::codegen::strip_qual), Some(T::Class(..) | T::List(_) | T::Dict(..) | T::Set(_) | T::Function(..) | T::Task(_) | T::Future(_)));
+        !lent && self.temp_can_drop(e, names)
+    }
+
+    /// A slot of the panic frame for a temporary, above every slot in
+    /// use: a panic drops the last taken first.
+    fn temp_slot(&mut self, builder: &mut FunctionBuilder) -> StackSlot {
+        let above = self.temps.live.last().map_or(0, |t| t.index + 1).max(self.temps.floor);
+        let again = self.temps.free.iter().enumerate().filter(|(_, (i, _))| *i >= above).min_by_key(|(_, (i, _))| *i).map(|(k, _)| k);
+        let (index, slot) = match again {
+            Some(k) => self.temps.free.swap_remove(k),
+            None => {
+                let slot = new_slot(builder);
+                self.temps.regs.push((slot, 0, self.frame_n));
+                self.frame_n += 1;
+                (self.frame_n - 1, slot)
+            }
+        };
+        self.temps.live.push(TempSlot { index, slot, held: true, own: false });
+        slot
+    }
+
+    /// Keep an owned temporary, `e`'s value, in the panic frame until
+    /// its consumer is done with it (`release`, `release_all`) or takes
+    /// it (`disarm_temp`). False when its type runs no `drop`: nothing
+    /// is emitted.
+    fn cover(&mut self, builder: &mut FunctionBuilder, v: Value, e: &crate::mir::MirExpr) -> Result<bool, String> {
+        if self.temps.of.contains_key(&v) {
+            return Ok(true);
+        }
+        if !self.temp_can_drop(e, &self.frame_names) || !self.frames_temps(e)? {
+            return Ok(false);
+        }
+        self.cover_value(builder, v);
+        Ok(true)
+    }
+
+    /// `cover` of a lowered operand the statement owns.
+    fn cover_operand(&mut self, builder: &mut FunctionBuilder, e: &crate::mir::MirExpr, tv: TV, owned: bool) -> Result<(), String> {
+        if owned && tv.repr == Repr::Boxed {
+            self.cover(builder, tv.v, e)?;
+        }
+        Ok(())
+    }
+
+    fn cover_value(&mut self, builder: &mut FunctionBuilder, v: Value) {
+        let slot = self.temp_slot(builder);
+        builder.ins().stack_store(self.pointer_type, v, slot, 0);
+        self.temps.of.insert(v, slot);
+    }
+
+    /// Has this function a frame for its temporaries? The frame plan
+    /// (`holds_temps`) answered before the body was lowered: a temporary
+    /// it missed is an error of the compiler's (a debug build stops; a
+    /// release build leaves the value out of the frame).
+    fn frames_temps(&self, e: &crate::mir::MirExpr) -> Result<bool, String> {
+        if self.temps.entry.is_none() && self.frame_pushed && cfg!(debug_assertions) {
+            return Err(format!("internal: a frame without its entry, for the temporary {:?}", e.kind));
+        }
+        if self.temps.entry.is_none() && self.temps.body && cfg!(debug_assertions) {
+            return Err(format!("internal: a temporary can run a drop on a panic but the function has no panic frame: {:?} of type {:?}", e.kind, e.ty));
+        }
+        Ok(self.temps.entry.is_some())
+    }
+
+    /// An owned aggregate's box words, kept in the panic frame as `cover`
+    /// keeps a value: the values to let go (`uncover_words`) before the
+    /// aggregate is released.
+    fn cover_agg(&mut self, builder: &mut FunctionBuilder, id: u32, addr: Value, e: &crate::mir::MirExpr) -> Result<Vec<Value>, String> {
+        if !self.temp_can_drop(e, &self.frame_names) || !self.frames_temps(e)? {
+            return Ok(Vec::new());
+        }
+        let words: Vec<Value> = self.agg_box_words(builder, id, addr).into_iter().map(|(_, w)| w).collect();
+        for &w in &words {
+            self.cover_value(builder, w);
+        }
+        Ok(words)
+    }
+
+    /// The value left its consumer's hands: its slot emptied.
+    fn uncover(&mut self, builder: &mut FunctionBuilder, v: Value) {
+        if let Some(&slot) = self.temps.of.get(&v) {
+            let zero = builder.ins().iconst(types::I64, 0);
+            builder.ins().stack_store(self.pointer_type, zero, slot, 0);
+        }
+    }
+
+    /// `uncover`, on the way every later path takes.
+    fn uncover_all(&mut self, builder: &mut FunctionBuilder, vs: &[Value]) {
+        for v in vs {
+            self.uncover(builder, *v);
+            self.let_go(*v);
+        }
+    }
+
+    /// The value's slot is empty on every later path: an error's way out
+    /// skips it.
+    fn let_go(&mut self, v: Value) {
+        if let Some(slot) = self.temps.of.get(&v) {
+            for t in self.temps.live.iter_mut().filter(|t| t.slot == *slot) {
+                t.held = false;
+            }
+        }
+    }
+
+    /// A borrowed box a consumer holds a reference of its own to while
+    /// something else runs: the value to give back (`release`).
+    fn hold(&mut self, builder: &mut FunctionBuilder, v: Value, e: &crate::mir::MirExpr) -> Result<Value, String> {
+        let r = self.retain(builder, v)?;
+        // (the retained box by a value of its own: `v` may be read again,
+        // lent or held a second time)
+        Ok(if self.cover(builder, r, e)? { r } else { v })
+    }
+
+    /// A slot that itself holds an argument the callee may give a new
+    /// value (a box, or an enum's aggregate: its box words), in the panic
+    /// frame. False when its type runs no `drop`.
+    fn cover_slot(&mut self, slot: StackSlot, repr: Repr, e: &crate::mir::MirExpr) -> Result<bool, String> {
+        if !matches!(repr, Repr::Boxed | Repr::Enum(_)) || !self.temp_can_drop(e, &self.frame_names) || !self.frames_temps(e)? {
+            return Ok(false);
+        }
+        let offsets = match repr {
+            Repr::Enum(id) => {
+                let l = self.layout(id);
+                if l.nullable {
+                    vec![0]
+                } else {
+                    (0..l.words).filter(|&i| !l.box_tags(i).is_empty()).map(|i| l.word_offset(i) as i32).collect()
+                }
+            }
+            _ => vec![0],
+        };
+        for off in offsets {
+            self.temps.regs.push((slot, off, self.frame_n));
+            self.temps.live.push(TempSlot { index: self.frame_n, slot, held: repr == Repr::Boxed, own: true });
+            self.frame_n += 1;
+        }
+        Ok(true)
+    }
+
+    /// The statement ends: the slots it took serve the next ones.
+    fn end_temps(&mut self, from: usize) {
+        if self.temps.live.len() > from {
+            let ended = self.temps.live.split_off(from);
+            self.temps.of.retain(|_, s| !ended.iter().any(|t| t.slot == *s));
+            self.temps.free.extend(ended.into_iter().filter(|t| !t.own).map(|t| (t.index, t.slot)));
+        }
+    }
+
+    /// The function's body is lowered: its temporaries' slots NULLed and
+    /// registered in its entry block, once, whatever the paths and the
+    /// loops that use them.
+    fn register_temps(&mut self, builder: &mut FunctionBuilder) -> Result<(), String> {
+        let regs = std::mem::take(&mut self.temps.regs);
+        let Some(at) = self.temps.entry.filter(|_| !regs.is_empty()) else { return Ok(()) };
+        let b = builder.create_block();
+        builder.switch_to_block(b);
+        let zero = builder.ins().iconst(types::I64, 0);
+        for (slot, off, index) in regs {
+            builder.ins().stack_store(self.pointer_type, zero, slot, off);
+            let addr = builder.ins().stack_addr(self.pointer_type, slot, off);
+            let i = builder.ins().iconst(types::I64, index);
+            self.call_rt(builder, self.rt.frame_add, &[addr, i])?;
+        }
+        builder.splice_into_entry(b, at);
         Ok(())
     }
 
@@ -3149,6 +3534,7 @@ impl<M: Module> Codegen<M> {
     }
 
     fn release(&mut self, builder: &mut FunctionBuilder, v: Value) -> Result<(), String> {
+        self.uncover(builder, v);
         self.call_rt(builder, self.rt.release, &[v])?;
         Ok(())
     }
@@ -3627,8 +4013,18 @@ impl<M: Module> Codegen<M> {
     }
 
     /// Lower an expression to a box the consumer borrows: (the box,
-    /// whether to release it after use).
+    /// whether to release it after use). A temporary whose type can run
+    /// a `drop` is in the panic frame until then.
     fn lower_boxed(&mut self, builder: &mut FunctionBuilder, e: &crate::mir::MirExpr, vars: &Vars) -> Result<(Value, bool), String> {
+        let (v, rel) = self.lower_boxed_plain(builder, e, vars)?;
+        if rel {
+            self.cover(builder, v, e)?;
+        }
+        Ok((v, rel))
+    }
+
+    /// `lower_boxed` for a consumer that keeps the temporary itself.
+    fn lower_boxed_plain(&mut self, builder: &mut FunctionBuilder, e: &crate::mir::MirExpr, vars: &Vars) -> Result<(Value, bool), String> {
         if let Some(b) = self.borrowed_box_field(builder, e, vars)? {
             return Ok((b, false));
         }
@@ -4138,7 +4534,9 @@ impl<M: Module> Codegen<M> {
         args: &[crate::mir::MirExpr],
         vars: &Vars,
     ) -> Result<Value, String> {
-        if let Some(Repr::Enum(_) | Repr::Addr(_)) = abi.0.first() {
+        // (an `own self` receiver is handed over, as an `own` argument is)
+        let own_self = self.own_params.get(&fid.as_u32()).is_some_and(|o| o.first() == Some(&true));
+        if own_self || matches!(abi.0.first(), Some(Repr::Enum(_) | Repr::Addr(_))) {
             let mut all = vec![recv.clone()];
             all.extend(args.iter().cloned());
             return self.call_typed(builder, fid, abi, &[], &all, vars);
@@ -4150,9 +4548,7 @@ impl<M: Module> Codegen<M> {
         // `self.inner.put(self.grow())`) — the call then goes to the
         // object read, as in the interpreter
         let hold = !rrel && !self.frozen_root(recv) && args.iter().any(|a| !Self::calls_nothing(a)) && !self.unreachable_local(recv, args, vars);
-        if hold {
-            self.retain(builder, r)?;
-        }
+        let r = if hold { self.hold(builder, r, recv)? } else { r };
         let result = self.call_typed(builder, fid, abi, &[r], args, vars)?;
         if rrel || hold {
             self.release(builder, r)?;
@@ -4271,24 +4667,27 @@ impl<M: Module> Codegen<M> {
                     write_backs.push(wb);
                 }
                 Repr::Boxed => {
-                    let (v, rel) = self.lower_boxed(builder, a, vars)?;
+                    let own = own_params.get(pre.len() + i).copied().unwrap_or(false);
+                    let (v, rel) = if own { self.lower_boxed_plain(builder, a, vars)? } else { self.lower_boxed(builder, a, vars)? };
                     // an `own` parameter takes the caller's reference: hand
                     // it over (guarded, so an error path releases it; the
                     // callee drops it at its body's end, not after the call)
-                    if own_params.get(pre.len() + i).copied().unwrap_or(false) {
+                    if own {
                         let v = if rel { v } else { self.retain(builder, v)? };
-                        self.guard_temp(builder, v)?;
+                        if !self.cover_taken(builder, v, a, &args[i + 1..])? {
+                            self.pending_temps.push(v);
+                        }
                         own_temps.push(v);
                         argv.push(v);
                     } else if rel {
-                        self.push_temp(builder, &mut temps, v)?;
+                        self.push_temp(builder, &mut temps, v, a)?;
                         argv.push(v);
                     } else if !self.frozen_root(a) && args[i + 1..].iter().any(|b| !Self::calls_nothing(b)) && !self.unreachable_local(a, &args[i + 1..], vars) {
                         // a borrowed box read before a later argument
                         // calls something (which may give its place a new
                         // value: `xs.append(swap(xs))`) is held for the call
-                        self.retain(builder, v)?;
-                        self.push_temp(builder, &mut temps, v)?;
+                        let v = self.hold(builder, v, a)?;
+                        self.push_temp(builder, &mut temps, v, a)?;
                         argv.push(v);
                     } else {
                         argv.push(v);
@@ -4299,7 +4698,7 @@ impl<M: Module> Codegen<M> {
                 Repr::Enum(id) if self.layout(id).class => {
                     let (addr, rel) = self.class_place(builder, a, id, vars)?;
                     for v in rel {
-                        self.push_temp(builder, &mut temps, v)?;
+                        self.push_temp(builder, &mut temps, v, a)?;
                     }
                     argv.push(addr);
                 }
@@ -4323,7 +4722,8 @@ impl<M: Module> Codegen<M> {
                 Repr::Enum(id) => {
                     let (addr, owned) = self.lower_agg(builder, a, id, vars)?;
                     if owned {
-                        aggs.push((id, addr));
+                        let words = self.cover_agg(builder, id, addr, a)?;
+                        aggs.push((id, addr, words));
                     }
                     argv.push(addr);
                 }
@@ -4334,6 +4734,8 @@ impl<M: Module> Codegen<M> {
             let slot = self.agg_slot(builder, id);
             argv.push(builder.ins().stack_addr(self.pointer_type, slot, 0));
         }
+        // the callee drops what it owns, on a panic too
+        self.disarm_all(builder, &own_temps);
         let func_ref = self.module.declare_func_in_func(fid, builder.func);
         let call = builder.ins().call(func_ref, &argv);
         let result = builder.inst_results(call).first().copied().ok_or_else(|| "call returned nothing".to_string())?;
@@ -4341,8 +4743,8 @@ impl<M: Module> Codegen<M> {
             self.finish_write_back(builder, wb, vars)?;
         }
         self.release_all(builder, &temps)?;
-        self.disarm_all(builder, &own_temps);
-        for (id, addr) in aggs {
+        for (id, addr, words) in aggs {
+            self.uncover_all(builder, &words);
             self.agg_release(builder, id, addr)?;
         }
         Ok(result)
@@ -4415,6 +4817,7 @@ impl<M: Module> Codegen<M> {
         };
         let mut vars2 = vars.clone();
         vars2.extend(extra.iter().cloned());
+        let framed;
         let slot = match repr {
             Repr::Enum(id) => {
                 let (addr, owned) = self.lower_agg(builder, &read, id, &vars2)?;
@@ -4424,6 +4827,7 @@ impl<M: Module> Codegen<M> {
                 if !owned {
                     self.agg_retain(builder, id, dst)?;
                 }
+                framed = self.cover_slot(slot, repr, a)?;
                 slot
             }
             r => {
@@ -4431,10 +4835,11 @@ impl<M: Module> Codegen<M> {
                 let v = if r == Repr::Boxed { self.lower_owned_boxed(builder, &read, &vars2)? } else { self.lower_as(builder, &read, r, &vars2)? };
                 let slot = new_slot(builder);
                 builder.ins().stack_store(self.pointer_type, v, slot, 0);
+                framed = self.cover_slot(slot, r, a)?;
                 slot
             }
         };
-        Ok(WriteBack { repr, in_place: false, slot, value: format!("__wbv{}", n), ty: a.ty.clone(), extra, target, release })
+        Ok(WriteBack { repr, in_place: false, slot, value: format!("__wbv{}", n), ty: a.ty.clone(), extra, target, release, framed })
     }
 
     /// A `var` argument for a parameter passed as the address of a place
@@ -4451,12 +4856,12 @@ impl<M: Module> Codegen<M> {
                     builder.ins().stack_store(self.pointer_type, v, vs.slot, 0);
                 }
                 let addr = builder.ins().stack_addr(self.pointer_type, vs.slot, 0);
-                let wb = WriteBack { repr: pointee, in_place: true, slot: vs.slot, value: n.clone(), ty: None, extra: vec![], target: WriteTarget::Nothing, release: vec![] };
+                let wb = WriteBack { repr: pointee, in_place: true, slot: vs.slot, value: n.clone(), ty: None, extra: vec![], target: WriteTarget::Nothing, release: vec![], framed: false };
                 return Ok((addr, wb));
             }
             if let (false, Some((addr, r))) = (vars.contains_key(n), self.indirect.get(n).copied()) {
                 if r == pointee {
-                    let wb = WriteBack { repr: pointee, in_place: true, slot: new_slot(builder), value: String::new(), ty: None, extra: vec![], target: WriteTarget::Nothing, release: vec![] };
+                    let wb = WriteBack { repr: pointee, in_place: true, slot: new_slot(builder), value: String::new(), ty: None, extra: vec![], target: WriteTarget::Nothing, release: vec![], framed: false };
                     return Ok((addr, wb));
                 }
             }
@@ -4499,9 +4904,16 @@ impl<M: Module> Codegen<M> {
             Repr::Enum(id) => {
                 let addr = builder.ins().stack_addr(self.pointer_type, wb.slot, 0);
                 self.agg_release(builder, id, addr)?;
+                if wb.framed {
+                    self.agg_zero(builder, id, addr);
+                }
             }
             Repr::Boxed => {
                 let b = builder.ins().stack_load(self.pointer_type, types::I64, wb.slot, 0);
+                if wb.framed {
+                    let zero = builder.ins().iconst(types::I64, 0);
+                    builder.ins().stack_store(self.pointer_type, zero, wb.slot, 0);
+                }
                 self.release(builder, b)?;
             }
             _ => {}
@@ -4663,11 +5075,13 @@ impl<M: Module> Codegen<M> {
             MirExprKind::Tuple(elems) if l.is_tuple() && elems.len() == l.variants[0].1.len() => {
                 let fields = l.variants[0].1.clone();
                 let mut words = Vec::new();
-                for (a, &r) in elems.iter().zip(fields.iter()) {
+                for (k, (a, &r)) in elems.iter().zip(fields.iter()).enumerate() {
                     // a reference field: the aggregate owns it (a fresh
                     // value kept, a borrowed one retained)
                     if r == Repr::Boxed {
-                        words.push(self.lower_owned_boxed(builder, a, vars)?);
+                        let v = self.lower_owned_boxed(builder, a, vars)?;
+                        self.cover_taken(builder, v, a, &elems[k + 1..])?;
+                        words.push(v);
                         continue;
                     }
                     let raw = self.lower_as(builder, a, r, vars)?;
@@ -4676,6 +5090,7 @@ impl<M: Module> Codegen<M> {
                 let slot = self.agg_slot(builder, id);
                 let addr = builder.ins().stack_addr(self.pointer_type, slot, 0);
                 self.agg_zero(builder, id, addr);
+                self.uncover_all(builder, &words);
                 for (j, w) in words.into_iter().enumerate() {
                     self.agg_set_word(builder, id, addr, j, w);
                 }
@@ -4693,9 +5108,11 @@ impl<M: Module> Codegen<M> {
             {
                 let fields = l.variants[0].1.clone();
                 let mut words = Vec::new();
-                for (a, &r) in args.iter().zip(fields.iter()) {
+                for (k, (a, &r)) in args.iter().zip(fields.iter()).enumerate() {
                     if r == Repr::Boxed {
-                        words.push(self.lower_owned_boxed(builder, a, vars)?);
+                        let v = self.lower_owned_boxed(builder, a, vars)?;
+                        self.cover_taken(builder, v, a, &args[k + 1..])?;
+                        words.push(v);
                         continue;
                     }
                     let raw = self.lower_as(builder, a, r, vars)?;
@@ -4703,6 +5120,7 @@ impl<M: Module> Codegen<M> {
                 }
                 let slot = self.agg_slot(builder, id);
                 let addr = builder.ins().stack_addr(self.pointer_type, slot, 0);
+                self.uncover_all(builder, &words);
                 for (j, w) in words.into_iter().enumerate() {
                     self.agg_set_word(builder, id, addr, j, w);
                 }
@@ -4738,9 +5156,11 @@ impl<M: Module> Codegen<M> {
                 let t = l.tag_of(v).unwrap();
                 let fields = l.variants[t as usize].1.clone();
                 let mut words = Vec::new();
-                for (a, &r) in args.iter().zip(fields.iter()) {
+                for (k, (a, &r)) in args.iter().zip(fields.iter()).enumerate() {
                     words.push(if r == Repr::Boxed {
-                        self.lower_owned_boxed(builder, a, vars)?
+                        let v = self.lower_owned_boxed(builder, a, vars)?;
+                        self.cover_taken(builder, v, a, &args[k + 1..])?;
+                        v
                     } else {
                         let raw = self.lower_as(builder, a, r, vars)?;
                         Self::raw_bits(builder, TV { v: raw, repr: r })
@@ -4751,6 +5171,7 @@ impl<M: Module> Codegen<M> {
                 self.agg_zero(builder, id, addr);
                 let tag = builder.ins().iconst(types::I64, t);
                 self.agg_set_tag(builder, id, addr, tag);
+                self.uncover_all(builder, &words);
                 for (j, w) in words.into_iter().enumerate() {
                     self.agg_set_word(builder, id, addr, j, w);
                 }
@@ -4976,6 +5397,7 @@ impl<M: Module> Codegen<M> {
                 extra: vec![],
                 target,
                 release: vec![],
+                framed: false,
             };
             self.finish_write_back(builder, wb, vars)?;
             builder.ins().jump(end_b, &[]);
@@ -5223,6 +5645,15 @@ impl<M: Module> Codegen<M> {
     }
 
     fn emit_drops_all_as(&mut self, builder: &mut FunctionBuilder, unwinding: bool) -> Result<(), String> {
+        // the statement's temporaries still in the panic frame, the last
+        // first (one already let go left its slot NULL)
+        let held: Vec<StackSlot> = self.temps.live.iter().rev().filter(|t| t.held && unwinding).map(|t| t.slot).collect();
+        for slot in held {
+            let v = builder.ins().stack_load(self.pointer_type, types::I64, slot, 0);
+            let zero = builder.ins().iconst(types::I64, 0);
+            builder.ins().stack_store(self.pointer_type, zero, slot, 0);
+            self.call_rt(builder, self.rt.unwind_drop, &[v])?;
+        }
         for i in (0..self.drop_scopes.len()).rev() {
             self.emit_scope_drops_as(builder, i, unwinding)?;
         }
@@ -5623,6 +6054,8 @@ impl<M: Module> Codegen<M> {
         // the middle of its enclosing function's lowering)
         let saved_scopes = std::mem::take(&mut self.drop_scopes);
         let saved_pending = std::mem::take(&mut self.pending_temps);
+        let saved_temps = std::mem::replace(&mut self.temps, TempSlots { body: true, ..Default::default() });
+        let saved_top_body = std::mem::replace(&mut self.top_body, false);
         let saved_frame = self.frame_pushed;
         let saved_frame_n = self.frame_n;
         let saved_frame_names = std::mem::take(&mut self.frame_names);
@@ -5664,14 +6097,15 @@ impl<M: Module> Codegen<M> {
         // `drop` (frame_plan): pat_panic_msg walks the frames; a function
         // of plain values calls nothing
         let (frame_names, needs_frame) = self.frame_plan(f, &own_flags, &rebound, mut_ref_by_addr);
+        self.self_can_drop = None;
         self.frame_names = frame_names;
         if needs_frame {
-            // sizeof(PatFrame): prev, inl[8], slots, nslots, cap
-            let frame_slot = builder.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 96, 3));
+            let frame_slot = builder.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, PANIC_FRAME_BYTES, 3));
             let frame_addr = builder.ins().stack_addr(self.pointer_type, frame_slot, 0);
             self.call_rt(&mut builder, self.rt.frame_push, &[frame_addr])?;
             self.frame_pushed = true;
             self.frame_n = 0;
+            self.temps.entry = Some(builder.entry_len());
         }
         for (pi, p) in f.params.iter().enumerate() {
             match &p.kind {
@@ -5821,9 +6255,12 @@ impl<M: Module> Codegen<M> {
             };
             builder.ins().return_(&[v]);
         }
+        self.register_temps(&mut builder)?;
         self.current_out = saved_out;
         self.drop_scopes = saved_scopes;
         self.pending_temps = saved_pending;
+        self.temps = saved_temps;
+        self.top_body = saved_top_body;
         self.frame_pushed = saved_frame;
         self.frame_n = saved_frame_n;
         self.frame_names = saved_frame_names;
@@ -5913,6 +6350,7 @@ impl<M: Module> Codegen<M> {
         ctx.func.signature = sig;
         let mut func_ctx = FunctionBuilderContext::new();
         let mut builder = FunctionBuilder::new(&mut ctx.func, &mut func_ctx);
+        let saved_temps = std::mem::take(&mut self.temps);
         let entry = builder.create_block();
         builder.append_block_params_for_function_params(entry);
         builder.switch_to_block(entry);
@@ -6000,6 +6438,7 @@ impl<M: Module> Codegen<M> {
         builder.ins().return_(&[result]);
         builder.seal_all_blocks();
         builder.finalize(());
+        self.temps = saved_temps;
         self.module.define_function(func_id, &mut ctx).map_err(|e| define_error(&ctx, e))?;
         Ok(func_id)
     }
@@ -6034,6 +6473,7 @@ impl<M: Module> Codegen<M> {
         ctx.func.signature = sig;
         let mut func_ctx = FunctionBuilderContext::new();
         let mut builder = FunctionBuilder::new(&mut ctx.func, &mut func_ctx);
+        let saved_temps = std::mem::take(&mut self.temps);
         let entry = builder.create_block();
         builder.append_block_params_for_function_params(entry);
         builder.switch_to_block(entry);
@@ -6093,6 +6533,7 @@ impl<M: Module> Codegen<M> {
         builder.ins().return_(&[result]);
         builder.seal_all_blocks();
         builder.finalize(());
+        self.temps = saved_temps;
         self.module.define_function(func_id, &mut ctx).map_err(|e| define_error(&ctx, e))?;
         Ok(func_id)
     }
@@ -6109,6 +6550,7 @@ impl<M: Module> Codegen<M> {
         ctx.func.signature = sig;
         let mut func_ctx = FunctionBuilderContext::new();
         let mut builder = FunctionBuilder::new(&mut ctx.func, &mut func_ctx);
+        let saved_temps = std::mem::take(&mut self.temps);
         let entry = builder.create_block();
         builder.append_block_params_for_function_params(entry);
         builder.switch_to_block(entry);
@@ -6132,6 +6574,7 @@ impl<M: Module> Codegen<M> {
         builder.ins().return_(&[out]);
         builder.seal_all_blocks();
         builder.finalize(());
+        self.temps = saved_temps;
         self.module.define_function(func_id, &mut ctx).map_err(|e| define_error(&ctx, e))?;
         Ok(func_id)
     }
@@ -6204,6 +6647,7 @@ impl<M: Module> Codegen<M> {
         ctx.func.signature = sig;
         let mut func_ctx = FunctionBuilderContext::new();
         let mut builder = FunctionBuilder::new(&mut ctx.func, &mut func_ctx);
+        let saved_temps = std::mem::take(&mut self.temps);
         let entry = builder.create_block();
         builder.append_block_params_for_function_params(entry);
         builder.switch_to_block(entry);
@@ -6244,6 +6688,7 @@ impl<M: Module> Codegen<M> {
         builder.ins().return_(&[out]);
         builder.seal_all_blocks();
         builder.finalize(());
+        self.temps = saved_temps;
         self.module.define_function(func_id, &mut ctx).map_err(|e| define_error(&ctx, e))?;
         let d = Some((func_id, key));
         self.fn_directs.insert(name.to_string(), d);
@@ -6287,14 +6732,14 @@ impl<M: Module> Codegen<M> {
                 Repr::Boxed => {
                     let (v, rel) = self.lower_boxed(builder, a, vars)?;
                     if rel {
-                        self.push_temp(builder, &mut temps, v)?;
+                        self.push_temp(builder, &mut temps, v, a)?;
                     }
                     argv.push(v);
                 }
                 Repr::Enum(id) if self.layout(id).class => {
                     let (addr, rel) = self.class_place(builder, a, id, vars)?;
                     for v in rel {
-                        self.push_temp(builder, &mut temps, v)?;
+                        self.push_temp(builder, &mut temps, v, a)?;
                     }
                     argv.push(addr);
                 }
@@ -6309,7 +6754,8 @@ impl<M: Module> Codegen<M> {
                 Repr::Enum(id) => {
                     let (addr, owned) = self.lower_agg(builder, a, id, vars)?;
                     if owned {
-                        aggs.push((id, addr));
+                        let words = self.cover_agg(builder, id, addr, a)?;
+                        aggs.push((id, addr, words));
                     }
                     argv.push(addr);
                 }
@@ -6413,7 +6859,8 @@ impl<M: Module> Codegen<M> {
             self.finish_write_back(builder, wb, vars)?;
         }
         self.release_all(builder, &temps)?;
-        for (id, a) in aggs {
+        for (id, a, words) in aggs {
+            self.uncover_all(builder, &words);
             self.agg_release(builder, id, a)?;
         }
         self.release_all(builder, &stable_rel)?;
@@ -6492,6 +6939,7 @@ impl<M: Module> Codegen<M> {
                     // becomes `return Err` — catchable at the call site,
                     // which unwraps-or-propagates); a non-throwing method
                     // keeps a raw return (its trampoline wraps it in Ok)
+                    self.self_can_drop = Some(self.drop_types.can_drop(&crate::check::Type::Class(type_name.to_string(), vec![])));
                     self.define_function_named(mf, &clif_name, fid, !mf.throws.is_empty(), false, &abi)?;
                 }
                 MirStmtKind::OperatorDef { .. } => {
@@ -6706,6 +7154,7 @@ impl<M: Module> Codegen<M> {
         ctx.func.signature = sig;
         let mut func_ctx = FunctionBuilderContext::new();
         let mut builder = FunctionBuilder::new(&mut ctx.func, &mut func_ctx);
+        let saved_temps = std::mem::take(&mut self.temps);
         let entry = builder.create_block();
         builder.append_block_params_for_function_params(entry);
         builder.switch_to_block(entry);
@@ -6736,7 +7185,8 @@ impl<M: Module> Codegen<M> {
                 // a fresh box (a str / ptr box, or a scalar boxed here):
                 // the wrapper's to release after the call
                 let (b, _) = self.tv_to_boxed(&mut builder, tv, true)?;
-                self.push_temp(&mut builder, &mut temps, b)?;
+                self.pending_temps.push(b);
+                temps.push(b);
                 argv.push(b);
             } else {
                 argv.push(self.tv_to_raw(&mut builder, tv, true, want)?);
@@ -6775,6 +7225,7 @@ impl<M: Module> Codegen<M> {
         }
         builder.seal_all_blocks();
         builder.finalize(());
+        self.temps = saved_temps;
         self.module.define_function(func_id, &mut ctx).map_err(|e| define_error(&ctx, e))?;
         Ok(())
     }
@@ -6793,6 +7244,7 @@ impl<M: Module> Codegen<M> {
         ctx.func.signature = sig;
         let mut func_ctx = FunctionBuilderContext::new();
         let mut builder = FunctionBuilder::new(&mut ctx.func, &mut func_ctx);
+        let saved_temps = std::mem::take(&mut self.temps);
         let entry = builder.create_block();
         builder.switch_to_block(entry);
         builder.seal_block(entry);
@@ -6821,6 +7273,7 @@ impl<M: Module> Codegen<M> {
         builder.ins().return_(&[]);
         builder.seal_all_blocks();
         builder.finalize(());
+        self.temps = saved_temps;
         self.module.define_function(func_id, &mut ctx).map_err(|e| define_error(&ctx, e))?;
         Ok(())
     }
@@ -6836,6 +7289,7 @@ impl<M: Module> Codegen<M> {
         ctx.func.signature = sig;
         let mut func_ctx = FunctionBuilderContext::new();
         let mut builder = FunctionBuilder::new(&mut ctx.func, &mut func_ctx);
+        let saved_temps = std::mem::take(&mut self.temps);
         let entry = builder.create_block();
         builder.append_block_params_for_function_params(entry);
         builder.switch_to_block(entry);
@@ -6844,6 +7298,7 @@ impl<M: Module> Codegen<M> {
         builder.ins().return_(&[none]);
         builder.seal_all_blocks();
         builder.finalize(());
+        self.temps = saved_temps;
         self.module.define_function(func_id, &mut ctx).map_err(|e| define_error(&ctx, e))?;
         Ok(())
     }
@@ -6911,9 +7366,33 @@ impl<M: Module> Codegen<M> {
         self.current_returns_result = false;
         self.current_ret_repr = Repr::Boxed;
         self.in_top = true;
+        self.top_body = true;
+        self.temps = TempSlots { body: true, ..Default::default() };
+        self.frame_names.clear();
+        // a panic frame when a statement holds a temporary that can run a
+        // `drop`: for the temporaries alone
+        if self.holds_temps(top_stmts, &self.frame_names) {
+            let frame_slot = builder.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, PANIC_FRAME_BYTES, 3));
+            let frame_addr = builder.ins().stack_addr(self.pointer_type, frame_slot, 0);
+            self.call_rt(&mut builder, self.rt.frame_push, &[frame_addr])?;
+            self.frame_pushed = true;
+            self.frame_n = 0;
+            self.temps.entry = Some(builder.entry_len());
+        }
         for stmt in top_stmts {
             self.lower_stmt(&mut builder, stmt, &mut vars, &mut terminated, &mut loops)?;
         }
+        if self.frame_pushed {
+            let here = builder.current_block().ok_or("no current block")?;
+            self.register_temps(&mut builder)?;
+            builder.switch_to_block(here);
+            if !terminated {
+                self.call_rt(&mut builder, self.rt.frame_pop, &[])?;
+            }
+            self.frame_pushed = false;
+        }
+        self.temps = TempSlots::default();
+        self.top_body = false;
         self.in_top = false;
         // call the user's main (if defined; its result is boxed)
         let result = if has_user_main {
@@ -6959,6 +7438,20 @@ impl<M: Module> Codegen<M> {
 
 
     fn lower_stmt(
+        &mut self,
+        builder: &mut FunctionBuilder,
+        stmt: &crate::mir::MirStmt,
+        vars: &mut Vars,
+        terminated: &mut bool,
+        loops: &mut Vec<(Block, Block)>,
+    ) -> Result<(), String> {
+        let temps = self.temps.live.len();
+        self.lower_stmt_kind(builder, stmt, vars, terminated, loops)?;
+        self.end_temps(temps);
+        Ok(())
+    }
+
+    fn lower_stmt_kind(
         &mut self,
         builder: &mut FunctionBuilder,
         stmt: &crate::mir::MirStmt,
@@ -7141,6 +7634,11 @@ impl<M: Module> Codegen<M> {
             }
             MirStmtKind::Assign { target, value } => {
                 let tv = self.lower_expr(builder, value, vars)?;
+                // the value held while the place is evaluated
+                if !matches!(target.kind, MirExprKind::Name(_)) {
+                    let owned = self.owns(value, tv, vars);
+                    self.cover_operand(builder, value, tv, owned)?;
+                }
                 match &target.kind {
                     MirExprKind::Name(n) => {
                         self.store_tv(builder, n, Some(value), tv, vars)?;
@@ -7193,6 +7691,7 @@ impl<M: Module> Codegen<M> {
                             Some(i) if self.field_is_box(recv, i) => {
                                 let slot = self.field_slot_addr(builder, r, i);
                                 let keep = if vrel { v } else { self.retain(builder, v)? };
+                                self.uncover_all(builder, &[v]);
                                 let old = builder.ins().load(types::I64, Self::field_flags(), slot, 0);
                                 builder.ins().store(Self::field_flags(), keep, slot, 0);
                                 self.release(builder, old)?;
@@ -7234,6 +7733,7 @@ impl<M: Module> Codegen<M> {
                         let (r, w) = crate::codegen::ptr_elem_of(recv).unwrap()?;
                         let v = self.ptr_value(builder, value, tv, r, vars)?;
                         let at = self.ptr_slot(builder, recv, index, w, vars)?;
+                        self.uncover_all(builder, &[v.v]);
                         Self::ptr_store(builder, at, v);
                     }
                     MirExprKind::Index { value: recv, index } => {
@@ -7618,7 +8118,7 @@ impl<M: Module> Codegen<M> {
                     builder.switch_to_block(end_b);
                     return Ok(());
                 }
-                let (it, itrel) = self.lower_boxed(builder, iter, vars)?;
+                let (it, itrel) = self.lower_boxed_plain(builder, iter, vars)?;
                 // an iterable temporary lives for the whole loop: a hidden
                 // slot of the enclosing scope releases it (on every exit)
                 if itrel {
@@ -8622,7 +9122,7 @@ impl<M: Module> Codegen<M> {
         for (i, a) in args.iter().enumerate() {
             let (v, rel) = self.lower_boxed(builder, a, vars)?;
             if rel {
-                self.push_temp(builder, &mut temps, v)?;
+                self.push_temp(builder, &mut temps, v, a)?;
             }
             builder.ins().stack_store(self.pointer_type, v, slot, (i * 8) as i32);
         }
@@ -8655,7 +9155,9 @@ impl<M: Module> Codegen<M> {
         ));
         for (i, a) in args.iter().enumerate() {
             let v = self.lower_owned_boxed(builder, a, vars)?;
-            self.guard_temp(builder, v)?;
+            if !self.cover_taken(builder, v, a, &args[i + 1..])? {
+                self.pending_temps.push(v);
+            }
             temps.push(v);
             builder.ins().stack_store(self.pointer_type, v, slot, (i * 8) as i32);
         }
@@ -8667,29 +9169,37 @@ impl<M: Module> Codegen<M> {
     fn release_all(&mut self, builder: &mut FunctionBuilder, temps: &[Value]) -> Result<(), String> {
         for v in temps {
             self.release(builder, *v)?;
+            self.let_go(*v);
         }
         self.pending_temps.retain(|p| !temps.contains(p));
         Ok(())
     }
 
-    /// Guard an owned temporary so an error path releases it too: record
-    /// it in `pending_temps` (released by `emit_drops_all` if a later
-    /// sub-expression raises before the consumer ran).
-    fn guard_temp(&mut self, _builder: &mut FunctionBuilder, v: Value) -> Result<(), String> {
-        self.pending_temps.push(v);
+    /// Guard an owned temporary, `e`'s value, so an error path releases it
+    /// too: in the panic frame when it can run a `drop` (`cover`: a panic
+    /// drops it as well), else recorded in `pending_temps` (released by
+    /// `emit_drops_all` if a later sub-expression raises before the
+    /// consumer ran).
+    fn guard_temp(&mut self, builder: &mut FunctionBuilder, v: Value, e: &crate::mir::MirExpr) -> Result<(), String> {
+        if !self.cover(builder, v, e)? {
+            self.pending_temps.push(v);
+        }
         Ok(())
     }
 
     /// Guard and record an owned temporary (for `release_all` after the
     /// consumer used it).
-    fn push_temp(&mut self, builder: &mut FunctionBuilder, temps: &mut Vec<Value>, v: Value) -> Result<(), String> {
-        self.guard_temp(builder, v)?;
+    fn push_temp(&mut self, builder: &mut FunctionBuilder, temps: &mut Vec<Value>, v: Value, e: &crate::mir::MirExpr) -> Result<(), String> {
+        self.guard_temp(builder, v, e)?;
         temps.push(v);
         Ok(())
     }
 
-    /// Hand over a guarded temporary (a constructor took it): no release.
-    fn disarm_temp(&mut self, _builder: &mut FunctionBuilder, v: Value) {
+    /// Hand over a guarded temporary (a constructor or an `own` parameter
+    /// took it): no release.
+    fn disarm_temp(&mut self, builder: &mut FunctionBuilder, v: Value) {
+        self.uncover(builder, v);
+        self.let_go(v);
         self.pending_temps.retain(|p| *p != v);
     }
 
@@ -9089,7 +9599,8 @@ impl<M: Module> Codegen<M> {
             if r == Repr::Boxed {
                 let (v, rel) = self.tv_to_boxed(builder, *tv, false)?;
                 if rel {
-                    self.push_temp(builder, &mut temps, v)?;
+                    self.pending_temps.push(v);
+                    temps.push(v);
                 }
                 argv.push(v);
             } else if let Repr::Enum(id) = r {
@@ -9101,7 +9612,8 @@ impl<M: Module> Codegen<M> {
                 aggs.push((id, addr));
                 argv.push(addr);
                 if rel {
-                    self.push_temp(builder, &mut temps, b)?;
+                    self.pending_temps.push(b);
+                    temps.push(b);
                 }
             } else {
                 argv.push(self.convert_raw(builder, tv.v, tv.repr, r)?);
@@ -9117,15 +9629,54 @@ impl<M: Module> Codegen<M> {
         Ok(TV { v: result, repr: abi.1 })
     }
 
+    /// The elements of a literal whose type can run a `drop`, evaluated in
+    /// order and held (in the panic frame) until each is stored, and
+    /// whether the literal releases it then; none for
+    /// any other literal, whose elements are evaluated one by one.
+    fn lower_elements(
+        &mut self,
+        builder: &mut FunctionBuilder,
+        expr: &crate::mir::MirExpr,
+        elems: &[&crate::mir::MirExpr],
+        vars: &Vars,
+    ) -> Result<Vec<(TV, bool)>, String> {
+        let mut out = Vec::new();
+        if self.drop_types.can_drop_opt(expr.ty.as_ref()) {
+            for (i, e) in elems.iter().enumerate() {
+                let tv = self.lower_expr(builder, e, vars)?;
+                let owned = self.owns(e, tv, vars);
+                if owned && tv.repr == Repr::Boxed {
+                    self.cover_taken(builder, tv.v, e, elems[i + 1..].iter().copied())?;
+                }
+                // a borrowed box is held while a later element runs
+                if !owned && tv.repr == Repr::Boxed && elems[i + 1..].iter().any(|x| !Self::calls_nothing(x)) {
+                    let v = self.hold(builder, tv.v, e)?;
+                    out.push((Self::boxed(v), true));
+                } else {
+                    out.push((tv, owned));
+                }
+            }
+        }
+        Ok(out)
+    }
+
     /// A list or set literal (or `[]`): the runtime library's list or
     /// set, each element appended (a set's unless an equal one is there:
     /// the first of equal elements kept, as `add` and `set(it)` keep it).
     fn lower_list_literal(&mut self, builder: &mut FunctionBuilder, expr: &crate::mir::MirExpr, elems: &[crate::mir::MirExpr], vars: &Vars) -> Result<TV, String> {
         let (new, append) = crate::codegen::literal_instances(expr).ok_or("not a literal")?;
+        // elements that can run a `drop` are all evaluated, each held,
+        // before the list is made
+        let ready = self.lower_elements(builder, expr, &elems.iter().collect::<Vec<_>>(), vars)?;
         let list = self.call_library(builder, &new, &[])?;
-        for e in elems {
-            let tv = self.lower_expr(builder, e, vars)?;
-            let owned = self.owns(e, tv, vars);
+        for (i, e) in elems.iter().enumerate() {
+            let (tv, owned) = match ready.get(i) {
+                Some(r) => *r,
+                None => {
+                    let tv = self.lower_expr(builder, e, vars)?;
+                    (tv, self.owns(e, tv, vars))
+                }
+            };
             self.call_library(builder, &append, &[list, tv])?;
             if owned {
                 self.release(builder, tv.v)?;
@@ -9138,12 +9689,23 @@ impl<M: Module> Codegen<M> {
     /// dict, each entry put in order.
     fn lower_dict_literal(&mut self, builder: &mut FunctionBuilder, expr: &crate::mir::MirExpr, entries: &[(crate::mir::MirExpr, crate::mir::MirExpr)], vars: &Vars) -> Result<TV, String> {
         let (new, put) = crate::codegen::literal_instances(expr).ok_or("not a literal")?;
+        let ready = self.lower_elements(builder, expr, &entries.iter().flat_map(|(k, v)| [k, v]).collect::<Vec<_>>(), vars)?;
         let d = self.call_library(builder, &new, &[])?;
-        for (k, v) in entries {
-            let ktv = self.lower_expr(builder, k, vars)?;
-            let kowned = self.owns(k, ktv, vars);
-            let vtv = self.lower_expr(builder, v, vars)?;
-            let vowned = self.owns(v, vtv, vars);
+        for (i, (k, v)) in entries.iter().enumerate() {
+            let (ktv, kowned) = match ready.get(2 * i) {
+                Some(r) => *r,
+                None => {
+                    let tv = self.lower_expr(builder, k, vars)?;
+                    (tv, self.owns(k, tv, vars))
+                }
+            };
+            let (vtv, vowned) = match ready.get(2 * i + 1) {
+                Some(r) => *r,
+                None => {
+                    let tv = self.lower_expr(builder, v, vars)?;
+                    (tv, self.owns(v, tv, vars))
+                }
+            };
             self.call_library(builder, &put, &[d, ktv, vtv])?;
             if kowned {
                 self.release(builder, ktv.v)?;
@@ -10094,13 +10656,9 @@ impl<M: Module> Codegen<M> {
         let (recv, rrel) = self.lower_boxed(builder, value, vars)?;
         // a borrowed receiver is held while the arguments run when they
         // call something (it may give the receiver's place a new value)
-        let rrel = rrel || {
-            let hold = !self.frozen_root(value) && args.iter().any(|a| !Self::calls_nothing(a)) && !self.unreachable_local(value, args, vars);
-            if hold {
-                self.retain(builder, recv)?;
-            }
-            hold
-        };
+        let hold = !rrel && !self.frozen_root(value) && args.iter().any(|a| !Self::calls_nothing(a)) && !self.unreachable_local(value, args, vars);
+        let recv = if hold { self.hold(builder, recv, value)? } else { recv };
+        let rrel = rrel || hold;
         let mut argv = vec![recv];
         let mut temps = Vec::new();
         for (a, kind) in args.iter().zip(fast.args.iter()) {
@@ -10108,7 +10666,7 @@ impl<M: Module> Codegen<M> {
                 crate::codegen::FastArg::Boxed => {
                     let (v, rel) = self.lower_boxed(builder, a, vars)?;
                     if rel {
-                        self.push_temp(builder, &mut temps, v)?;
+                        self.push_temp(builder, &mut temps, v, a)?;
                     }
                     argv.push(v);
                 }
@@ -10176,8 +10734,10 @@ impl<M: Module> Codegen<M> {
                 }
                 let lv = self.lower_expr(builder, l, vars)?;
                 let l_owned = self.owns(l, lv, vars);
+                self.cover_operand(builder, l, lv, l_owned)?;
                 let rv = self.lower_expr(builder, r, vars)?;
                 let r_owned = self.owns(r, rv, vars);
+                self.cover_operand(builder, r, rv, r_owned)?;
                 let ls = self.expr_repr(l);
                 let rs = self.expr_repr(r);
                 self.binop_tv(builder, *op, lv, ls, l_owned, rv, rs, r_owned)
@@ -10284,8 +10844,10 @@ impl<M: Module> Codegen<M> {
                 }
                 let lv = self.lower_expr(builder, &operands[0], vars)?;
                 let l_owned = self.owns(&operands[0], lv, vars);
+                self.cover_operand(builder, &operands[0], lv, l_owned)?;
                 let rv = self.lower_expr(builder, &operands[1], vars)?;
                 let r_owned = self.owns(&operands[1], rv, vars);
+                self.cover_operand(builder, &operands[1], rv, r_owned)?;
                 let ls = self.expr_repr(&operands[0]);
                 let rs = self.expr_repr(&operands[1]);
                 let t = self.compare_tv(builder, ops[0], lv, ls, l_owned, rv, rs, r_owned)?;
@@ -10346,7 +10908,7 @@ impl<M: Module> Codegen<M> {
                             let (v, rel) = self.lower_boxed(builder, a, vars)?;
                             xs.push(v);
                             if rel {
-                                self.push_temp(builder, &mut temps, v)?;
+                                self.push_temp(builder, &mut temps, v, a)?;
                             }
                         }
                         let out = self.call_rt1(builder, fid, &xs)?;
@@ -10567,14 +11129,41 @@ impl<M: Module> Codegen<M> {
                         let n = builder.ins().iconst(types::I64, fields.len() as i64);
                         let kinds = self.class_kinds.get(name).cloned().unwrap_or_default();
                         let kinds_addr = self.str_addr(builder, &kinds)?;
+                        // a class that can run a `drop`: its arguments
+                        // first, each guarded, then the instance (a `drop`
+                        // never sees a partial one)
+                        let mut ready = Vec::new();
+                        if self.drop_types.can_drop_opt(expr.ty.as_ref()) {
+                            for (k, arg) in args.iter().enumerate().take(fields.len()) {
+                                let tv = self.lower_expr(builder, arg, vars)?;
+                                let owned = self.owns(arg, tv, vars);
+                                let tv = if tv.repr.field_raw() {
+                                    tv
+                                } else {
+                                    let (v, rel) = self.tv_to_boxed(builder, tv, owned)?;
+                                    let v = if rel { v } else { self.retain(builder, v)? };
+                                    if !self.cover_taken(builder, v, arg, &args[k + 1..])? {
+                                        self.pending_temps.push(v);
+                                    }
+                                    Self::boxed(v)
+                                };
+                                ready.push(tv);
+                            }
+                        }
+                        let whole = !ready.is_empty();
                         let obj = self.call_rt1(builder, self.rt.class_new, &[class_addr, names_addr, n, kinds_addr])?;
                         // a later argument may raise: the half-built
                         // instance is guarded, so the error path drops it
                         // (and with it the fields already stored); on
                         // success it is handed to the expression's result
-                        self.guard_temp(builder, obj)?;
+                        if !whole {
+                            self.pending_temps.push(obj);
+                        }
                         for (i, arg) in args.iter().enumerate().take(fields.len()) {
-                            let tv = self.lower_expr(builder, arg, vars)?;
+                            let tv = match ready.get(i) {
+                                Some(tv) => *tv,
+                                None => self.lower_expr(builder, arg, vars)?,
+                            };
                             let idx = builder.ins().iconst(types::I64, i as i64);
                             if tv.repr.field_raw() {
                                 // a raw scalar straight into its field
@@ -10592,8 +11181,11 @@ impl<M: Module> Codegen<M> {
                                     self.call_rt(builder, self.rt.field_set_raw, &[obj, idx, tag, bits])?;
                                 }
                             } else {
-                                let owned = self.owns(arg, tv, vars);
+                                let owned = whole || self.owns(arg, tv, vars);
                                 let (v, rel) = self.tv_to_boxed(builder, tv, owned)?;
+                                if whole {
+                                    self.disarm_temp(builder, v);
+                                }
                                 if kinds.as_bytes().get(i) == Some(&b'b') {
                                     // a box field of a new instance (it held none)
                                     let keep = if rel { v } else { self.retain(builder, v)? };
@@ -10740,6 +11332,7 @@ impl<M: Module> Codegen<M> {
                             extra: vec![],
                             target,
                             release: vec![],
+                            framed: false,
                         };
                         self.finish_write_back(builder, wb, vars)?;
                     } else {
@@ -11132,7 +11725,8 @@ impl<M: Module> Codegen<M> {
                             self.tv_to_boxed(builder, tv, owned)?
                         };
                         if rel {
-                            self.push_temp(builder, &mut temps, v)?;
+                            let of = crate::mir::MirExpr { ty: None, kind: MirExprKind::Name(c.clone()), span: crate::lexer::Span::default() };
+                            self.push_temp(builder, &mut temps, v, &of)?;
                         }
                         builder
                             .ins()

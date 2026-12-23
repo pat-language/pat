@@ -470,6 +470,21 @@ impl<'a> FunctionBuilder<'a> {
 
     pub fn seal_block(&mut self, _b: Block) {}
 
+    /// The count of the entry block's instructions so far.
+    pub fn entry_len(&self) -> usize {
+        self.func.lir.as_ref().unwrap().func.blocks[0].insts.len()
+    }
+
+    /// Move the instructions of `b`, the last block made, to the entry
+    /// block's position `at`, and drop `b`. Another block is current
+    /// next.
+    pub fn splice_into_entry(&mut self, b: Block, at: usize) {
+        let blocks = &mut self.b().func.blocks;
+        assert_eq!(b.0 as usize + 1, blocks.len(), "a block spliced into the entry is the last one");
+        let insts = blocks.pop().unwrap().insts;
+        blocks[0].insts.splice(at..at, insts);
+    }
+
     pub fn seal_all_blocks(&mut self) {}
 
     pub fn finalize<T>(self, _config: T) {}

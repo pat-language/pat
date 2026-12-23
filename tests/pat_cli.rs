@@ -3971,6 +3971,152 @@ fn a_panic_drops_what_every_holder_holds_in_every_mode() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// tests/data/borrowing/panic_temps.pat: a panic drops the temporaries of
+/// the statement being evaluated (ISSUES #85), each once, the last
+/// evaluated first, after the called function's own values and before the
+/// caller's locals: a call's arguments (borrowed, `own`, held by a class, a
+/// list, an Option, an enum, a tuple, a closure), its receiver, a
+/// constructor's and a literal's elements when a later one panics, an
+/// f-string's and `print`'s parts, a part read out of a place or of
+/// a temporary, a `var` argument the callee gave a new value, a raise
+/// caught before a panic, a task's. Each case is a run: every mode prints
+/// the same text and panic. In the LLVM text, a function whose temporaries
+/// are plain values calls no frame function.
+#[test]
+fn a_panic_drops_the_temporaries_in_every_mode() {
+    let dir = std::env::temp_dir().join(format!("pat_cli_panictemps_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/borrowing");
+    std::fs::copy(data.join("panic_temps.pat"), dir.join("temps.pat")).unwrap();
+    // (case, the lines printed, the panic: none when it ends normally)
+    let cases = [
+        ("one", "in 1; drop 1; drop 100", "one"),
+        ("temps_only", "plain 6; in 1; drop 1; drop 100", "one"),
+        ("two", "in 1 2; drop 2; drop 1; drop 100", "two"),
+        ("three", "in 1 2 3; drop 2; drop 3; drop 1; drop 100", "three"),
+        ("owns", "in 1; drop 1; drop 100", "owns"),
+        ("owns_two", "in 1 2; drop 2; drop 1; drop 100", "owns two"),
+        ("nested", "drop 2; drop 1; drop 100", "nested"),
+        ("inner_done", "drop 2; in 1 3; drop 3; drop 1; drop 100", "two"),
+        ("later_arg", "drop 1; drop 100", "bad"),
+        ("later_own", "drop 1; drop 100", "bad"),
+        ("receiver", "drop 1; drop 100", "IndexError: list index out of bounds"),
+        ("receiver_arg", "drop 2; drop 1; drop 100", "IndexError: list index out of bounds"),
+        ("receiver_own", "drop 1; drop 2; drop 100", "IndexError: list index out of bounds"),
+        ("receiver_later", "drop 1; drop 100", "bad"),
+        ("receiver_field", "drop 1; drop 2; drop 100", "IndexError: list index out of bounds"),
+        ("constructor", "drop 1; drop 100", "bad"),
+        ("constructor_nested", "drop 2; drop 1; drop 100", "nested"),
+        ("fstring", "drop 1; drop 100", "IndexError: list index out of bounds"),
+        ("fstring_later", "drop 1; drop 2; drop 100", "nested"),
+        ("fstring_fmt", "drop 1; drop -2; drop 100", "fmt"),
+        ("print_later", "drop 1; drop 100", "bad"),
+        ("print_fmt", "drop 1; drop -2; drop 100", "fmt"),
+        ("str_fmt", "drop -1; drop 100", "fmt"),
+        ("holder", "drop 1; drop 100", "held 1"),
+        ("list", "drop 1; drop 2; drop 100", "listed 2"),
+        ("list_later", "drop 1; drop 100", "bad"),
+        ("tuple_later", "drop 1; drop 100", "bad"),
+        ("dict_later", "drop 1; drop 100", "bad"),
+        ("option", "drop 1; drop 100", "maybe"),
+        ("enum", "drop 1; drop 100", "shaped"),
+        ("generic", "drop 1; drop 100", "generic"),
+        ("generic_list", "drop 1; drop 100", "generic"),
+        ("lambda", "drop 1; drop 100", "IndexError: list index out of bounds"),
+        ("operand", "drop 1; drop 2; drop 3; drop 100", "nested"),
+        ("loop", "drop 0; drop 1; in 11; drop 11; drop 100", "one"),
+        ("condition", "drop 1; drop 2; drop 100", "nested"),
+        ("raise_then_panic", "drop 1; caught; in 2; drop 2; drop 100", "one"),
+        ("in_try", "in 1; drop 1; drop 100", "one"),
+        ("append", "drop 2; drop 1; drop 100", "nested"),
+        ("local_after", "in 1 2; drop 2; drop 1; drop 100", "two"),
+        ("moved", "in 2 1 3; drop 1; drop 3; drop 2; drop 100", "three"),
+        ("field", "in 1; drop 1; drop 100", "one"),
+        ("field_of_temp", "in 1; drop 1; drop 100", "one"),
+        ("element", "in 2 3; drop 3; drop 1; drop 2; drop 100", "two"),
+        ("element_of_temp", "drop 1; in 2; drop 2; drop 100", "one"),
+        ("bad_index", "drop 1; drop 2; drop 100", "IndexError: list index out of bounds"),
+        ("set_bad_index", "drop 2; drop 1; drop 100", "IndexError: list index out of bounds"),
+        ("set_field", "drop 3; drop 1; drop 100", "nested"),
+        ("var_receiver", "bump 11; drop 11; drop 100", "IndexError: list index out of bounds"),
+        ("var_element", "drop 11; drop 1; drop 2; drop 100", "set"),
+        ("var_field", "drop 11; drop 1; drop 100", "set"),
+        ("var_shape", "drop 9; drop 1; drop 100", "set shape"),
+        ("list_two", "drop 2; drop 1; drop 100", "bad"),
+        ("dict_two", "drop 2; drop 1; drop 100", "bad"),
+        ("enum_later", "drop 2; drop 1; drop 3; drop 100", "bad"),
+        ("tuple_arg", "drop 1; drop 100", "generic"),
+        ("closure", "drop 1; drop 100", "IndexError: list index out of bounds"),
+        ("compare", "drop 1; drop 2; drop 3; drop 100", "nested"),
+        ("contains", "drop 1; drop 2; drop 100", "nested"),
+        ("cond", "in 1; drop 1; drop 100", "one"),
+        ("task", "drop 1; drop 100", "nested"),
+        ("raise_later", "drop 2; drop 1; caught; in 3 4; drop 4; drop 3; drop 100", "two"),
+        ("raise_second", "drop 2; drop 3; drop 1; caught; drop 100", ""),
+        ("return", "drop 1; drop 100", "nested"),
+    ];
+    // where the C compiler has it, a build with AddressSanitizer too: a
+    // value released twice fails its run
+    std::fs::write(dir.join("probe.c"), "int main(void) { return 0; }\n").unwrap();
+    let san = Command::new("cc").args(["-fsanitize=address", "probe.c", "-o", "probe"]).current_dir(&dir).output().is_ok_and(|o| o.status.success())
+        && Command::new(dir.join("probe")).output().is_ok_and(|o| o.status.success());
+    let bins: &[&str] = if san { &["dev", "rel", "san"] } else { &["dev", "rel"] };
+    let build = |src: &str, out: &str, bin: &str| {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_patc"));
+        c.args([src, "-o", out]).current_dir(&dir);
+        match bin {
+            "rel" => c.arg("--release"),
+            "san" => c.env("PAT_CFLAGS", "-fsanitize=address -g"),
+            _ => &mut c,
+        };
+        let st = c.output().unwrap();
+        assert!(st.status.success(), "{}", String::from_utf8_lossy(&st.stderr));
+    };
+    let run = |bin: &str, args: &[&str]| {
+        let run = Command::new(dir.join(bin)).args(args).env("ASAN_OPTIONS", "detect_leaks=0").output().unwrap();
+        (run.status.success(), String::from_utf8_lossy(&run.stdout).into_owned(), String::from_utf8_lossy(&run.stderr).into_owned())
+    };
+    for bin in bins {
+        build("temps.pat", bin, bin);
+    }
+    for (case, lines, panic) in cases {
+        let want = (panic.is_empty(), format!("{}\n", lines.replace("; ", "\n")), if panic.is_empty() { String::new() } else { format!("panic: {}\n", panic) });
+        assert_eq!(pat(&dir, &["run", "--interp", "temps.pat", case]), want, "interp {}", case);
+        assert_eq!(pat(&dir, &["run", "temps.pat", case]), want, "jit {}", case);
+        for bin in bins {
+            assert_eq!(run(bin, &[case]), want, "{} {}", bin, case);
+        }
+    }
+    // tests/data/borrowing/own_receivers.pat: a receiver an `own self`
+    // method takes is the method's to drop
+    std::fs::copy(data.join("own_receivers.pat"), dir.join("receivers.pat")).unwrap();
+    let want = (
+        false,
+        "drop 1\n1\ndrop 2\n2\ndrop 3\n3\ndrop 4\n4\np5!\ndrop 6\n6\ndrop 7\nValueError(\"one\")\ndrop 8\nValueError(\"bad 8\")\ndrop 9\n".to_string(),
+        "panic: IndexError: list index out of bounds\n".to_string(),
+    );
+    assert_eq!(pat(&dir, &["run", "--interp", "receivers.pat"]), want, "interp");
+    assert_eq!(pat(&dir, &["run", "receivers.pat"]), want, "jit");
+    for bin in bins {
+        let out = format!("own_{}", bin);
+        build("receivers.pat", &out, bin);
+        assert_eq!(run(&out, &[]), want, "{}", out);
+    }
+    // the functions of the release build's LLVM text that push a frame
+    let ll = std::fs::read_to_string(dir.join("rel.ll")).unwrap();
+    let body = |f: &str| {
+        let at = ll.find(&format!("@{}$pat(", f)).and_then(|_| ll.lines().position(|l| l.starts_with("define ") && l.contains(&format!("@{}$pat(", f))));
+        let at = at.unwrap_or_else(|| panic!("no function {}", f));
+        ll.lines().skip(at).take_while(|l| *l != "}").collect::<Vec<_>>().join("\n")
+    };
+    for f in ["plain_temps", "plain", "panicker", "passes"] {
+        assert!(!body(f).contains("@pat_frame_"), "{}: no temporary that can run a drop, no frame", f);
+    }
+    assert!(body("temps_only").contains("call void @pat_frame_push("), "temps_only holds a temporary with a drop: a frame");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// tests/data/pool/handles.pat: a task handle let go neither joined nor
 /// detached where the checker cannot see it (a list, a tuple, a field,
 /// an overwritten element, a value `pop` gave, a generic `T`, a list

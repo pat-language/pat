@@ -95,18 +95,7 @@ def plain_kinds(why: str) -> int:
     var e = Dot(3)
     for x in xs:
         var y = Plain(x, s)
-    return (
-        len(xs)
-        + len(s)
-        - len(d)
-        - len(t)
-        - len(n.kids)
-        - len(a)
-        - len(o.unwrap())
-        + len(s)
-        - len(m.lock().get())
-        + 1
-    )
+    return (len(xs) + len(s) - len(d) - len(t) - len(n.kids) - len(a) - len(o.unwrap()) + len(s))
 
 def boom(why: str):
     """Panic, plain values in scope.
