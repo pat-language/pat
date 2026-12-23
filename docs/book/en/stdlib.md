@@ -183,7 +183,7 @@ true true
 
 ## `std.net` and `std.http` — networking on the event loop
 
-No dedicated I/O threads: `listen(host, port)` and `connect(host, port)` return sockets whose `accept`, `read`, `write` are **futures** to `await` — all of it on the concurrency chapter's event loop, dozens of waits on a single thread. `listen_unix(path, mode)` and `connect_unix(path)` do the same over a Unix domain socket, where `Conn.peer_uid()` and `getuid()` tell a server which local user connected; `Conn.peer_addr()` and `local_addr()` give each end's address on any socket.
+No dedicated I/O threads: `listen(host, port)` and `connect(host, port)` return sockets whose `accept`, `read`, `write` are **futures** to `await` — all of it on the concurrency chapter's event loop, dozens of waits on a single thread. `listen_unix(path, mode)` and `connect_unix(path)` do the same over a Unix domain socket, where `Conn.peer_uid()` and `getuid()` tell a server which local user connected; `Conn.peer_addr()` and `local_addr()` give each end's address on any socket. `conn.set_timeout(seconds)` bounds each later read and write: one that waits longer raises `IoError("read: timed out")`.
 
 Every mode but wasm also has TLS, over the same sockets and event loop: `tls_connect(host, port, ca_file)` verifies the server's certificate against the system's CAs (verification is always on), `tls_upgrade(conn, host)` switches an existing connection to TLS mid-stream (STARTTLS), and `tls_listen(host, port, cert_file, key_file)` serves TLS with one certificate.
 

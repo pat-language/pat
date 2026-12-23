@@ -2154,6 +2154,21 @@ int64_t pat_sock_wait(int64_t fd, int64_t write) {
     return 0;
 }
 
+/* `pat_sock_wait` up to a deadline, a pat_perf_counter time (negative:
+ * none): -1 once it has passed. A deadline here, not the seconds left:
+ * errno is read first, before the clock (or anything else) is */
+int64_t pat_sock_wait_until(int64_t fd, int64_t write, double deadline) {
+    int e = errno;
+    if (e != EAGAIN && e != EWOULDBLOCK && e != EINTR) return e;
+    int events = write ? POLLOUT : POLLIN;
+    if (deadline < 0) {
+        aio_wait_fd((int)fd, events);
+        return 0;
+    }
+    double left = deadline - mono_now();
+    return left > 0 && aio_wait_fd_for((int)fd, events, left) ? 0 : -1;
+}
+
 /* wait until a socket can be read (write 0) or written (1), for at
  * most `seconds` (no limit when negative), suspending the running
  * coroutine: 0 when it is ready, 1 when the time ran out. The caller

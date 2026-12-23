@@ -967,6 +967,9 @@ impl Interp {
                                 NativeVal::Chan(_) | NativeVal::Atomic(_) => false,
                                 NativeVal::File(_) => name == "next",
                                 NativeVal::Gz(_) => name == "next" || name == "skip_line",
+                                // a socket's: runtime/std/net.pat (`close`
+                                // is a shared call to the checker)
+                                NativeVal::Socket(..) => name == "set_timeout",
                                 _ => is_mutating_method(name),
                             },
                             _ => is_mutating_method(name),

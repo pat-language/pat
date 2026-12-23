@@ -206,6 +206,7 @@ const C_FNS: &[(&str, &[Cap])] = &[
     ("pat_sock_open_unix", &[Net]),
     ("pat_sock_prepare", &[Net]),
     ("pat_sock_wait", &[Net]),
+    ("pat_sock_wait_until", &[Net]),
     ("pat_sock_wait_for", &[Net]),
     ("pat_sock_connect_for", &[Net]),
     ("pat_sock_accept", &[Net]),

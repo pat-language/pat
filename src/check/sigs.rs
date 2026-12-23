@@ -466,6 +466,8 @@ pub(crate) fn builtin_method_n(vt: &Type, name: &str, arity: Option<usize>) -> O
             "write" => Some(io_sig(vec![Type::Str], Type::Future(Box::new(Type::None)))),
             "read_bytes" => Some(io_sig(vec![Type::Int], Type::Future(Box::new(Type::List(Box::new(Type::Num(crate::num::Num::U8))))))),
             "write_bytes" => Some(io_sig(vec![Type::List(Box::new(Type::Num(crate::num::Num::U8)))], Type::Future(Box::new(Type::None)))),
+            // the seconds a later read or write may wait
+            "set_timeout" => Some(mut_sig(vec![Type::Float], Type::None)),
             // the user id of a Unix domain socket's peer
             "peer_uid" => Some(sig(vec![], Type::Result(Box::new(Type::Int), Box::new(Type::Error("IoError".into()))))),
             // (host, port) of the other end, of this end

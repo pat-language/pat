@@ -1504,6 +1504,18 @@ The functions over native arrays (spec/types.md, *Native arrays*):
   stream), at most 16 MiB a call (`read(2**62)` returns what has
   arrived); `Conn.write(s: str) -> Future[none]` — all of `s`;
   `Conn.close()`
+- `Conn.read_bytes(n: int) -> Future[list[uint8]]`,
+  `Conn.write_bytes(b: list[uint8]) -> Future[none]` — the same with
+  bytes as they are
+- `Conn.set_timeout(seconds: float)` (`var self`) limits each later
+  `read`'s, `read_bytes`'s, `write`'s and `write_bytes`'s wait for the
+  socket; a negative value sets no limit, the default. An operation that
+  waits longer raises `IoError("read: timed out")` or `IoError("write:
+  timed out")` where its future is awaited; the connection stays open.
+  The time runs from the moment the future runs, a write's covers all of
+  its bytes, and a call's future carries the limit set when it was made.
+  With 0.0 an operation takes what the socket has now. `tls_upgrade`
+  keeps the limit
 - `Conn.peer_uid() -> Result[int, IoError]` — the user id of the
   process at the other end of a Unix domain socket, as the kernel saw
   it when the connection was made (`getpeereid` on macOS and the BSDs,
@@ -1566,6 +1578,8 @@ functions, which `pat` links.
   verification `tls_connect`'s. The clear-text exchange before it (the
   greeting, `STARTTLS`, the server's go-ahead) is the caller's, over
   the `Conn`; the `Conn` is the `TlsConn`'s from the call on.
+  The `Conn`'s `set_timeout` limits the handshake's wait too (`tls
+  smtp.example.org: handshake timed out`) and stays the `TlsConn`'s.
 - `TlsConn` — `read(n) -> Future[str]`, `read_bytes(n) ->
   Future[list[uint8]]`, `write(s) -> Future[none]`, `write_bytes(b) ->
   Future[none]`, `peer_addr()`, `local_addr()`, `close()`: as `Conn`'s.

@@ -373,14 +373,16 @@ def tls_connect(host: str, port: int, ca_file: str = "") -> Future[TlsConn] thro
     """
     return __tls_connect(host, port, ca_file)
 
-async def __tls_upgrade(fd: int, host: str, ca_file: str) -> TlsConn throws IoError:
+async def __tls_upgrade(fd: int, host: str, ca_file: str, timeout: float) -> TlsConn throws IoError:
     """`tls_upgrade(conn, host, ca_file)` once the descriptor is taken.
 
     fd: the connection's socket (closed on a failure).
     host: the server's name.
     ca_file: a PEM file of CAs trusted besides the system's ("": none).
+    timeout: the connection's timeout, the handshake's too (negative: no
+        limit).
     returns: the connection.
-    throws IoError: the handshake failed.
+    throws IoError: the handshake failed, or timed out.
     """
     var h = 0
     unsafe:
@@ -389,8 +391,8 @@ async def __tls_upgrade(fd: int, host: str, ca_file: str) -> TlsConn throws IoEr
         if h == 0:
             __c_close(int32(fd))
             raise IoError(f"tls {host}: {__tls_text(__c_pat_tls_last_error())}")
-    var c = TlsConn(h)
-    var e = __tls_handshake(h, -1.0)
+    var c = TlsConn(h, timeout)
+    var e = __tls_handshake(h, __tls_deadline(timeout))
     if e != "":
         raise IoError(f"tls {host}: {e}")
     return c
@@ -401,7 +403,9 @@ def tls_upgrade(conn: own Conn, host: str, ca_file: str = "") -> Future[TlsConn]
     TLS 1.3 or 1.2, SNI, the certificate chain verified against the
     system's CAs (and those of `ca_file`) and its name against `host`.
     The clear-text exchange before it is the caller's; the bytes after
-    the server's go-ahead belong to TLS.
+    the server's go-ahead belong to TLS. A `conn.set_timeout(seconds)`
+    limits the handshake's wait too (`tls smtp.example.org: handshake
+    timed out`) and stays the TlsConn's.
 
     conn: the connection (it is the TlsConn's from now on).
     host: the server's name, as its certificate carries it.
@@ -412,10 +416,11 @@ def tls_upgrade(conn: own Conn, host: str, ca_file: str = "") -> Future[TlsConn]
         handshake failed, `tls smtp.example.org: certificate verify
         failed: ...`).
     """
+    var timeout = __net_timeout(conn)
     var fd = __net_take_fd(move conn)
     if fd < 0:
         panic("RuntimeError: tls_upgrade: the connection is closed")
-    return __tls_upgrade(fd, host, ca_file)
+    return __tls_upgrade(fd, host, ca_file, timeout)
 
 def tls_listen(host: str, port: int, cert_file: str, key_file: str) -> Result[TlsListener, IoError]:
     """A listening socket whose connections speak TLS (1.3 or 1.2) with

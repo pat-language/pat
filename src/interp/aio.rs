@@ -117,9 +117,10 @@ pub enum AioFuture {
     Connect(String, i64),
     ConnectUnix(String),
     Accept(Rc<NativeVal>),
-    /// up to n bytes, as a str or (true) as a list[uint8]
-    Read(Rc<NativeVal>, i64, bool),
-    Write(Rc<NativeVal>, Vec<u8>),
+    /// up to n bytes, as a str or (true) as a list[uint8], waiting at
+    /// most the last field's seconds (negative: no limit)
+    Read(Rc<NativeVal>, i64, bool, f64),
+    Write(Rc<NativeVal>, Vec<u8>, f64),
 }
 
 /// A socket: a listener, a connection (TCP or Unix domain), or closed.
@@ -488,9 +489,10 @@ impl Interp {
                 Err(e) => Err(io_error(&format!("connect {}: {}", path, e))),
             },
             AioFuture::Accept(l) => self.aio_accept(l),
-            AioFuture::Read(c, n, bytes) => self.aio_read(c, *n, *bytes),
-            AioFuture::Write(c, data) => {
-                let NativeVal::Socket(sock) = c.as_ref() else { unreachable!() };
+            AioFuture::Read(c, n, bytes, timeout) => self.aio_read(c, *n, *bytes, *timeout),
+            AioFuture::Write(c, data, timeout) => {
+                let started = Instant::now();
+                let NativeVal::Socket(sock, _) = c.as_ref() else { unreachable!() };
                 let mut buf = data.as_slice();
                 while !buf.is_empty() {
                     let r = match sock.borrow_mut().stream() {
@@ -499,7 +501,12 @@ impl Interp {
                     };
                     match r {
                         Ok(w) => buf = &buf[w..],
-                        Err(e) if retry(&e) => self.aio_wait_socket(),
+                        Err(e) if retry(&e) => {
+                            if timed_out(started, *timeout) {
+                                return Err(io_error("write: timed out"));
+                            }
+                            self.aio_wait_socket()
+                        }
                         Err(e) => return Err(io_error(&format!("write: {}", e))),
                     }
                 }
@@ -509,7 +516,7 @@ impl Interp {
     }
 
     fn aio_accept(&mut self, l: &Rc<NativeVal>) -> InterpResult<Value> {
-        let NativeVal::Socket(sock) = l.as_ref() else { unreachable!() };
+        let NativeVal::Socket(sock, _) = l.as_ref() else { unreachable!() };
         loop {
             let r = match &*sock.borrow() {
                 Sock::Listener(l) => l.accept().map(|(s, _)| {
@@ -530,8 +537,9 @@ impl Interp {
         }
     }
 
-    fn aio_read(&mut self, c: &Rc<NativeVal>, n: i64, bytes: bool) -> InterpResult<Value> {
-        let NativeVal::Socket(sock) = c.as_ref() else { unreachable!() };
+    fn aio_read(&mut self, c: &Rc<NativeVal>, n: i64, bytes: bool, timeout: f64) -> InterpResult<Value> {
+        let started = Instant::now();
+        let NativeVal::Socket(sock, _) = c.as_ref() else { unreachable!() };
         // at most 16 MiB a call, as the compiled modes (a read may return
         // fewer bytes than asked: `read(2**62)` allocates no more)
         let mut buf = vec![0u8; n.clamp(1, 16 << 20) as usize];
@@ -546,7 +554,12 @@ impl Interp {
                     return Ok(Value::List(Rc::new(RefCell::new(items))));
                 }
                 Ok(k) => return Ok(Value::Str(Rc::new(String::from_utf8_lossy(&buf[..k]).into_owned()))),
-                Err(e) if retry(&e) => self.aio_wait_socket(),
+                Err(e) if retry(&e) => {
+                    if timed_out(started, timeout) {
+                        return Err(io_error("read: timed out"));
+                    }
+                    self.aio_wait_socket()
+                }
                 Err(e) => return Err(io_error(&format!("read: {}", e))),
             }
         }
@@ -569,8 +582,14 @@ fn retry(e: &std::io::Error) -> bool {
     matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::Interrupted)
 }
 
+/// Has an operation begun at `started` waited its `seconds` (negative:
+/// no limit)? As runtime/std/net.pat's deadline.
+fn timed_out(started: Instant, seconds: f64) -> bool {
+    !(seconds < 0.0 || started.elapsed().as_secs_f64() < seconds)
+}
+
 fn sock_value(s: Sock) -> Value {
-    Value::Native(Rc::new(NativeVal::Socket(RefCell::new(s))))
+    Value::Native(Rc::new(NativeVal::Socket(RefCell::new(s), std::cell::Cell::new(-1.0))))
 }
 
 /// A TCP port: 0 to 65535, else None.
@@ -728,7 +747,7 @@ pub(crate) fn bi_net_take_fd(_interp: &mut Interp, args: Vec<Value>) -> InterpRe
     use std::os::fd::IntoRawFd;
     match one_arg(args, "__net_take_fd")? {
         Value::Native(n) => {
-            let NativeVal::Socket(s) = n.as_ref() else {
+            let NativeVal::Socket(s, _) = n.as_ref() else {
                 return Err(type_error("__net_take_fd(c: Conn)".to_string()));
             };
             let old = std::mem::replace(&mut *s.borrow_mut(), Sock::Closed(false));
@@ -745,6 +764,18 @@ pub(crate) fn bi_net_take_fd(_interp: &mut Interp, args: Vec<Value>) -> InterpRe
     }
 }
 
+/// `__net_timeout(c) -> float` (std.net's `tls_upgrade`): the
+/// connection's timeout (negative: no limit).
+pub(crate) fn bi_net_timeout(_interp: &mut Interp, args: Vec<Value>) -> InterpResult<Value> {
+    match one_arg(args, "__net_timeout")? {
+        Value::Native(n) => match n.as_ref() {
+            NativeVal::Socket(_, t) => Ok(Value::Float(t.get())),
+            _ => Err(type_error("__net_timeout(c: Conn)".to_string())),
+        },
+        _ => Err(type_error("__net_timeout(c: Conn)".to_string())),
+    }
+}
+
 /// The methods of a Conn / Listener: the async ones return futures.
 pub(crate) fn m_sock(name: &str) -> Option<NativeMethod> {
     Some(match name {
@@ -753,6 +784,7 @@ pub(crate) fn m_sock(name: &str) -> Option<NativeMethod> {
         "write" => m_sock_write,
         "read_bytes" => m_sock_read_bytes,
         "write_bytes" => m_sock_write_bytes,
+        "set_timeout" => m_sock_set_timeout,
         "close" => m_sock_close,
         "port" => m_sock_port,
         "peer_uid" => m_sock_peer_uid,
@@ -769,20 +801,42 @@ fn sock_rc(recv: &Value) -> Rc<NativeVal> {
     }
 }
 
+/// A connection's `set_timeout` seconds (-1.0: no limit).
+fn sock_timeout(recv: &Value) -> f64 {
+    match sock_rc(recv).as_ref() {
+        NativeVal::Socket(_, t) => t.get(),
+        _ => unreachable!(),
+    }
+}
+
+/// `Conn.set_timeout(seconds)`: how long each later read and write may
+/// wait for the socket (negative: no limit).
+fn m_sock_set_timeout(_i: &mut Interp, recv: Value, args: Vec<Value>) -> InterpResult<Value> {
+    let seconds = match one_arg(args, "set_timeout")? {
+        Value::Float(x) => x,
+        Value::Int(n) => n as f64,
+        _ => return Err(type_error("set_timeout(seconds: float)".to_string())),
+    };
+    if let NativeVal::Socket(_, t) = sock_rc(&recv).as_ref() {
+        t.set(seconds);
+    }
+    Ok(Value::None)
+}
+
 fn m_sock_accept(_i: &mut Interp, recv: Value, _args: Vec<Value>) -> InterpResult<Value> {
     Ok(aio_value(AioFuture::Accept(sock_rc(&recv))))
 }
 
 fn m_sock_read(_i: &mut Interp, recv: Value, args: Vec<Value>) -> InterpResult<Value> {
     match one_arg(args, "read")? {
-        Value::Int(n) => Ok(aio_value(AioFuture::Read(sock_rc(&recv), n, false))),
+        Value::Int(n) => Ok(aio_value(AioFuture::Read(sock_rc(&recv), n, false, sock_timeout(&recv)))),
         _ => Err(type_error("read(n: int)".to_string())),
     }
 }
 
 fn m_sock_read_bytes(_i: &mut Interp, recv: Value, args: Vec<Value>) -> InterpResult<Value> {
     match one_arg(args, "read_bytes")? {
-        Value::Int(n) => Ok(aio_value(AioFuture::Read(sock_rc(&recv), n, true))),
+        Value::Int(n) => Ok(aio_value(AioFuture::Read(sock_rc(&recv), n, true, sock_timeout(&recv)))),
         _ => Err(type_error("read_bytes(n: int)".to_string())),
     }
 }
@@ -794,7 +848,7 @@ fn m_sock_write_bytes(_i: &mut Interp, recv: Value, args: Vec<Value>) -> InterpR
                 Value::IntN(_, b) | Value::Int(b) => *b as u8,
                 _ => 0,
             }).collect();
-            Ok(aio_value(AioFuture::Write(sock_rc(&recv), data)))
+            Ok(aio_value(AioFuture::Write(sock_rc(&recv), data, sock_timeout(&recv))))
         }
         _ => Err(type_error("write_bytes(b: list[uint8])".to_string())),
     }
@@ -802,13 +856,13 @@ fn m_sock_write_bytes(_i: &mut Interp, recv: Value, args: Vec<Value>) -> InterpR
 
 fn m_sock_write(_i: &mut Interp, recv: Value, args: Vec<Value>) -> InterpResult<Value> {
     match one_arg(args, "write")? {
-        Value::Str(s) => Ok(aio_value(AioFuture::Write(sock_rc(&recv), s.as_bytes().to_vec()))),
+        Value::Str(s) => Ok(aio_value(AioFuture::Write(sock_rc(&recv), s.as_bytes().to_vec(), sock_timeout(&recv)))),
         _ => Err(type_error("write(s: str)".to_string())),
     }
 }
 
 fn m_sock_close(_i: &mut Interp, recv: Value, _args: Vec<Value>) -> InterpResult<Value> {
-    if let NativeVal::Socket(s) = sock_rc(&recv).as_ref() {
+    if let NativeVal::Socket(s, _) = sock_rc(&recv).as_ref() {
         let listener = s.borrow().is_listener();
         *s.borrow_mut() = Sock::Closed(listener);
     }
@@ -821,7 +875,7 @@ fn m_sock_close(_i: &mut Interp, recv: Value, _args: Vec<Value>) -> InterpResult
 fn m_sock_peer_uid(_i: &mut Interp, recv: Value, _args: Vec<Value>) -> InterpResult<Value> {
     use std::os::fd::AsRawFd;
     let rc = sock_rc(&recv);
-    let NativeVal::Socket(s) = rc.as_ref() else { unreachable!() };
+    let NativeVal::Socket(s, _) = rc.as_ref() else { unreachable!() };
     let fd = match &*s.borrow() {
         Sock::UnixConn(c) => c.as_raw_fd(),
         Sock::Conn(_) => return Ok(enum_val("Result", "Err", vec![exception("IoError", "peer_uid: not a Unix domain socket")])),
@@ -847,7 +901,7 @@ fn m_sock_local_addr(_i: &mut Interp, recv: Value, _args: Vec<Value>) -> InterpR
 fn sock_addr(recv: &Value, peer: bool) -> InterpResult<Value> {
     let what = if peer { "peer_addr" } else { "local_addr" };
     let rc = sock_rc(recv);
-    let NativeVal::Socket(s) = rc.as_ref() else { unreachable!() };
+    let NativeVal::Socket(s, _) = rc.as_ref() else { unreachable!() };
     let r: std::io::Result<(String, i64)> = match &*s.borrow() {
         Sock::Conn(c) => (if peer { c.peer_addr() } else { c.local_addr() }).map(|a| (a.ip().to_string(), a.port() as i64)),
         Sock::UnixConn(c) => (if peer { c.peer_addr() } else { c.local_addr() })
@@ -898,7 +952,7 @@ fn peer_uid(fd: i32) -> std::io::Result<u32> {
 }
 
 fn m_sock_port(_i: &mut Interp, recv: Value, _args: Vec<Value>) -> InterpResult<Value> {
-    if let NativeVal::Socket(s) = sock_rc(&recv).as_ref() {
+    if let NativeVal::Socket(s, _) = sock_rc(&recv).as_ref() {
         match &*s.borrow() {
             Sock::Listener(l) => return Ok(Value::Int(l.local_addr().map(|a| a.port() as i64).unwrap_or(0))),
             // a Unix domain socket has no port

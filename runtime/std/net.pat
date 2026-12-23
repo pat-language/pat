@@ -17,6 +17,7 @@ extern "C":
     fn __c_pat_sock_open_unix(path: str, listener: int) -> int
     fn __c_pat_sock_prepare(fd: int) -> int
     fn __c_pat_sock_wait(fd: int, write: int) -> int
+    fn __c_pat_sock_wait_until(fd: int, write: int, deadline: float) -> int
     fn __c_pat_sock_wait_for(fd: int, write: int, seconds: float) -> int
     fn __c_accept(fd: int32, addr: ptr[uint8], len: ptr[uint8]) -> int32
     fn __c_recv(fd: int32, buf: ptr[uint8], n: int, flags: int32) -> int
@@ -36,9 +37,12 @@ class Conn:
     __fd: the descriptor (-1 once closed).
     __flags: the flags `send` takes (no SIGPIPE where the socket cannot
         say so itself).
+    __timeout: the seconds an operation may wait for the socket (-1.0:
+        no limit).
     """
     __fd: int
     __flags: int
+    __timeout: float = -1.0
 
     def read(self, n: int) -> Future[str] throws IoError:
         """Up to `n` bytes ("" at the end of the stream).
@@ -47,7 +51,7 @@ class Conn:
         returns: the future text.
         throws IoError: never at the call (the future raises it).
         """
-        return __net_read(self.__fd, n)
+        return __net_read(self.__fd, n, self.__timeout)
 
     def write(self, s: str) -> Future[none] throws IoError:
         """All of `s`.
@@ -56,7 +60,7 @@ class Conn:
         returns: the future of the write.
         throws IoError: never at the call (the future raises it).
         """
-        return __net_write(self.__fd, self.__flags, s)
+        return __net_write(self.__fd, self.__flags, s, self.__timeout)
 
     def read_bytes(self, n: int) -> Future[list[uint8]] throws IoError:
         """Up to `n` bytes, as they are ([] at the end of the stream).
@@ -65,7 +69,7 @@ class Conn:
         returns: the future bytes.
         throws IoError: never at the call (the future raises it).
         """
-        return __net_read_bytes(self.__fd, n)
+        return __net_read_bytes(self.__fd, n, self.__timeout)
 
     def write_bytes(self, b: list[uint8]) -> Future[none] throws IoError:
         """All of `b`.
@@ -74,7 +78,20 @@ class Conn:
         returns: the future of the write.
         throws IoError: never at the call (the future raises it).
         """
-        return __net_write_bytes(self.__fd, self.__flags, b)
+        return __net_write_bytes(self.__fd, self.__flags, b, self.__timeout)
+
+    def set_timeout(var self, seconds: float):
+        """Give each later read and write (`read`, `read_bytes`,
+        `write`, `write_bytes`) at most `seconds` of waiting for the
+        socket (a negative value: no limit, the default); one that waits
+        longer raises `IoError("read: timed out")` or `IoError("write:
+        timed out")` where its future is awaited. The time runs from the
+        moment the future runs, and a write's covers all of its bytes.
+        `tls_upgrade` keeps the limit.
+
+        seconds: the limit.
+        """
+        self.__timeout = seconds
 
     def peer_uid(self) -> Result[int, IoError]:
         """The user id of the process at the other end of a Unix domain
@@ -243,6 +260,23 @@ def __net_take_fd(c: own Conn) -> int:
     c.__fd = -1
     return fd
 
+def __net_timeout(c: Conn) -> float:
+    """A connection's timeout (`tls_upgrade` gives it to the TlsConn;
+    the interpreter has a builtin of this name).
+
+    c: the connection.
+    returns: its seconds (negative: no limit).
+    """
+    return c.__timeout
+
+def __net_deadline(seconds: float) -> float:
+    """The deadline `seconds` from now.
+
+    seconds: the time allowed (negative: no limit).
+    returns: a perf_counter() time, or -1.0.
+    """
+    return -1.0 if seconds < 0.0 else perf_counter() + seconds
+
 def __sock_wait_for(fd: int, write: int, seconds: float) -> int:
     """Wait until a socket can be read (write 0) or written (1), for at
     most `seconds` (no limit when negative), suspending the running
@@ -261,9 +295,11 @@ def __net_error(what: str, e: int) -> IoError:
     """An IoError worded like the interpreter's.
 
     what: the operation.
-    e: the errno.
-    returns: "<what>: <strerror> (os error N)".
+    e: the errno, or -1 for a wait that ran out of time.
+    returns: "<what>: <strerror> (os error N)" or "<what>: timed out".
     """
+    if e == -1:
+        return IoError(f"{what}: timed out")
     unsafe:
         var m = __c_strerror(int32(e))
         var text = __str_make(m, __c_strlen(m))
@@ -356,16 +392,18 @@ async def __net_accept(fd: int) -> Conn throws IoError:
                 raise __net_error("accept", e)
     return Conn(-1, 0)
 
-async def __net_read(fd: int, n: int) -> str throws IoError:
+async def __net_read(fd: int, n: int, timeout: float) -> str throws IoError:
     """Up to `n` bytes of a socket.
 
     fd: the descriptor.
     n: the most to read.
+    timeout: the seconds it may wait (negative: no limit).
     returns: the text ("" at the end of the stream).
-    throws IoError: recv failed.
+    throws IoError: recv failed, or timed out.
     """
     if fd < 0:
         panic("RuntimeError: read: the connection is closed")
+    var deadline = __net_deadline(timeout)
     # at most 16 MiB a call (a read may return fewer bytes than asked)
     var size = (16777216 if n > 16777216 else n) if n > 0 else 1
     unsafe:
@@ -376,22 +414,24 @@ async def __net_read(fd: int, n: int) -> str throws IoError:
                 var s = __str_make_lossy(buf, r)
                 buf.free()
                 return s
-            var e = __c_pat_sock_wait(fd, 0)
+            var e = __c_pat_sock_wait_until(fd, 0, deadline)
             if e != 0:
                 buf.free()
                 raise __net_error("read", e)
     return ""
 
-async def __net_read_bytes(fd: int, n: int) -> list[uint8] throws IoError:
+async def __net_read_bytes(fd: int, n: int, timeout: float) -> list[uint8] throws IoError:
     """Up to `n` bytes of a socket, as they are.
 
     fd: the descriptor.
     n: the most to read.
+    timeout: the seconds it may wait (negative: no limit).
     returns: the bytes ([] at the end of the stream).
-    throws IoError: recv failed.
+    throws IoError: recv failed, or timed out.
     """
     if fd < 0:
         panic("RuntimeError: read: the connection is closed")
+    var deadline = __net_deadline(timeout)
     # at most 16 MiB a call (a read may return fewer bytes than asked)
     var size = (16777216 if n > 16777216 else n) if n > 0 else 1
     unsafe:
@@ -405,21 +445,23 @@ async def __net_read_bytes(fd: int, n: int) -> list[uint8] throws IoError:
                     __list_append(out, buf[i])
                 buf.free()
                 return out
-            var e = __c_pat_sock_wait(fd, 0)
+            var e = __c_pat_sock_wait_until(fd, 0, deadline)
             if e != 0:
                 buf.free()
                 raise __net_error("read", e)
     return []
 
-def __net_send(fd: int, flags: int, t: ptr[uint8], n: int) -> int:
+def __net_send(fd: int, flags: int, t: ptr[uint8], n: int, timeout: float) -> int:
     """Send all of a run of bytes, waiting while the socket is full.
 
     fd: the descriptor.
     flags: send's flags.
     t: the bytes.
     n: how many.
-    returns: 0, or the errno of a failed send.
+    timeout: the seconds it may wait (negative: no limit).
+    returns: 0, the errno of a failed send, or -1 when the time ran out.
     """
+    var deadline = __net_deadline(timeout)
     var done = 0
     unsafe:
         while done < n:
@@ -427,32 +469,39 @@ def __net_send(fd: int, flags: int, t: ptr[uint8], n: int) -> int:
             if w >= 0:
                 done += w
             else:
-                var e = __c_pat_sock_wait(fd, 1)
+                var e = __c_pat_sock_wait_until(fd, 1, deadline)
                 if e != 0:
                     return e
     return 0
 
-async def __net_write(fd: int, flags: int, s: str) -> none throws IoError:
+async def __net_write(fd: int, flags: int, s: str, timeout: float) -> none throws IoError:
     """All of a string to a socket.
 
     fd: the descriptor.
     flags: send's flags.
     s: the text.
-    throws IoError: send failed.
+    timeout: the seconds it may wait (negative: no limit).
+    throws IoError: send failed, or timed out.
     """
     if fd < 0:
         panic("RuntimeError: write: the connection is closed")
-    var e = __net_send(fd, flags, __str_text(s), __str_bytes(s))
+    var e = __net_send(fd, flags, __str_text(s), __str_bytes(s), timeout)
     if e != 0:
         raise __net_error("write", e)
 
-async def __net_write_bytes(fd: int, flags: int, b: list[uint8]) -> none throws IoError:
+async def __net_write_bytes(
+    fd: int,
+    flags: int,
+    b: list[uint8],
+    timeout: float,
+) -> none throws IoError:
     """All of a list of bytes to a socket.
 
     fd: the descriptor.
     flags: send's flags.
     b: the bytes.
-    throws IoError: send failed.
+    timeout: the seconds it may wait (negative: no limit).
+    throws IoError: send failed, or timed out.
     """
     if fd < 0:
         panic("RuntimeError: write: the connection is closed")
@@ -461,7 +510,7 @@ async def __net_write_bytes(fd: int, flags: int, b: list[uint8]) -> none throws 
         var buf: ptr[uint8] = alloc(n + 1)
         for i in range(n):
             buf[i] = b[i]
-        var e = __net_send(fd, flags, buf, n)
+        var e = __net_send(fd, flags, buf, n, timeout)
         buf.free()
         if e != 0:
             raise __net_error("write", e)

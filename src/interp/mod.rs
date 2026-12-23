@@ -375,7 +375,7 @@ pub enum NativeVal {
     /// a leaf async operation's future (sleep, gather, a socket op)
     Future(aio::AioFuture),
     /// a TCP listener or connection (std.net)
-    Socket(RefCell<aio::Sock>),
+    Socket(RefCell<aio::Sock>, std::cell::Cell<f64>),
     /// a compiled pattern (std.re)
     Regex(sci::Regex),
     /// a compressed file (std.gzip)
@@ -1614,6 +1614,7 @@ impl Interp {
             ("__event_wait", aio::bi_event_wait),
             ("__sock_wait_for", aio::bi_sock_wait_for),
             ("__net_take_fd", aio::bi_net_take_fd),
+            ("__net_timeout", aio::bi_net_timeout),
             ("__embed_bytes", builtins::bi_embed_bytes),
         ] {
             def(n, Value::Builtin(n.into(), f));

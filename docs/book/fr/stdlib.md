@@ -183,7 +183,7 @@ true true
 
 ## `std.net` et `std.http` — le réseau sur la boucle d'événements
 
-Pas de threads d'I/O dédiés : `listen(host, port)` et `connect(host, port)` rendent des sockets dont `accept`, `read`, `write` sont des **futurs** à `await`er — tout cela sur la boucle d'événements du chapitre concurrence, des dizaines d'attentes sur un seul thread. `listen_unix(path, mode)` et `connect_unix(path)` font pareil sur une socket de domaine Unix, où `Conn.peer_uid()` et `getuid()` disent à un serveur quel utilisateur local s'est connecté ; `Conn.peer_addr()` et `local_addr()` donnent l'adresse de chaque bout sur toute socket.
+Pas de threads d'I/O dédiés : `listen(host, port)` et `connect(host, port)` rendent des sockets dont `accept`, `read`, `write` sont des **futurs** à `await`er — tout cela sur la boucle d'événements du chapitre concurrence, des dizaines d'attentes sur un seul thread. `listen_unix(path, mode)` et `connect_unix(path)` font pareil sur une socket de domaine Unix, où `Conn.peer_uid()` et `getuid()` disent à un serveur quel utilisateur local s'est connecté ; `Conn.peer_addr()` et `local_addr()` donnent l'adresse de chaque bout sur toute socket. `conn.set_timeout(seconds)` borne chaque lecture et écriture qui suit : celle qui attend plus longtemps lève `IoError("read: timed out")`.
 
 Tous les modes sauf wasm ont aussi TLS, sur les mêmes sockets et la même boucle d'événements : `tls_connect(host, port, ca_file)` vérifie le certificat du serveur contre les CA du système (la vérification est toujours active), `tls_upgrade(conn, host)` fait passer une connexion existante en TLS en cours de flux (STARTTLS), et `tls_listen(host, port, cert_file, key_file)` sert du TLS avec un certificat.
 

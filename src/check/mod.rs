@@ -863,6 +863,7 @@ impl Checker {
         // a Conn's descriptor taken from it (tls_upgrade): the
         // interpreter's builtin, std.net's function in the compiled modes
         def("__net_take_fd", Type::Function(vec![Type::Class("Conn".into(), vec![])], Box::new(Type::Int)));
+        def("__net_timeout", Type::Function(vec![Type::Class("Conn".into(), vec![])], Box::new(Type::Float)));
         // null() -> ptr[T]  (std.ptr)
         def("null", Type::Function(vec![], Box::new(Type::Ptr(Box::new(Type::Any)))));
         // range(N) / range(lo, hi) / range(lo, hi, step) -> range (lazy)

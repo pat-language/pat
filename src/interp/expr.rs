@@ -303,12 +303,12 @@ impl Interp {
                 NativeVal::Future(_) => None,
                 NativeVal::Regex(_) => super::sci::regex_method(name).map(BoundKind::Native),
                 NativeVal::Gz(_) => super::sci::gz_method(name).map(BoundKind::Native),
-                NativeVal::Socket(s) => {
+                NativeVal::Socket(s, _) => {
                     // the methods of the socket's kind only
                     let ok = if s.borrow().is_listener() {
                         matches!(name, "accept" | "port" | "close")
                     } else {
-                        matches!(name, "read" | "write" | "read_bytes" | "write_bytes" | "peer_uid" | "peer_addr" | "local_addr" | "close")
+                        matches!(name, "read" | "write" | "read_bytes" | "write_bytes" | "set_timeout" | "peer_uid" | "peer_addr" | "local_addr" | "close")
                     };
                     if ok { super::aio::m_sock(name).map(BoundKind::Native) } else { None }
                 }

@@ -12356,3 +12356,74 @@ fn mutating_receivers_refused_in_every_mode() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// `Conn.set_timeout` (tests/data/tls/conn_timeout.pat, ISSUES #84): each
+/// read and write of a TCP or Unix domain connection waits at most its
+/// limit (`read: timed out`, `write: timed out`), a longer limit and none
+/// let the answer come, and `tls_upgrade` keeps it, for its handshake and
+/// for the reads that follow. Every mode std.net's TLS supports, run side
+/// by side (one case waits 10 s: a slow machine's handshake fits).
+#[test]
+fn conn_timeouts_in_every_mode() {
+    let dir = std::env::temp_dir().join(format!("pat_cli_conn_timeout_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/tls");
+    let files = ["conn_timeout.pat", "ca.pem", "server.pem", "server.key"];
+    for f in files {
+        std::fs::copy(data.join(f), dir.join(f)).unwrap();
+    }
+    let (read, write) = ("IoError(\"read: timed out\")", "IoError(\"write: timed out\")");
+    let silent = format!("{read} in time\n{read} in time\n{read}\n{write}\n{write}\n");
+    let want = format!("{silent}{silent}late\nlate\n4\nIoError(\"tls localhost: handshake timed out\") in time\n{read} in time\nhello\n");
+    let mut runs = Vec::new();
+    for (i, (mode, mut c)) in every_mode_commands(&dir, "conn_timeout.pat").into_iter().enumerate() {
+        // a directory each: they listen on a socket of the same name
+        let own = dir.join(format!("run{}", i));
+        std::fs::create_dir_all(&own).unwrap();
+        for f in files {
+            std::fs::copy(data.join(f), own.join(f)).unwrap();
+        }
+        c.current_dir(&own).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
+        runs.push((mode, c.spawn().unwrap()));
+    }
+    for (mode, child) in runs {
+        let out = child.wait_with_output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&out.stdout), want, "{}: {}", mode, String::from_utf8_lossy(&out.stderr));
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A connection bound without `var` is read and written in every mode
+/// (the interpreter refused `c.write(...)` on one), and its
+/// `set_timeout` is refused in every mode, as a mutating method.
+#[test]
+fn conn_receivers_in_every_mode() {
+    let dir = std::env::temp_dir().join(format!("pat_cli_conn_receivers_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let program = |line: &str| {
+        format!(
+            "\"\"\"T.\"\"\"\n\nfrom std.net import connect, listen\n\nasync def go(l: Listener) -> none throws IoError:\n    \"\"\"G.\n\n    l: l.\n    throws IoError: e.\n    \"\"\"\n    \
+             c = await connect(\"127.0.0.1\", l.port())\n    p = await l.accept()\n    {}\n    await c.write(\"hi\")\n    print(await p.read(2))\n    c.close()\n\n\
+             def main() throws IoError:\n    \"\"\"M.\n\n    throws IoError: e.\n    \"\"\"\n    block_on(go(listen(\"127.0.0.1\", 0)?))\n",
+            line
+        )
+    };
+    std::fs::write(dir.join("t.pat"), program("pass")).unwrap();
+    for (mode, mut c) in every_mode_commands(&dir, "t.pat") {
+        let out = c.output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "hi\n", "{}: {}", mode, String::from_utf8_lossy(&out.stderr));
+    }
+    std::fs::write(dir.join("t.pat"), program("c.set_timeout(1.0)")).unwrap();
+    let want = "cannot call mutating method `set_timeout` on immutable binding `c`";
+    for args in [&["run", "--interp", "t.pat"][..], &["run", "t.pat"][..]] {
+        let (ok, _, err) = pat(&dir, args);
+        assert!(!ok && err.contains(want), "{:?}: {}", args, err);
+    }
+    for flags in [&[][..], &["--release"][..]] {
+        let st = Command::new(env!("CARGO_BIN_EXE_patc")).args(["t.pat", "-o", "t"]).args(flags).current_dir(&dir).output().unwrap();
+        assert!(!st.status.success() && String::from_utf8_lossy(&st.stderr).contains(want), "{:?}: {}", flags, String::from_utf8_lossy(&st.stderr));
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
