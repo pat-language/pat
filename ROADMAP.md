@@ -854,6 +854,9 @@ v0.1.0 and v0.3.0:
     lives in a private directory.
   - *Notebook*: a cell's output file is created new and owner-only, and
     stdout and stderr are restored when a run panics.
+  - *Files in tasks*: a stream is made under the lock that a flush of
+    every stream takes; on macOS, a program opening files in several
+    tasks at once aborted now and then (3 runs in 232 of a stress test).
   - *Runtime*: an out-of-memory panic keeps its text in a static
     buffer; a frame slot left unregistered for want of memory shows in
     `PAT_MEMSTATS`; the float32 math table names each index and aborts

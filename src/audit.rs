@@ -154,7 +154,7 @@ const MODE_FNS: &[&str] = &["open", "gz_open", "open_fd"];
 
 /// The C functions whose second argument is a mode (`"rb"`, `"wb"`):
 /// a call with a literal mode reads or writes by it.
-const C_MODE_FNS: &[&str] = &["fopen", "gzopen"];
+const C_MODE_FNS: &[&str] = &["fopen", "pat_fopen", "gzopen"];
 
 /// The methods of std classes that reach outside the process (`None`:
 /// every method). A method of any other std class has no capability:
@@ -227,6 +227,7 @@ const C_FNS: &[(&str, &[Cap])] = &[
     ("unsetenv", &[EnvWrite]),
     // by the mode at a call with a literal one (`C_MODE_FNS`), else both
     ("fopen", &[FsRead, FsWrite]),
+    ("pat_fopen", &[FsRead, FsWrite]),
     ("gzopen", &[FsRead, FsWrite]),
     ("remove", &[FsWrite]),
     ("rename", &[FsWrite]),

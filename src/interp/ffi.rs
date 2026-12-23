@@ -94,9 +94,12 @@ pub(crate) fn extern_at(name: &str, addr: usize, params: Vec<FfiKind>, ret: FfiK
 extern "C" {
     fn fclose(f: *mut c_void) -> c_int;
     fn fflush(f: *mut c_void) -> c_int;
+    fn fopen(path: *const c_char, mode: *const c_char) -> *mut c_void;
+    fn fdopen(fd: c_int, mode: *const c_char) -> *mut c_void;
 }
 
-/// pat_files_settle and pat_fclose (runtime/c/platform.c) take one lock;
+/// pat_files_settle, pat_fclose, pat_fopen and pat_fdopen
+/// (runtime/c/platform.c) take one lock;
 /// the stand-ins take this one.
 static STREAMS: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
@@ -112,6 +115,16 @@ extern "C" fn stand_in_fclose(f: *mut c_void) -> c_int {
     unsafe { fclose(f) }
 }
 
+extern "C" fn stand_in_fopen(path: *const c_char, mode: *const c_char) -> *mut c_void {
+    let _g = STREAMS.lock();
+    unsafe { fopen(path, mode) }
+}
+
+extern "C" fn stand_in_fdopen(fd: c_int, mode: *const c_char) -> *mut c_void {
+    let _g = STREAMS.lock();
+    unsafe { fdopen(fd, mode) }
+}
+
 /// The address of a stand-in for a runtime function std modules call,
 /// in a process without the C runtime (the library's unit tests run std
 /// modules in the interpreter); 0 for any other name.
@@ -119,6 +132,8 @@ fn runtime_stand_in(sym: &str) -> usize {
     match sym {
         "pat_files_settle" => stand_in_files_settle as usize,
         "pat_fclose" => stand_in_fclose as usize,
+        "pat_fopen" => stand_in_fopen as usize,
+        "pat_fdopen" => stand_in_fdopen as usize,
         _ => 0,
     }
 }

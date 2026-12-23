@@ -20,7 +20,7 @@ denied (os error 13)`.
 """
 
 extern "C":
-    fn __c_fopen(path: str, mode: str) -> ptr[uint8]
+    fn __c_pat_fopen(path: str, mode: str) -> ptr[uint8]
     fn __c_pat_fclose(f: ptr[uint8]) -> int32
     fn __c_fflush(f: ptr[uint8]) -> int32
     fn __c_pat_files_settle()

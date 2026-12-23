@@ -132,7 +132,8 @@ void *sync_value_box(void *b, int *fresh) {
  * it takes each stream's; fclose holds its stream's lock while it takes
  * the list's. A task flushing every stream (files_settle, before a file
  * is opened) and a task closing a stream wait on each other forever, so
- * both go through pat_files_settle and pat_fclose, one at a time. */
+ * both go through pat_files_settle and pat_fclose, one at a time, and
+ * every stream is made under the same lock (pat_fopen below). */
 #ifndef __wasi__
 static pthread_mutex_t g_streams_mu = PTHREAD_MUTEX_INITIALIZER;
 #define STREAMS_LOCK() pthread_mutex_lock(&g_streams_mu)
@@ -147,6 +148,51 @@ void pat_files_settle(void) {
     STREAMS_LOCK();
     fflush(NULL);
     STREAMS_UNLOCK();
+}
+
+/* fdopen and open_memstream, never at the same time as pat_files_settle:
+ * macOS's C library puts a new stream in the list before it sets the
+ * stream's lock up, and a flush of every stream that meets it there
+ * aborts (a corrupted mutex). errno is the call's. */
+void *pat_fdopen(int32_t fd, const char *mode) {
+    STREAMS_LOCK();
+    FILE *f = fdopen(fd, mode);
+    int e = errno;
+    STREAMS_UNLOCK();
+    errno = e;
+    return f;
+}
+
+void *pat_open_memstream(char **buf, size_t *size) {
+    STREAMS_LOCK();
+    FILE *f = open_memstream(buf, size);
+    int e = errno;
+    STREAMS_UNLOCK();
+    errno = e;
+    return f;
+}
+
+/* fopen (modes r, w, a, with +, b, x and e). The file is opened before the
+ * lock is taken: opening a named pipe waits for its other end, which
+ * another task may be about to open. */
+void *pat_fopen(const char *path, const char *mode) {
+    int fl = strchr(mode, '+') ? O_RDWR : mode[0] == 'r' ? O_RDONLY : O_WRONLY;
+    if (mode[0] == 'w') fl |= O_CREAT | O_TRUNC;
+    else if (mode[0] == 'a') fl |= O_CREAT | O_APPEND;
+    else if (mode[0] != 'r') { errno = EINVAL; return NULL; }
+    if (strchr(mode, 'x')) fl |= O_EXCL;
+#ifdef O_CLOEXEC
+    if (strchr(mode, 'e')) fl |= O_CLOEXEC;
+#endif
+    int fd = open(path, fl, 0666);
+    if (fd < 0) return NULL;
+    FILE *f = pat_fdopen(fd, mode);
+    if (!f) {
+        int e = errno;
+        close(fd);
+        errno = e;
+    }
+    return f;
 }
 
 /* fclose, never at the same time as pat_files_settle. */
@@ -2967,7 +3013,9 @@ static void py_ensure(void) {
     if (!g_py) {
         char cmd[2048];
         snprintf(cmd, sizeof cmd, "python3 -c \"%s\" 2>/dev/null", PY_CANDIDATES_SNIPPET);
+        STREAMS_LOCK();
         FILE *pp = popen(cmd, "r");
+        STREAMS_UNLOCK();
         if (pp) {
             char line[1024];
             while (!g_py && fgets(line, sizeof line, pp)) {
@@ -2975,7 +3023,9 @@ static void py_ensure(void) {
                 while (n > 0 && (line[n - 1] == '\n' || line[n - 1] == '\r')) line[--n] = 0;
                 if (n > 0) g_py = dlopen(line, RTLD_NOW | RTLD_GLOBAL);
             }
+            STREAMS_LOCK();
             pclose(pp);
+            STREAMS_UNLOCK();
         }
     }
     if (!g_py) pat_panic_msg("python: libpython not found (set PAT_LIBPYTHON to its path)");
@@ -3781,7 +3831,7 @@ void *pat_save_npy(void *path, void *a) {
     /* the header pads with spaces to a multiple of 64 bytes, ending in a newline */
     size_t total = 10 + (size_t)n + 1;
     size_t pad = (64 - total % 64) % 64;
-    FILE *f = fopen(p, "wb");
+    FILE *f = pat_fopen(p, "wb");
     if (!f) return npy_err(p, "cannot open for writing");
     uint16_t hlen = (uint16_t)((size_t)n + pad + 1);
     unsigned char pre[10] = { 0x93, 'N', 'U', 'M', 'P', 'Y', 1, 0, (unsigned char)(hlen & 0xff), (unsigned char)(hlen >> 8) };
@@ -3833,7 +3883,7 @@ static int64_t npy_shape(const char *h, int64_t *shape) {
 static FILE *npy_open(const char *p, char kind, int64_t rank, int64_t *shape, size_t *bytes, void **err) {
     files_settle();
     *err = NULL;
-    FILE *f = fopen(p, "rb");
+    FILE *f = pat_fopen(p, "rb");
     if (!f) { *err = npy_err(p, "cannot open"); return NULL; }
     unsigned char pre[12];
     if (fread(pre, 1, 8, f) != 8 || memcmp(pre, "\x93NUMPY", 6) != 0) {
@@ -5234,12 +5284,12 @@ int64_t pat_fs_list(const char *path, int64_t *out) {
 /* fopen: the stream's address, or minus the errno (std.fs words its
  * IoError with the system's reason); a directory is EISDIR. */
 int64_t pat_fs_fopen(const char *path, const char *mode) {
-    FILE *f = fopen(path, mode);
+    FILE *f = pat_fopen(path, mode);
     if (!f) return -(errno ? errno : EIO);
     /* a directory opens for reading, but is not a file (Python's open) */
     struct stat st;
     if (fstat(fileno(f), &st) == 0 && S_ISDIR(st.st_mode)) {
-        fclose(f);
+        pat_fclose(f);
         return -EISDIR;
     }
     return (int64_t)(intptr_t)f;

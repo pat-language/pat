@@ -9439,6 +9439,72 @@ fn files_in_tasks_in_every_mode() {
     table_in_every_mode("files_in_tasks.pat", "files_in_tasks.out");
 }
 
+/// Two tasks open the two ends of a named pipe: each open waits for the
+/// other, so neither holds the runtime's stream lock (pat_fopen). The
+/// interpreter runs tasks one after the other, so compiled modes only.
+#[cfg(unix)]
+#[test]
+fn a_named_pipe_between_tasks_in_every_compiled_mode() {
+    let dir = std::env::temp_dir().join(format!("pat_cli_fifo_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("fifo.pat"), FIFO_PAT).unwrap();
+    let mut cmds = vec![(env!("CARGO_BIN_EXE_pat").to_string(), vec!["run", "fifo.pat"])];
+    for (bin, flags) in [("dev", &[][..]), ("rel", &["--release"][..])] {
+        let st = Command::new(env!("CARGO_BIN_EXE_patc")).args(["fifo.pat", "-o", bin]).args(flags).current_dir(&dir).output().unwrap();
+        assert!(st.status.success(), "{}: {}", bin, String::from_utf8_lossy(&st.stderr));
+        cmds.push((dir.join(bin).to_string_lossy().to_string(), vec![]));
+    }
+    for (exe, args) in cmds {
+        let out_file = std::fs::File::create(dir.join("out.txt")).unwrap();
+        let mut run = Command::new(&exe).args(&args).current_dir(&dir).stdout(out_file).spawn().unwrap();
+        let start = std::time::Instant::now();
+        let status = loop {
+            if let Some(st) = run.try_wait().unwrap() {
+                break st;
+            }
+            if start.elapsed().as_secs() > 60 {
+                run.kill().unwrap();
+                run.wait().unwrap();
+                panic!("{}: the two ends wait on each other", exe);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        };
+        assert!(status.success(), "{}", exe);
+        assert_eq!(std::fs::read_to_string(dir.join("out.txt")).unwrap(), "through\n", "{}", exe);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[cfg(unix)]
+const FIFO_PAT: &str = r#""""Two tasks open the two ends of a named pipe."""
+
+from std.process import run_process
+from std.task import set_threads
+
+def side(i: int) -> str throws IoError:
+    """One end.
+
+    i: 0 reads, 1 writes.
+    returns: what was read.
+    throws IoError: the pipe cannot be opened.
+    """
+    if i == 0:
+        return read_file("p.fifo")?
+    write_file("p.fifo", "through")?
+    return ""
+
+def main() throws IoError:
+    """Run both ends.
+
+    throws IoError: the pipe cannot be opened.
+    """
+    set_threads(4)
+    run_process(["mkfifo", "p.fifo"])?
+    print("".join(par_map([0, 1], lambda i: side(i))))
+    remove("p.fifo")?
+"#;
+
 /// read_df against pandas 3.1's read_csv (tests/data/table/expected.txt,
 /// written by make_expected.py): quoted fields (separators, line breaks,
 /// doubled quotes, text after the closing quote, a quote inside an

@@ -2024,7 +2024,7 @@ void *pat_call_method(void *recv, const char *name, Slot *args, int64_t nargs) {
     if (r) return r;
     char *buf = NULL;
     size_t size = 0;
-    FILE *f = open_memstream(&buf, &size);
+    FILE *f = pat_open_memstream(&buf, &size);
     if (!f) pat_panic_msg("out of memory");
     fprintf(f, "AttributeError: `%s` has no attribute or method `%s`", pat_type_name(recv), name);
     pat_fclose(f);
@@ -2425,7 +2425,7 @@ static void *pat_trait_binop(void *a, void *b, const char *trait_name, const cha
     }
     char *buf = NULL;
     size_t size = 0;
-    FILE *f = open_memstream(&buf, &size);
+    FILE *f = pat_open_memstream(&buf, &size);
     if (!f) pat_panic_msg("out of memory");
     fprintf(f, "TypeError: no operator `%s` for %s and %s", symbol, pat_type_name(a), pat_type_name(b));
     pat_fclose(f);
@@ -4349,7 +4349,7 @@ void display_to_stream(void *a, FILE *f) {
 void *pat_display(void *v) {
     char *buf = NULL;
     size_t size = 0;
-    FILE *f = open_memstream(&buf, &size);
+    FILE *f = pat_open_memstream(&buf, &size);
     if (!f) pat_panic_msg("out of memory");
     display_to_stream(v, f);
     pat_fclose(f);
@@ -4574,7 +4574,7 @@ static void dict_key_error(int64_t tag, int64_t k) {
     void *key = tag < 0 ? pat_retain((void *)k) : box_of_bits(tag_kind(tag), k);
     char *buf = NULL;
     size_t size = 0;
-    FILE *f = open_memstream(&buf, &size);
+    FILE *f = pat_open_memstream(&buf, &size);
     if (!f) pat_panic_msg("out of memory");
     fprintf(f, "KeyError: key not found: ");
     display_to_stream(key, f);
@@ -5047,7 +5047,7 @@ void *pat_enum_payload(void *v, int64_t i) {
     if (((Obj *)v)->tag != TAG_ENUM) {
         char *buf = NULL;
         size_t size = 0;
-        FILE *f = open_memstream(&buf, &size);
+        FILE *f = pat_open_memstream(&buf, &size);
         if (!f) pat_panic_msg("out of memory");
         fprintf(f, "TypeError: `?` on non-Result value of type %s", pat_type_name(v));
         pat_fclose(f);
@@ -5084,7 +5084,7 @@ void *pat_exception_new(const char *type_name, void *msg) {
     xd->type_name = strdup(type_name);
     char *buf = NULL;
     size_t size = 0;
-    FILE *f = open_memstream(&buf, &size);
+    FILE *f = pat_open_memstream(&buf, &size);
     if (!f) pat_panic_msg("out of memory");
     if (msg) display_to_stream(msg, f);
     pat_fclose(f);
@@ -5737,7 +5737,7 @@ void *pat_unwrap(void *v) {
             if (ed->vid == VID_OK) return pat_retain(enum_payload0(v));
             char *buf = NULL;
             size_t size = 0;
-            FILE *f = open_memstream(&buf, &size);
+            FILE *f = pat_open_memstream(&buf, &size);
             if (!f) pat_panic_msg("out of memory");
             fprintf(f, "RuntimeError: called unwrap() on Err: ");
             format_error(enum_payload0(v), f);
@@ -5772,7 +5772,7 @@ void *pat_expect(void *v, void *msg) {
             if (ed->vid == VID_SOME) return pat_retain(enum_payload0(v));
             char *buf = NULL;
             size_t size = 0;
-            FILE *f = open_memstream(&buf, &size);
+            FILE *f = pat_open_memstream(&buf, &size);
             if (!f) pat_panic_msg("out of memory");
             fprintf(f, "RuntimeError: ");
             display_to_stream(msg, f);
@@ -5783,7 +5783,7 @@ void *pat_expect(void *v, void *msg) {
             if (ed->vid == VID_OK) return pat_retain(enum_payload0(v));
             char *buf = NULL;
             size_t size = 0;
-            FILE *f = open_memstream(&buf, &size);
+            FILE *f = pat_open_memstream(&buf, &size);
             if (!f) pat_panic_msg("out of memory");
             fprintf(f, "RuntimeError: ");
             display_to_stream(msg, f);
@@ -5804,7 +5804,7 @@ void *pat_expect(void *v, void *msg) {
 void *pat_unwrap_bad(int64_t vid, void *payload, void *msg) {
     char *buf = NULL;
     size_t size = 0;
-    FILE *f = open_memstream(&buf, &size);
+    FILE *f = pat_open_memstream(&buf, &size);
     if (!f) pat_panic_msg("out of memory");
     if (vid == VID_ERR) {
         if (msg) {
@@ -5849,7 +5849,7 @@ void *pat_propagate(void *v) {
     }
     char *buf = NULL;
     size_t size = 0;
-    FILE *f = open_memstream(&buf, &size);
+    FILE *f = pat_open_memstream(&buf, &size);
     if (!f) pat_panic_msg("out of memory");
     fprintf(f, "TypeError: `?` on non-Result value of type %s", pat_type_name(v));
     pat_fclose(f);

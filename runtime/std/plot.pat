@@ -19,7 +19,7 @@ extern "C":
     fn __c_memset(dest: ptr[uint8], c: int32, n: int) -> ptr[uint8]
     fn __c_compress2(dest: ptr[uint8], dest_len: ptr[int], src: ptr[uint8], n: int, level: int32) -> int32
     fn __c_crc32(crc: int, buf: ptr[uint8], n: uint32) -> int
-    fn __c_fopen(path: str, mode: str) -> ptr[uint8]
+    fn __c_pat_fopen(path: str, mode: str) -> ptr[uint8]
     fn __c_fwrite(buf: ptr[uint8], size: int, n: int, f: ptr[uint8]) -> int
     fn __c_pat_fclose(f: ptr[uint8]) -> int32
 
@@ -9121,7 +9121,7 @@ def __png_scene_slow(sc: Scene, path: str, scale: float) throws IoError:
         for p in sc.prims:
             __r_prim_slow(r, sc, p)
         var png = __png_encode_slow(px, w, h)
-        var f = __c_fopen(path, "wb")
+        var f = __c_pat_fopen(path, "wb")
         if f.addr() == 0:
             px.free()
             accb.free()

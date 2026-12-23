@@ -9,7 +9,7 @@ htslib's: the block's byte offset in the file times 65536 plus the
 offset inside its inflated data."""
 
 extern "C":
-    fn __c_fopen(path: str, mode: str) -> ptr[uint8]
+    fn __c_pat_fopen(path: str, mode: str) -> ptr[uint8]
     fn __c_pat_fclose(f: ptr[uint8]) -> int32
     fn __c_fileno(f: ptr[uint8]) -> int32
     fn __c_memchr(s: ptr[uint8], c: int32, n: int) -> ptr[uint8]
@@ -279,7 +279,7 @@ def bgzf_open(path: str) -> Result[BgzfReader, IoError]:
     """
     __files_settle()
     unsafe:
-        var f = __c_fopen(path, "rb")
+        var f = __c_pat_fopen(path, "rb")
         if f.is_null():
             return Err(IoError(f"cannot open {path}"))
         var block: ptr[uint8] = alloc(BGZF_MAX)

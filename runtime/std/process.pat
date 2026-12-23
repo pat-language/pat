@@ -23,7 +23,7 @@ extern "C":
     fn __c_pat_proc_poll(pid: int) -> int
     fn __c_pat_proc_kill(pid: int) -> int
     fn __c_pat_proc_interrupt(pid: int) -> int
-    fn __c_fdopen(fd: int32, mode: str) -> ptr[uint8]
+    fn __c_pat_fdopen(fd: int32, mode: str) -> ptr[uint8]
     fn __c_getenv(name: str) -> ptr[uint8]
     fn __c_setenv(name: str, value: str, overwrite: int32) -> int32
     fn __c_unsetenv(name: str) -> int32
@@ -259,9 +259,9 @@ def start_process(
             unsafe:
                 return Ok(
                     Process(
-                        __file_of(__c_fdopen(int32(w[1]), "w")),
-                        __file_of(__c_fdopen(int32(w[2]), "r")),
-                        __file_of(__c_fdopen(int32(w[3]), "r")),
+                        __file_of(__c_pat_fdopen(int32(w[1]), "w")),
+                        __file_of(__c_pat_fdopen(int32(w[2]), "r")),
+                        __file_of(__c_pat_fdopen(int32(w[3]), "r")),
                         w[0],
                     ),
                 )
@@ -383,7 +383,7 @@ def fdopen(fd: int, mode: str = "r") -> Result[File, IoError]:
         var rc = __c_pat_fd_check(fd)
         if rc != 0:
             return Err(__os_error(f"fdopen {fd}", rc))
-        var f = __c_fdopen(int32(fd), mode)
+        var f = __c_pat_fdopen(int32(fd), mode)
         if f.is_null():
             return Err(IoError(f"fdopen {fd}: cannot open it with mode {mode}"))
         return Ok(__file_of(f))

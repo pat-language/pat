@@ -91,16 +91,20 @@ static void error_text(int code, char *buf, size_t size) {
     else snprintf(buf, size, "%s (-0x%04X)", m, (unsigned)-code);
 }
 
+/* platform.c: a stream made and closed under the runtime's lock */
+void *pat_fopen(const char *path, const char *mode);
+int32_t pat_fclose(void *f);
+
 /* why a file did not read: the system's error when it cannot be opened,
  * else mbedTLS's */
 static void file_error(const char *path, int code, char *buf, size_t size) {
-    FILE *f = fopen(path, "rb");
+    FILE *f = pat_fopen(path, "rb");
     if (!f) {
         int e = errno;
         snprintf(buf, size, "%s (os error %d)", strerror(e), e);
         return;
     }
-    fclose(f);
+    pat_fclose(f);
     error_text(code, buf, size);
 }
 

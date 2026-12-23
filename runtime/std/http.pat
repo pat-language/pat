@@ -9,7 +9,7 @@ Written in pat over the C functions of runtime/c/tls.c, the same module
 in the interpreter and the compiled modes."""
 
 extern "C":
-    fn __c_fopen(path: str, mode: str) -> ptr[uint8]
+    fn __c_pat_fopen(path: str, mode: str) -> ptr[uint8]
     fn __c_fwrite(buf: ptr[uint8], size: int, n: int, f: ptr[uint8]) -> int
     fn __c_pat_fclose(f: ptr[uint8]) -> int32
     fn __c_pat_errno() -> int
@@ -474,7 +474,7 @@ def __http_exchange(
     var f: ptr[uint8] = null()
     if to_file != "" and not (__http_moved(status) and fields.contains("location")):
         unsafe:
-            f = __c_fopen(to_file, "wb")
+            f = __c_pat_fopen(to_file, "wb")
             if f.is_null():
                 raise __tls_os_error(f"http: {to_file}", __c_pat_errno())
     try:

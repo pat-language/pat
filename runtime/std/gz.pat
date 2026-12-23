@@ -436,7 +436,7 @@ def __gz_open(path: str, mode: str) -> Result[GzFile, IoError]:
         if mode == "r":
             # gzip's magic number (0x1f 0x8b) or a plain file, read as
             # File reads it, the bytes looked at kept in the buffer
-            var f = __c_fopen(path, "rb")
+            var f = __c_pat_fopen(path, "rb")
             if not f.is_null() and __c_lseek(__c_fileno(f), 0, int32(1)) < 0:
                 # a pipe: the magic number cannot be read back, so zlib
                 # reads the descriptor from its start (gzip, or plain
@@ -468,7 +468,7 @@ def __gz_open(path: str, mode: str) -> Result[GzFile, IoError]:
         elif mode == "w":
             d[0] = __c_gzopen(path, "wb").addr()
         else:
-            d[2] = __c_fopen(path, "wb").addr()
+            d[2] = __c_pat_fopen(path, "wb").addr()
         if d[0] == 0 and d[2] == 0:
             line.free()
             d.free()
