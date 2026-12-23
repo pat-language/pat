@@ -50,8 +50,9 @@ im.pat:7:5: error: cannot assign to immutable binding `x` (bound at line 5)
   help: declare it with `var x = ...` (line 5)
 ```
 
-A loop variable is made mutable with `for var i in ...`; the receiver is
-`var self`; a `case` or `except ... as` binding is copied into a local.
+A loop variable is made mutable with `for var i in ...`: in
+`for var x in xs`, a mutating method called on `x` changes the element of
+`xs`. The receiver is `var self`; a `case` or `except ... as` binding is copied into a local.
 
 A function binds each name once. A declaration — `var x = ...`, a
 loop variable, an `except ... as` name, a `case` pattern's binding, a

@@ -65,6 +65,32 @@ fn type_errors_are_caught() {
     assert!(err.contains("no attribute or method"), "{}", err);
 }
 
+/// A loop variable changed without `var`: the help gives the loop's
+/// `for var` form, which changes the elements of a container read in
+/// place (a clone would change only a copy). A field is assigned through
+/// the container's index; a comprehension, which has no `var` form, keeps
+/// the clone.
+#[test]
+fn loop_variable_mutation_help_names_for_var() {
+    let class = "@clone\nclass A:\n    n: int\n\n    def bump(var self):\n        self.n += 1\n\ndef main():\n    var xs = [A(1), A(2)]\n    var d = {\"a\": A(1)}\n";
+    let cases = [
+        ("    for x in xs:\n        x.bump()\n", "call mutating method `bump` on a shared borrow of `x`", "help: declare the loop variable with `for var x in ...` (line 11): it changes the elements"),
+        ("    for i, x in enumerate(xs):\n        x.bump()\n", "on a shared borrow of `x`", "`for var i, x in ...` (line 11): it changes the elements"),
+        ("    for k, v in d.items():\n        v.bump()\n", "on a shared borrow of `v`", "`for var k, v in ...` (line 11): it changes the loop's own copy of them"),
+        ("    for x in xs:\n        x.n = 4\n", "assign to field of a shared borrow of `x`", "help: change the element where it is: `xs[i]` in a loop `for i in range(len(xs))`"),
+        ("    ys = [x.bump() for x in xs]\n", "on a shared borrow of `x`", "help: clone it (`x.clone()`)"),
+        ("    ys = {1: x.bump() for x in xs}\n", "on a shared borrow of `x`", "help: clone it (`x.clone()`)"),
+    ];
+    for (body, what, help) in cases {
+        let err = check_src(&format!("{}{}", class, body)).unwrap_err();
+        assert!(err.contains(what) && err.contains(help), "{}: {}", body, err);
+        if help.contains("for var") {
+            let fixed = body.replace("for ", "for var ");
+            assert!(check_src(&format!("{}{}", class, fixed)).is_ok(), "{}: {:?}", fixed, check_src(&format!("{}{}", class, fixed)));
+        }
+    }
+}
+
 #[test]
 fn for_var_loop_variable_is_mutable() {
     // `for var i in ...`: the loop variable is mutable in the body

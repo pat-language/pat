@@ -46,8 +46,12 @@ struct Binding {
 enum Origin {
     /// `x = e` (or `with x = e`) at this line
     Let(usize),
-    /// a `for` loop variable at this line
-    For(usize),
+    /// a `for` loop variable at this line; for one that borrows its
+    /// element, the loop's targets (`i, x`) and the container whose
+    /// elements the loop reads in place (`xs` in `for x in xs`; None for
+    /// a call's result, the loop's own: `d.items()`). None in a
+    /// comprehension, which has no `var` form
+    For(usize, Option<(String, Option<String>)>),
     /// a function parameter, with its declared type
     Param(Option<TypeExpr>),
     /// a method's `self`
@@ -76,7 +80,7 @@ fn immutable_fix(name: &str, b: &Binding, owned_copy: bool, here: usize) -> (Str
             format!(" (bound at line {})", line),
             format!("declare it with `var {} = ...` (line {})", name, line),
         ),
-        Origin::For(line) => (
+        Origin::For(line, _) => (
             format!(" (bound at line {})", line),
             format!("declare the loop variable with `for var {} in ...` (line {})", name, line),
         ),
@@ -220,6 +224,36 @@ fn call_place(expr: &HirExpr) -> Option<(&str, Vec<String>)> {
             _ => return root_name(expr).map(|r| (r, vec![])),
         }
     }
+}
+
+/// A loop's targets as written, and the container whose elements are
+/// read in place (Origin::For); None for a comprehension's loop. hir writes
+/// `for i, x in enumerate(xs)` as a loop over xs whose body starts by
+/// binding `i` from a counter, and a comprehension's as one whose body
+/// appends to a hidden list.
+fn loop_head(targets: &[String], iter: &HirExpr, body: &[HirStmt]) -> Option<(String, Option<String>)> {
+    let place = match &iter.kind {
+        HirExprKind::Name(_) | HirExprKind::Attr { .. } | HirExprKind::Index { .. } => place_text(iter),
+        _ => None,
+    };
+    let mut names = targets.join(", ");
+    match body {
+        [_, HirStmt { kind: HirStmtKind::Binding { name, value, .. }, .. }, ..] if matches!(&value.kind, HirExprKind::Name(c) if c.starts_with("__enum")) => {
+            names = format!("{}, {}", name, names);
+        }
+        [HirStmt { kind: HirStmtKind::If { body, .. }, .. }] => {
+            let out = match &body[..] {
+                [HirStmt { kind: HirStmtKind::Expr { expr: HirExpr { kind: HirExprKind::Call { func, .. }, .. } }, .. }] => root_name(func),
+                [HirStmt { kind: HirStmtKind::Assign { target, .. }, .. }] => root_name(target),
+                _ => None,
+            };
+            if out.is_some_and(|r| r.starts_with("__out")) {
+                return None;
+            }
+        }
+        _ => {}
+    }
+    Some((names, place))
 }
 
 /// The source text of a place argument (`self.nodes[i]`, `p.name`), for
@@ -1605,7 +1639,14 @@ impl<'a> BorrowChecker<'a> {
             if b.borrow == BorrowKind::Shared {
                 // a parameter, `self` or a pattern's binding: the fix is
                 // the signature or a local copy
-                if !matches!(b.origin, Origin::Let(_) | Origin::For(_)) {
+                if !matches!(b.origin, Origin::Let(_) | Origin::For(..)) {
+                    return Err(err(format!("cannot {} `{}`{}\n  help: {}", what_shared, name, at, help), span));
+                }
+                // a loop variable's field, element or value: changed where
+                // the container holds it (`for var` lets the variable's
+                // own methods change it: check_mutate_place)
+                if let Origin::For(_, Some((_, Some(place)))) = &b.origin {
+                    help = format!("change the element where it is: `{}[i]` in a loop `for i in range(len({}))`", place, place);
                     return Err(err(format!("cannot {} `{}`{}\n  help: {}", what_shared, name, at, help), span));
                 }
                 return Err(err(
@@ -1942,7 +1983,7 @@ impl<'a> BorrowChecker<'a> {
                     // `for i, x in enumerate(xs)` binds `i` from its counter
                     // (hir's desugaring): a loop variable
                     let origin = match &value.kind {
-                        HirExprKind::Name(c) if c.starts_with("__enum") => Origin::For(stmt.span.line),
+                        HirExprKind::Name(c) if c.starts_with("__enum") => Origin::For(stmt.span.line, None),
                         _ => Origin::Let(stmt.span.line),
                     };
                     self.declare_new(name, Binding { mutable: false, borrow, moved: false, origin }, stmt.span)?;
@@ -2173,10 +2214,11 @@ impl<'a> BorrowChecker<'a> {
                 // else it borrows the element (it stays in the iterable)
                 let owned = self.yields_copy(iter) || matches!(iter.kind, HirExprKind::Move { .. });
                 let borrow = if owned { BorrowKind::Owned } else { BorrowKind::Shared };
+                let head = loop_head(targets, iter, body);
                 for t in targets {
                     // `for var i in ...`: the loop variable is mutable in
                     // the body; otherwise it is an immutable binding
-                    self.declare_new(t, Binding { mutable: *mutable, borrow, moved: false, origin: Origin::For(stmt.span.line) }, stmt.span)?;
+                    self.declare_new(t, Binding { mutable: *mutable, borrow, moved: false, origin: Origin::For(stmt.span.line, head.clone()) }, stmt.span)?;
                 }
                 self.jumps.push(LoopJumps::default());
                 let result = self.check_stmts(body);
@@ -2654,8 +2696,25 @@ impl<'a> BorrowChecker<'a> {
                 // name has its own check). `for var x in xs` changes the
                 // elements in place
                 HirExprKind::Name(n) => {
-                    if std::ptr::eq(cur, recv) && self.bindings.get(n).is_some_and(|b| b.mutable && !b.moved && matches!(b.origin, Origin::For(_))) {
+                    if std::ptr::eq(cur, recv) && self.bindings.get(n).is_some_and(|b| b.mutable && !b.moved && matches!(b.origin, Origin::For(..))) {
                         return Ok(());
+                    }
+                    if let (true, Some(Binding { borrow: BorrowKind::Shared, moved: false, origin: Origin::For(line, Some((targets, place))), .. })) =
+                        (std::ptr::eq(cur, recv), self.bindings.get(n))
+                    {
+                        let what = if place.is_some() { "it changes the elements" } else { "it changes the loop's own copy of them" };
+                        return Err(err(
+                            format!(
+                                "cannot call mutating method `{}` on a shared borrow of `{}` (bound at line {})\n  help: declare the loop variable with `for var {} in ...` (line {}): {}",
+                                if method == "__call" { "()" } else { method },
+                                n,
+                                line,
+                                targets,
+                                line,
+                                what
+                            ),
+                            span,
+                        ));
                     }
                     break vec![n.clone()];
                 }
