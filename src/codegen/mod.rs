@@ -3422,7 +3422,8 @@ pub(crate) fn repr_tag(r: Repr) -> i64 {
         Repr::Bool => 2,
         Repr::Char => 8,
         Repr::Fix(k) => k.tag(),
-        Repr::Boxed | Repr::Enum(_) | Repr::Ptr | Repr::Addr(_) => -1,
+        Repr::Ptr => 22,
+        Repr::Boxed | Repr::Enum(_) | Repr::Addr(_) => -1,
     }
 }
 
@@ -4077,6 +4078,9 @@ pub(crate) fn storage_kind(t: &crate::check::Type) -> i64 {
         Type::Float => 'f' as i64,
         Type::Bool => 'o' as i64,
         Type::Char => 'c' as i64,
+        // a bare address; an `own ptr` is a box, which frees it
+        Type::Ptr(_) => 'p' as i64,
+        Type::Own(inner) if matches!(**inner, Type::Ptr(_)) => 'b' as i64,
         Type::Ref(inner) | Type::MutRef(inner) | Type::Own(inner) => storage_kind(inner),
         _ => 'b' as i64,
     }

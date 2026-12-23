@@ -222,7 +222,7 @@ static const char NUM_KINDS[] = "124BHIQegF";
 /* (a table by kind character: every packed slot access and every dict
  * probe asks) */
 static const uint8_t KIND_TAG1[256] = { /* the tag + 1; 0: a boxed slot */
-    ['i'] = TAG_INT + 1, ['f'] = TAG_FLOAT + 1, ['o'] = TAG_BOOL + 1, ['c'] = TAG_CHAR + 1,
+    ['i'] = TAG_INT + 1, ['f'] = TAG_FLOAT + 1, ['o'] = TAG_BOOL + 1, ['c'] = TAG_CHAR + 1, ['p'] = TAG_PTR + 1,
     ['1'] = TAG_I8 + 1, ['2'] = TAG_I16 + 1, ['4'] = TAG_I32 + 1, ['B'] = TAG_U8 + 1, ['H'] = TAG_U16 + 1,
     ['I'] = TAG_U32 + 1, ['Q'] = TAG_U64 + 1, ['e'] = TAG_F16 + 1, ['g'] = TAG_BF16 + 1, ['F'] = TAG_F32 + 1,
 };
@@ -235,6 +235,7 @@ static char tag_kind(int64_t tag) {
         case TAG_FLOAT: return 'f';
         case TAG_BOOL: return 'o';
         case TAG_CHAR: return 'c';
+        case TAG_PTR: return 'p';
     }
     if (IS_NUM_TAG(tag)) return NUM_KINDS[tag - TAG_I8];
     return 'b';
@@ -273,6 +274,7 @@ void *box_of_bits(char kind, int64_t bits) {
         case 'i': return pat_box_int(bits);
         case 'f': return pat_box_float(bits_double(bits));
         case 'o': return pat_box_bool(bits != 0);
+        case 'p': return pat_box_ptr((void *)(intptr_t)bits, 0);
         default: return pat_box_char(bits);
     }
 }
@@ -290,6 +292,7 @@ int64_t bits_of_box(void *v, char kind) {
         case 'i': return pat_unbox_int(v);
         case 'f': return double_bits(pat_unbox_float(v));
         case 'o': return pat_truthy(v);
+        case 'p': return (int64_t)(intptr_t)pat_unbox_ptr(v);
         default:
             if (o->tag == TAG_CHAR) return o->u.i;
             pat_panic_msg("TypeError: expected a char");
@@ -348,6 +351,7 @@ static uint64_t raw_hash(char kind, int64_t bits) {
             return mix64(b ^ 0x5bd1e995ULL);
         }
         case 'o': return mix64(0x10000ULL + (uint64_t)(bits != 0));
+        case 'p': return mix64((uint64_t)bits);
         default: return mix64(0x30000ULL + (uint64_t)bits);
     }
 }
@@ -469,6 +473,9 @@ static int box_to_kind(void *v, char kind, int64_t *out) {
             return 0;
         case 'c':
             if (o->tag == TAG_CHAR) { *out = o->u.i; return 1; }
+            return 0;
+        case 'p':
+            if (o->tag == TAG_PTR) { *out = (int64_t)(intptr_t)pat_unbox_ptr(v); return 1; }
             return 0;
     }
     return 0;
@@ -727,7 +734,7 @@ static void *str_box_char(Obj *o, int64_t i) {
 
 /* ----- lists ----- */
 
-/* a list of a storage kind ('b' boxed, 'i'/'f'/'o'/'c' raw) */
+/* a list of a storage kind ('b' boxed, 'i'/'f'/'o'/'c'/'p' raw) */
 static void *pat_list_new_k(int64_t kind) {
     Obj *o = box(TAG_LIST);
     ListData *ld = (ListData *)malloc(sizeof(ListData));

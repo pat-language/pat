@@ -867,6 +867,10 @@ v0.1.0 and v0.3.0:
     lives in a private directory.
   - *Notebook*: a cell's output file is created new and owner-only, and
     stdout and stderr are restored when a run panics.
+  - *Pointers in containers*: a list, a dict or a set of `ptr[T]` holds
+    bare addresses in the compiled modes, as in the interpreter; it
+    counted references in the memory they point to, which changed the
+    values there or crashed.
   - *Files in tasks*: a stream is made under the lock that a flush of
     every stream takes; on macOS, a program opening files in several
     tasks at once aborted now and then (3 runs in 232 of a stress test).

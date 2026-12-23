@@ -9277,7 +9277,9 @@ impl<M: Module> Codegen<M> {
             Repr::Bool => 'o' as i64,
             Repr::Char => 'c' as i64,
             Repr::Fix(k) => b"124BHIQegF"[(k.tag() - 25) as usize] as i64,
-            Repr::Boxed | Repr::Enum(_) | Repr::Ptr | Repr::Addr(_) => 'b' as i64,
+            // a bare address, no reference counted
+            Repr::Ptr => 'p' as i64,
+            Repr::Boxed | Repr::Enum(_) | Repr::Addr(_) => 'b' as i64,
         }
     }
 

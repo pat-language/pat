@@ -3743,6 +3743,21 @@ fn borrowing_in_four_modes(tag: &str, file: &str) -> Vec<(&'static str, String)>
     outs
 }
 
+/// tests/data/borrowing/ptr_containers.pat: a list, a dict, a tuple, an
+/// Option and a class hold a `ptr` as a bare address: no reference is
+/// counted in the memory it points to (a storage kind of its own), which
+/// keeps its values and may be freed while the container lives.
+#[test]
+fn containers_leave_a_pointers_memory_alone_in_every_mode() {
+    let outs = borrowing_in_four_modes("ptr_containers", "ptr_containers.pat");
+    let want = &outs[0].1;
+    assert_eq!(want.matches("p 100 101 102 103\nq 7 8 9 10\n").count(), 2, "{}", want);
+    assert!(want.ends_with("245890\n"), "{}", want);
+    for (mode, out) in &outs {
+        assert_eq!(out, want, "{}", mode);
+    }
+}
+
 /// tests/data/borrowing/arcs.pat: the value an `Arc` or an `Rc` holds
 /// is dropped when its last handle lets go — at a scope's end, at
 /// `del`, with the second of two handles, with the last guard of a
