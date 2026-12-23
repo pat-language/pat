@@ -603,7 +603,9 @@ v0.1.0 and v0.3.0:
   all inputs; read_df on one thread is about 2 times slower than
   pandas' C engine.
 
-- **v0.7.10** (unreleased).
+- **v0.7.10** (2026-12-23, tag `v0.7.10`): TLS and HTTPS, a FreeBSD
+  target, pandas' sorts and joins, facets and PDF figures, and an audit's
+  fixes.
   - *TLS and HTTPS*: std.net's `tls_connect(host, port, ca_file)` and
     `tls_listen(host, port, cert_file, key_file)`, `TlsConn` with
     `Conn`'s reads and writes, over the event loop in every mode but
