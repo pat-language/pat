@@ -230,7 +230,8 @@ def parsers() throws IoError:
         w.close()
         match tabix_open("malformed.vcf.gz"):
             case Ok(t):
-                var lines = t.fetch("chr1", 0, 100)?
+                var table = move t
+                var lines = table.fetch("chr1", 0, 100)?
                 print(lines)
             case Err(e):
                 print(e)

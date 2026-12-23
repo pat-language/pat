@@ -171,16 +171,7 @@ pub enum ParamQual {
     Shared,
 }
 
-/// The receiver kind of a method (spec/ownership.md §5).
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub enum ReceiverKind {
-    /// `self` — shared borrow of the receiver.
-    Shared,
-    /// `var self` — mutable borrow; the receiver must be a `var` binding.
-    Mut,
-    /// `own self` — consumes the receiver (move).
-    Own,
-}
+pub use crate::ast::ReceiverKind;
 
 #[derive(Debug, Clone)]
 pub struct FuncSig {
@@ -3755,15 +3746,6 @@ impl Checker {
             .collect()
     }
 
-    /// The receiver kind of a method, from its first parameter.
-    fn receiver_kind_of(params: &[Param]) -> ReceiverKind {
-        match params.first().map(|p| &p.kind) {
-            Some(ParamKind::SelfMut) => ReceiverKind::Mut,
-            Some(ParamKind::SelfOwn) => ReceiverKind::Own,
-            _ => ReceiverKind::Shared,
-        }
-    }
-
     /// The names a local's annotation may use as parameters: the type
     /// parameters in scope and the value parameters (`N` of
     /// `def f[T, N: int](a: simd[T, N])`: `var b: simd[T, N]` is the
@@ -4105,7 +4087,7 @@ impl Checker {
         let type_params: Vec<String> = f.type_params.iter().map(|t| t.name.clone()).collect();
         let mut params = self.param_types(&f.params, &all_names, span)?;
         let mut param_quals = Self::param_quals_of(&f.params);
-        let receiver = Self::receiver_kind_of(&f.params);
+        let receiver = crate::ast::receiver_kind(&f.params);
         // drop the self parameter for the caller-facing signature
         if !params.is_empty() {
             params.remove(0);
@@ -4135,7 +4117,7 @@ impl Checker {
     ) -> CResult<MethodSig> {
         let class_names: Vec<String> = class_params.iter().map(|p| p.name.clone()).collect();
         let param_quals = Self::param_quals_of(params);
-        let receiver = Self::receiver_kind_of(params);
+        let receiver = crate::ast::receiver_kind(params);
         let params = self.param_types(params, &class_names, span)?;
         let (ret, returns_ref) = match ret {
             Some(TypeExpr::Ref(inner)) => (self.resolve_type(inner, &class_names), true),

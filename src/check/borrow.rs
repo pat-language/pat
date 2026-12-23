@@ -1596,7 +1596,12 @@ impl<'a> BorrowChecker<'a> {
         }
         let can = (b.borrow == BorrowKind::Owned && b.mutable) || b.borrow == BorrowKind::Mut;
         if !can {
-            let (at, help) = immutable_fix(name, b, self.owned_copy(name, b), span.file);
+            let (at, mut help) = immutable_fix(name, b, self.owned_copy(name, b), span.file);
+            // what changes in place is not `Copy`: a pattern's binding
+            // that owns its value hands it over
+            if matches!(b.origin, Origin::Pattern) && b.borrow == BorrowKind::Owned {
+                help = format!("take it into a local of another name: `var {}2 = move {}`", name, name);
+            }
             if b.borrow == BorrowKind::Shared {
                 // a parameter, `self` or a pattern's binding: the fix is
                 // the signature or a local copy
@@ -2644,8 +2649,16 @@ impl<'a> BorrowChecker<'a> {
             match &cur.kind {
                 HirExprKind::Index { value, .. } if self.is_ptr(value) || (self.in_kernel && self.is_gpu_buffer(value)) => return Ok(()),
                 HirExprKind::Attr { value, .. } | HirExprKind::Index { value, .. } => cur = value,
-                // a name alone is the receiver itself (its own check)
-                HirExprKind::Name(n) if !std::ptr::eq(cur, recv) => break vec![n.clone()],
+                // a name alone: a loop variable or a block's local, whose
+                // type is out of the checker's scopes by now (another
+                // name has its own check). `for var x in xs` changes the
+                // elements in place
+                HirExprKind::Name(n) => {
+                    if std::ptr::eq(cur, recv) && self.bindings.get(n).is_some_and(|b| b.mutable && !b.moved && matches!(b.origin, Origin::For(_))) {
+                        return Ok(());
+                    }
+                    break vec![n.clone()];
+                }
                 // a `-> ref T` result is a part of what the call borrowed
                 // (`first(rows).append(x)` changes `rows`)
                 HirExprKind::Call { .. } => match self.ref_call_owners(cur) {

@@ -261,6 +261,33 @@ pub fn type_expr_name(t: &TypeExpr) -> String {
     }
 }
 
+/// How a method takes its receiver (spec/ownership.md §5).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum ReceiverKind {
+    /// `self` — shared borrow of the receiver.
+    Shared,
+    /// `var self` — mutable borrow; the receiver must be a `var` binding.
+    Mut,
+    /// `own self` — consumes the receiver (move).
+    Own,
+}
+
+/// The receiver kind of a method, from its first parameter: `var self`
+/// and its annotated spelling `self: var A` mutate the receiver, `own
+/// self` and `self: own A` consume it, any other borrows it.
+pub fn receiver_kind(params: &[Param]) -> ReceiverKind {
+    match params.first().map(|p| &p.kind) {
+        Some(ParamKind::SelfMut) => ReceiverKind::Mut,
+        Some(ParamKind::SelfOwn) => ReceiverKind::Own,
+        Some(ParamKind::Normal { name, ty: Some(ty), .. }) if name == "self" => match ty {
+            TypeExpr::MutRef(_) => ReceiverKind::Mut,
+            TypeExpr::Own(_) => ReceiverKind::Own,
+            _ => ReceiverKind::Shared,
+        },
+        _ => ReceiverKind::Shared,
+    }
+}
+
 /// Is the method `name(params)` a destructor: `drop(own self)`, the
 /// `Drop` trait's signature (spec/ownership.md §5)? A `drop` taking
 /// `self` otherwise, or more parameters, is an ordinary method.

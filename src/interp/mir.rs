@@ -971,10 +971,7 @@ impl Interp {
                             },
                             _ => is_mutating_method(name),
                         },
-                        BoundKind::MirFunc(f) => matches!(
-                            f.def.params.first().map(|p| &p.kind),
-                            Some(ParamKind::SelfMut)
-                        ),
+                        BoundKind::MirFunc(f) => crate::ast::receiver_kind(&f.def.params) == crate::ast::ReceiverKind::Mut,
                     };
                     if mutating && env.can_mutate_through(n) == Some(false) {
                         return Err(Signal::Panic(exception(

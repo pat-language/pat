@@ -168,7 +168,7 @@ its parts (`k, v = entry` is `k = entry[0]`, `v = entry[1]`).
 var x = Box(["x"])
 var y = Box(["y"])
 x, y = y, x
-z = move y              # y owns the former x
+z = move y  # y owns the former x
 ```
 
 An element that is neither — a borrowed name, a part of another value
@@ -335,6 +335,9 @@ Compile errors (each with a span and a suggested fix):
 - `def m(self)` — `self` is a shared borrow of the receiver.
 - `def m(var self)` — mutable borrow; the receiver must be a `var` binding.
 - `def m(own self)` — consumes the receiver (move).
+- The receiver may carry its type: `self: A` is `self`, `self: var A` is
+  `var self` and `self: own A` is `own self`, with the same rules and the
+  same errors at the call.
 - `def drop(own self)` — destructor, run at end of owning scope and during
   unwinding. Only this signature is the destructor. A `drop` whose only
   parameter is its receiver taken as `self` or `var self` is a compile

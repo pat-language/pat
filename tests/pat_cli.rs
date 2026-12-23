@@ -12284,3 +12284,75 @@ fn generator_close_panic_in_every_mode() {
 fn big_exponents_and_shifts_in_every_mode() {
     data_program_in_every_mode("num", "big_counts", Some("RuntimeError: shift overflow"));
 }
+
+/// tests/data/borrowing/receiver_spelling.pat: `self: var A` is `var
+/// self` and `self: own A` is `own self` (ISSUES #82): the calls a
+/// changeable place allows print the same text in the four modes.
+#[test]
+fn annotated_receivers_in_every_mode() {
+    let want = "5\ndrop 5\n0\n5 [1, 4]\n12 21\ntake 31\ndrop 31\ndrop 1\nfinish 1\nend\ndrop 12\ndrop 21\ndrop 5\n";
+    for (mode, out) in borrowing_in_four_modes("receiver_spelling", "receiver_spelling.pat") {
+        assert_eq!(out, want, "{}", mode);
+    }
+}
+
+/// A mutating method called where the receiver may not change is the
+/// same compile error for both spellings of the receiver, in the four
+/// modes (ISSUES #82: `self: var A` was accepted everywhere).
+#[test]
+fn mutating_receivers_refused_in_every_mode() {
+    let dir = std::env::temp_dir().join(format!("pat_cli_receivers_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    // the program: the receivers (of A.bump, G.put, the trait's up and
+    // C.up), a statement of a non-mutating method of C, then the rest
+    let program = |r: [&str; 4], inner: &str, rest: &str| {
+        format!(
+            "\"\"\"T.\"\"\"\n\nclass A:\n    \"\"\"A.\n\n    n: n.\n    \"\"\"\n    n: int\n\n    def bump({}):\n        \"\"\"B.\"\"\"\n        self.n += 1\n\n\
+             class G[T]:\n    \"\"\"G.\n\n    v: v.\n    \"\"\"\n    v: T\n\n    def put({}, x: own T):\n        \"\"\"P.\n\n        x: x.\n        \"\"\"\n        self.v = x\n\n\
+             trait Up:\n    \"\"\"U.\"\"\"\n    def up({})\n\n\
+             class C:\n    \"\"\"C.\n\n    a: a.\n    \"\"\"\n    a: A\n\n    @trait(Up)\n    def up({}):\n        \"\"\"U.\"\"\"\n        self.a.bump()\n\n    def look(self):\n        \"\"\"L.\"\"\"\n        {}\n\n\
+             K = A(5)\n\n{}\n",
+            r[0], r[1], r[2], r[3], inner, rest
+        )
+    };
+    let in_main = |body: &str| format!("def main():\n    \"\"\"M.\"\"\"\n    {}", body.replace('\n', "\n    "));
+    let cases = [
+        ("pass", in_main("x = A(1)\nx.bump()"), "cannot call mutating method `bump` on immutable binding `x`"),
+        ("pass", in_main("K.bump()"), "cannot call mutating method `bump` on immutable binding `K`"),
+        ("pass", in_main("xs = [A(1)]\nfor a in xs:\n    a.bump()"), "cannot call mutating method `bump` on a shared borrow of `a`"),
+        ("pass", in_main("if true:\n    x = A(1)\n    x.bump()"), "cannot call mutating method `bump` on immutable binding `x`"),
+        ("pass", in_main("c = C(A(2))\nc.a.bump()"), "cannot call mutating method `bump` on immutable binding `c`"),
+        ("pass", in_main("xs = [A(2)]\nxs[0].bump()"), "cannot call mutating method `bump` on immutable binding `xs`"),
+        ("pass", in_main("g = G(1)\ng.put(3)"), "cannot call mutating method `put` on immutable binding `g`"),
+        ("pass", in_main("c = C(A(2))\nc.up()"), "cannot call mutating method `up` on immutable binding `c`"),
+        ("pass", in_main("match Some(A(1)):\n    case Some(a):\n        a.bump()\n    case None:\n        pass"), "cannot call mutating method `bump` on immutable binding `a` (bound by a `case` pattern)\n  help: take it into a local of another name: `var a2 = move a`"),
+        ("pass", in_main("a = Arc(A(1))\na.bump()"), "cannot call mutating method `bump` through Arc[A]"),
+        ("pass", "def p(a: A):\n    \"\"\"P.\n\n    a: a.\n    \"\"\"\n    a.bump()\n\ndef main():\n    \"\"\"M.\"\"\"\n    p(A(1))".to_string(), "cannot call mutating method `bump` on a shared borrow of `a` (a parameter)"),
+        ("self.up()", in_main("pass"), "cannot call mutating method `up` on a shared borrow of `self`"),
+        ("self.a.bump()", in_main("pass"), "cannot call mutating method `bump` on a shared borrow of `self`"),
+    ];
+    for (i, (inner, rest, want)) in cases.iter().enumerate() {
+        let mut shown = Vec::new();
+        for r in [["var self"; 4], ["self: var A", "self: var G[T]", "self: var Self", "self: var C"]] {
+            std::fs::write(dir.join("t.pat"), program(r, inner, rest)).unwrap();
+            let mut errs = Vec::new();
+            for args in [&["run", "--interp", "t.pat"][..], &["run", "t.pat"][..]] {
+                let (ok, out, err) = pat(&dir, args);
+                assert!(!ok && out.is_empty(), "case {} {:?}: {}{}", i, args, out, err);
+                errs.push(err);
+            }
+            for flags in [&[][..], &["--release"][..]] {
+                let st = Command::new(env!("CARGO_BIN_EXE_patc")).args(["t.pat", "-o", "t"]).args(flags).current_dir(&dir).output().unwrap();
+                assert!(!st.status.success(), "case {} patc {:?}", i, flags);
+                errs.push(String::from_utf8_lossy(&st.stderr).into_owned());
+            }
+            for e in &errs {
+                assert!(e.contains(want), "case {} ({}): {}", i, r[0], e);
+            }
+            shown.push(errs);
+        }
+        assert_eq!(shown[0], shown[1], "case {}: both spellings", i);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
