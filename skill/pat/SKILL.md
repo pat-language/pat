@@ -67,7 +67,7 @@ every public function.
 | std.dataframe | `read_df`, `DataFrame`, filter / select / agg / sort / join: read `dataframe.md` | `pandas`, `polars` |
 | std.parquet | `read_parquet`, `write_parquet` for data frames: read `dataframe.md` | `pyarrow.parquet` |
 | std.table | a large delimited file's lines read in parallel byte ranges | — |
-| std.plot | `Figure`, `Axes`: line, scatter, hist, bar, box, heatmap, ... to SVG or PNG: read `plot.md` | `matplotlib`, `seaborn`, ggplot2 |
+| std.plot | `Figure`, `Axes`: line, scatter, hist, bar, box, heatmap, facets, annotations... to SVG, PNG or PDF: read `plot.md` | `matplotlib`, `seaborn`, ggplot2 |
 | std.gzip, std.bgzf | `gz_open`: gzip read and written; BGZF and tabix region queries | `gzip`, `pysam` |
 | std.zip | `zip_open`: zip archives read entry by entry, streamed | `zipfile` |
 | std.process | child processes on pipes, the environment | `subprocess`, `os.environ` |

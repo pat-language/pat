@@ -263,7 +263,7 @@ Data frames en colonnes, lecture parallèle de gros fichiers délimités, entré
 
 ### `std.plot`
 
-Figures scientifiques, SVG et PNG. Voir la [page figures](/book/plot).
+Figures scientifiques, SVG, PNG et PDF. Voir la [page figures](/book/plot).
 
 ### `std.stats` — statistiques
 

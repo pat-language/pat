@@ -1,0 +1,49 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="560" viewBox="0 0 1000 560" font-family="Helvetica, Arial, Arimo, 'Liberation Sans', sans-serif">
+<defs><clipPath id="c0"><rect x="50.27" y="35.70" width="939.93" height="495.60"/></clipPath></defs>
+<rect width="100%" height="100%" fill="#ffffff"/>
+<text x="50.27" y="21.83" font-size="16.80" font-weight="bold" fill="#1a1a1a">Body temperature</text>
+<path d="M92.99,35.70L92.99,531.30" fill="none" stroke="#ebebeb" stroke-width="1.00" stroke-linejoin="round"/>
+<path d="M377.82,35.70L377.82,531.30" fill="none" stroke="#ebebeb" stroke-width="1.00" stroke-linejoin="round"/>
+<path d="M662.65,35.70L662.65,531.30" fill="none" stroke="#ebebeb" stroke-width="1.00" stroke-linejoin="round"/>
+<path d="M947.48,35.70L947.48,531.30" fill="none" stroke="#ebebeb" stroke-width="1.00" stroke-linejoin="round"/>
+<path d="M50.27,531.30L990.20,531.30" fill="none" stroke="#ebebeb" stroke-width="1.00" stroke-linejoin="round"/>
+<path d="M50.27,418.66L990.20,418.66" fill="none" stroke="#ebebeb" stroke-width="1.00" stroke-linejoin="round"/>
+<path d="M50.27,306.03L990.20,306.03" fill="none" stroke="#ebebeb" stroke-width="1.00" stroke-linejoin="round"/>
+<path d="M50.27,193.39L990.20,193.39" fill="none" stroke="#ebebeb" stroke-width="1.00" stroke-linejoin="round"/>
+<path d="M50.27,80.75L990.20,80.75" fill="none" stroke="#ebebeb" stroke-width="1.00" stroke-linejoin="round"/>
+<g clip-path="url(#c0)">
+<path d="M377.82,35.70L662.65,35.70L662.65,531.30L377.82,531.30Z" fill="#4c9a6a" fill-opacity="0.150"/>
+<path d="M50.27,306.03L990.20,306.03" fill="none" stroke="#c0392b" stroke-width="0.80" stroke-linejoin="round" stroke-dasharray="4.00,3.00"/>
+<path d="M92.99,417.68L98.93,439.40L104.86,422.30L110.79,411.75L116.73,460.13L122.66,431.94L128.60,460.38L134.53,447.76L140.46,435.46L146.40,424.81L152.33,460.91L158.27,439.56L164.20,462.53L170.13,431.08L176.07,419.29L182.00,436.00L187.94,468.16L193.87,428.10L199.80,424.41L205.74,438.37L211.67,460.87L217.60,417.97L223.54,424.87L229.47,412.95L235.41,384.25L241.34,376.86L247.27,355.28L253.21,391.54L259.14,381.05L265.08,348.19L271.01,355.92L276.94,331.04L282.88,292.56L288.81,294.72L294.75,301.75L300.68,292.49L306.61,258.01L312.55,268.51L318.48,218.67L324.42,238.71L330.35,231.38L336.28,225.04L342.22,192.29L348.15,186.29L354.08,201.00L360.02,175.29L365.95,182.12L371.89,168.45L377.82,165.93L383.75,156.57L389.69,175.62L395.62,193.64L401.56,168.90L407.49,204.81L413.42,209.84L419.36,236.85L425.29,191.48L431.23,235.21L437.16,248.18L443.09,245.24L449.03,231.95L454.96,272.02L460.90,253.24L466.83,285.54L472.76,285.65L478.70,303.62L484.63,280.99L490.56,295.70L496.50,321.38L502.43,313.00L508.37,322.04L514.30,318.05L520.23,338.85L526.17,335.12L532.10,318.45L538.04,327.01L543.97,345.00L549.90,325.24L555.84,329.41L561.77,354.12L567.71,357.46L573.64,351.47L579.57,358.84L585.51,369.76L591.44,380.86L597.38,354.89L603.31,358.84L609.24,381.15L615.18,383.16L621.11,409.74L627.04,381.71L632.98,368.21L638.91,407.24L644.85,388.90L650.78,394.15L656.71,395.01L662.65,385.00L668.58,399.81L674.52,402.23L680.45,423.95L686.38,411.08L692.32,422.90L698.25,400.78L704.19,400.25L710.12,408.35L716.05,436.59L721.99,403.76L727.92,431.05L733.86,415.13L739.79,420.76L745.72,393.59L751.66,437.34L757.59,426.35L763.52,427.60L769.46,432.65L775.39,427.69L781.33,424.03L787.26,422.90L793.19,436.91L799.13,393.49L805.06,394.10L811.00,424.52L816.93,422.59L822.86,420.49L828.80,437.97L834.73,424.71L840.67,441.94L846.60,435.31L852.53,424.43L858.47,447.55L864.40,410.96L870.34,425.17L876.27,412.11L882.20,444.19L888.14,437.12L894.07,441.18L900.00,423.03L905.94,417.88L911.87,444.31L917.81,426.06L923.74,432.47L929.67,413.87L935.61,433.02L941.54,433.78L947.48,439.94" fill="none" stroke="#1f4e79" stroke-width="1.80" stroke-linejoin="round"/>
+</g>
+<text x="520.23" y="84.76" font-size="11.20" text-anchor="middle" font-weight="bold" fill="#2f6b48">antibiotic</text>
+<text x="947.48" y="300.40" font-size="11.20" text-anchor="end" fill="#c0392b">fever</text>
+<path d="M268.25,132.62L378.27,155.43" fill="none" stroke="#1a1a1a" stroke-width="1.00" stroke-linejoin="round"/>
+<path d="M383.75,156.57L376.39,157.61L377.41,152.68Z" fill="#1a1a1a"/>
+<text x="235.41" y="129.82" font-size="11.20" text-anchor="middle" fill="#1a1a1a">peak 39.3 °C</text>
+<g clip-path="url(#c0)">
+<path d="M211.67,283.50L211.67,389.34" fill="none" stroke="#7f7f7f" stroke-width="1.00" stroke-linejoin="round"/>
+<path d="M211.67,396.14L208.61,387.64L214.73,387.64Z" fill="#7f7f7f"/>
+</g>
+<text x="211.67" y="277.87" font-size="11.20" text-anchor="middle" fill="#595959">admission</text>
+<path d="M50.27,35.70L990.20,35.70L990.20,531.30L50.27,531.30Z" fill="none" stroke="#333333" stroke-width="1.00" stroke-linejoin="round"/>
+<path d="M92.99,531.30L92.99,535.50" fill="none" stroke="#333333" stroke-width="0.80" stroke-linejoin="round"/>
+<text x="92.99" y="547.02" font-size="11.20" text-anchor="middle" fill="#4d4d4d">day 0</text>
+<path d="M377.82,531.30L377.82,535.50" fill="none" stroke="#333333" stroke-width="0.80" stroke-linejoin="round"/>
+<text x="377.82" y="547.02" font-size="11.20" text-anchor="middle" fill="#4d4d4d">day 1</text>
+<path d="M662.65,531.30L662.65,535.50" fill="none" stroke="#333333" stroke-width="0.80" stroke-linejoin="round"/>
+<text x="662.65" y="547.02" font-size="11.20" text-anchor="middle" fill="#4d4d4d">day 2</text>
+<path d="M947.48,531.30L947.48,535.50" fill="none" stroke="#333333" stroke-width="0.80" stroke-linejoin="round"/>
+<text x="947.48" y="547.02" font-size="11.20" text-anchor="middle" fill="#4d4d4d">day 3</text>
+<path d="M46.07,531.30L50.27,531.30" fill="none" stroke="#333333" stroke-width="0.80" stroke-linejoin="round"/>
+<text x="42.57" y="535.31" font-size="11.20" text-anchor="end" fill="#4d4d4d">36</text>
+<path d="M46.07,418.66L50.27,418.66" fill="none" stroke="#333333" stroke-width="0.80" stroke-linejoin="round"/>
+<text x="42.57" y="422.67" font-size="11.20" text-anchor="end" fill="#4d4d4d">37</text>
+<path d="M46.07,306.03L50.27,306.03" fill="none" stroke="#333333" stroke-width="0.80" stroke-linejoin="round"/>
+<text x="42.57" y="310.04" font-size="11.20" text-anchor="end" fill="#4d4d4d">38</text>
+<path d="M46.07,193.39L50.27,193.39" fill="none" stroke="#333333" stroke-width="0.80" stroke-linejoin="round"/>
+<text x="42.57" y="197.40" font-size="11.20" text-anchor="end" fill="#4d4d4d">39</text>
+<path d="M46.07,80.75L50.27,80.75" fill="none" stroke="#333333" stroke-width="0.80" stroke-linejoin="round"/>
+<text x="42.57" y="84.76" font-size="11.20" text-anchor="end" fill="#4d4d4d">40</text>
+<text x="19.82" y="283.50" font-size="14.00" text-anchor="middle" fill="#1a1a1a" transform="rotate(-90.0 19.82,283.50)">°C</text>
+</svg>

@@ -52,6 +52,10 @@ private SEED_TREE: uint32 = 401
 private SEED_UPSET: uint32 = 409
 private SEED_VENN: uint32 = 419
 private SEED_SWIM: uint32 = 431
+private SEED_FACET: uint32 = 443
+private SEED_FACET_HIST: uint32 = 457
+private SEED_ANNOT: uint32 = 463
+private SEED_MARK: uint32 = 479
 private HOUSEKEEPING_RATE: float = 0.08
 private DE_FC: float = 0.5
 
@@ -1186,9 +1190,32 @@ def fig_tree() throws IoError, ValueError:
     var nwk = "(((((Bacteroides:0.08,Parabacteroides:0.09):0.04,(Prevotella:0.1,Alistipes:0.11):0.03):0.05,(Odoribacter:0.12,Barnesiella:0.1):0.06):0.18,((((Faecalibacterium:0.09,Ruminococcus:0.1):0.04,(Roseburia:0.07,(Blautia:0.06,Dorea:0.06):0.02):0.03,(Coprococcus:0.07,(Lachnospira:0.05,Anaerostipes:0.06):0.02):0.03):0.04,(Eubacterium:0.1,Clostridium:0.11):0.05):0.06,((Streptococcus:0.08,(Lactobacillus:0.09,Enterococcus:0.1):0.03):0.08,(Veillonella:0.07,Dialister:0.08):0.09):0.07):0.12):0.05,(((Bifidobacterium:0.12,(Collinsella:0.1,Eggerthella:0.11):0.04):0.2,Fusobacterium:0.35):0.04,(((Escherichia:0.03,(Klebsiella:0.04,Enterobacter:0.03):0.01):0.12,Haemophilus:0.2):0.1,Sutterella:0.25):0.12,(Akkermansia:0.32,Desulfovibrio:0.34):0.06):0.05,Methanobrevibacter:0.6);"
     var t = newick(nwk)
     var phylum: dict[str, str] = {}
-    for g in ["Bacteroides", "Parabacteroides", "Prevotella", "Alistipes", "Odoribacter", "Barnesiella"]:
+    for g in [
+        "Bacteroides",
+        "Parabacteroides",
+        "Prevotella",
+        "Alistipes",
+        "Odoribacter",
+        "Barnesiella",
+    ]:
         phylum[g] = "Bacteroidota"
-    for g in ["Faecalibacterium", "Ruminococcus", "Roseburia", "Blautia", "Dorea", "Coprococcus", "Lachnospira", "Anaerostipes", "Eubacterium", "Clostridium", "Streptococcus", "Lactobacillus", "Enterococcus", "Veillonella", "Dialister"]:
+    for g in [
+        "Faecalibacterium",
+        "Ruminococcus",
+        "Roseburia",
+        "Blautia",
+        "Dorea",
+        "Coprococcus",
+        "Lachnospira",
+        "Anaerostipes",
+        "Eubacterium",
+        "Clostridium",
+        "Streptococcus",
+        "Lactobacillus",
+        "Enterococcus",
+        "Veillonella",
+        "Dialister",
+    ]:
         phylum[g] = "Bacillota"
     for g in ["Bifidobacterium", "Collinsella", "Eggerthella"]:
         phylum[g] = "Actinomycetota"
@@ -1331,6 +1358,237 @@ def fig_swimmer() throws IoError, ValueError:
     fig.savefig("swimmer_patients.png")
     print("swimmer_patients")
 
+def fig_facets() throws IoError, ValueError:
+    """Growth against dose, one panel per cell line (ggplot2's
+    facet_wrap), as SVG, PNG and PDF.
+
+    throws IoError: write failed.
+    throws ValueError: bad input.
+    """
+    var rng = Rng(SEED_FACET)
+    var lines = ["A375", "HCT116", "HT29", "MCF7", "PC3"]
+    var half = [0.05, 0.4, 8.0, 1.2, 40.0]
+    var dose: list[float] = []
+    var viability: list[float] = []
+    var cell: list[str] = []
+    var drug: list[str] = []
+    for i in range(5):
+        for k in range(9):
+            for d in range(2):
+                var x = 0.001 * 4.0 ** float(k)
+                var ec = half[i]
+                if d == 1:
+                    ec = ec * 6.0
+                dose.append(x)
+                viability.append(100.0 / (1.0 + x / ec) + 5.0 * rng.normal())
+                cell.append(lines[i])
+                drug.append(["erlotinib", "gefitinib"][d])
+    var fig = Figure(1000, 650)
+    var panels = fig.facet(cell, cols = 3)
+    for var ax in move panels:
+        ax.axhline(50.0)
+        ax.scatter(
+            [dose[i] for i in ax.rows],
+            [viability[i] for i in ax.rows],
+            color_by = [drug[i] for i in ax.rows],
+            size = 3.5,
+            label = "drug",
+        )
+        fig.attach(ax)
+    fig.axes[0].set_scale(x = "log")
+    fig.axes[0].set_xticks([0.001, 0.1, 10.0], ["1 nM", "100 nM", "10 µM"])
+    fig.axes[0].set_title("Dose response by cell line")
+    fig.axes[0].set_xlabel("dose")
+    fig.axes[0].set_ylabel("viability (%)")
+    fig.savefig("facet_dose.svg")
+    fig.savefig("facet_dose.png")
+    fig.savefig("facet_dose.pdf")
+    print("facet_dose")
+
+def fig_facets_free() throws IoError, ValueError:
+    """Distributions of different ranges, one panel each (facet_wrap with
+    scales = "free").
+
+    throws IoError: write failed.
+    throws ValueError: bad input.
+    """
+    var rng = Rng(SEED_FACET_HIST)
+    var names = ["genes detected", "UMI count", "mitochondrial %", "doublet score"]
+    var mean = [2400.0, 9000.0, 6.0, 0.12]
+    var sd = [500.0, 2200.0, 1.6, 0.03]
+    var what: list[str] = []
+    var value: list[float] = []
+    for i in range(600):
+        for k in range(4):
+            what.append(names[k])
+            value.append(mean[k] + sd[k] * rng.normal())
+    var fig = Figure(900, 600)
+    fig.set_theme("grey")
+    var panels = fig.facet(what, scales = "free")
+    for var ax in move panels:
+        ax.hist([value[i] for i in ax.rows], bins = 24, color = 0x4C72B0)
+        fig.attach(ax)
+    fig.axes[0].set_title("Cell quality metrics")
+    fig.axes[0].set_ylabel("cells")
+    fig.savefig("facet_free.svg")
+    fig.savefig("facet_free.png")
+    print("facet_free")
+
+def fig_annotated() throws IoError, ValueError:
+    """An annotated temperature curve: a shaded period, a text, arrows,
+    named ticks.
+
+    throws IoError: write failed.
+    throws ValueError: bad input.
+    """
+    var rng = Rng(SEED_ANNOT)
+    var hours: list[float] = []
+    var temp: list[float] = []
+    var peak = 0.0
+    var peak_at = 0.0
+    for i in range(145):
+        var h = float(i) * 0.5
+        var t = 36.8 + 0.12 * rng.normal()
+        if h > 10.0 and h < 24.0:
+            t = t + 2.6 * (h - 10.0) / 14.0
+        elif h >= 24.0:
+            t = t + 2.6 * 2.0 ** (-(h - 24.0) / 9.0)
+        if t > peak:
+            peak = t
+            peak_at = h
+        hours.append(h)
+        temp.append(t)
+    var fig = Figure(1000, 560)
+    var ax = fig.add_axes()
+    ax.axvspan(24.0, 48.0, color = 0x4C9A6A, alpha = 0.15)
+    ax.axhline(38.0, color = 0xC0392B)
+    ax.line(hours, temp, color = 0x1F4E79, width = 1.8)
+    ax.text(36.0, 40.0, "antibiotic", color = 0x2F6B48, bold = true)
+    ax.text(72.0, 38.05, "fever", color = 0xC0392B, ha = "right", va = "bottom")
+    ax.annotate(f"peak {peak:.1f} °C", (peak_at, peak), (12.0, 39.6))
+    ax.arrow(10.0, 38.2, 10.0, 37.2, color = 0x7F7F7F)
+    ax.text(10.0, 38.25, "admission", color = 0x595959, va = "bottom")
+    ax.set_xticks([0.0, 24.0, 48.0, 72.0], ["day 0", "day 1", "day 2", "day 3"])
+    ax.set_yticks([36.0, 37.0, 38.0, 39.0, 40.0])
+    ax.set_ylim(36.0, 40.4)
+    ax.set_title("Body temperature")
+    ax.set_ylabel("°C")
+    fig.attach(ax)
+    fig.savefig("annotated_fever.svg")
+    fig.savefig("annotated_fever.png")
+    print("annotated_fever")
+
+def fig_ticks() throws IoError, ValueError:
+    """Long category names at an angle.
+
+    throws IoError: write failed.
+    throws ValueError: bad input.
+    """
+    var sets = [
+        "oxidative phosphorylation",
+        "interferon gamma response",
+        "epithelial-mesenchymal transition",
+        "DNA repair",
+        "fatty acid metabolism",
+        "TNF-alpha signaling via NF-kB",
+        "apoptosis",
+    ]
+    var fig = Figure(800, 620)
+    var ax = fig.add_axes()
+    ax.bar(sets, [2.6, 2.3, 1.9, 1.2, -0.9, -1.6, -2.1], directions(7, 4), label = "direction")
+    ax.set_xtick_angle(60.0)
+    ax.set_yticks([-2.0, -1.0, 0.0, 1.0, 2.0])
+    ax.set_title("Enriched gene sets")
+    ax.set_ylabel("normalized enrichment score")
+    fig.attach(ax)
+    fig.savefig("tick_angle.svg")
+    fig.savefig("tick_angle.png")
+    print("tick_angle")
+
+def directions(n: int, up: int) -> list[str]:
+    """The direction of each gene set.
+
+    n: how many there are.
+    up: how many are enriched, the first ones.
+    returns: "up" or "down" each.
+    """
+    var out: list[str] = []
+    for i in range(n):
+        out.append("up" if i < up else "down")
+    return out
+
+def fig_markers() throws IoError, ValueError:
+    """The scatter's markers, and shapes that follow the groups: with the
+    colors, then on their own variable.
+
+    throws IoError: write failed.
+    throws ValueError: bad input.
+    """
+    var fig = Figure(1300, 430)
+    var grid = fig.subplots(1, 3)
+    var names = [
+        "circle",
+        "triangle",
+        "square",
+        "diamond",
+        "triangle_down",
+        "plus",
+        "cross",
+        "open_circle",
+        "open_triangle",
+        "open_square",
+        "open_diamond",
+        "open_triangle_down",
+    ]
+    for i in range(12):
+        x = float(i / 7) * 1.1
+        y = -float(i % 7)
+        grid[0][0].scatter([x], [y], color = 0x1F4E79, size = 7.0, marker = names[i])
+        grid[0][0].text(x + 0.12, y, names[i], ha = "left")
+    grid[0][0].set_xlim(-0.2, 2.2)
+    grid[0][0].set_xticks([])
+    grid[0][0].set_yticks([])
+    grid[0][0].set_title("marker")
+    grid[0][0].show_legend("none")
+    var rng = Rng(SEED_MARK)
+    var species = ["Adelie", "Chinstrap", "Gentoo"]
+    var bill = [38.8, 48.8, 47.5]
+    var depth = [18.3, 18.4, 15.0]
+    var xs: list[float] = []
+    var ys: list[float] = []
+    var sp: list[str] = []
+    var sex: list[str] = []
+    for i in range(105):
+        k = i % 3
+        male = i % 2 == 0
+        shift = 1.2 if male else -1.2
+        xs.append(bill[k] + shift + 1.9 * rng.normal())
+        ys.append(depth[k] + 0.5 * shift + 0.7 * rng.normal())
+        sp.append(species[k])
+        sex.append("male" if male else "female")
+    grid[0][1].scatter(xs, ys, color_by = sp, shape_by = sp, size = 3.5, label = "species")
+    grid[0][1].set_title("one legend")
+    grid[0][2].scatter(
+        xs,
+        ys,
+        color_by = sp,
+        shape_by = sex,
+        markers = ["open_circle", "triangle"],
+        size = 3.5,
+        label = "species",
+        shape_label = "sex",
+    )
+    grid[0][2].set_title("two variables")
+    for c in range(1, 3):
+        grid[0][c].set_xlabel("bill length (mm)")
+        grid[0][c].set_ylabel("bill depth (mm)")
+    for row in move grid:
+        for a in move row:
+            fig.attach(a)
+    fig.savefig("scatter_markers.svg")
+    fig.savefig("scatter_markers.png")
+    print("scatter_markers")
+
 def main() throws IoError, ValueError:
     """Generate every gallery figure.
 
@@ -1368,4 +1626,9 @@ def main() throws IoError, ValueError:
     fig_upset()
     fig_venn()
     fig_swimmer()
+    fig_facets()
+    fig_facets_free()
+    fig_annotated()
+    fig_ticks()
+    fig_markers()
     print("gallery done")

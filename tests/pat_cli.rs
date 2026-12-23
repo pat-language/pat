@@ -5131,6 +5131,123 @@ fn plot_draws_french_text_and_km_labels() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// std.plot's facets, annotations, set ticks and PDF
+/// (tests/data/plot/features.pat): every mode, wasm included, writes the
+/// same SVG, PNG and PDF bytes; the SVGs hold what the settings say (the
+/// marks outside the limits left out, the ticks on a facet grid's outer
+/// panels, no control character); each PDF's cross-reference table points
+/// at its objects, and its text reads back as written (with pdftotext,
+/// when installed); a wrong setting is a ValueError.
+#[test]
+fn plot_facets_annotations_ticks_and_pdf() {
+    let src = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/plot/features.pat")).unwrap();
+    let dir = std::env::temp_dir().join(format!("pat_cli_plotnew_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("f.pat"), src).unwrap();
+    let panels = "Lyon [0, 1]\nParis [2, 3]\nNice [4]\ntrue true count\n";
+    let want = format!(
+        "{panels}{panels}ValueError(\"std.plot: set_xticks has 2 positions and 1 labels\")\nValueError(\"std.plot: set_yticks has 0 positions and 1 labels\")\nValueError(\"std.plot: set_xtick_angle wants -90 to 90 degrees, got 120.0\")\nValueError(\"std.plot: unknown ha middle (left, center or right)\")\nValueError(\"std.plot: unknown va center (bottom, middle or top)\")\nValueError(\"std.plot: unknown marker o (circle, triangle, square, diamond, triangle_down, plus, cross, open_circle, open_triangle, open_square, open_diamond, open_triangle_down)\")\nValueError(\"std.plot: shape_by has 1 labels for 2 points\")\nValueError(\"std.plot: unknown facet scales loose (fixed, free, free_x or free_y)\")\n"
+    );
+    let names: Vec<String> = ["annotated", "facet_fixed", "facet_free", "markers", "markers_facet", "hostile"]
+        .iter()
+        .flat_map(|n| ["svg", "png", "pdf"].iter().map(move |e| format!("{}.{}", n, e)))
+        .collect();
+    // the files of a run, removed so that the next mode writes its own
+    let take = || -> Vec<Vec<u8>> {
+        names
+            .iter()
+            .map(|n| {
+                let b = std::fs::read(dir.join(n)).unwrap();
+                std::fs::remove_file(dir.join(n)).unwrap();
+                b
+            })
+            .collect()
+    };
+    let o = Command::new(env!("CARGO_BIN_EXE_pat")).args(["run", "f.pat"]).current_dir(&dir).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&o.stdout), want, "{}", String::from_utf8_lossy(&o.stderr));
+    let text = |n: &str| std::fs::read_to_string(dir.join(n)).unwrap();
+    let svg = text("annotated.svg");
+    for t in ["inside", "the target", "0.1", "0.25", "1", "low", "high"] {
+        assert!(svg.contains(&format!(">{}<", t)), "{}: {}", t, svg);
+    }
+    for t in ["outside", "negative", "lost target", "100"] {
+        assert!(!svg.contains(&format!(">{}<", t)), "{}: {}", t, svg);
+    }
+    // Lyon's, Paris' and Nice's strips; the count's ticks once; every
+    // category under every panel of the shared x, one legend
+    let svg = text("facet_fixed.svg");
+    for (t, n) in [("Lyon", 1), ("Paris", 1), ("Nice", 1), ("40", 1), ("x", 3), ("y", 3), ("z", 3), ("arm", 1), ("a", 1), ("c", 1), ("count", 1), ("By site", 1)] {
+        assert_eq!(svg.matches(&format!(">{}<", t)).count(), n, "{}: {}", t, svg);
+    }
+    assert!(svg.contains("rotate(-60.0 "), "{}", svg);
+    // each panel its own range and categories
+    let svg = text("facet_free.svg");
+    for (t, n) in [("0", 3), ("40", 1), ("x", 2), ("y", 2), ("z", 1)] {
+        assert_eq!(svg.matches(&format!(">{}<", t)).count(), n, "{}: {}", t, svg);
+    }
+    // the open circle is a ring: the point and its key; one legend entry
+    // per group and per shape over the panels, the shapes titled
+    let svg = text("markers.svg");
+    let circles: Vec<&str> = svg.lines().filter(|l| l.starts_with("<circle")).collect();
+    assert_eq!(circles.len(), 4, "{}", svg);
+    assert_eq!(circles.iter().filter(|l| l.contains("fill=\"none\" stroke=\"#") && l.contains("stroke-opacity=")).count(), 2, "{}", svg);
+    let svg = text("markers_facet.svg");
+    for t in ["group", "other", "u", "v", "w", "p", "q"] {
+        assert_eq!(svg.matches(&format!(">{}<", t)).count(), 1, "{}: {}", t, svg);
+    }
+    let svg = text("hostile.svg");
+    assert!(!svg.contains('\u{1}') && svg.contains("日本 😀 \u{fffd} end") && !svg.contains("nan") && !svg.contains("inf"), "{}", svg);
+    for n in names.iter().filter(|n| n.ends_with(".pdf")) {
+        let b = std::fs::read(dir.join(n)).unwrap();
+        assert!(b.starts_with(b"%PDF-1.4\n") && b.ends_with(b"%%EOF\n"), "{}", n);
+        let s = String::from_utf8_lossy(&b[b.len() - 60..]).to_string();
+        let at: usize = s.split("startxref\n").nth(1).unwrap().lines().next().unwrap().parse().unwrap();
+        let table = String::from_utf8(b[at..].to_vec()).unwrap();
+        let mut lines = table.lines();
+        assert_eq!(lines.next(), Some("xref"), "{}", n);
+        let count: usize = lines.next().unwrap().strip_prefix("0 ").unwrap().parse().unwrap();
+        assert_eq!(lines.next(), Some("0000000000 65535 f "), "{}", n);
+        for k in 1..count {
+            let off: usize = lines.next().unwrap().split(' ').next().unwrap().parse().unwrap();
+            assert!(b[off..].starts_with(format!("{} 0 obj\n", k).as_bytes()), "{}: object {}", n, k);
+        }
+    }
+    if let Ok(o) = Command::new("pdftotext").args(["hostile.pdf", "-"]).current_dir(&dir).output() {
+        let t = String::from_utf8_lossy(&o.stdout).to_string();
+        assert!(t.contains("(a) \\ \\( ) <&> 日本 😀 \u{fffd} end"), "{}", t);
+    }
+    let first = take();
+    let same = |what: &str, out: &std::process::Output| {
+        assert_eq!(String::from_utf8_lossy(&out.stdout), want, "{}: {}", what, String::from_utf8_lossy(&out.stderr));
+        for (i, b) in take().iter().enumerate() {
+            assert!(*b == first[i], "{}: {} differs", what, names[i]);
+        }
+    };
+    let o = Command::new(env!("CARGO_BIN_EXE_pat")).args(["run", "--interp", "f.pat"]).current_dir(&dir).output().unwrap();
+    same("interpreter", &o);
+    for release in [false, true] {
+        let mut a = vec!["f.pat", "-o", "f"];
+        if release {
+            a.push("--release");
+        }
+        let st = Command::new(env!("CARGO_BIN_EXE_patc")).args(&a).current_dir(&dir).output().unwrap();
+        assert!(st.status.success(), "{}", String::from_utf8_lossy(&st.stderr));
+        let o = Command::new(dir.join("f")).current_dir(&dir).output().unwrap();
+        same(if release { "patc --release" } else { "patc" }, &o);
+    }
+    if Command::new("wasmtime").arg("--version").output().is_ok_and(|o| o.status.success()) {
+        let st = Command::new(env!("CARGO_BIN_EXE_patc")).args(["f.pat", "-o", "f.wasm", "--target", "wasm"]).current_dir(&dir).output().unwrap();
+        if st.status.success() {
+            let o = Command::new("wasmtime").args(["run", "--dir=.", "f.wasm"]).current_dir(&dir).output().unwrap();
+            same("wasm", &o);
+        } else {
+            eprintln!("no WASI toolchain: wasm skipped: {}", String::from_utf8_lossy(&st.stderr));
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// `Figure.svg()` is the text `savefig` writes to an .svg file (a
 /// notebook prints it).
 #[test]

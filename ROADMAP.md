@@ -662,6 +662,19 @@ v0.1.0 and v0.3.0:
     MB/s on a 60 MB OSV-like document in `patc --release`), ahead of
     Python's `json.loads` (235 MB/s), with the same values and the
     same error messages.
+  - *std.plot*: `Figure.facet(labels, cols, scales)`, ggplot2's
+    `facet_wrap`: one panel per label with its strip, shared ranges,
+    colors and legend, ticks on the outer panels. `set_xticks`,
+    `set_yticks` and `set_xtick_angle`; `text`, `annotate` (with an
+    arrow), `segment`, `arrow`, `axvspan`, `axhspan`. `scatter` takes
+    a `marker` (seven filled shapes of equal area and five open ones)
+    and `shape_by`, shapes by group as `color_by` colors them, in one
+    legend when both are the same.
+    `savefig("x.pdf")`: a vector page of the same drawing, its text
+    selectable, in an embedded subset of the PNG's font. A NaN or
+    infinite value leaves a gap in every format (it panicked in the PNG
+    and made the SVG unreadable), and a control character in a text no
+    longer makes the SVG invalid XML.
   - *std.process*: `run_process(..., timeout)` kills the child and what
     it started when the time runs out, then reaps it;
     `Process.wait_timeout(timeout)`. run_process reads stdout and

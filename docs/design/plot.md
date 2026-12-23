@@ -373,7 +373,7 @@ ax.scatter(sx, sy, color_by = sc, cmap = "viridis", size = 2)
 ax.hist(vals, bins = 100)
 ax.set_title("noisy sine"); ax.set_xlabel("t"); ax.show_legend()
 fig.attach(ax)                         # ownership: the figure takes the axes
-fig.savefig("/tmp/out.svg")            # .svg | .png (PDF is a later phase)
+fig.savefig("/tmp/out.svg")            # .svg | .png | .pdf
 
 var grid = fig.subplots(2, 2)          # a grid; attach each cell
 grid[0][0].heat(m, cmap = "magma")
@@ -430,7 +430,7 @@ outputs are byte-identical across modes, verified by `cmp` and by
 - Colormaps: viridis/magma/inferno/plasma (matplotlib's exact 256-entry
   LUTs) + gray, via `colormap(name)`.
 - Writers: one backend-neutral scene, written as SVG (native text in
-  Helvetica / Arial / Arimo, which share their glyph widths) or PNG
+  Helvetica / Arial / Arimo, which share their glyph widths), PDF, or PNG
   (rasterized at `fig.scale` x the figure size, 2 by default: exact-area
   anti-aliasing, the embedded Arimo outlines for text, zlib through the
   runtime's extern C symbols — no Python/R shim). savefig picks the
@@ -450,7 +450,85 @@ outputs are byte-identical across modes, verified by `cmp` and by
 - Verified: KM log-rank p matches R's `survdiff` (0.009049 -> "p =
   0.0090") and the curve matches `survfit` on the same data.
 
-Not yet: PDF writer, the plotters shim, HTML output. One compiler note:
+- Ticks: `set_xticks` / `set_yticks` (positions, labels) and
+  `set_xtick_angle`. The tick labels' layout (`__xlab_layout`) gives
+  their height, and the side margins grow until each label is inside
+  the cell (`__xlab_room`).
+- Annotations: `text`, `annotate`, `segment`, `arrow`, `axhspan`,
+  `axvspan`. They are layers like the others: drawn in call order, and
+  counted in the automatic ranges as ggplot2 does, so that an annotation
+  is visible unless explicit limits exclude it.
+- Scatter markers: `marker`, and `shape_by` as `color_by` for shapes
+  (ggplot2's `shape` aesthetic), one legend when both are the same list.
+  Every shape is a filled path of area πr², the open ones with a hole
+  wound the other way, so the three writers draw the same shape at the
+  same opacity.
+- Facets: `fig.facet(labels, cols, scales)`, below.
+- The PDF writer: the same scene as vector operators, below.
+
+## Facets
+
+```pat
+var panels = fig.facet(species, cols = 3)
+for var ax in move panels:
+    ax.scatter([xs[i] for i in ax.rows], [ys[i] for i in ax.rows])
+    fig.attach(ax)
+fig.axes[0].set_xlabel("length")
+```
+
+A facet panel is an `Axes`, handed out and attached as `subplots`' cells
+are: every layer, setting and annotation works in a panel, and the
+ownership rule stays the one the user knows. What the split adds is on
+the axes, `rows` (the observations with the panel's label) and `strip`
+(the label). Picking a column's rows is a comprehension, so any number
+of columns of any type follows, and one loop draws and attaches.
+
+What belongs to the grid is decided at render time, when every panel is
+known: the layers are prepared, the categories joined, the extents
+joined on the shared axes and only then expanded, so a shared range has
+ggplot2's margins. The groups of the panels are joined layer by layer
+(sorted when each panel's are), which gives one color scale and one
+legend. The panels are drawn from a copy: a figure renders the same
+twice, and a panel's settings stay as the program wrote them.
+
+ggplot2's `facet_wrap` is the reference for the look (a grey strip with
+the label, the theme's variants, ticks on the outer panels, those above
+an empty cell included) and for the default grid (`wrap_dims`). The
+panels are in first-seen order, as the module's categorical axes are.
+
+## The PDF writer
+
+One page, its matrix scaling figure pixels to points at 96 per inch (CSS'
+and the SVG's) and turning y down; the primitives are then written with
+the scene's own coordinates. Opacities are ExtGState entries, clips are
+`q ... re W n ... Q` groups.
+
+**Text is an embedded TrueType font**, rather than the standard
+Helvetica: the glyphs are the ones the PNG draws, the text is laid out
+with the widths it was measured with, and characters outside WinAnsi (µ
+is in it; ≤, −, Greek letters and superscripts are not) need no
+fallback. The outlines are already TrueType's quadratic curves on a
+1024-unit grid, so the file is six tables written from them without loss
+(glyf, head, hhea, hmtx, loca, maxp): about 200 lines. It is a
+TrueType font rather than a Type 3 one, which several publishers refuse.
+Each character of the figure is a glyph of its own, 1, 2, 3... in order
+of use, with its code point in the ToUnicode map; a character Arimo's
+subset lacks has the glyph of `?` and keeps its code point. The
+subset's name tag comes from the font's CRC, so the bytes depend on the
+figure alone.
+
+**Cells overlap.** A PDF viewer anti-aliases every rectangle on its own,
+which shows the background as hairlines between a heatmap's cells. Each
+cell is drawn reaching half a cell under the neighbors painted after it:
+the edges fall where they should, over a color rather than over the
+page.
+
+The files were checked with qpdf's library, MuPDF, Poppler, Ghostscript
+and macOS' Quartz: each figure of the gallery, rendered by the first two
+renderers at the PNG's size, differs from it by 0.2 to 1.7 levels out of
+255 on average (anti-aliasing).
+
+Not yet: the plotters shim, HTML output. One compiler note:
 the render pipeline's functions carry the `_slow` suffix so the LLVM
 backend keeps them out of line — without it, `alwaysinline` on every
 `__`-helper blew the SVG writer up to ~355k IR lines and `cc -O3` crawled.

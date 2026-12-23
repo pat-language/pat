@@ -1,17 +1,17 @@
 # names: Figure Axes Layer colormap pcoa_from_dist
 # calls: stats
-"""std.plot: scientific graphs (phase 1: pure pat; SVG and PNG out).
+"""std.plot: scientific graphs in pure pat, written as SVG, PNG or PDF.
 
 A `Figure` holds `Axes`; an axes holds `Layer`s (line, scatter, bars,
-heat, radar, km). `fig.savefig("out.svg")` / `("out.png")` renders.
-Everything is pure pat — the same code runs in the interpreter and in
-every compiled mode, so the output files are byte-identical. PNG uses
-zlib through the runtime's extern C symbols (linked into every binary).
+heat, radar, km, annotations...). `fig.savefig("out.svg")`, `("out.png")`
+or `("out.pdf")` renders. Everything is pure pat — the same code runs in
+the interpreter and in every compiled mode, so the output files are
+byte-identical. PNG and PDF use zlib through the runtime's extern C
+symbols (linked into every binary).
 
-Plots per docs/design/plot.md's bioinformatics gallery: scatter with
-log scales, MA/volcano helpers, Kaplan-Meier (OS/PFS) with risk table
-and log-rank p, radar, heatmap, histogram bars. PDF and the heavier
-geoms (PCoA, alluvial, circular trees) are later phases.
+A figure is laid out into a scene of primitives (paths, circles, texts,
+cells); the three writers draw the same scene. The plots follow
+docs/design/plot.md's bioinformatics gallery.
 """
 
 extern "C":
@@ -78,6 +78,64 @@ def __pbuf_putb(b: ptr[int], src: ptr[uint8], n: int):
     unsafe:
         __c_memcpy(__pbuf_room(b, n), src, n)
         b[1] = b[1] + n
+
+def __pbuf_free(b: ptr[int]):
+    """Free a buffer and its bytes.
+
+    b: the buffer.
+    """
+    unsafe:
+        var t: ptr[uint8] = ptr_at(b[0])
+        t.free()
+        b.free()
+
+def __pbuf_text(b: ptr[int], s: str):
+    """Append a string's bytes.
+
+    b: the buffer.
+    s: the string.
+    """
+    var n = s.byte_len()
+    if n > 0:
+        unsafe:
+            __pbuf_putb(b, s.text_ptr(), n)
+
+def __pbuf_save(b: ptr[int], path: str) throws IoError:
+    """Write a buffer to a file, then free it.
+
+    b: the buffer.
+    path: the file (created or truncated).
+    throws IoError: it cannot be opened, or not written whole.
+    """
+    unsafe:
+        var f = __c_pat_fopen(path, "wb")
+        if f.addr() == 0:
+            __pbuf_free(b)
+            raise IoError("std.plot: cannot open " + path + " for writing")
+        var n = b[1]
+        var done = __c_fwrite(ptr_at(b[0]), 1, n, f)
+        var shut = __c_pat_fclose(f)
+        __pbuf_free(b)
+        if done != n or int(shut) != 0:
+            raise IoError("std.plot: cannot write " + path)
+
+def __pbuf_deflate(b: ptr[int]) -> ptr[int]:
+    """A buffer's bytes compressed with zlib, as a PNG's are.
+
+    b: the buffer (freed).
+    returns: the compressed bytes' buffer.
+    """
+    unsafe:
+        var n = b[1]
+        var bound = n + n / 1000 + 64
+        var z = __pbuf_new()
+        var zlen: ptr[int] = alloc(1)
+        zlen[0] = bound
+        __c_compress2(__pbuf_room(z, bound), zlen, ptr_at(b[0]), n, 6)
+        z[1] = zlen[0]
+        zlen.free()
+        __pbuf_free(b)
+        return z
 
 def __sb_new() -> list[str]:
     """An empty string-parts buffer (the SVG builder).
@@ -310,7 +368,7 @@ def __cmap_color(lut: list[int], t: float) -> int:
     returns: the packed color.
     """
     var tt = t
-    if tt < 0.0:
+    if isnan(tt) or tt < 0.0:
         tt = 0.0
     if tt > 1.0:
         tt = 1.0
@@ -1931,11 +1989,13 @@ def __tree_layout(t: PhyloTree) -> list[list[float]]:
 
 # ---------------------------------------------------------------- model
 
+@clone
 class Layer:
     """One drawn layer of an axes.
 
-    kind: "line", "scatter", "bars", "heat", "radar", "km", "hline" or
-        "vline".
+    kind: "line", "scatter", "bars", "heat", "radar", "km", "hline",
+        "vline", "note" (a text, with an arrow when it has two points),
+        "segment", "hspan", "vspan"...
     xs, ys: the line's or scatter's points.
     groups: the scatter's color groups (one label per point).
     vals: the histogram's values; for km, the times.
@@ -1987,11 +2047,16 @@ class Layer:
     ellipse, hull: draw a scatter's group ellipses / hulls.
     polys: the computed ellipses or hulls, per group.
     hx: a hexbin's hexagons (u, v, count).
-    slabel: a dot plot's size legend title.
+    slabel: a dot plot's size legend title; a scatter's shape legend's.
     strs: an alluvial diagram's rows of strata; the sets of an UpSet
         or Venn diagram; a swimmer's event kinds (one row).
     trees: a tree layer's tree.
     ecol: a swimmer's event colors.
+    angle: a text's angle in degrees, counterclockwise.
+    marker: a scatter's point shape.
+    shapes: a scatter's shape groups (one label per point).
+    snames: the resolved shape groups (sorted).
+    marks: explicit shapes for them, in that order (empty: MARKERS).
     """
     kind: str
     xs: list[float] = []
@@ -2061,7 +2126,13 @@ class Layer:
     strs: list[list[str]] = []
     trees: list[PhyloTree] = []
     ecol: list[int] = []
+    angle: float = 0.0
+    marker: str = "circle"
+    shapes: list[str] = []
+    snames: list[str] = []
+    marks: list[str] = []
 
+@clone
 class KMResult:
     """One Kaplan-Meier curve plus its stats.
 
@@ -2077,6 +2148,7 @@ class KMResult:
     lo: list[float] = []
     hi: list[float] = []
 
+@clone
 class Axes:
     """One plot area of a figure: layers plus scales, ranges and labels.
 
@@ -2098,6 +2170,14 @@ class Axes:
         (also "inside"), "topleft", "bottomright" or "bottomleft".
     gx, gy, gw, gh: the panel rectangle in pixels (set at render time).
     risk_h: the risk table's height in pixels (set at render time).
+    xtset, ytset: whether the ticks were set explicitly.
+    xtat, ytat: the explicit ticks' positions, in data units.
+    xtnames, ytnames: their labels (empty: the positions as numbers).
+    xtilt: whether the x tick labels' angle was set.
+    xangle: that angle, in degrees, counterclockwise.
+    rows: a facet panel's rows: the indices of the observations that
+        have its label (set by Figure.facet).
+    strip: a facet panel's strip title, its label.
     """
     layers: list[Layer] = []
     xscale: str = "linear"
@@ -2133,6 +2213,16 @@ class Axes:
     gw: float = 0.0
     gh: float = 0.0
     risk_h: float = 0.0
+    xtset: bool = false
+    ytset: bool = false
+    xtat: list[float] = []
+    ytat: list[float] = []
+    xtnames: list[str] = []
+    ytnames: list[str] = []
+    xtilt: bool = false
+    xangle: float = 0.0
+    rows: list[int] = []
+    strip: str = ""
 
     def line(
         var self,
@@ -2168,9 +2258,19 @@ class Axes:
         size: float = 2.5,
         alpha: float = 1.0,
         label: str = "",
+        marker: str = "circle",
+        shape_by: list[str] = [],
+        markers: list[str] = [],
+        shape_label: str = "",
     ):
-        """A scatter layer; above 20k ungrouped points it grid-bins into
-        cells.
+        """A scatter layer; above 20k points without color_by or shape_by it
+        grid-bins into cells, whatever the marker.
+
+        The markers: "circle", "triangle", "square", "diamond",
+        "triangle_down", "plus", "cross", and the outlines "open_circle",
+        "open_triangle", "open_square", "open_diamond" and
+        "open_triangle_down". The filled ones have the same area at a
+        given size, and an open one the outline of its filled one.
 
         xs, ys: the points.
         color_by: one group label per point (empty: one color).
@@ -2181,7 +2281,18 @@ class Axes:
         cmap: the colormap for binned cells.
         size: the point radius in pixels.
         alpha: the point opacity.
-        label: the legend entry (with color_by: the legend's title).
+        label: the legend entry (with color_by or shape_by: the legend's
+            title).
+        marker: the points' shape when shape_by is empty; an unknown
+            name raises ValueError when the figure is rendered.
+        shape_by: one group label per point (empty: one shape); one
+            legend shows colors and shapes when it is the same list as
+            color_by. At most 12 groups, and one label per point, else
+            ValueError when the figure is rendered.
+        markers: the shape groups' markers, in the groups' sorted order
+            (empty: the order above).
+        shape_label: the shape legend's title when it is not color_by's
+            legend (empty: label, when there is no color_by).
         """
         var l = Layer("scatter")
         l.xs = xs.clone()
@@ -2193,6 +2304,10 @@ class Axes:
         l.size = size
         l.alpha = alpha
         l.label = label
+        l.marker = marker
+        l.shapes = shape_by.clone()
+        l.marks = markers.clone()
+        l.slabel = shape_label
         self.layers.append(l)
 
     def hist(var self, vals: list[float], bins: int = 30, color: int = 0x1000000, label: str = ""):
@@ -2406,6 +2521,158 @@ class Axes:
         l.dashed = dashed
         l.size = 0.8
         self.layers.append(l)
+
+    def axhspan(var self, y0: float, y1: float, color: int = 0x7F7F7F, alpha: float = 0.2):
+        """A shaded horizontal band across the panel. The automatic y range
+        includes it; an infinite end (and, on a log axis, an end at or
+        below 0) reaches the panel's edge.
+
+        y0, y1: the band's ends, in either order.
+        color: the fill color.
+        alpha: the fill opacity.
+        """
+        var l = Layer("hspan")
+        l.ys = [y0, y1]
+        l.color = color
+        l.alpha = alpha
+        self.layers.append(l)
+
+    def axvspan(var self, x0: float, x1: float, color: int = 0x7F7F7F, alpha: float = 0.2):
+        """A shaded vertical band across the panel. The automatic x range
+        includes it; an infinite end (and, on a log axis, an end at or
+        below 0) reaches the panel's edge.
+
+        x0, x1: the band's ends, in either order.
+        color: the fill color.
+        alpha: the fill opacity.
+        """
+        var l = Layer("vspan")
+        l.xs = [x0, x1]
+        l.color = color
+        l.alpha = alpha
+        self.layers.append(l)
+
+    def text(
+        var self,
+        x: float,
+        y: float,
+        s: str,
+        color: int = 0x1A1A1A,
+        size: float = 0.0,
+        ha: str = "center",
+        va: str = "middle",
+        bold: bool = false,
+        angle: float = 0.0,
+    ):
+        """A text at a point of the data (ggplot2's geom_text). The
+        automatic ranges include the point; a point outside the limits,
+        or at or below 0 on a log axis, draws nothing. On a categorical
+        axis the categories are at 0, 1, 2...
+
+        x, y: the point.
+        s: the text.
+        color: the color.
+        size: the font size in pixels (0: the tick labels' size).
+        ha: which part of the text is at x: "left", "center" or "right".
+        va: which part is at y: "bottom" (the baseline), "middle" or
+            "top".
+        bold: the bold weight.
+        angle: the text's angle in degrees, counterclockwise.
+        """
+        var l = Layer("note")
+        l.xs = [x]
+        l.ys = [y]
+        l.names = [s, ha, va]
+        l.color = color
+        l.size = size
+        l.opt = bold
+        l.angle = angle
+        self.layers.append(l)
+
+    def annotate(
+        var self,
+        s: str,
+        xy: (float, float),
+        xytext: (float, float),
+        color: int = 0x1A1A1A,
+        size: float = 0.0,
+        ha: str = "center",
+        va: str = "middle",
+        bold: bool = false,
+    ):
+        """A text with an arrow from it to a point of the data. The
+        automatic ranges include both points; a pointed-at point outside
+        the limits, or either one at or below 0 on a log axis, draws
+        nothing.
+
+        s: the text.
+        xy: the point the arrow ends at.
+        xytext: the text's point.
+        color: the text's and the arrow's color.
+        size: the font size in pixels (0: the tick labels' size).
+        ha: which part of the text is at xytext: "left", "center" or
+            "right".
+        va: which part is at its height: "bottom" (the baseline),
+            "middle" or "top".
+        bold: the bold weight.
+        """
+        var l = Layer("note")
+        l.xs = [xytext[0], xy[0]]
+        l.ys = [xytext[1], xy[1]]
+        l.names = [s, ha, va]
+        l.color = color
+        l.size = size
+        l.opt = bold
+        self.layers.append(l)
+
+    def segment(
+        var self,
+        x0: float,
+        y0: float,
+        x1: float,
+        y1: float,
+        color: int = 0x333333,
+        width: float = 1.0,
+        dashed: bool = false,
+    ):
+        """A straight line between two points of the data, cut at the
+        panel's edges. The automatic ranges include both points; an end
+        at or below 0 on a log axis draws nothing.
+
+        x0, y0: the first point.
+        x1, y1: the second one.
+        color: the color.
+        width: the line width in pixels.
+        dashed: draw it dashed.
+        """
+        var l = Layer("segment")
+        l.xs = [x0, x1]
+        l.ys = [y0, y1]
+        l.color = color
+        l.size = width
+        l.dashed = dashed
+        self.layers.append(l)
+
+    def arrow(
+        var self,
+        x0: float,
+        y0: float,
+        x1: float,
+        y1: float,
+        color: int = 0x333333,
+        width: float = 1.0,
+    ):
+        """An arrow between two points of the data, cut at the panel's
+        edges as `segment` is (its head is drawn when its end is in the
+        panel).
+
+        x0, y0: the tail.
+        x1, y1: the head.
+        color: the color.
+        width: the line width in pixels.
+        """
+        self.segment(x0, y0, x1, y1, color, width)
+        self.layers[self.layers.len() - 1].opt = true
 
     def bar(
         var self,
@@ -3031,6 +3298,43 @@ class Axes:
         self.yl1 = hi
         self.yset = true
 
+    def set_xticks(var self, at: list[float], labels: list[str] = []):
+        """Set the x axis's ticks and grid lines; the ones outside the
+        limits are not drawn (on a log axis, neither are the ones at or
+        below 0). On a categorical axis the categories are at 0, 1, 2...,
+        on a heatmap the columns are.
+
+        at: the positions, in data units (empty: no ticks).
+        labels: a label per position (empty: the positions as numbers);
+            another count raises ValueError when the figure is rendered.
+        """
+        self.xtat = at.clone()
+        self.xtnames = labels.clone()
+        self.xtset = true
+
+    def set_yticks(var self, at: list[float], labels: list[str] = []):
+        """Set the y axis's ticks and grid lines, as `set_xticks` does (a
+        heatmap's rows are at 0, 1, 2... from the top).
+
+        at: the positions, in data units (empty: no ticks).
+        labels: a label per position (empty: the positions as numbers).
+        """
+        self.ytat = at.clone()
+        self.ytnames = labels.clone()
+        self.ytset = true
+
+    def set_xtick_angle(var self, degrees: float):
+        """Set the x tick labels' angle; the bottom margin grows to fit.
+        Without it, category names that do not fit side by side are drawn
+        at 45 degrees.
+
+        degrees: from 90 (read upward) to -90 (read downward); 0 is
+            level. Another value raises ValueError when the figure is
+            rendered.
+        """
+        self.xangle = degrees
+        self.xtilt = true
+
     def set_title(var self, t: str):
         """The axes title.
 
@@ -3085,7 +3389,9 @@ class Figure:
         "okabe" (Okabe-Ito, color-blind safe) or "tab10".
     base: the base font size in pixels (the other texts scale with it).
     scale: a PNG's pixels per figure pixel (2: a 900x700 figure is an
-        1800x1400 image); the SVG ignores it.
+        1800x1400 image); the SVG and the PDF ignore it.
+    faceted: the axes are the panels of a facet grid.
+    scales: a facet grid's ranges: "fixed", "free", "free_x" or "free_y".
     """
     width: int
     height: int
@@ -3096,6 +3402,8 @@ class Figure:
     palette: str = "hue"
     base: float = 14.0
     scale: float = 2.0
+    faceted: bool = false
+    scales: str = "fixed"
 
     def add_axes(var self) -> Axes:
         """A fresh axes covering the whole figure. It belongs to the caller
@@ -3106,6 +3414,7 @@ class Figure:
         """
         self.rows = 1
         self.cols = 1
+        self.faceted = false
         return Axes()
 
     def subplots(var self, rows: int, cols: int) -> list[list[Axes]]:
@@ -3125,6 +3434,7 @@ class Figure:
         """
         self.rows = rows
         self.cols = cols
+        self.faceted = false
         var out: list[list[Axes]] = []
         for r in range(rows):
             var row: list[Axes] = []
@@ -3132,6 +3442,59 @@ class Figure:
                 var a = Axes()
                 row.append(a)
             out.append(row)
+        return out
+
+    def facet(var self, labels: list[str], cols: int = 0, scales: str = "fixed") -> list[Axes]:
+        """One panel per distinct label (ggplot2's facet_wrap), in
+        first-seen order: each is an axes whose `rows` are the indices of
+        the observations with its label. Draw them on it, then attach it:
+
+            var panels = fig.facet(species, cols = 3)
+            for var ax in move panels:
+                ax.scatter([xs[i] for i in ax.rows], [ys[i] for i in ax.rows])
+                fig.attach(ax)
+
+        The label is the panel's strip title. The panels share their
+        ranges, categories, colors and legend, and the ticks are labeled
+        on the outer panels only. The title, the subtitle, the axis
+        labels and the legend's position are the figure's: the first
+        panel that sets one gives it; so is it for a shared axis's
+        limits, ticks and tick angle, and a shared axis is logarithmic
+        when one panel's is. Survival curves are drawn without their
+        risk table.
+
+        labels: the label of each observation.
+        cols: the column count (0: 1 row up to 3 panels, 2 up to 6, 3 up
+            to 12, then about a square).
+        scales: "fixed" (shared ranges), "free" (each panel its own),
+            "free_x" or "free_y" (its own on that axis); another value
+            raises ValueError when the figure is rendered.
+        returns: the panels.
+        """
+        var out: list[Axes] = []
+        var at: dict[str, int] = {}
+        for i in range(labels.len()):
+            if not at.contains(labels[i]):
+                at[labels[i]] = out.len()
+                var a = Axes()
+                a.strip = labels[i]
+                out.append(a)
+            out[at[labels[i]]].rows.append(i)
+        var n = out.len()
+        var c = cols
+        if c < 1:
+            if n <= 3:
+                c = n
+            elif n <= 6:
+                c = (n + 1) / 2
+            elif n <= 12:
+                c = (n + 2) / 3
+            else:
+                c = int(ceil(sqrt(float(n))))
+        self.cols = __maxi(c, 1)
+        self.rows = __maxi((n + self.cols - 1) / self.cols, 1)
+        self.faceted = true
+        self.scales = scales
         return out
 
     def attach(var self, a: own Axes):
@@ -3167,24 +3530,29 @@ class Figure:
 
     def savefig(var self, path: str) throws IoError, ValueError:
         """Render the figure to a file; the format is the extension (a PNG
-        at `scale` pixels per figure pixel).
+        at `scale` pixels per figure pixel, a PDF page at 96 figure pixels
+        per inch).
 
-        path: the file (".svg" or ".png"; created or truncated).
+        path: the file (".svg", ".png" or ".pdf"; created or truncated).
         throws IoError: the file cannot be written, or the extension is
-            not svg/png.
+            not svg/png/pdf.
         throws ValueError: no axes attached, more axes attached than the
-            grid has cells, a layer failed (bad colormap), or an unknown
-            theme or palette.
+            grid has cells, a layer failed (bad colormap), ticks whose
+            labels are not one per position, or an unknown theme,
+            palette, text anchor or facet scales.
         """
         var parts = path.split(".")
         var ext = parts[parts.len() - 1]
-        if ext != "svg" and ext != "png":
-            raise IoError("std.plot: savefig wants a .svg or .png path, got ." + ext)
+        if ext != "svg" and ext != "png" and ext != "pdf":
+            raise IoError("std.plot: savefig wants a .svg, .png or .pdf path, got ." + ext)
         var sc = __scene_slow(self)
         if ext == "svg":
             var s = __svg_scene_slow(sc)
             with var f = open(path, "w"):
                 f.write(s)?
+            return
+        if ext == "pdf":
+            __pdf_scene_slow(sc, path)
             return
         __png_scene_slow(sc, path, self.scale)
 
@@ -3481,6 +3849,18 @@ def __distinct_sorted(xs: list[str]) -> list[str]:
     out.sort()
     return out
 
+def __finite(xs: list[float]) -> list[float]:
+    """The finite values of a list.
+
+    xs: the values.
+    returns: those that are neither NaN nor infinite, in order.
+    """
+    var out: list[float] = []
+    for x in xs:
+        if not (isnan(x) or isinf(x)):
+            out.append(x)
+    return out
+
 def __prep_layer_slow(l: var Layer):
     """Compute a layer's render-time data (bins, KM curves, heat range,
     group levels).
@@ -3489,10 +3869,11 @@ def __prep_layer_slow(l: var Layer):
     """
     match l.kind:
         case "bars":
-            var lh = __hist_lo_hi(l.vals)
+            var fv = __finite(l.vals)
+            var lh = __hist_lo_hi(fv)
             l.vmin = lh[0]
             l.vmax = lh[1]
-            l.bcounts = __hist_bins(l.vals, l.bins)
+            l.bcounts = __hist_bins(fv, l.bins)
             var w = (l.vmax - l.vmin) / float(l.bins)
             l.bedges = []
             for i in range(l.bins + 1):
@@ -3818,6 +4199,8 @@ def __prep_layer2_slow(l: var Layer) throws ValueError:
             __prep_heat_order(l)
         case "scatter":
             __prep_shapes(l)
+            l.snames = __distinct_sorted(l.shapes)
+            __check_markers(l)
         case "tree":
             l.gnames = __distinct_sorted(l.groups)
         case "upset":
@@ -3843,7 +4226,7 @@ def __prep_layer2_slow(l: var Layer) throws ValueError:
             var lo = inf
             var hi = -inf
             for row in l.cmat:
-                for v in row:
+                for v in __finite(row):
                     lo = __minf(lo, v)
                     hi = __maxf(hi, v)
             if lo == inf:
@@ -3853,6 +4236,11 @@ def __prep_layer2_slow(l: var Layer) throws ValueError:
                 hi = lo + 1.0
             l.vmin = lo
             l.vmax = hi
+        case "note":
+            if l.names[1] != "left" and l.names[1] != "center" and l.names[1] != "right":
+                raise ValueError("std.plot: unknown ha " + l.names[1] + " (left, center or right)")
+            if l.names[2] != "bottom" and l.names[2] != "middle" and l.names[2] != "top":
+                raise ValueError("std.plot: unknown va " + l.names[2] + " (bottom, middle or top)")
         case "alluvial":
             l.gnames = []
             var seen: set[str] = set()
@@ -4182,7 +4570,7 @@ def __prep_heat_order(l: var Layer) throws ValueError:
         var lo = inf
         var hi = -inf
         for row in l.matrix:
-            for v in row:
+            for v in __finite(row):
                 lo = __minf(lo, v)
                 hi = __maxf(hi, v)
         if lo == inf:
@@ -4197,6 +4585,55 @@ def __prep_heat_order(l: var Layer) throws ValueError:
             hi = a
         l.vmin = lo
         l.vmax = hi
+
+# The point shapes, in the order shape_by's groups take them.
+MARKERS = [
+    "circle",
+    "triangle",
+    "square",
+    "diamond",
+    "triangle_down",
+    "plus",
+    "cross",
+    "open_circle",
+    "open_triangle",
+    "open_square",
+    "open_diamond",
+    "open_triangle_down",
+]
+
+def __check_markers(l: Layer) throws ValueError:
+    """Check a scatter's shapes.
+
+    l: the layer, its shape groups resolved.
+    throws ValueError: an unknown marker, a shape_by that is not one
+        label per point, or more groups than markers.
+    """
+    var names = l.marks.clone()
+    names.append(l.marker)
+    for m in names:
+        if not MARKERS.contains(m):
+            raise ValueError("std.plot: unknown marker " + m + " (" + ", ".join(MARKERS) + ")")
+    if l.shapes.len() > 0 and l.shapes.len() != l.xs.len():
+        raise ValueError(f"std.plot: shape_by has {l.shapes.len()} labels for {l.xs.len()} points")
+    if l.marks.len() == 0 and l.snames.len() > MARKERS.len():
+        raise ValueError(
+            f"std.plot: shape_by has {l.snames.len()} groups, there are {MARKERS.len()} markers",
+        )
+
+def __shape_of(l: Layer, g: str) -> str:
+    """The marker of a scatter's shape group.
+
+    l: the layer.
+    g: the group (without shape_by: any).
+    returns: the marker's name.
+    """
+    for k in range(l.snames.len()):
+        if l.snames[k] == g:
+            if l.marks.len() > 0:
+                return l.marks[k % l.marks.len()].clone()
+            return MARKERS[k % MARKERS.len()].clone()
+    return l.marker.clone()
 
 def __prep_shapes(l: var Layer):
     """A scatter's group ellipses (95% normal) or convex hulls, one
@@ -4222,6 +4659,7 @@ def __prep_shapes(l: var Layer):
         else:
             l.polys.append(__hull(gx, gy))
 
+@clone
 class Ext:
     """A data extent being gathered, in the transformed space.
 
@@ -4250,7 +4688,7 @@ def __ex_x(e: var Ext, v: float, log: bool):
     var t = v
     if log:
         t = __tlog(t)
-    if isnan(t):
+    if isnan(t) or isinf(t):
         return
     e.xlo = __minf(e.xlo, t)
     e.xhi = __maxf(e.xhi, t)
@@ -4265,7 +4703,7 @@ def __ex_y(e: var Ext, v: float, log: bool):
     var t = v
     if log:
         t = __tlog(t)
-    if isnan(t):
+    if isnan(t) or isinf(t):
         return
     e.ylo = __minf(e.ylo, t)
     e.yhi = __maxf(e.yhi, t)
@@ -4321,23 +4759,27 @@ def __cats_of(ax: Axes, xaxis: bool) -> list[str]:
                 out.append(c)
     return out
 
-def __prep_axes_slow(ax: var Axes, aspect: float) throws ValueError:
-    """Prep every layer, then the axes' categories, ticks and ranges,
-    held in the transformed (log10 for a log axis) space: the data range
-    expanded by 5% on each side (ggplot2's default), a bar chart's floor
-    and a survival curve's 0 kept exact, categorical axes from -0.6 to
-    n - 0.4.
+def __prep_layers_slow(ax: var Axes) throws ValueError:
+    """Compute every layer's render-time data.
 
     ax: the axes (mutated).
-    aspect: the panel's expected height / width (hexagons come out
-        regular).
-    throws ValueError: a layer's statistic failed (a ragged matrix).
+    throws ValueError: a layer's statistic failed (a ragged matrix), or
+        a text's anchor is unknown.
     """
     for li in range(ax.layers.len()):
         __prep_layer_slow(ax.layers[li])
         __prep_layer2_slow(ax.layers[li])
-    var xc = __cats_of(ax, true)
-    var yc = __cats_of(ax, false)
+
+def __prep_extent_slow(ax: var Axes, xc: list[str], yc: list[str]) -> Ext throws ValueError:
+    """The axes' categories and their ticks, then the extent of its data
+    in the transformed (log10 for a log axis) space, the significance
+    brackets placed above it.
+
+    ax: the axes (mutated), its layers prepared.
+    xc, yc: the categories of each axis (empty: a numeric one).
+    returns: the extent.
+    throws ValueError: a bracket's test failed.
+    """
     ax.xcats = xc.clone()
     ax.ycats = yc.clone()
     var xi: dict[str, int] = {}
@@ -4383,6 +4825,21 @@ def __prep_axes_slow(ax: var Axes, aspect: float) throws ValueError:
             nb = nb + 1
     if nb > 0:
         e.yhi = e.yhi + span * (0.06 + 0.11 * float(nb))
+    return e
+
+def __prep_range_slow(ax: var Axes, e: var Ext, aspect: float):
+    """The axes' ranges from its data's extent, in the transformed space:
+    expanded by 5% on each side (ggplot2's default), a bar chart's floor
+    and a survival curve's 0 kept exact, categorical axes from -0.6 to
+    n - 0.4; then what depends on them.
+
+    ax: the axes (mutated).
+    e: the extent (mutated).
+    aspect: the panel's expected height / width (hexagons come out
+        regular).
+    """
+    var xlog = ax.xscale == "log"
+    var ylog = ax.yscale == "log"
     if e.xlo == inf:
         e.xlo = 0.0
         e.xhi = 1.0
@@ -4425,6 +4882,12 @@ def __prep_axes_slow(ax: var Axes, aspect: float) throws ValueError:
     ax.ymin = ylo
     ax.ymax = yhi
     for li in range(ax.layers.len()):
+        if ax.layers[li].kind == "heat" and ax.layers[li].hm.len() > 0:
+            # column j is at x = j, row i at y = i, row 0 on top
+            ax.xmin = -0.5
+            ax.xmax = float(ax.layers[li].hm[0].len()) - 0.5
+            ax.ymin = float(ax.layers[li].hm.len()) - 0.5
+            ax.ymax = -0.5
         if ax.layers[li].kind == "hex":
             __prep_hex(ax.layers[li], [xlo, xhi, ylo, yhi], aspect)
         if ax.layers[li].kind == "manhattan":
@@ -4489,6 +4952,22 @@ def __bar_tops(l: Layer, xi: dict[str, int], ncat: int) -> list[float]:
         k = k - 1
     return out
 
+def __placed(l: Layer, xlog: bool, ylog: bool) -> bool:
+    """Whether every point of an annotation has a place on the axes: its
+    coordinates finite, and above 0 on a log axis.
+
+    l: the layer.
+    xlog, ylog: the axes' log flags.
+    returns: they all have.
+    """
+    for x in l.xs:
+        if isnan(x) or isinf(x) or (xlog and x <= 0.0):
+            return false
+    for y in l.ys:
+        if isnan(y) or isinf(y) or (ylog and y <= 0.0):
+            return false
+    return true
+
 def __extent_slow(
     ax: Axes,
     li: int,
@@ -4546,6 +5025,24 @@ def __extent_slow(
             __ex_y(e, l.v, ylog)
         case "vline":
             __ex_x(e, l.v, xlog)
+        case "hspan":
+            for y in l.ys:
+                if y > 0.0 or not ylog:
+                    __ex_y(e, y, ylog)
+        case "vspan":
+            for x in l.xs:
+                if x > 0.0 or not xlog:
+                    __ex_x(e, x, xlog)
+        case "note":
+            if __placed(l, xlog, ylog):
+                for i in range(l.xs.len()):
+                    __ex_x(e, l.xs[i], xlog)
+                    __ex_y(e, l.ys[i], ylog)
+        case "segment":
+            if __placed(l, xlog, ylog):
+                for i in range(l.xs.len()):
+                    __ex_x(e, l.xs[i], xlog)
+                    __ex_y(e, l.ys[i], ylog)
         case "bar":
             var bt = __bar_tops(l, xi, ax.xcats.len())
             var lowest = 0.0
@@ -4735,6 +5232,8 @@ class Theme:
     ticks: the tick marks' color (-1: none).
     tick_text: the tick labels' color.
     text: the titles' and axis labels' color.
+    strip: a facet strip's background (-1: none).
+    strip_border: its border's color (-1: none).
     """
     bg: int = 0xFFFFFF
     panel_bg: int = 0xFFFFFF
@@ -4745,6 +5244,8 @@ class Theme:
     ticks: int = 0x333333
     tick_text: int = 0x4D4D4D
     text: int = 0x1A1A1A
+    strip: int = 0xD9D9D9
+    strip_border: int = 0x333333
 
 def __theme(name: str) -> Theme throws ValueError:
     """A named theme.
@@ -4762,16 +5263,20 @@ def __theme(name: str) -> Theme throws ValueError:
             t.border = -1
             t.grid = 0xFFFFFF
             t.grid_minor = 0xF5F5F5
+            t.strip_border = -1
             return t
         case "gray":
             t.panel_bg = 0xEBEBEB
             t.border = -1
             t.grid = 0xFFFFFF
             t.grid_minor = 0xF5F5F5
+            t.strip_border = -1
             return t
         case "minimal":
             t.border = -1
             t.ticks = -1
+            t.strip = -1
+            t.strip_border = -1
             return t
         case "classic":
             t.border = -1
@@ -4779,6 +5284,8 @@ def __theme(name: str) -> Theme throws ValueError:
             t.grid_minor = -1
             t.axis_line = 0x1A1A1A
             t.ticks = 0x1A1A1A
+            t.strip = -1
+            t.strip_border = 0x1A1A1A
             return t
         case _:
             pass
@@ -4893,18 +5400,16 @@ def __auto_kind(kind: str) -> bool:
         case _:
             return false
 
-def __colors_slow(ax: var Axes, palette: str) throws ValueError:
-    """Resolve the axes' automatic colors: one discrete scale over the
-    layers that take the palette (a layer without a color, keyed by its
-    label) and the groups of grouped layers without explicit colors; a
-    level shared by two layers gets one color.
+def __color_keys(ax: Axes, keys: var list[str], seen: var set[str]):
+    """Gather the levels of an axes' discrete color scale: the layers
+    that take the palette (a layer without a color, keyed by its label)
+    and the groups of grouped layers without explicit colors; a level
+    shared by two layers is one.
 
-    ax: the axes (mutated: color, gcolors).
-    palette: the palette's name.
-    throws ValueError: an unknown palette.
+    ax: the axes.
+    keys: the levels, in order (extended).
+    seen: the same as a set (extended).
     """
-    var keys: list[str] = []
-    var seen: set[str] = set()
     for li in range(ax.layers.len()):
         var l = ax.layers[li]
         if l.gnames.len() > 0 and l.kind != "heat":
@@ -4920,15 +5425,29 @@ def __colors_slow(ax: var Axes, palette: str) throws ValueError:
             if not seen.contains(k):
                 seen.add(k)
                 keys.append(k)
-    var pal = __palette(palette, keys.len())
+
+def __color_apply(ax: var Axes, keys: list[str], pal: list[int], levels: list[list[str]]):
+    """Resolve the axes' automatic colors from its color scale.
+
+    ax: the axes (mutated: color, gcolors).
+    keys: the scale's levels.
+    pal: a color per level.
+    levels: each layer's groups over all the panels of a facet grid, the
+        ones its explicit colors are for (empty: its own groups).
+    """
     for li in range(ax.layers.len()):
         if ax.layers[li].gnames.len() > 0 and ax.layers[li].kind != "heat":
             ax.layers[li].gcolors = []
             for gi in range(ax.layers[li].gnames.len()):
+                var g = ax.layers[li].gnames[gi]
                 if ax.layers[li].pal.len() > 0:
-                    ax.layers[li].gcolors.append(ax.layers[li].pal[gi % ax.layers[li].pal.len()])
+                    var at = gi
+                    if li < levels.len():
+                        for k in range(levels[li].len()):
+                            if levels[li][k] == g:
+                                at = k
+                    ax.layers[li].gcolors.append(ax.layers[li].pal[at % ax.layers[li].pal.len()])
                 else:
-                    var g = ax.layers[li].gnames[gi]
                     for ki in range(keys.len()):
                         if keys[ki] == g:
                             ax.layers[li].gcolors.append(pal[ki])
@@ -4941,6 +5460,19 @@ def __colors_slow(ax: var Axes, palette: str) throws ValueError:
                     ax.layers[li].color = pal[ki]
             if ax.layers[li].color > 0xFFFFFF:
                 ax.layers[li].color = 0x333333
+
+def __colors_slow(ax: var Axes, palette: str) throws ValueError:
+    """Resolve the automatic colors of an axes on its own: one discrete
+    scale over its layers.
+
+    ax: the axes (mutated: color, gcolors).
+    palette: the palette's name.
+    throws ValueError: an unknown palette.
+    """
+    var keys: list[str] = []
+    var seen: set[str] = set()
+    __color_keys(ax, keys, seen)
+    __color_apply(ax, keys, __palette(palette, keys.len()), [])
 
 # ---------------------------------------------------------------- font
 
@@ -5056,6 +5588,7 @@ def __text_w(f: PFont, s: str, size: float, bold: bool) -> float:
 
 # ---------------------------------------------------------------- scene
 
+@clone
 class Prim:
     """One drawing primitive of a scene, in figure pixels (y down).
 
@@ -5459,20 +5992,289 @@ def __tick_labels(ticks: list[float], log: bool) -> list[str]:
         out.append(__num(t, dec))
     return out
 
+class Ticks:
+    """An axes' ticks, in the transformed space, and their labels.
+
+    xt, xl: the x axis's.
+    yt, yl: the y axis's.
+    xcustom, ycustom: a category or a heatmap cell each, or set by the
+        program (no minor grid).
+    xuser, yuser: set by the program (each one is labeled).
+    """
+    xt: list[float] = []
+    xl: list[str] = []
+    yt: list[float] = []
+    yl: list[str] = []
+    xcustom: bool = false
+    ycustom: bool = false
+    xuser: bool = false
+    yuser: bool = false
+
+def __user_ticks(
+    at: list[float],
+    names: list[str],
+    log: bool,
+    end0: float,
+    end1: float,
+    t: var list[float],
+    lab: var list[str],
+):
+    """The ticks set by the program, the ones inside the range.
+
+    at: their positions, in data units.
+    names: their labels (empty: the positions as numbers).
+    log: a log axis.
+    end0, end1: the range (transformed), in either order.
+    t: the ticks (transformed; extended).
+    lab: their labels (extended).
+    """
+    var lo = __minf(end0, end1)
+    var hi = __maxf(end0, end1)
+    var eps = (hi - lo) * 1e-9
+    # numbers take the decimals the finest position needs; on a log axis
+    # each its own
+    var dec = 0
+    for v in __finite(at):
+        dec = __maxi(dec, __step_decimals(__absf(v)))
+    for i in range(at.len()):
+        var v = at[i]
+        if isnan(v) or isinf(v) or (log and v <= 0.0):
+            continue
+        var p = v
+        if log:
+            p = log10(v)
+        if p < lo - eps or p > hi + eps:
+            continue
+        t.append(p)
+        if names.len() > 0:
+            lab.append(names[i])
+        elif log:
+            var e = floor(p + 0.5)
+            if __absf(p - e) < 1e-9 and (e < -3.0 or e > 5.0):
+                lab.append("10" + __sup(int(e)))
+            else:
+                lab.append(__num(v, __step_decimals(v)))
+        else:
+            lab.append(__num(v, dec))
+
+def __fit_ticks(fnt: PFont, tk: var Ticks, lo: float, hi: float, log: bool, ts: float, w: float):
+    """The x ticks of a facet panel: fewer when their labels do not fit
+    side by side.
+
+    fnt: the font.
+    tk: the ticks (mutated: xt, xl).
+    lo, hi: the x range (transformed).
+    log: a log axis.
+    ts: the labels' font size.
+    w: the panel's width.
+    """
+    for n in [5, 4, 3, 2]:
+        tk.xt = __ticks(lo, hi, log, n)
+        tk.xl = __tick_labels(tk.xt, log)
+        if __widest(fnt, tk.xl, ts) * 1.3 * float(tk.xl.len()) <= w:
+            return
+    while tk.xl.len() > 2 and __widest(fnt, tk.xl, ts) * 1.3 * float(tk.xl.len()) > w:
+        var t: list[float] = []
+        var l: list[str] = []
+        for i in range(tk.xt.len()):
+            if i % 2 == 0:
+                t.append(tk.xt[i])
+                l.append(tk.xl[i])
+        tk.xt = t
+        tk.xl = l
+
+def __widest(fnt: PFont, labels: list[str], ts: float) -> float:
+    """The widest label's width.
+
+    fnt: the font.
+    labels: the labels.
+    ts: their font size.
+    returns: the width in pixels.
+    """
+    var w = 0.0
+    for s in labels:
+        w = __maxf(w, __text_w(fnt, s, ts, false))
+    return w
+
+def __axis_ticks(ax: Axes, heat: int) -> Ticks throws ValueError:
+    """The axes' ticks and labels: the ones set, the categories' and
+    heatmap cells', or round numbers.
+
+    ax: the axes, its ranges set.
+    heat: its heatmap layer's index (-1: none).
+    returns: the ticks.
+    throws ValueError: ticks whose labels are not one per position.
+    """
+    var xlog = ax.xscale == "log"
+    var ylog = ax.yscale == "log"
+    var tk = Ticks()
+    tk.xcustom = ax.xtpos.len() > 0 or heat >= 0 or ax.xtset
+    tk.ycustom = ax.ytpos.len() > 0 or heat >= 0 or ax.ytset
+    tk.xuser = ax.xtset
+    tk.yuser = ax.ytset
+    if ax.xtset:
+        __ticks_check("set_xticks", ax.xtat, ax.xtnames)
+        var log = xlog and heat < 0
+        __user_ticks(ax.xtat, ax.xtnames, log, ax.xmin, ax.xmax, tk.xt, tk.xl)
+    elif heat >= 0:
+        tk.xl = ax.layers[heat].hcn.clone()
+    elif ax.xtpos.len() > 0:
+        tk.xt = ax.xtpos.clone()
+        tk.xl = ax.xtlab.clone()
+    else:
+        tk.xt = __ticks(ax.xmin, ax.xmax, xlog, 5)
+        tk.xl = __tick_labels(tk.xt, xlog)
+    if ax.ytset:
+        __ticks_check("set_yticks", ax.ytat, ax.ytnames)
+        var log = ylog and heat < 0
+        __user_ticks(ax.ytat, ax.ytnames, log, ax.ymin, ax.ymax, tk.yt, tk.yl)
+        if ax.ypct and ax.ytnames.len() == 0:
+            tk.yl = __pct_labels(tk.yt)
+    elif heat >= 0:
+        tk.yl = ax.layers[heat].hrn.clone()
+    elif ax.ytpos.len() > 0:
+        tk.yt = ax.ytpos.clone()
+        tk.yl = ax.ytlab.clone()
+    else:
+        tk.yt = __ticks(ax.ymin, ax.ymax, ylog, 5)
+        tk.yl = __tick_labels(tk.yt, ylog)
+        if ax.ypct:
+            tk.yl = __pct_labels(tk.yt)
+    if ax.xhide:
+        tk.xt = []
+        tk.xl = []
+    if ax.yhide:
+        tk.yt = []
+        tk.yl = []
+    return tk
+
+def __ticks_check(what: str, at: list[float], names: list[str]) throws ValueError:
+    """Check that set ticks have one label per position, or none.
+
+    what: the method that set them.
+    at: the positions.
+    names: the labels.
+    throws ValueError: the counts differ.
+    """
+    if names.len() > 0 and names.len() != at.len():
+        raise ValueError(f"std.plot: {what} has {at.len()} positions and {names.len()} labels")
+
+def __xlab_layout(
+    fnt: PFont,
+    ax: Axes,
+    tk: Ticks,
+    heat: int,
+    w: float,
+    ts: float,
+) -> list[float] throws ValueError:
+    """How the x tick labels are laid out: 0 level, 1 vertical (dense
+    heatmaps), 2 diagonal (categories too long to fit side by side), or
+    3 at the angle set.
+
+    fnt: the font.
+    ax: the axes.
+    tk: its ticks.
+    heat: its heatmap layer's index (-1: none).
+    w: the panel's width.
+    ts: the labels' font size.
+    returns: [the layout, the labels' height].
+    throws ValueError: an angle out of -90..90.
+    """
+    if ax.xtilt and not (ax.xangle >= -90.0 and ax.xangle <= 90.0):
+        raise ValueError(
+            "std.plot: set_xtick_angle wants -90 to 90 degrees, got " + __fmtf(ax.xangle, 1),
+        )
+    if tk.xl.len() == 0:
+        return [0.0, 0.0]
+    var xw = __widest(fnt, tk.xl, ts)
+    if ax.xtilt:
+        if ax.xangle == 0.0:
+            return [0.0, ts]
+        var a = __absf(ax.xangle) * pi / 180.0
+        return [3.0, xw * sin(a) + ts * cos(a)]
+    if tk.xcustom:
+        var cwid = w / float(tk.xl.len())
+        if tk.xuser:
+            cwid = w
+            for i in range(1, tk.xt.len()):
+                var d = __absf(tk.xt[i] - tk.xt[i - 1])
+                cwid = __minf(cwid, w * d / (ax.xmax - ax.xmin))
+        elif heat < 0 and tk.xt.len() > 1:
+            cwid = w * (tk.xt[1] - tk.xt[0]) / (ax.xmax - ax.xmin)
+        if xw > cwid * 0.9:
+            if heat >= 0 or tk.xl.len() > 40:
+                return [1.0, xw]
+            return [2.0, 0.72 * xw + 0.5 * ts]
+    return [0.0, ts]
+
+def __xlab_room(
+    fnt: PFont,
+    ax: Axes,
+    tk: Ticks,
+    mode: int,
+    ts: float,
+    w: float,
+    left: float,
+    right: float,
+    m: float,
+) -> list[float]:
+    """The side margins that keep every x tick label inside the cell.
+
+    fnt: the font.
+    ax: the axes.
+    tk: its ticks.
+    mode: the labels' layout (__xlab_layout).
+    ts: the labels' font size.
+    w: the cell's width.
+    left, right: the margins so far.
+    m: the free room kept at the cell's sides.
+    returns: [left, right], widened as needed.
+    """
+    var lm = left
+    var rm = right
+    var a = ax.xangle * pi / 180.0
+    for i in range(tk.xt.len()):
+        var tw = __text_w(fnt, tk.xl[i], ts, false)
+        # how far the label reaches on each side of its tick
+        var el = 0.5 * tw
+        var er = 0.5 * tw
+        if mode == 1:
+            el = 0.5 * ts
+            er = 0.5 * ts
+        elif mode == 2:
+            el = 0.72 * tw
+            er = 0.5 * ts
+        elif mode == 3 and a > 0.0:
+            el = tw * cos(a)
+            er = 0.5 * ts
+        elif mode == 3:
+            el = 0.5 * ts
+            er = tw * cos(a)
+        var f = (tk.xt[i] - ax.xmin) / (ax.xmax - ax.xmin)
+        if f < 0.999:
+            lm = __maxf(lm, (m + el - f * (w - rm)) / (1.0 - f))
+        if f > 0.001:
+            rm = __maxf(rm, (m + er - (1.0 - f) * (w - lm)) / f)
+    # labels wider than the figure leave the panel half of it
+    return [__minf(lm, __maxf(left, 0.4 * w)), __minf(rm, __maxf(right, 0.4 * w))]
+
 # ---------------------------------------------------------------- legend
 
+@clone
 class LegBlock:
     """One legend block: a title and keyed entries, or a colorbar.
 
     title: the block's title (empty: none).
     labels: the entries' texts.
     colors: the entries' colors.
-    keys: the entries' key shapes: "point", "line" or "fill".
+    keys: the entries' key shapes: "point", "line", "fill" or a
+        scatter's marker.
     alpha: the keys' opacity.
     bar: a colorbar (cmap, vmin, vmax) instead of entries.
     cmap: the colorbar's colormap.
     vmin, vmax: the colorbar's range.
     sizes: the "size" keys' values (a dot plot's fractions).
+    shape: the entries name shapes, not colors.
     """
     title: str = ""
     labels: list[str] = []
@@ -5484,6 +6286,7 @@ class LegBlock:
     vmin: float = 0.0
     vmax: float = 1.0
     sizes: list[float] = []
+    shape: bool = false
 
 def __legend_row(b: LegBlock, base: float) -> float:
     """A legend block's row height (taller for size keys).
@@ -5506,7 +6309,13 @@ def __legend_blocks(ax: Axes) -> list[LegBlock]:
     var out: list[LegBlock] = []
     var plain = LegBlock()
     for l in ax.layers:
-        if l.gnames.len() == 0 and l.label != "" and __auto_kind(l.kind) and l.kind != "forest":
+        if (
+            l.gnames.len() == 0
+            and l.snames.len() == 0
+            and l.label != ""
+            and __auto_kind(l.kind)
+            and l.kind != "forest"
+        ):
             if l.kind == "roc" and l.num.len() > 0:
                 plain.labels.append(l.label + " (AUC " + __fmtf(l.num[0], 2) + ")")
             else:
@@ -5514,7 +6323,7 @@ def __legend_blocks(ax: Axes) -> list[LegBlock]:
             plain.colors.append(l.color)
             match l.kind:
                 case "scatter":
-                    plain.keys.append("point")
+                    plain.keys.append(l.marker)
                 case "qq":
                     plain.keys.append("point")
                 case "errbar":
@@ -5543,7 +6352,12 @@ def __legend_blocks(ax: Axes) -> list[LegBlock]:
             b.labels = l.gnames.clone()
             b.colors = l.gcolors.clone()
             for g in l.gnames:
-                if l.kind == "scatter" or l.kind == "tree":
+                if l.kind == "scatter" and l.shapes == l.groups:
+                    b.keys.append(__shape_of(l, g))
+                elif l.kind == "scatter":
+                    # (the shapes have their own block)
+                    b.keys.append("circle" if l.snames.len() > 0 else l.marker.clone())
+                elif l.kind == "tree":
                     b.keys.append("point")
                 elif l.kind == "km":
                     b.keys.append("line")
@@ -5551,6 +6365,21 @@ def __legend_blocks(ax: Axes) -> list[LegBlock]:
                     b.keys.append("fill")
             if l.kind == "scatter":
                 b.alpha = __minf(1.0, l.alpha + 0.25)
+            out.append(b)
+        if l.snames.len() > 0 and l.shapes != l.groups:
+            var b = LegBlock()
+            b.shape = true
+            b.title = l.slabel
+            b.labels = l.snames.clone()
+            b.alpha = __minf(1.0, l.alpha + 0.25)
+            var col = 0x4D4D4D
+            if l.groups.len() == 0:
+                col = l.color
+                if l.slabel == "":
+                    b.title = l.label
+            for g in l.snames:
+                b.colors.append(col)
+                b.keys.append(__shape_of(l, g))
             out.append(b)
     for l in ax.layers:
         if l.kind == "swimmer" and l.cnames.len() > 0:
@@ -5580,22 +6409,22 @@ def __legend_blocks(ax: Axes) -> list[LegBlock]:
             out.append(b)
     return out
 
-def __legend_wanted(ax: Axes, blocks: list[LegBlock]) -> bool:
-    """Whether the axes draws its legend: asked for, or "auto" with a
-    mapping to name (groups, survival strata, a colorbar, two labeled
-    layers).
+def __legend_wanted(where: str, grouped: bool, blocks: list[LegBlock]) -> bool:
+    """Whether a legend is drawn: asked for, or "auto" with a mapping to
+    name (groups, survival strata, a colorbar, two labeled layers).
 
-    ax: the axes.
-    blocks: its legend blocks.
+    where: the legend's position, as the axes has it.
+    grouped: a layer maps groups to colors.
+    blocks: the legend's blocks.
     returns: draw it.
     """
-    if blocks.len() == 0 or ax.legend == "none":
+    if blocks.len() == 0 or where == "none":
         return false
-    if ax.legend != "auto":
+    if where != "auto":
         return true
     if blocks.len() > 1:
         return true
-    return blocks[0].bar or blocks[0].title != "" or blocks[0].labels.len() > 1 or __grouped(ax)
+    return blocks[0].bar or blocks[0].title != "" or blocks[0].labels.len() > 1 or grouped
 
 def __grouped(ax: Axes) -> bool:
     """Whether a layer of the axes maps groups to colors.
@@ -5735,7 +6564,7 @@ def __draw_legend(
                     __sc_circle(sc, x + 0.5 * k, cy, 0.22 * k, col, b.alpha, -1)
                 case "line":
                     __sc_line(sc, x + 0.1 * k, cy, x + 0.9 * k, cy, col, 1.8, 0.0, -1)
-                case _:
+                case "fill":
                     __sc_rect(
                         sc,
                         x + 0.12 * k,
@@ -5748,6 +6577,8 @@ def __draw_legend(
                         0.0,
                         -1,
                     )
+                case _:
+                    __point(sc, x + 0.5 * k, cy, 0.22 * k, b.keys[i], col, b.alpha, -1)
             __sc_text(
                 sc,
                 x + kw + 0.4 * base,
@@ -5849,7 +6680,7 @@ def __draw_scatter_layer(sc: var Scene, ax: Axes, l: Layer, clip: int) throws Va
             pts.append(__ty(ax, l.polys[gi][2 * k + 1]))
         if pts.len() >= 6:
             __sc_path(sc, pts, true, col, 0.12, col, 1.2, clip)
-    if l.groups.len() == 0 and n > 20000:
+    if l.groups.len() == 0 and l.shapes.len() == 0 and n > 20000:
         var cell = 2.0
         var gw = int(ax.gw / cell) + 1
         var gh = int(ax.gh / cell) + 1
@@ -5858,10 +6689,13 @@ def __draw_scatter_layer(sc: var Scene, ax: Axes, l: Layer, clip: int) throws Va
             counts.append(0)
         var maxc = 0
         for i in range(n):
-            var cx = int((__tx(ax, l.xs[i]) - ax.gx) / cell)
-            var cy = int((__ty(ax, l.ys[i]) - ax.gy) / cell)
-            if cx < 0 or cy < 0 or cx >= gw or cy >= gh:
+            var fx = (__tx(ax, l.xs[i]) - ax.gx) / cell
+            var fy = (__ty(ax, l.ys[i]) - ax.gy) / cell
+            # (a NaN position fails the test too)
+            if not (fx > -1.0 and fy > -1.0 and fx < float(gw) and fy < float(gh)):
                 continue
+            var cx = int(fx)
+            var cy = int(fy)
             counts[cy * gw + cx] = counts[cy * gw + cx] + 1
             if counts[cy * gw + cx] > maxc:
                 maxc = counts[cy * gw + cx]
@@ -5884,6 +6718,9 @@ def __draw_scatter_layer(sc: var Scene, ax: Axes, l: Layer, clip: int) throws Va
     var gi: dict[str, int] = {}
     for j in range(l.gnames.len()):
         gi[l.gnames[j]] = j
+    var mark_of: dict[str, str] = {}
+    for g in l.snames:
+        mark_of[g] = __shape_of(l, g)
     for i in range(n):
         var col = l.color
         if l.groups.len() > 0:
@@ -5897,7 +6734,104 @@ def __draw_scatter_layer(sc: var Scene, ax: Axes, l: Layer, clip: int) throws Va
             or py > ax.gy + ax.gh + l.size
         ):
             continue
-        __sc_circle(sc, px, py, l.size, col, l.alpha, clip)
+        if l.shapes.len() > 0:
+            __point(sc, px, py, l.size, mark_of[l.shapes[i]], col, l.alpha, clip)
+        else:
+            __point(sc, px, py, l.size, l.marker, col, l.alpha, clip)
+
+def __point(
+    sc: var Scene,
+    x: float,
+    y: float,
+    r: float,
+    marker: str,
+    col: int,
+    alpha: float,
+    clip: int,
+):
+    """One scatter point. A filled marker has the area of the circle of
+    radius r; an open one is the inside rim of the filled one.
+
+    sc: the scene.
+    x, y: the center (a triangle's centroid).
+    r: the radius.
+    marker: the shape's name.
+    col: the color.
+    alpha: the opacity.
+    clip: the clip index (-1: none).
+    """
+    if marker == "circle":
+        __sc_circle(sc, x, y, r, col, alpha, clip)
+        return
+    var rim = 0.4 * r
+    if marker == "open_circle":
+        var c = Prim(1)
+        c.pts = [x, y, r - 0.5 * rim]
+        c.stroke = col
+        c.stroke_a = alpha
+        c.lw = rim
+        c.clip = clip
+        sc.prims.append(c)
+        return
+    var shape = marker
+    var open_ = marker.starts_with("open_")
+    if open_:
+        shape = marker.slice(5, marker.len())
+    # the unit shape's corners, its area pi, and its inscribed radius
+    var u: list[float] = []
+    var inner = 1.0
+    match shape:
+        case "square":
+            inner = 0.886227
+            u = [-inner, -inner, inner, -inner, inner, inner, -inner, inner]
+        case "diamond":
+            var d = 1.253314
+            inner = 0.886227
+            u = [0.0, -d, d, 0.0, 0.0, d, -d, 0.0]
+        case "plus":
+            u = __plus_pts(1.0, 0.0)
+        case "cross":
+            u = __plus_pts(0.7071068, 0.7071068)
+        case _:
+            # equilateral, its centroid at the center
+            var t = 1.555120
+            inner = 0.5 * t
+            u = [0.0, -t, 0.8660254 * t, inner, -0.8660254 * t, inner]
+            if shape == "triangle_down":
+                u = [0.0, t, -0.8660254 * t, -inner, 0.8660254 * t, -inner]
+    var p = Prim(0)
+    p.starts = [0]
+    p.fill = col
+    p.fill_a = alpha
+    p.clip = clip
+    var n = u.len() / 2
+    for k in range(n):
+        p.pts.append(x + r * u[2 * k])
+        p.pts.append(y + r * u[2 * k + 1])
+    if open_:
+        # the hole, wound the other way
+        var f = r * (inner - 0.4) / inner
+        p.starts.append(n)
+        for k in range(n):
+            p.pts.append(x + f * u[2 * (n - 1 - k)])
+            p.pts.append(y + f * u[2 * (n - 1 - k) + 1])
+    sc.prims.append(p)
+
+def __plus_pts(c: float, s: float) -> list[float]:
+    """The unit plus sign's corners, turned: arms 1.241 long and 0.745
+    wide, an area of pi.
+
+    c, s: the turn's cosine and sine.
+    returns: the points.
+    """
+    var a = 1.240963
+    var b = 0.372289
+    var p = [-b, -a, b, -a, b, -b, a, -b, a, b, b, b, b, a, -b, a, -b, b, -a, b, -a, -b, -b, -b]
+    var out: list[float] = []
+    for k in range(12):
+        out.append(p[2 * k] * c - p[2 * k + 1] * s)
+        out.append(p[2 * k] * s + p[2 * k + 1] * c)
+    return out
 
 def __draw_bars_layer(sc: var Scene, ax: Axes, l: Layer, clip: int):
     """A histogram: one bar per bin, a thin gap of the panel's color
@@ -5965,11 +6899,21 @@ def __draw_heat_layer(sc: var Scene, th: Theme, ax: Axes, l: Layer, base: float)
             while rr < r1 and rr < rows:
                 var cc = c0
                 while cc < c1 and cc < l.hm[rr].len():
-                    sum = sum + l.hm[rr][cc]
-                    cnt = cnt + 1
+                    if not (isnan(l.hm[rr][cc]) or isinf(l.hm[rr][cc])):
+                        sum = sum + l.hm[rr][cc]
+                        cnt = cnt + 1
                     cc = cc + 1
                 rr = rr + 1
             if cnt == 0:
+                # no value: grey, as ggplot2's
+                __sc_cell(
+                    sc,
+                    ax.gx + float(gx) * cwpx,
+                    ax.gy + float(gy) * chpx,
+                    cwpx,
+                    chpx,
+                    0x7F7F7F,
+                )
                 continue
             var v = sum / float(cnt)
             var t = (v - l.vmin) / (l.vmax - l.vmin)
@@ -5986,6 +6930,8 @@ def __draw_heat_layer(sc: var Scene, th: Theme, ax: Axes, l: Layer, base: float)
         for r in range(rows):
             for c in range(cols):
                 var v = l.hm[r][c]
+                if isnan(v) or isinf(v):
+                    continue
                 var col = __cmap_color(lut, (v - l.vmin) / (l.vmax - l.vmin))
                 var lum = (
                     0.299 * float((col >> 16) & 0xFF)
@@ -6262,6 +7208,221 @@ def __draw_ref_line(sc: var Scene, ax: Axes, l: Layer, clip: int):
     else:
         var px = __tx(ax, l.v)
         __sc_line(sc, px, ax.gy, px, ax.gy + ax.gh, l.color, l.size, dash, clip)
+
+def __draw_span(sc: var Scene, ax: Axes, l: Layer, clip: int):
+    """A shaded band layer, cut at the panel's edges.
+
+    sc: the scene.
+    ax: the axes.
+    l: the layer.
+    clip: the panel's clip.
+    """
+    var ends = l.xs.clone()
+    var log = ax.xscale == "log"
+    if l.kind == "hspan":
+        ends = l.ys.clone()
+        log = ax.yscale == "log"
+    var px: list[float] = []
+    for v in ends:
+        if isnan(v):
+            return
+        var t = v
+        if log and v <= 0.0:
+            t = -inf
+        elif log:
+            t = log10(v)
+        # an infinite end is the panel's edge
+        if l.kind == "hspan":
+            px.append(ax.gy + ax.gh - __clampf(__unit(t, ax.ymin, ax.ymax), 0.0, 1.0) * ax.gh)
+        else:
+            px.append(ax.gx + __clampf(__unit(t, ax.xmin, ax.xmax), 0.0, 1.0) * ax.gw)
+    var lo = __minf(px[0], px[1])
+    var hi = __maxf(px[0], px[1])
+    if hi <= lo:
+        return
+    if l.kind == "hspan":
+        __sc_rect(sc, ax.gx, lo, ax.gw, hi - lo, l.color, l.alpha, -1, 0.0, clip)
+    else:
+        __sc_rect(sc, lo, ax.gy, hi - lo, ax.gh, l.color, l.alpha, -1, 0.0, clip)
+
+def __unit(t: float, lo: float, hi: float) -> float:
+    """A position in a range as a fraction of it.
+
+    t: the position.
+    lo, hi: the range (transformed).
+    returns: 0 at lo, 1 at hi.
+    """
+    return (t - lo) / (hi - lo)
+
+def __cut(x0: float, y0: float, x1: float, y1: float, box: list[float]) -> list[float]:
+    """The part of a segment inside a rectangle (Liang-Barsky).
+
+    x0, y0, x1, y1: the segment.
+    box: the rectangle: x, y, width, height.
+    returns: the part's ends [x0, y0, x1, y1], empty when none is inside.
+    """
+    var dx = x1 - x0
+    var dy = y1 - y0
+    var t0 = 0.0
+    var t1 = 1.0
+    var p = [-dx, dx, -dy, dy]
+    var q = [x0 - box[0], box[0] + box[2] - x0, y0 - box[1], box[1] + box[3] - y0]
+    for k in range(4):
+        if p[k] == 0.0:
+            if q[k] < 0.0:
+                return []
+            continue
+        var r = q[k] / p[k]
+        if p[k] < 0.0:
+            t0 = __maxf(t0, r)
+        else:
+            t1 = __minf(t1, r)
+    if t0 > t1:
+        return []
+    var out = [x0, y0, x1, y1]
+    if t0 > 0.0:
+        out[0] = x0 + dx * t0
+        out[1] = y0 + dy * t0
+    if t1 < 1.0:
+        out[2] = x0 + dx * t1
+        out[3] = y0 + dy * t1
+    return out
+
+def __arrow_line(
+    sc: var Scene,
+    x0: float,
+    y0: float,
+    x1: float,
+    y1: float,
+    color: int,
+    lw: float,
+    head: float,
+    clip: int,
+):
+    """A line ending in a filled triangle whose point is at its end.
+
+    sc: the scene.
+    x0, y0, x1, y1: the line.
+    color: the color.
+    lw: the line width.
+    head: the triangle's length.
+    clip: the clip index (-1: none).
+    """
+    var dx = x1 - x0
+    var dy = y1 - y0
+    var len = sqrt(dx * dx + dy * dy)
+    if len < 1e-6:
+        return
+    var h = __minf(head, len)
+    var ux = dx / len
+    var uy = dy / len
+    var bx = x1 - ux * h
+    var by = y1 - uy * h
+    if len > h:
+        # the line stops inside the triangle
+        var ex = x1 - ux * h * 0.8
+        var ey = y1 - uy * h * 0.8
+        __sc_line(sc, x0, y0, ex, ey, color, lw, 0.0, clip)
+    var w = 0.36 * h
+    var tri = [x1, y1, bx - uy * w, by + ux * w, bx + uy * w, by - ux * w]
+    __sc_path(sc, tri, true, color, 1.0, -1, 0.0, clip)
+
+def __draw_segment(sc: var Scene, ax: Axes, l: Layer, base: float, clip: int):
+    """A segment or arrow layer, cut at the panel's edges.
+
+    sc: the scene.
+    ax: the axes.
+    l: the layer.
+    base: the base font size.
+    clip: the panel's clip.
+    """
+    if not __placed(l, ax.xscale == "log", ax.yscale == "log"):
+        return
+    var x1 = __tx(ax, l.xs[1])
+    var y1 = __ty(ax, l.ys[1])
+    var c = __cut(__tx(ax, l.xs[0]), __ty(ax, l.ys[0]), x1, y1, [ax.gx, ax.gy, ax.gw, ax.gh])
+    if c.len() == 0:
+        return
+    if l.opt and c[2] == x1 and c[3] == y1:
+        var head = 0.5 * base + 1.5 * l.size
+        __arrow_line(sc, c[0], c[1], x1, y1, l.color, l.size, head, clip)
+        return
+    var dash = 0.0
+    if l.dashed:
+        dash = 4.0
+    __sc_line(sc, c[0], c[1], c[2], c[3], l.color, l.size, dash, clip)
+
+def __draw_note(sc: var Scene, fnt: PFont, ax: Axes, l: Layer, base: float, clip: int):
+    """A text layer, with an arrow from the text's box to its second
+    point when it has one.
+
+    sc: the scene.
+    fnt: the font.
+    ax: the axes.
+    l: the layer.
+    base: the base font size.
+    clip: the panel's clip.
+    """
+    if not __placed(l, ax.xscale == "log", ax.yscale == "log"):
+        return
+    # the point it is about: the text's own, or the arrow's end
+    var at = l.xs.len() - 1
+    var px = __tx(ax, l.xs[at])
+    var py = __ty(ax, l.ys[at])
+    if (
+        px < ax.gx - 1e-6
+        or px > ax.gx + ax.gw + 1e-6
+        or py < ax.gy - 1e-6
+        or py > ax.gy + ax.gh + 1e-6
+    ):
+        return
+    var size = l.size
+    if size <= 0.0:
+        size = 0.8 * base
+    var x = __tx(ax, l.xs[0])
+    var y = __ty(ax, l.ys[0])
+    var w = __text_w(fnt, l.names[0], size, l.opt)
+    # the box of the level text: x from bx, the baseline at y + dy
+    var anchor = 1
+    var bx = x - 0.5 * w
+    if l.names[1] == "left":
+        anchor = 0
+        bx = x
+    elif l.names[1] == "right":
+        anchor = 2
+        bx = x - w
+    var dy = 0.358 * size
+    if l.names[2] == "bottom":
+        dy = 0.0
+    elif l.names[2] == "top":
+        dy = 0.716 * size
+    if at > 0 and l.names[0] == "":
+        __arrow_line(sc, x, y, px, py, l.color, 1.0, 0.5 * base, clip)
+        return
+    if at > 0:
+        # from the edge of the text's box, on the line between the box's
+        # middle and the point
+        var pad = 0.25 * size
+        var top = y + dy - 0.716 * size - pad
+        var box = [bx - pad, top, w + 2.0 * pad, 0.716 * size + 2.0 * pad]
+        var mx = bx + 0.5 * w
+        var my = top + 0.5 * box[3]
+        var c = __cut(mx, my, px, py, box)
+        # a point under the text has no arrow
+        if c.len() == 4 and (c[2] != px or c[3] != py):
+            __arrow_line(sc, c[2], c[3], px, py, l.color, 1.0, 0.5 * base, -1)
+    var a = l.angle * pi / 180.0
+    __sc_text(
+        sc,
+        x + dy * sin(a),
+        y + dy * cos(a),
+        l.names[0],
+        size,
+        anchor,
+        l.color,
+        l.opt,
+        -l.angle,
+    )
 
 def __at_risk(l: Layer, g: int, t: float) -> int:
     """The number at risk in a group at a time.
@@ -7749,16 +8910,94 @@ def __pct_labels(ticks: list[float]) -> list[str]:
         out.append(__fmtf(t * 100.0, 0) + "%")
     return out
 
+class Cell:
+    """Where an axes is drawn.
+
+    x, y, w, h: its grid cell; for a facet panel, the panel itself.
+    facet: a facet panel: no margins, the figure draws its titles, axis
+        labels and legend.
+    xlab, ylab: label the x / y axis (false: neither ticks nor labels).
+    """
+    x: float
+    y: float
+    w: float
+    h: float
+    facet: bool = false
+    xlab: bool = true
+    ylab: bool = true
+
+class Kinds:
+    """The layers that shape their axes' layout, by index (-1: none).
+
+    heat: a heatmap.
+    radar: a layer drawn without axes (radar, tree, UpSet, Venn).
+    km: a survival plot.
+    forest: a forest plot.
+    """
+    heat: int = (-1)
+    radar: int = (-1)
+    km: int = (-1)
+    forest: int = (-1)
+
+def __kinds(ax: Axes) -> Kinds:
+    """The layers that shape an axes' layout.
+
+    ax: the axes.
+    returns: their indices.
+    """
+    var k = Kinds()
+    for li in range(ax.layers.len()):
+        match ax.layers[li].kind:
+            case "heat":
+                k.heat = li
+            case "radar":
+                k.radar = li
+            case "tree":
+                k.radar = li
+            case "upset":
+                k.radar = li
+            case "venn":
+                k.radar = li
+            case "km":
+                k.km = li
+            case "forest":
+                k.forest = li
+            case _:
+                pass
+    return k
+
+def __side_room(fnt: PFont, ax: Axes, k: Kinds, base: float) -> list[float]:
+    """The room an axes needs around its panel for a heatmap's
+    dendrograms and a forest plot's numbers.
+
+    fnt: the font.
+    ax: the axes.
+    k: its layout's layers.
+    base: the base font size.
+    returns: [left, top, right].
+    """
+    var out = [0.0, 0.0, 0.0]
+    if k.heat >= 0:
+        if ax.layers[k.heat].tree_r and ax.layers[k.heat].dend_r.len() > 0:
+            out[0] = 3.5 * base
+        if ax.layers[k.heat].tree_c and ax.layers[k.heat].dend_c.len() > 0:
+            out[1] = 3.0 * base
+    if k.forest >= 0:
+        var ts = 0.8 * base
+        var fl = ax.layers[k.forest]
+        var fw = __text_w(fnt, fl.label, ts, true)
+        for i in range(fl.names.len()):
+            fw = __maxf(fw, __text_w(fnt, __forest_text(fl, i), ts, true))
+        out[2] = fw + 0.9 * base
+    return out
+
 def __axes_slow(
     sc: var Scene,
     fnt: PFont,
     th: Theme,
     base: float,
     ax: var Axes,
-    cx: float,
-    cy: float,
-    cw: float,
-    ch: float,
+    cell: Cell,
 ) throws ValueError:
     """Lay out and draw one axes in its grid cell: margins from the
     measured texts, then the panel, grid, layers, frame, ticks, labels,
@@ -7769,81 +9008,41 @@ def __axes_slow(
     th: the theme.
     base: the base font size.
     ax: the axes (its panel rectangle is set).
-    cx, cy, cw, ch: the cell.
-    throws ValueError: bad colormap.
+    cell: where it goes.
+    throws ValueError: bad colormap, or bad ticks.
     """
+    var cx = cell.x
+    var cy = cell.y
+    var cw = cell.w
+    var ch = cell.h
     var ts = 0.8 * base
     var tl = 0.3 * base
     if th.ticks < 0:
         tl = 0.0
     var gap = 0.25 * base
     var m = 0.7 * base
-    var heat = -1
-    var radar = -1
-    var km = -1
-    var forest = -1
-    for li in range(ax.layers.len()):
-        match ax.layers[li].kind:
-            case "heat":
-                heat = li
-            case "radar":
-                radar = li
-            case "tree":
-                radar = li
-            case "upset":
-                radar = li
-            case "venn":
-                radar = li
-            case "km":
-                km = li
-            case "forest":
-                forest = li
-            case _:
-                pass
+    var kd = __kinds(ax)
+    var heat = kd.heat
+    var radar = kd.radar
+    var km = kd.km
+    var forest = kd.forest
+    var tk = __axis_ticks(ax, heat)
     var xlog = ax.xscale == "log"
-    var ylog = ax.yscale == "log"
-    var xcustom = ax.xtpos.len() > 0
-    var ycustom = ax.ytpos.len() > 0
-    var xt: list[float] = []
-    var xl: list[str] = []
-    var yt: list[float] = []
-    var yl: list[str] = []
-    if xcustom:
-        xt = ax.xtpos.clone()
-        xl = ax.xtlab.clone()
-    else:
-        xt = __ticks(ax.xmin, ax.xmax, xlog, 5)
-        xl = __tick_labels(xt, xlog)
-    if ycustom:
-        yt = ax.ytpos.clone()
-        yl = ax.ytlab.clone()
-    else:
-        yt = __ticks(ax.ymin, ax.ymax, ylog, 5)
-        yl = __tick_labels(yt, ylog)
-        if ax.ypct:
-            yl = __pct_labels(yt)
-    if heat >= 0:
-        xl = ax.layers[heat].hcn.clone()
-        yl = ax.layers[heat].hrn.clone()
-        xcustom = true
-        ycustom = true
-    if ax.xhide:
-        xt = []
-        xl = []
-    if ax.yhide:
-        yt = []
-        yl = []
+    if cell.facet and not tk.xcustom and tk.xt.len() > 0:
+        __fit_ticks(fnt, tk, ax.xmin, ax.xmax, xlog, ts, cw)
+    var xcustom = tk.xcustom
+    var ycustom = tk.ycustom
+    var xt = tk.xt.clone()
+    var xl = tk.xl.clone()
+    var yt = tk.yt.clone()
+    var yl = tk.yl.clone()
     var axes_on = radar < 0
     var blocks = __legend_blocks(ax)
-    var leg = __legend_wanted(ax, blocks)
+    var leg = __legend_wanted(ax.legend, __grouped(ax), blocks)
     var lsz = __legend_size(fnt, blocks, base)
-    var dend_w = 0.0
-    var dend_h = 0.0
-    if heat >= 0:
-        if ax.layers[heat].tree_r and ax.layers[heat].dend_r.len() > 0:
-            dend_w = 3.5 * base
-        if ax.layers[heat].tree_c and ax.layers[heat].dend_c.len() > 0:
-            dend_h = 3.0 * base
+    var side = __side_room(fnt, ax, kd, base)
+    var dend_w = side[0]
+    var dend_h = side[1]
     var top = m + dend_h
     if ax.title != "":
         top = top + 1.25 * base
@@ -7858,42 +9057,35 @@ def __axes_slow(
     if leg and not inside:
         right = right + lsz[0] + 0.9 * base
     if forest >= 0:
-        var fl = ax.layers[forest]
-        var fw = __text_w(fnt, fl.label, ts, true)
-        for i in range(fl.names.len()):
-            fw = __maxf(fw, __text_w(fnt, __forest_text(fl, i), ts, true))
-        right = right + fw + 0.9 * base
+        right = right + side[2]
     var left = m
     var bottom = m
-    # x labels: 0 level, 1 vertical (dense heatmaps), 2 diagonal
+    # x labels: 0 level, 1 vertical (dense heatmaps), 2 diagonal, 3 at
+    # the angle set
     var rot_x = 0
+    var xh = 0.0
     var risk_rows = 0
-    if km >= 0 and ax.layers[km].risk_table:
+    if km >= 0 and ax.layers[km].risk_table and not cell.facet:
         risk_rows = ax.layers[km].kgnames.len()
     var yw = 0.0
-    if axes_on:
-        for s in yl:
-            yw = __maxf(yw, __text_w(fnt, s, ts, false))
+    if cell.facet:
+        left = 0.0
+        top = 0.0
+        right = 0.0
+        bottom = 0.0
+        if axes_on and cell.ylab:
+            yw = __widest(fnt, yl, ts)
+        var xlay = __xlab_layout(fnt, ax, tk, heat, cw, ts)
+        rot_x = int(xlay[0])
+        xh = xlay[1]
+    elif axes_on:
+        yw = __widest(fnt, yl, ts)
         left = left + yw + gap + tl + dend_w
         if ax.ylabel != "":
             left = left + base + 0.45 * base
-        var xh = ts
-        var xw = 0.0
-        for s in xl:
-            xw = __maxf(xw, __text_w(fnt, s, ts, false))
-        if xcustom and xl.len() > 0:
-            var cwid = (cw - left - right) / float(xl.len())
-            if heat < 0 and xt.len() > 1:
-                cwid = (cw - left - right) * (xt[1] - xt[0]) / (ax.xmax - ax.xmin)
-            if xw > cwid * 0.9:
-                if heat >= 0 or xl.len() > 40:
-                    rot_x = 1
-                    xh = xw
-                else:
-                    rot_x = 2
-                    xh = 0.72 * xw + 0.5 * ts
-        if xl.len() == 0:
-            xh = 0.0
+        var xlay = __xlab_layout(fnt, ax, tk, heat, cw - left - right, ts)
+        rot_x = int(xlay[0])
+        xh = xlay[1]
         bottom = bottom + xh + gap + tl
         if ax.xlabel != "":
             bottom = bottom + base + 0.35 * base
@@ -7904,8 +9096,12 @@ def __axes_slow(
                 nw = __maxf(nw, __text_w(fnt, s, ts, true))
             var kw = __km_first_count_half(fnt, ax.layers[km], xt, ts)
             left = __maxf(left, m + nw + gap + tl + kw)
-        if rot_x == 2:
+        if rot_x == 2 and not tk.xuser:
             left = __maxf(left, m + 0.72 * __text_w(fnt, xl[0], ts, false))
+        if (tk.xuser or rot_x == 3) and xt.len() > 0:
+            var room = __xlab_room(fnt, ax, tk, rot_x, ts, cw, left, right, 0.5 * m)
+            left = room[0]
+            right = room[1]
         if (not leg or inside) and forest < 0:
             if xl.len() > 0 and not xcustom:
                 right = __maxf(right, m + 0.5 * __text_w(fnt, xl[xl.len() - 1], ts, false))
@@ -7979,6 +9175,14 @@ def __axes_slow(
                 __draw_ref_line(sc, ax, l, clip)
             case "vline":
                 __draw_ref_line(sc, ax, l, clip)
+            case "hspan":
+                __draw_span(sc, ax, l, clip)
+            case "vspan":
+                __draw_span(sc, ax, l, clip)
+            case "note":
+                __draw_note(sc, fnt, ax, l, base, clip)
+            case "segment":
+                __draw_segment(sc, ax, l, base, clip)
             case "bar":
                 __draw_bar_layer(sc, ax, l, clip)
             case "box":
@@ -8056,29 +9260,31 @@ def __axes_slow(
         # tick positions (a heatmap's at its cell centers)
         var xp: list[float] = []
         var yp: list[float] = []
-        if heat >= 0:
+        if heat >= 0 and not tk.xuser:
             for i in range(xl.len()):
                 xp.append(gx + (float(i) + 0.5) * gw / float(xl.len()))
-            for i in range(yl.len()):
-                yp.append(gy + (float(i) + 0.5) * gh / float(yl.len()))
         else:
             for t in xt:
                 xp.append(gx + (t - ax.xmin) / (ax.xmax - ax.xmin) * gw)
+        if heat >= 0 and not tk.yuser:
+            for i in range(yl.len()):
+                yp.append(gy + (float(i) + 0.5) * gh / float(yl.len()))
+        else:
             for t in yt:
                 yp.append(gy + gh - (t - ax.ymin) / (ax.ymax - ax.ymin) * gh)
-        # thin crowded labels to every k-th
+        # thin crowded labels to every k-th (the ones set are all drawn)
         var xk = 1
         var yk = 1
-        if ycustom and yp.len() > 1:
+        if ycustom and not tk.yuser and yp.len() > 1:
             var sp = __absf(yp[1] - yp[0])
             while sp * float(yk) < 1.15 * ts:
                 yk = yk + 1
-        if xcustom and xp.len() > 1 and rot_x > 0:
+        if xcustom and not tk.xuser and xp.len() > 1 and rot_x > 0:
             var sp = __absf(xp[1] - xp[0])
             while sp * float(xk) < 1.15 * ts:
                 xk = xk + 1
         for i in range(xp.len()):
-            if i % xk != 0:
+            if i % xk != 0 or not cell.xlab:
                 continue
             if th.ticks >= 0:
                 __sc_line(sc, xp[i], gy + gh, xp[i], gy + gh + tl, th.ticks, 0.8, 0.0, -1)
@@ -8106,6 +9312,16 @@ def __axes_slow(
                     false,
                     -45.0,
                 )
+            elif rot_x == 3:
+                # the end next to the tick is centred under it
+                var a = __absf(ax.xangle) * pi / 180.0
+                var ly = gy + gh + tl + gap + 0.716 * ts * cos(a)
+                if ax.xangle > 0.0:
+                    var lx = xp[i] + 0.358 * ts * sin(a)
+                    __sc_text(sc, lx, ly, xl[i], ts, 2, th.tick_text, false, -ax.xangle)
+                else:
+                    var lx = xp[i] - 0.358 * ts * sin(a)
+                    __sc_text(sc, lx, ly, xl[i], ts, 0, th.tick_text, false, -ax.xangle)
             else:
                 __sc_text(
                     sc,
@@ -8119,24 +9335,12 @@ def __axes_slow(
                     0.0,
                 )
         for i in range(yp.len()):
-            if i % yk != 0:
+            if i % yk != 0 or not cell.ylab:
                 continue
             if th.ticks >= 0:
                 __sc_line(sc, gx - tl, yp[i], gx, yp[i], th.ticks, 0.8, 0.0, -1)
             __sc_text(sc, gx - tl - gap, yp[i] + 0.358 * ts, yl[i], ts, 2, th.tick_text, false, 0.0)
         # axis titles
-        var xh = ts
-        if rot_x == 1:
-            xh = 0.0
-            for s in xl:
-                xh = __maxf(xh, __text_w(fnt, s, ts, false))
-        elif rot_x == 2:
-            var xw = 0.0
-            for s in xl:
-                xw = __maxf(xw, __text_w(fnt, s, ts, false))
-            xh = 0.72 * xw + 0.5 * ts
-        if xl.len() == 0:
-            xh = 0.0
         var xty = gy + gh + tl + gap + xh + 0.35 * base
         if ax.xlabel != "":
             __sc_text(
@@ -8236,12 +9440,13 @@ def __axes_slow(
 
 def __scene_slow(fig: var Figure) -> Scene throws ValueError:
     """Lay out and draw a figure into a scene: each axes in its grid
-    cell, row-major.
+    cell, row-major, or as the panels of a facet grid.
 
     fig: the figure (its axes get their ranges and panels).
     returns: the scene.
-    throws ValueError: no axes attached, more axes than grid cells, or an
-        unknown theme, palette or colormap.
+    throws ValueError: no axes attached, more axes than grid cells, a
+        layer or a setting that is wrong, or an unknown theme, palette
+        or colormap.
     """
     var gr = fig.rows if fig.rows > 0 else 1
     var gc = fig.cols if fig.cols > 0 else 1
@@ -8257,26 +9462,510 @@ def __scene_slow(fig: var Figure) -> Scene throws ValueError:
     var fnt = __font_load()
     var sc = Scene(fig.width, fig.height)
     sc.bg = th.bg
-    var n = fig.axes.len()
-    var r = fig.rows
-    var c = fig.cols
-    if r < 1:
-        r = 1
-    if c < 1:
-        c = 1
-    var cw = float(fig.width) / float(c)
-    var chh = float(fig.height) / float(r)
-    var pal = fig.palette.clone()
-    var base = fig.base
-    for i in range(n):
-        # the panel's expected shape: the cell less typical margins
-        __prep_axes_slow(fig.axes[i], (chh * 0.8) / (cw * 0.72))
-        __colors_slow(fig.axes[i], pal)
-        var rr = i / c
-        var cc = i % c
-        __axes_slow(sc, fnt, th, base, fig.axes[i], float(cc) * cw, float(rr) * chh, cw, chh)
+    if fig.faceted:
+        __facet_slow(sc, fnt, th, fig)
+    else:
+        var cw = float(fig.width) / float(gc)
+        var chh = float(fig.height) / float(gr)
+        var pal = fig.palette.clone()
+        for i in range(fig.axes.len()):
+            __prep_layers_slow(fig.axes[i])
+            var xc = __cats_of(fig.axes[i], true)
+            var yc = __cats_of(fig.axes[i], false)
+            var e = __prep_extent_slow(fig.axes[i], xc, yc)
+            # the panel's expected shape: the cell less typical margins
+            __prep_range_slow(fig.axes[i], e, (chh * 0.8) / (cw * 0.72))
+            __colors_slow(fig.axes[i], pal)
+            var cell = Cell(float(i % gc) * cw, float(i / gc) * chh, cw, chh)
+            __axes_slow(sc, fnt, th, fig.base, fig.axes[i], cell)
     sc.fnt = fnt
+    __scene_finite(sc)
     return sc
+
+def __scene_finite(sc: var Scene):
+    """Keep only finite coordinates in a scene, so that every writer's
+    file is valid whatever the data: a line breaks at a point that has
+    none, a closed shape skips it, a circle, a text or a cell without a
+    place is left out.
+
+    sc: the scene (its primitives are filtered).
+    """
+    var clean = true
+    for p in sc.prims:
+        for v in p.pts:
+            if not (v > -1e12 and v < 1e12):
+                clean = false
+    if clean:
+        return
+    var out: list[Prim] = []
+    for p in sc.prims:
+        var pts: list[float] = []
+        var bad = false
+        for v in p.pts:
+            if isnan(v) or isinf(v):
+                bad = true
+                pts.append(v)
+            else:
+                pts.append(__clampf(v, -1e12, 1e12))
+        var q = p.clone()
+        if not bad:
+            q.pts = pts
+            out.append(q)
+            continue
+        if p.kind != 0:
+            continue
+        var run: list[float] = []
+        for i in range(pts.len() / 2):
+            var x = pts[2 * i]
+            var y = pts[2 * i + 1]
+            if not (isnan(x) or isinf(x) or isnan(y) or isinf(y)):
+                run.append(x)
+                run.append(y)
+            elif not p.closed:
+                if run.len() >= 4:
+                    var part = p.clone()
+                    part.pts = run
+                    out.append(part)
+                run = []
+        # (a path of several contours, an open marker, is small: it is
+        # inside the canvas or has no point left)
+        if run.len() >= 6 or (run.len() >= 4 and not p.closed):
+            q.pts = run
+            out.append(q)
+    sc.prims = out
+
+# ---------------------------------------------------------------- facets
+
+def __facet_share(axes: var list[Axes], xshared: bool, yshared: bool):
+    """Give every panel of a facet grid the shared axes' settings: the
+    limits, the ticks and the x labels' angle of the first panel that
+    sets them, and a log scale when one panel has it.
+
+    axes: the panels (mutated).
+    xshared, yshared: whether the panels share the axis.
+    """
+    var lim = -1
+    var tick = -1
+    var tilt = -1
+    var ylim = -1
+    var ytick = -1
+    var xlog = false
+    var ylog = false
+    for i in range(axes.len()):
+        if axes[i].xset and lim < 0:
+            lim = i
+        if axes[i].xtset and tick < 0:
+            tick = i
+        if axes[i].xtilt and tilt < 0:
+            tilt = i
+        if axes[i].yset and ylim < 0:
+            ylim = i
+        if axes[i].ytset and ytick < 0:
+            ytick = i
+        xlog = xlog or axes[i].xscale == "log"
+        ylog = ylog or axes[i].yscale == "log"
+    for i in range(axes.len()):
+        if tilt >= 0:
+            axes[i].xangle = axes[tilt].xangle
+            axes[i].xtilt = true
+        if xshared and lim >= 0:
+            axes[i].xl0 = axes[lim].xl0
+            axes[i].xl1 = axes[lim].xl1
+            axes[i].xset = true
+        if xshared and tick >= 0:
+            axes[i].xtat = axes[tick].xtat.clone()
+            axes[i].xtnames = axes[tick].xtnames.clone()
+            axes[i].xtset = true
+        if xshared and xlog:
+            axes[i].xscale = "log"
+        if yshared and ylim >= 0:
+            axes[i].yl0 = axes[ylim].yl0
+            axes[i].yl1 = axes[ylim].yl1
+            axes[i].yset = true
+        if yshared and ytick >= 0:
+            axes[i].ytat = axes[ytick].ytat.clone()
+            axes[i].ytnames = axes[ytick].ytnames.clone()
+            axes[i].ytset = true
+        if yshared and ylog:
+            axes[i].yscale = "log"
+
+def __facet_levels(axes: list[Axes]) -> list[list[str]]:
+    """The groups of each layer over all the panels, so that a group has
+    one color and one legend entry whatever panels it is in.
+
+    axes: the panels, prepared.
+    returns: per layer, its groups: sorted when every panel's are, else
+        in first-seen order.
+    """
+    var out: list[list[str]] = []
+    var most = 0
+    for a in axes:
+        most = __maxi(most, a.layers.len())
+    for li in range(most):
+        var all: list[str] = []
+        var seen: set[str] = set()
+        var ordered = true
+        for a in axes:
+            if li >= a.layers.len():
+                continue
+            for k in range(a.layers[li].gnames.len()):
+                var g = a.layers[li].gnames[k]
+                if k > 0 and g < a.layers[li].gnames[k - 1]:
+                    ordered = false
+                if not seen.contains(g):
+                    seen.add(g)
+                    all.append(g)
+        if ordered:
+            all.sort()
+        out.append(all)
+    return out
+
+def __facet_prep_slow(axes: var list[Axes], fig: Figure, aspect: float) throws ValueError:
+    """Compute the panels' data, ranges and colors: over all of them for
+    a shared axis, and always one color scale.
+
+    axes: the panels (mutated).
+    fig: the figure (its scales and palette).
+    aspect: a panel's expected height / width.
+    throws ValueError: a layer failed, or an unknown palette.
+    """
+    var xshared = fig.scales == "fixed" or fig.scales == "free_y"
+    var yshared = fig.scales == "fixed" or fig.scales == "free_x"
+    __facet_share(axes, xshared, yshared)
+    var xall: list[str] = []
+    var yall: list[str] = []
+    for i in range(axes.len()):
+        __prep_layers_slow(axes[i])
+        for c in __cats_of(axes[i], true):
+            if not xall.contains(c):
+                xall.append(c)
+        for c in __cats_of(axes[i], false):
+            if not yall.contains(c):
+                yall.append(c)
+        for li in range(axes[i].layers.len()):
+            if axes[i].layers[li].shapes.len() > 0:
+                # the shape groups of all the panels
+                var all: list[str] = []
+                for a in fig.axes:
+                    if li < a.layers.len():
+                        for g in a.layers[li].shapes:
+                            all.append(g)
+                axes[i].layers[li].snames = __distinct_sorted(all)
+                __check_markers(axes[i].layers[li])
+    var exts: list[Ext] = []
+    var u = Ext()
+    for i in range(axes.len()):
+        var xc = xall.clone()
+        var yc = yall.clone()
+        if not xshared:
+            xc = __cats_of(axes[i], true)
+        if not yshared:
+            yc = __cats_of(axes[i], false)
+        var e = __prep_extent_slow(axes[i], xc, yc)
+        u.xlo = __minf(u.xlo, e.xlo)
+        u.xhi = __maxf(u.xhi, e.xhi)
+        u.ylo = __minf(u.ylo, e.ylo)
+        u.yhi = __maxf(u.yhi, e.yhi)
+        u.xfloor = u.xfloor or e.xfloor
+        u.yfloor = u.yfloor or e.yfloor
+        u.xfix = u.xfix or e.xfix
+        u.yfix = u.yfix or e.yfix
+        exts.append(e)
+    for i in range(axes.len()):
+        var e = exts[i].clone()
+        if xshared:
+            e.xlo = u.xlo
+            e.xhi = u.xhi
+            e.xfloor = u.xfloor
+            e.xfix = u.xfix
+        if yshared:
+            e.ylo = u.ylo
+            e.yhi = u.yhi
+            e.yfloor = u.yfloor
+            e.yfix = u.yfix
+        __prep_range_slow(axes[i], e, aspect)
+    # one color scale: the groups' colors, and a colorbar's range
+    var levels = __facet_levels(axes)
+    var keys: list[str] = []
+    var seen: set[str] = set()
+    for i in range(axes.len()):
+        for li in range(axes[i].layers.len()):
+            if axes[i].layers[li].pal.len() == 0 and axes[i].layers[li].kind != "heat":
+                for g in levels[li]:
+                    if not seen.contains(g):
+                        seen.add(g)
+                        keys.append(g)
+        __color_keys(axes[i], keys, seen)
+    var pal = __palette(fig.palette, keys.len())
+    for li in range(levels.len()):
+        var lo = inf
+        var hi = -inf
+        for a in axes:
+            if li < a.layers.len() and __has_bar(a.layers[li].kind):
+                lo = __minf(lo, a.layers[li].vmin)
+                hi = __maxf(hi, a.layers[li].vmax)
+        for i in range(axes.len()):
+            if li < axes[i].layers.len() and __has_bar(axes[i].layers[li].kind):
+                axes[i].layers[li].vmin = lo
+                axes[i].layers[li].vmax = hi
+    for i in range(axes.len()):
+        __color_apply(axes[i], keys, pal, levels)
+
+def __has_bar(kind: str) -> bool:
+    """Whether a layer kind has a colorbar.
+
+    kind: the layer's kind.
+    returns: it does.
+    """
+    return kind == "heat" or kind == "hex" or kind == "dot"
+
+def __facet_legend(axes: list[Axes]) -> list[LegBlock]:
+    """The panels' legends as one: the blocks of the same title joined,
+    their entries in the color scale's order.
+
+    axes: the panels, prepared.
+    returns: the blocks.
+    """
+    var order: list[str] = []
+    for l in __facet_levels(axes):
+        for g in l:
+            if not order.contains(g):
+                order.append(g)
+    var out: list[LegBlock] = []
+    for a in axes:
+        for b in __legend_blocks(a):
+            var at = -1
+            for k in range(out.len()):
+                if (
+                    out[k].title == b.title
+                    and out[k].bar == b.bar
+                    and out[k].cmap == b.cmap
+                    and out[k].shape == b.shape
+                ):
+                    at = k
+            if at < 0:
+                out.append(b.clone())
+                continue
+            for k in range(b.labels.len()):
+                if not out[at].labels.contains(b.labels[k]):
+                    out[at].labels.append(b.labels[k])
+                    out[at].colors.append(b.colors[k])
+                    out[at].keys.append(b.keys[k])
+                    if k < b.sizes.len():
+                        out[at].sizes.append(b.sizes[k])
+    for k in range(out.len()):
+        var idx: list[int] = []
+        for g in order:
+            for i in range(out[k].labels.len()):
+                if out[k].labels[i] == g:
+                    idx.append(i)
+        # (a block of layer labels keeps its order)
+        if idx.len() == out[k].labels.len() and out[k].sizes.len() == 0:
+            var b = out[k].clone()
+            out[k].labels = [b.labels[i] for i in idx]
+            out[k].colors = [b.colors[i] for i in idx]
+            out[k].keys = [b.keys[i] for i in idx]
+    return out
+
+def __fit_text(fnt: PFont, s: str, size: float, w: float) -> str:
+    """A text cut with an ellipsis to fit a width.
+
+    fnt: the font.
+    s: the text.
+    size: its font size.
+    w: the width.
+    returns: the text, or its beginning and "…".
+    """
+    if __text_w(fnt, s, size, false) <= w:
+        return s
+    var out = ""
+    for c in s:
+        if __text_w(fnt, out + str(c) + "…", size, false) > w:
+            break
+        out = out + str(c)
+    return out + "…"
+
+def __facet_slow(sc: var Scene, fnt: PFont, th: Theme, fig: Figure) throws ValueError:
+    """Lay out and draw a facet grid (ggplot2's facet_wrap): equal panels
+    under their strips, the ticks labeled on the outer ones (on every
+    one for a free axis), one title, legend and pair of axis labels.
+
+    sc: the scene.
+    fnt: the font.
+    th: the theme.
+    fig: the figure (left as it is: the panels are drawn from a copy).
+    throws ValueError: unknown scales, or a layer failed.
+    """
+    var sca = fig.scales.clone()
+    if sca != "fixed" and sca != "free" and sca != "free_x" and sca != "free_y":
+        raise ValueError(
+            "std.plot: unknown facet scales " + sca + " (fixed, free, free_x or free_y)",
+        )
+    var xshared = sca == "fixed" or sca == "free_y"
+    var yshared = sca == "fixed" or sca == "free_x"
+    var axes = fig.axes.clone()
+    var n = axes.len()
+    var nc = __maxi(fig.cols, 1)
+    var nr = (n + nc - 1) / nc
+    var fw = float(fig.width)
+    var fh = float(fig.height)
+    var base = fig.base
+    __facet_prep_slow(axes, fig, (fh * 0.7 / float(nr)) / (fw * 0.8 / float(nc)))
+    # heatmaps whose rows or columns are not the same, or not in the same
+    # order (each is clustered on its own), are labeled one by one
+    for a in axes:
+        var h = __kinds(a).heat
+        var h0 = __kinds(axes[0]).heat
+        if h >= 0 and h0 >= 0:
+            if a.layers[h].hcn != axes[0].layers[h0].hcn:
+                xshared = false
+            if a.layers[h].hrn != axes[0].layers[h0].hrn:
+                yshared = false
+    # the figure's texts: the first panel that sets one gives it
+    var title = ""
+    var subtitle = ""
+    var xlabel = ""
+    var ylabel = ""
+    var where = "auto"
+    var grouped = false
+    for a in axes:
+        if title == "":
+            title = a.title
+        if subtitle == "":
+            subtitle = a.subtitle
+        if xlabel == "":
+            xlabel = a.xlabel
+        if ylabel == "":
+            ylabel = a.ylabel
+        if where == "auto":
+            where = a.legend
+        grouped = grouped or __grouped(a)
+    var blocks = __facet_legend(axes)
+    var leg = __legend_wanted(where, grouped, blocks)
+    var ts = 0.8 * base
+    var tl = 0.3 * base
+    if th.ticks < 0:
+        tl = 0.0
+    var gap = 0.25 * base
+    var m = 0.7 * base
+    var strip = ts + 0.7 * base
+    var top = m
+    if title != "":
+        top = top + 1.25 * base
+    if subtitle != "":
+        top = top + 1.05 * base
+    if title != "" or subtitle != "":
+        top = top + 0.6 * base
+    var lsz = __legend_size(fnt, blocks, base)
+    var right = m
+    if leg:
+        right = right + lsz[0] + 0.9 * base
+    var left = m
+    if ylabel != "":
+        left = left + 1.45 * base
+    # the widest y labels, and the room of dendrograms and the like
+    var yw = 0.0
+    var side = [0.0, 0.0, 0.0]
+    for i in range(n):
+        var k = __kinds(axes[i])
+        var r = __side_room(fnt, axes[i], k, base)
+        for j in range(3):
+            side[j] = __maxf(side[j], r[j])
+        if k.radar < 0 and (not yshared or i % nc == 0):
+            yw = __maxf(yw, __widest(fnt, __axis_ticks(axes[i], k.heat).yl, ts))
+    var yroom = side[0]
+    if yw > 0.0:
+        yroom = yroom + yw + gap + tl
+    if side[0] > 0.0:
+        yroom = yroom + gap
+    left = left + yroom
+    right = right + side[2]
+    var hgap = 0.6 * base + side[2]
+    if not yshared:
+        hgap = hgap + yroom
+    elif side[0] > 0.0:
+        hgap = hgap + side[0] + gap + tl
+    var pw = 20.0
+    var xh = 0.0
+    # twice: the x labels' reach past the outer panels depends on the
+    # panels' width
+    for pass_ in range(2):
+        pw = __maxf((fw - left - right - float(nc - 1) * hgap) / float(nc), 20.0)
+        xh = 0.0
+        for i in range(n):
+            var k = __kinds(axes[i])
+            if k.radar >= 0 or (xshared and i + nc < n):
+                continue
+            var tk = __axis_ticks(axes[i], k.heat)
+            if not tk.xcustom and tk.xt.len() > 0:
+                __fit_ticks(fnt, tk, axes[i].xmin, axes[i].xmax, axes[i].xscale == "log", ts, pw)
+            var lay = __xlab_layout(fnt, axes[i], tk, k.heat, pw, ts)
+            xh = __maxf(xh, lay[1])
+            if pass_ == 0 and tk.xt.len() > 0:
+                var mode = int(lay[0])
+                if i % nc == 0:
+                    var r = __xlab_room(fnt, axes[i], tk, mode, ts, left + pw, left, 0.0, 0.5 * m)
+                    left = __maxf(left, r[0])
+                if i % nc == nc - 1 or i == n - 1:
+                    var r = __xlab_room(fnt, axes[i], tk, mode, ts, pw + right, 0.0, right, 0.5 * m)
+                    right = __maxf(right, r[1])
+    var xroom = 0.0
+    if xh > 0.0:
+        xroom = xh + gap + tl
+    var bottom = m + xroom
+    if xlabel != "":
+        bottom = bottom + 1.35 * base
+    var head = strip + side[1]
+    var vgap = 0.6 * base
+    if not xshared:
+        vgap = vgap + xroom
+    var ph = (fh - top - bottom - float(nr - 1) * vgap) / float(nr) - head
+    ph = __maxf(ph, 20.0)
+    for i in range(n):
+        var x = left + float(i % nc) * (pw + hgap)
+        var y = top + float(i / nc) * (head + ph + vgap)
+        if axes[i].strip != "":
+            if th.strip >= 0 or th.strip_border >= 0:
+                __sc_rect(sc, x, y, pw, strip, th.strip, 1.0, th.strip_border, 1.0, -1)
+            __sc_text(
+                sc,
+                x + pw / 2.0,
+                y + strip / 2.0 + 0.358 * ts,
+                __fit_text(fnt, axes[i].strip, ts, pw - 0.4 * base),
+                ts,
+                1,
+                th.text,
+                false,
+                0.0,
+            )
+        axes[i].title = ""
+        axes[i].subtitle = ""
+        axes[i].xlabel = ""
+        axes[i].ylabel = ""
+        axes[i].legend = "none"
+        var cell = Cell(x, y + head, pw, ph)
+        cell.facet = true
+        cell.xlab = not xshared or i + nc >= n
+        cell.ylab = not yshared or i % nc == 0
+        __axes_slow(sc, fnt, th, base, axes[i], cell)
+    # the figure's texts, on the grid
+    var gw = float(nc) * pw + float(nc - 1) * hgap
+    var gh = float(nr) * (head + ph) + float(nr - 1) * vgap
+    var ty = m
+    if title != "":
+        __sc_text(sc, left, ty + 0.716 * 1.2 * base, title, 1.2 * base, 0, th.text, true, 0.0)
+        ty = ty + 1.25 * base
+    if subtitle != "":
+        var sz = 0.95 * base
+        __sc_text(sc, left, ty + 0.716 * sz, subtitle, sz, 0, 0x595959, false, 0.0)
+    if xlabel != "":
+        var xy = top + gh + xroom + 0.35 * base + 0.716 * base
+        __sc_text(sc, left + gw / 2.0, xy, xlabel, base, 1, th.text, false, 0.0)
+    if ylabel != "":
+        __sc_text(sc, m + 0.716 * base, top + gh / 2.0, ylabel, base, 1, th.text, false, -90.0)
+    if leg:
+        var lx = left + gw + side[2] + 0.9 * base
+        __draw_legend(sc, fnt, th, blocks, base, lx, top + (gh - lsz[1]) / 2.0)
 
 # ---------------------------------------------------------------- SVG
 
@@ -8290,8 +9979,17 @@ def __sb_putp(b: var list[str], x: float, y: float):
     __sb_puts(b, ",")
     __sb_puts(b, __fmtf(y, 2))
 
+def __xml_bars(c: int) -> bool:
+    """Whether XML 1.0 excludes a character from documents.
+
+    c: its code point.
+    returns: it does.
+    """
+    return (c < 32 and c != 9 and c != 10 and c != 13) or c == 0xFFFE or c == 0xFFFF
+
 def __xml(t: str) -> str:
-    """XML-escape a text.
+    """XML-escape a text; a control character, which XML has no way to
+    hold, becomes the replacement character.
 
     t: the text.
     returns: the escaped text.
@@ -8306,6 +10004,8 @@ def __xml(t: str) -> str:
             out = out + "&gt;"
         elif c == '"':
             out = out + "&quot;"
+        elif __xml_bars(int(c)):
+            out = out + "�"
         else:
             out = out + str(c)
     return out
@@ -9081,8 +10781,17 @@ def __r_prim_slow(r: Raster, sc: Scene, p: Prim):
             if p.stroke >= 0:
                 __r_stroke_slow(r, pts, p.closed, p.lw * s, p.dash * s, clip, p.stroke, p.stroke_a)
         case 1:
-            var c = __circle_pts(p.pts[0] * s, p.pts[1] * s, p.pts[2] * s, false)
-            __r_fill_slow(r, c, [0], clip, p.fill, p.fill_a)
+            if p.fill >= 0:
+                var c = __circle_pts(p.pts[0] * s, p.pts[1] * s, p.pts[2] * s, false)
+                __r_fill_slow(r, c, [0], clip, p.fill, p.fill_a)
+            if p.stroke >= 0:
+                # the ring between two circles
+                var h = 0.5 * p.lw
+                var c = __circle_pts(p.pts[0] * s, p.pts[1] * s, (p.pts[2] + h) * s, false)
+                var n = c.len() / 2
+                for v in __circle_pts(p.pts[0] * s, p.pts[1] * s, (p.pts[2] - h) * s, true):
+                    c.append(v)
+                __r_fill_slow(r, c, [0, n], clip, p.stroke, p.stroke_a)
         case 2:
             __r_text_slow(r, sc.fnt, p)
         case _:
@@ -9121,19 +10830,10 @@ def __png_scene_slow(sc: Scene, path: str, scale: float) throws IoError:
         for p in sc.prims:
             __r_prim_slow(r, sc, p)
         var png = __png_encode_slow(px, w, h)
-        var f = __c_pat_fopen(path, "wb")
-        if f.addr() == 0:
-            px.free()
-            accb.free()
-            rows.free()
-            png.free()
-            raise IoError("std.plot: cannot open " + path + " for writing")
-        __c_fwrite(ptr_at(png[0]), 1, png[1], f)
-        __c_pat_fclose(f)
         px.free()
         accb.free()
         rows.free()
-        png.free()
+        __pbuf_save(png, path)
 
 # ---------------------------------------------------------------- PNG encoding
 
@@ -9245,3 +10945,678 @@ def __png_chunk_data_slow(out: ptr[int], typ: str, z: ptr[uint8], n: int):
         __pbuf_putb(out, z, n)
         var crc = __c_crc32(0, ptr_at(crcbuf[0]), uint32(crcbuf[1]))
         __pbuf_be32(out, crc)
+
+# ---------------------------------------------------------------- PDF
+#
+# One page holding the scene's primitives as vector operators, in figure
+# pixels: the page's matrix scales them to points (96 pixels per inch,
+# as CSS and the SVG) and turns y down. The texts are drawn with the
+# glyphs the PNG draws, embedded as a TrueType font holding the figure's
+# characters, each a glyph id of its own with its Unicode value in the
+# ToUnicode map: the text is selected and searched as it was written,
+# a character the font lacks (drawn as '?') too. The bytes depend on
+# the scene alone.
+
+class PdfFont:
+    """One weight's characters in a PDF, by glyph id from 1.
+
+    bold: the bold weight.
+    chars: their code points, in order of use.
+    ids: a code point to its glyph id.
+    """
+    bold: bool
+    chars: list[int] = []
+    ids: dict[int, int] = {}
+
+def __hex4(x: int) -> str:
+    """A 16-bit value as 4 hexadecimal digits.
+
+    x: the value.
+    returns: the digits.
+    """
+    var h = "0123456789ABCDEF"
+    var out = ""
+    for k in [12, 8, 4, 0]:
+        var d = (x >> k) & 15
+        out = out + h.slice(d, d + 1)
+    return out
+
+def __pdf_glyphs(f: var PdfFont, s: str) -> str:
+    """A text as a PDF string of glyph ids; its new characters join the
+    font.
+
+    f: the font (mutated).
+    s: the text.
+    returns: the hexadecimal string.
+    """
+    var out = __sb_new()
+    __sb_puts(out, "<")
+    for ch in s:
+        var c = int(ch)
+        if not f.ids.contains(c):
+            f.chars.append(c)
+            f.ids[c] = f.chars.len()
+        __sb_puts(out, __hex4(f.ids[c]))
+    __sb_puts(out, ">")
+    return __sb_str(out)
+
+def __pdf_rgb(c: int) -> str:
+    """A color's three components, as PDF operands.
+
+    c: the packed color.
+    returns: "r g b", each in 0..1.
+    """
+    var r = __fmtf(float((c >> 16) & 0xFF) / 255.0, 3)
+    var g = __fmtf(float((c >> 8) & 0xFF) / 255.0, 3)
+    var b = __fmtf(float(c & 0xFF) / 255.0, 3)
+    return r + " " + g + " " + b
+
+def __pdf_pt(b: var list[str], x: float, y: float, op: str):
+    """Append a point and its operator.
+
+    b: the buffer.
+    x, y: the point.
+    op: the operator, with its separators.
+    """
+    __sb_puts(b, __fmtf(x, 2))
+    __sb_puts(b, " ")
+    __sb_puts(b, __fmtf(y, 2))
+    __sb_puts(b, op)
+
+def __pdf_path(b: var list[str], p: Prim):
+    """A path's construction operators.
+
+    b: the buffer.
+    p: the path or circle primitive.
+    """
+    if p.kind == 1:
+        # four Bezier quarters
+        var x = p.pts[0]
+        var y = p.pts[1]
+        var r = p.pts[2]
+        var k = r * 0.5522847498
+        __pdf_pt(b, x + r, y, " m ")
+        __pdf_pt(b, x + r, y + k, " ")
+        __pdf_pt(b, x + k, y + r, " ")
+        __pdf_pt(b, x, y + r, " c ")
+        __pdf_pt(b, x - k, y + r, " ")
+        __pdf_pt(b, x - r, y + k, " ")
+        __pdf_pt(b, x - r, y, " c ")
+        __pdf_pt(b, x - r, y - k, " ")
+        __pdf_pt(b, x - k, y - r, " ")
+        __pdf_pt(b, x, y - r, " c ")
+        __pdf_pt(b, x + k, y - r, " ")
+        __pdf_pt(b, x + r, y - k, " ")
+        __pdf_pt(b, x + r, y, " c h\n")
+        return
+    var np = p.pts.len() / 2
+    for ci in range(p.starts.len()):
+        var s = p.starts[ci]
+        var e = np
+        if ci + 1 < p.starts.len():
+            e = p.starts[ci + 1]
+        for i in range(s, e):
+            if i == s:
+                __pdf_pt(b, p.pts[2 * i], p.pts[2 * i + 1], " m\n")
+            else:
+                __pdf_pt(b, p.pts[2 * i], p.pts[2 * i + 1], " l\n")
+        if p.closed:
+            __sb_puts(b, "h\n")
+
+def __pdf_alpha(b: var list[str], states: var list[str], a: float):
+    """Set the opacity of the next fill and stroke.
+
+    b: the buffer.
+    states: the page's opacities, by graphics state (extended).
+    a: the opacity.
+    """
+    var t = __fmtf(__clampf(a, 0.0, 1.0), 3)
+    var at = -1
+    for i in range(states.len()):
+        if states[i] == t:
+            at = i
+    if at < 0:
+        at = states.len()
+        states.append(t)
+    __sb_puts(b, "/G")
+    __sb_puti(b, at)
+    __sb_puts(b, " gs\n")
+
+def __cell_key(x: float, y: float) -> str:
+    """A cell corner as a lookup key.
+
+    x, y: the corner.
+    returns: the key.
+    """
+    return __fmtf(x, 1) + " " + __fmtf(y, 1)
+
+def __pdf_cells(b: var list[str], prims: list[Prim], from_: int, to: int):
+    """A run of cells. A viewer anti-aliases each cell's edges on its
+    own, which would leave hairlines between neighbors: a cell reaches
+    under the neighbors drawn after it (right, down, or up).
+
+    b: the buffer.
+    prims: the scene's primitives.
+    from_, to: the run, prims[from_] to prims[to - 1].
+    """
+    var at: dict[str, int] = {}
+    for i in range(from_, to):
+        at[__cell_key(prims[i].pts[0], prims[i].pts[1])] = i
+    var last = -1
+    for i in range(from_, to):
+        var x = prims[i].pts[0]
+        var y = prims[i].pts[1]
+        var w = prims[i].pts[2]
+        var h = prims[i].pts[3]
+        if prims[i].fill != last:
+            last = prims[i].fill
+            __sb_puts(b, __pdf_rgb(last))
+            __sb_puts(b, " rg\n")
+        var right = at.get(__cell_key(x + w, y)).unwrap_or(-1) > i
+        var down = at.get(__cell_key(x, y + h)).unwrap_or(-1) > i
+        var corner = at.get(__cell_key(x + w, y + h)).unwrap_or(-1) > i
+        if at.get(__cell_key(x, y - h)).unwrap_or(-1) > i:
+            y = y - 0.5 * h
+            h = 1.5 * h
+        if right and down and not corner:
+            # (the missing corner stays clear)
+            __pdf_box(b, x, y, w * 1.5, h, "f\n")
+            __pdf_box(b, x, y, w, h * 1.5, "f\n")
+            continue
+        if right:
+            w = w * 1.5
+        if down:
+            h = h * 1.5
+        __pdf_box(b, x, y, w, h, "f\n")
+
+def __pdf_box(b: var list[str], x: float, y: float, w: float, h: float, op: str):
+    """A rectangle and its painting operator.
+
+    b: the buffer.
+    x, y, w, h: the rectangle.
+    op: the operator.
+    """
+    __pdf_pt(b, x, y, " ")
+    __pdf_pt(b, w, h, " re ")
+    __sb_puts(b, op)
+
+def __pdf_prim(
+    b: var list[str],
+    fnt: PFont,
+    p: Prim,
+    regular: var PdfFont,
+    bold: var PdfFont,
+    states: var list[str],
+):
+    """One path, circle or text as page operators.
+
+    b: the buffer.
+    fnt: the font the texts were measured with.
+    p: the primitive.
+    regular, bold: the page's fonts (mutated).
+    states: the page's opacities (mutated).
+    """
+    if p.kind == 2:
+        var a = p.rot * pi / 180.0
+        var ca = cos(a)
+        var sa = sin(a)
+        var back = 0.0
+        if p.anchor == 1:
+            back = 0.5 * __text_w(fnt, p.text, p.size, p.bold)
+        elif p.anchor == 2:
+            back = __text_w(fnt, p.text, p.size, p.bold)
+        __pdf_alpha(b, states, 1.0)
+        __sb_puts(b, __pdf_rgb(p.fill))
+        __sb_puts(b, " rg BT ")
+        if p.bold:
+            __sb_puts(b, "/B ")
+        else:
+            __sb_puts(b, "/R ")
+        __sb_puts(b, __fmtf(p.size, 2))
+        __sb_puts(b, " Tf ")
+        # the glyphs' y goes up, the page's down
+        __sb_puts(b, __fmtf(ca, 5) + " " + __fmtf(sa, 5) + " ")
+        __sb_puts(b, __fmtf(sa, 5) + " " + __fmtf(-ca, 5) + " ")
+        __pdf_pt(b, p.pts[0] - back * ca, p.pts[1] - back * sa, " Tm ")
+        if p.bold:
+            __sb_puts(b, __pdf_glyphs(bold, p.text))
+        else:
+            __sb_puts(b, __pdf_glyphs(regular, p.text))
+        __sb_puts(b, " Tj ET\n")
+        return
+    if p.fill >= 0 and (p.closed or p.kind == 1):
+        __pdf_alpha(b, states, p.fill_a)
+        __sb_puts(b, __pdf_rgb(p.fill))
+        __sb_puts(b, " rg\n")
+        __pdf_path(b, p)
+        __sb_puts(b, "f\n")
+    if p.stroke >= 0:
+        __pdf_alpha(b, states, p.stroke_a)
+        __sb_puts(b, __pdf_rgb(p.stroke))
+        __sb_puts(b, " RG ")
+        __sb_puts(b, __fmtf(p.lw, 2))
+        if p.dash > 0.0:
+            __sb_puts(b, " w [")
+            __sb_puts(b, __fmtf(p.dash, 2) + " " + __fmtf(p.dash * 0.75, 2))
+            __sb_puts(b, "] 0 d\n")
+        else:
+            __sb_puts(b, " w [] 0 d\n")
+        __pdf_path(b, p)
+        __sb_puts(b, "S\n")
+
+def __pbuf_be16(b: ptr[int], x: int):
+    """Append a big-endian 16-bit int (a negative one in two's
+    complement).
+
+    b: the buffer.
+    x: the int.
+    """
+    __pbuf_byte(b, (x >> 8) & 0xFF)
+    __pbuf_byte(b, x & 0xFF)
+
+def __ttf_sum(b: ptr[int], from_: int, n: int) -> int:
+    """A TrueType checksum: the sum of the big-endian 32-bit words.
+
+    b: the buffer.
+    from_: the first byte.
+    n: the byte count (a multiple of 4).
+    returns: the sum modulo 2**32.
+    """
+    var sum = 0
+    unsafe:
+        var t: ptr[uint8] = ptr_at(b[0])
+        var i = from_
+        while i < from_ + n:
+            var hi = (int(t[i]) << 24) | (int(t[i + 1]) << 16)
+            sum = sum + (hi | (int(t[i + 2]) << 8) | int(t[i + 3]))
+            i = i + 4
+    return sum & 0xFFFFFFFF
+
+def __em(x: float) -> int:
+    """An em length in the embedded font's units, 1024 to the em (the
+    outlines' own grid: exact).
+
+    x: the length in em.
+    returns: the units.
+    """
+    return int(floor(x * 1024.0 + 0.5))
+
+def __ttf_slow(fnt: PFont, f: PdfFont) -> ptr[int]:
+    """The TrueType file of a PDF font: the outlines of its characters
+    and the tables a PDF reader needs (glyf, head, hhea, hmtx, loca,
+    maxp). Glyph 0 is the '?' of a missing character.
+
+    fnt: the decoded font.
+    f: the characters.
+    returns: the file's bytes.
+    """
+    var glyphs = [__glyph_of(fnt, '?', f.bold)]
+    for c in f.chars:
+        glyphs.append(__pdf_glyph(fnt, c, f.bold))
+    var n = glyphs.len()
+    var glyf = __pbuf_new()
+    var loca = __pbuf_new()
+    var hmtx = __pbuf_new()
+    var box = [0, 0, 0, 0]
+    var most_pts = 0
+    var most_contours = 0
+    var widest = 0
+    var most_left = 0
+    unsafe:
+        for g in glyphs:
+            __pbuf_be32(loca, glyf[1])
+            # the contours: ends, flags, points
+            var ends: list[int] = []
+            var on: list[bool] = []
+            var xs: list[int] = []
+            var ys: list[int] = []
+            var k = 0
+            while k < fnt.outl[g].len():
+                var np = int(fnt.outl[g][k])
+                for j in range(np):
+                    on.append(fnt.outl[g][k + 1 + 3 * j] > 0.5)
+                    xs.append(__em(fnt.outl[g][k + 2 + 3 * j]))
+                    ys.append(__em(fnt.outl[g][k + 3 + 3 * j]))
+                k = k + 1 + 3 * np
+                ends.append(xs.len() - 1)
+            var x0 = 0
+            var y0 = 0
+            var x1 = 0
+            var y1 = 0
+            for i in range(xs.len()):
+                if i == 0 or xs[i] < x0:
+                    x0 = xs[i]
+                if i == 0 or ys[i] < y0:
+                    y0 = ys[i]
+                if i == 0 or xs[i] > x1:
+                    x1 = xs[i]
+                if i == 0 or ys[i] > y1:
+                    y1 = ys[i]
+            var adv = __em(fnt.adv[g])
+            __pbuf_be16(hmtx, adv)
+            __pbuf_be16(hmtx, x0)
+            widest = __maxi(widest, adv)
+            most_left = -__maxi(-most_left, -x0)
+            box[0] = -__maxi(-box[0], -x0)
+            box[1] = -__maxi(-box[1], -y0)
+            box[2] = __maxi(box[2], x1)
+            box[3] = __maxi(box[3], y1)
+            most_pts = __maxi(most_pts, xs.len())
+            most_contours = __maxi(most_contours, ends.len())
+            if xs.len() == 0:
+                continue
+            __pbuf_be16(glyf, ends.len())
+            for v in [x0, y0, x1, y1]:
+                __pbuf_be16(glyf, v)
+            for v in ends:
+                __pbuf_be16(glyf, v)
+            __pbuf_be16(glyf, 0)
+            for v in on:
+                __pbuf_byte(glyf, 1 if v else 0)
+            var last = 0
+            for v in xs:
+                __pbuf_be16(glyf, v - last)
+                last = v
+            last = 0
+            for v in ys:
+                __pbuf_be16(glyf, v - last)
+                last = v
+            while glyf[1] % 4 != 0:
+                __pbuf_byte(glyf, 0)
+        __pbuf_be32(loca, glyf[1])
+    var head = __pbuf_new()
+    # version, revision, checksum (set below), magic; flags: the baseline
+    # at 0, the left side bearing at x = 0; units per em; no dates
+    for v in [0x10000, 0x10000, 0, 0x5F0F3CF5]:
+        __pbuf_be32(head, v)
+    __pbuf_be16(head, 3)
+    __pbuf_be16(head, 1024)
+    for v in [0, 0, 0, 0]:
+        __pbuf_be32(head, v)
+    for v in box:
+        __pbuf_be16(head, v)
+    # style, smallest size, direction, 32-bit loca, glyph format, padding
+    for v in [1 if f.bold else 0, 8, 2, 1, 0, 0]:
+        __pbuf_be16(head, v)
+    var hhea = __pbuf_new()
+    __pbuf_be32(hhea, 0x10000)
+    var reach = [927, -217, 34, widest, most_left, 0, box[2], 1, 0, 0, 0, 0, 0, 0, 0, n]
+    for v in reach:
+        __pbuf_be16(hhea, v)
+    var maxp = __pbuf_new()
+    __pbuf_be32(maxp, 0x10000)
+    for v in [n, most_pts, most_contours, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0]:
+        __pbuf_be16(maxp, v)
+    # the table directory, then the tables, aligned
+    var out = __pbuf_new()
+    var tags = ["glyf", "head", "hhea", "hmtx", "loca", "maxp"]
+    # (the buffers' addresses)
+    var tables: list[int] = []
+    unsafe:
+        tables = [glyf.addr(), head.addr(), hhea.addr(), hmtx.addr(), loca.addr(), maxp.addr()]
+    __pbuf_be32(out, 0x10000)
+    for v in [6, 64, 2, 32]:
+        __pbuf_be16(out, v)
+    var at = 12 + 16 * 6
+    var head_at = 0
+    unsafe:
+        for i in range(6):
+            var b: ptr[int] = ptr_at(tables[i])
+            var len = b[1]
+            while b[1] % 4 != 0:
+                __pbuf_byte(b, 0)
+            if i == 1:
+                head_at = at
+            __pbuf_tag(out, tags[i])
+            __pbuf_be32(out, __ttf_sum(b, 0, b[1]))
+            __pbuf_be32(out, at)
+            __pbuf_be32(out, len)
+            at = at + b[1]
+        for v in tables:
+            var b: ptr[int] = ptr_at(v)
+            __pbuf_putb(out, ptr_at(b[0]), b[1])
+            __pbuf_free(b)
+        var adjust = (0xB1B0AFBA - __ttf_sum(out, 0, out[1])) & 0xFFFFFFFF
+        var t: ptr[uint8] = ptr_at(out[0])
+        for k in range(4):
+            t[head_at + 8 + k] = uint8((adjust >> (24 - 8 * k)) & 0xFF)
+    return out
+
+def __pdf_glyph(fnt: PFont, c: int, bold: bool) -> int:
+    """A code point's glyph in the decoded font.
+
+    fnt: the font.
+    c: the code point.
+    bold: the bold weight.
+    returns: the glyph index (a missing character's is '?').
+    """
+    var g = 31
+    if fnt.index.contains(c):
+        g = fnt.index[c]
+    if bold:
+        g = g + fnt.nchars
+    return g
+
+class PdfOut:
+    """A PDF file being written.
+
+    buf: the bytes.
+    offs: each object's offset, from object 1.
+    """
+    buf: ptr[int]
+    offs: list[int] = []
+
+def __pdf_obj(o: var PdfOut, body: str):
+    """Append the next object.
+
+    o: the file.
+    body: the object.
+    """
+    unsafe:
+        o.offs.append(o.buf[1])
+    __pbuf_text(o.buf, str(o.offs.len()) + " 0 obj\n" + body + "\nendobj\n")
+
+def __pdf_stream(o: var PdfOut, entries: str, data: ptr[int]):
+    """Append a compressed stream as the next object.
+
+    o: the file.
+    entries: its dictionary's other entries.
+    data: the bytes (freed).
+    """
+    var z = __pbuf_deflate(data)
+    unsafe:
+        o.offs.append(o.buf[1])
+        var dict_ = "<< " + entries + "/Filter /FlateDecode /Length " + str(z[1]) + " >>"
+        __pbuf_text(o.buf, str(o.offs.len()) + " 0 obj\n" + dict_ + "\nstream\n")
+        __pbuf_putb(o.buf, ptr_at(z[0]), z[1])
+    __pbuf_text(o.buf, "\nendstream\nendobj\n")
+    __pbuf_free(z)
+
+def __utf16(c: int) -> str:
+    """A code point in UTF-16, hexadecimal; a control character is the
+    replacement character.
+
+    c: the code point.
+    returns: 4 or 8 digits.
+    """
+    if c < 32 or (c >= 127 and c < 160):
+        return "FFFD"
+    if c < 0x10000:
+        return __hex4(c)
+    var v = c - 0x10000
+    return __hex4(0xD800 | (v >> 10)) + __hex4(0xDC00 | (v & 0x3FF))
+
+def __pdf_font_slow(o: var PdfOut, fnt: PFont, f: PdfFont):
+    """Append a font: five objects, the composite font first.
+
+    o: the file.
+    fnt: the decoded font.
+    f: the characters.
+    """
+    var ttf = __ttf_slow(fnt, f)
+    # the subset's tag: six letters from its bytes' checksum
+    var name = ""
+    unsafe:
+        var crc = __c_crc32(0, ptr_at(ttf[0]), uint32(ttf[1]))
+        for k in range(6):
+            var d = crc % 26
+            name = name + "ABCDEFGHIJKLMNOPQRSTUVWXYZ".slice(d, d + 1)
+            crc = crc / 26
+    name = name + ("+Arimo-Bold" if f.bold else "+Arimo-Regular")
+    var at = o.offs.len()
+    var refs: list[str] = []
+    for k in range(1, 6):
+        refs.append(str(at + k) + " 0 R")
+    __pdf_obj(
+        o,
+        "<< /Type /Font /Subtype /Type0 /BaseFont /" + name + " /Encoding /Identity-H /DescendantFonts [" + refs[1] + "] /ToUnicode " + refs[4] + " >>",
+    )
+    var w = __sb_new()
+    __sb_puts(w, __fmtf(fnt.adv[__glyph_of(fnt, '?', f.bold)] * 1000.0, 2))
+    for c in f.chars:
+        __sb_puts(w, " " + __fmtf(fnt.adv[__pdf_glyph(fnt, c, f.bold)] * 1000.0, 2))
+    __pdf_obj(
+        o,
+        "<< /Type /Font /Subtype /CIDFontType2 /BaseFont /" + name + " /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> /FontDescriptor " + refs[2] + " /CIDToGIDMap /Identity /W [0 [" + __sb_str(w) + "]] >>",
+    )
+    var stem = "140" if f.bold else "80"
+    __pdf_obj(
+        o,
+        "<< /Type /FontDescriptor /FontName /" + name + " /Flags 4 /FontBBox [-500 -300 2000 1100] /ItalicAngle 0 /Ascent 905 /Descent -212 /CapHeight 716 /StemV " + stem + " /FontFile2 " + refs[3] + " >>",
+    )
+    unsafe:
+        var entries = "/Length1 " + str(ttf[1]) + " "
+        __pdf_stream(o, entries, ttf)
+    var m = __sb_new()
+    __sb_puts(m, "/CIDInit /ProcSet findresource begin\n12 dict begin\nbegincmap\n")
+    __sb_puts(m, "/CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def\n")
+    __sb_puts(m, "/CMapName /Adobe-Identity-UCS def\n/CMapType 2 def\n")
+    __sb_puts(m, "1 begincodespacerange\n<0000> <FFFF>\nendcodespacerange\n")
+    var i = 0
+    while i < f.chars.len():
+        # at most 100 entries a block
+        var k = f.chars.len() - i
+        if k > 100:
+            k = 100
+        __sb_puti(m, k)
+        __sb_puts(m, " beginbfchar\n")
+        for j in range(i, i + k):
+            __sb_puts(m, "<" + __hex4(j + 1) + "> <" + __utf16(f.chars[j]) + ">\n")
+        __sb_puts(m, "endbfchar\n")
+        i = i + k
+    __sb_puts(m, "endcmap\nCMapName currentdict /CMap defineresource pop\nend\nend\n")
+    var cmap = __pbuf_new()
+    __pbuf_text(cmap, __sb_str(m))
+    __pdf_stream(o, "", cmap)
+
+def __pdf_page_slow(
+    sc: Scene,
+    regular: var PdfFont,
+    bold: var PdfFont,
+    states: var list[str],
+) -> ptr[int]:
+    """A scene as a PDF page's content.
+
+    sc: the scene.
+    regular, bold: the page's fonts (mutated: the characters used).
+    states: the page's opacities (mutated).
+    returns: the operators.
+    """
+    var b = __sb_new()
+    __sb_puts(b, "0.75 0 0 -0.75 0 ")
+    __sb_puts(b, __fmtf(float(sc.height) * 0.75, 2))
+    __sb_puts(b, " cm 1 j\n")
+    __sb_puts(b, __pdf_rgb(sc.bg))
+    __sb_puts(b, " rg ")
+    __pdf_box(b, 0.0, 0.0, float(sc.width), float(sc.height), "f\n")
+    var cur = -1
+    var i = 0
+    while i < sc.prims.len():
+        var clip = sc.prims[i].clip
+        if clip != cur:
+            if cur >= 0:
+                __sb_puts(b, "Q\n")
+            if clip >= 0:
+                __sb_puts(b, "q ")
+                var c = clip * 4
+                __pdf_box(
+                    b,
+                    sc.clips[c],
+                    sc.clips[c + 1],
+                    sc.clips[c + 2],
+                    sc.clips[c + 3],
+                    "W n\n",
+                )
+            cur = clip
+        if sc.prims[i].kind != 3:
+            __pdf_prim(b, sc.fnt, sc.prims[i], regular, bold, states)
+            i = i + 1
+            continue
+        var j = i
+        while j < sc.prims.len() and sc.prims[j].kind == 3:
+            j = j + 1
+        __pdf_alpha(b, states, 1.0)
+        __pdf_cells(b, sc.prims, i, j)
+        i = j
+    if cur >= 0:
+        __sb_puts(b, "Q\n")
+    var out = __pbuf_new()
+    __pbuf_text(out, __sb_str(b))
+    return out
+
+def __pdf_scene_slow(sc: Scene, path: str) throws IoError:
+    """Write a scene as a one-page PDF.
+
+    sc: the scene.
+    path: the file.
+    throws IoError: the file cannot be written.
+    """
+    var regular = PdfFont(false)
+    var bold = PdfFont(true)
+    var states: list[str] = []
+    var page = __pdf_page_slow(sc, regular, bold, states)
+    var o = PdfOut(__pbuf_new())
+    __pbuf_text(o.buf, "%PDF-1.4\n%")
+    # bytes over 127: the file is binary
+    for c in [0xE2, 0xE3, 0xCF, 0xD3]:
+        __pbuf_byte(o.buf, c)
+    __pbuf_text(o.buf, "\n")
+    __pdf_obj(o, "<< /Type /Catalog /Pages 2 0 R >>")
+    __pdf_obj(o, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
+    var fonts = ""
+    var next = 5
+    if regular.chars.len() > 0:
+        fonts = fonts + "/R " + str(next) + " 0 R "
+        next = next + 5
+    if bold.chars.len() > 0:
+        fonts = fonts + "/B " + str(next) + " 0 R "
+    var gs = ""
+    for i in range(states.len()):
+        gs = gs + "/G" + str(i) + " << /ca " + states[i] + " /CA " + states[i] + " >> "
+    var size = __fmtf(float(sc.width) * 0.75, 2) + " " + __fmtf(float(sc.height) * 0.75, 2)
+    __pdf_obj(
+        o,
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 " + size + "] /Contents 4 0 R /Group << /S /Transparency /CS /DeviceRGB >> /Resources << /Font << " + fonts + ">> /ExtGState << " + gs + ">> >> >>",
+    )
+    __pdf_stream(o, "", page)
+    if regular.chars.len() > 0:
+        __pdf_font_slow(o, sc.fnt, regular)
+    if bold.chars.len() > 0:
+        __pdf_font_slow(o, sc.fnt, bold)
+    var at = 0
+    unsafe:
+        at = o.buf[1]
+    var n = o.offs.len() + 1
+    var x = __sb_new()
+    __sb_puts(x, "xref\n0 " + str(n) + "\n0000000000 65535 f \n")
+    for v in o.offs:
+        var d = str(v)
+        while d.len() < 10:
+            d = "0" + d
+        __sb_puts(x, d + " 00000 n \n")
+    __sb_puts(
+        x,
+        "trailer\n<< /Size " + str(n) + " /Root 1 0 R >>\nstartxref\n" + str(at) + "\n%%EOF\n",
+    )
+    __pbuf_text(o.buf, __sb_str(x))
+    __pbuf_save(o.buf, path)

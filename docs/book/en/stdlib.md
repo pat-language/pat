@@ -263,7 +263,7 @@ Columnar data frames, parallel reading of large delimited files, parquet I/O. A 
 
 ### `std.plot`
 
-Scientific figures, SVG and PNG. See the [figures page](/book/plot).
+Scientific figures, SVG, PNG and PDF. See the [figures page](/book/plot).
 
 ### `std.stats` — statistics
 

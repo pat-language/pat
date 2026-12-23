@@ -3032,6 +3032,7 @@ def __s_dist_row(rows: list[list[float]], i: int, metric: str, p: float) -> list
 
 # ---------------------------------------------------------------- trees and UniFrac
 
+@clone
 class PhyloTree:
     """A rooted tree (a phylogeny, a taxonomy).
 

@@ -1,7 +1,7 @@
 # Plotting with std.plot
 
 Read this when a pat program has to draw a figure: a line, a scatter, a
-histogram, bars, a heatmap, a grid of panels, written as SVG or PNG.
+histogram, bars, a heatmap, a grid of panels, written as SVG, PNG or PDF.
 `std.plot` is pure pat and part of the standard library: it needs no
 dependency and no import (`from std.plot import Figure` is accepted).
 Every block below compiles and prints its `#>` lines; a block without a
@@ -40,8 +40,9 @@ The SVG holds 6 circles: the 5 points and the scatter's legend key. The
 legend appears on its own, on the right, as soon as a layer has a
 `label`.
 
-- **Formats.** `savefig` picks the format from the extension: `.svg` or
-  `.png`; any other extension raises `IoError`. The PNG is rendered at
+- **Formats.** `savefig` picks the format from the extension: `.svg`,
+  `.png` or `.pdf`; any other extension raises `IoError`. The PDF is
+  vector, one page at 96 figure pixels per inch, its text selectable. The PNG is rendered at
   `fig.scale` image pixels per figure pixel (2.0: a 800x500 figure is a
   1600x1000 image); set `fig.scale = 1.0` before `savefig` for a 1:1
   image. `fig.svg()` returns the SVG text without writing a file.
@@ -49,9 +50,11 @@ legend appears on its own, on the right, as soon as a layer has a
   write byte-identical files.
 - **Text.** The SVG keeps the text as written; the PNG draws Latin-1,
   common typographic signs, × ± ≤ ≥, a few Greek letters and the
-  superscript digits, and `?` for any other character.
+  superscript digits, and `?` for any other character. The PDF looks like
+  the PNG and its text is copied as written.
 - **Errors.** `savefig` raises `ValueError` when no axes is attached,
-  for an unknown theme, palette or colormap; `IoError` when the file
+  for an unknown theme, palette or colormap, for ticks whose labels are
+  not one per position; `IoError` when the file
   cannot be written.
 
 ## Draw first, then attach
@@ -127,6 +130,31 @@ print(len(read_file("genotype.svg")?.split("<circle")) - 1)
 #> 8
 ```
 
+`shape_by` does the same with shapes, alone or with `color_by` (one
+legend when both are the same list; else `shape_label` titles the
+shapes'). `marker` sets one shape: `"circle"`, `"triangle"`, `"square"`,
+`"diamond"`, `"triangle_down"`, `"plus"`, `"cross"`, and `"open_circle"`,
+`"open_triangle"`, `"open_square"`, `"open_diamond"`,
+`"open_triangle_down"`. matplotlib's `"o"`, `"^"` or `"s"` raise
+`ValueError` at `savefig`. `size` is the radius in pixels, not an area.
+
+```pat
+var fig = Figure(600, 450)
+var ax = fig.add_axes()
+sex = ["f", "m", "f", "m"]
+ax.scatter(
+    [1.0, 2.0, 3.0, 4.0],
+    [2.0, 4.0, 3.0, 5.0],
+    color_by = sex,
+    shape_by = sex,
+    label = "sex",
+)
+ax.scatter([1.5, 2.5], [4.5, 2.5], marker = "open_square", color = 0x4D4D4D)
+fig.attach(ax)
+print(fig.svg().contains(">sex<"))
+#> true
+```
+
 ## Colors, themes, palettes
 
 - A color is a packed `0xRRGGBB` int: `color = 0x1F77B4`. There are no
@@ -169,6 +197,8 @@ print(len(viridis), f"{viridis[0]:06x}", file_size("styled.png")? > 0)
 | `ax.set_xscale("log")`, `scale_x_log10()` | `ax.set_scale(x = "log")`, `ax.set_scale(y = "log")`, both at once with both arguments |
 | `ax.set_xlim(lo, hi)`, `xlim` | `ax.set_xlim(lo, hi)`, `ax.set_ylim(lo, hi)`, in data units on a log axis too |
 | `ax.legend(loc=...)` | `ax.show_legend("right" | "topright" | "topleft" | "bottomright" | "bottomleft" | "none")` |
+| `ax.set_xticks(at, labels)`, `scale_x_continuous(breaks, labels)` | `ax.set_xticks(at, labels)`, `ax.set_yticks(at, labels)`: data units, `labels` optional, `[]` for no ticks |
+| `tick_params(labelrotation = 45)` | `ax.set_xtick_angle(45.0)` (90 reads upward, -90 downward); long category names turn by themselves |
 | `ax.axhline`, `geom_hline` | `ax.axhline(y)`, `ax.axvline(x)` (dashed grey; `color`, `dashed = false`) |
 
 `set_scale` sets both axes: `set_scale(y = "log")` makes x linear again.
@@ -260,13 +290,64 @@ print("Q2" in svg, "south" in svg)
 A count of occurrences is a bar of 1.0 per observation: the sums are
 the counts (ggplot2's `geom_bar`).
 
-## Panels instead of facets
+## Annotations
 
-There is no `facet_wrap`: `fig.subplots(rows, cols)` gives a fresh grid
-of axes (`list[list[Axes]]`, row-major). Draw each panel, then move
-every cell in with `for row in move grid: for a in move row:
-fig.attach(a)`, in reading order. Panels do not share their axis
-ranges: give the same `set_ylim` to each panel that must compare.
+`text(x, y, s)`, `annotate(s, xy, xytext)` (the text at `xytext`, an
+arrow from it to `xy`), `segment`, `arrow`, `axvspan` and `axhspan`
+(shaded bands) take data coordinates; on a categorical axis the
+categories are at 0.0, 1.0, 2.0... The text is centered on its point, as
+ggplot2's; matplotlib's placement is `ha = "left", va = "bottom"`. The
+automatic ranges include them; with explicit limits, what points
+outside is not drawn.
+
+```pat
+var fig = Figure(700, 450)
+var ax = fig.add_axes()
+ax.axvspan(2.0, 3.0, color = 0x4C9A6A, alpha = 0.15)
+ax.line([0.0, 1.0, 2.0, 3.0, 4.0], [0.0, 1.0, 5.0, 2.0, 1.0])
+ax.annotate("peak", (2.0, 5.0), (0.8, 4.5))
+ax.text(2.5, 0.3, "treated", color = 0x2F6B48, bold = true)
+ax.set_xticks([0.0, 2.0, 4.0], ["start", "day 2", "day 4"])
+fig.attach(ax)
+fig.savefig("peak.pdf")
+svg = fig.svg()
+print("treated" in svg, "day 2" in svg, read_bytes("peak.pdf")?[0:4])
+#> true true [37, 80, 68, 70]
+```
+
+## Facets
+
+`fig.facet(labels, cols = 0, scales = "fixed")` is `facet_wrap`: one
+axes per distinct label, in first-seen order. `ax.rows` holds the
+indices of the panel's observations: pick them from each column, draw,
+attach, all in one loop.
+
+```pat
+site = ["Lyon", "Lyon", "Paris", "Paris", "Nice", "Nice"]
+day = [1.0, 2.0, 1.0, 2.0, 1.0, 2.0]
+count = [3.0, 5.0, 8.0, 6.0, 2.0, 4.0]
+var fig = Figure(900, 350)
+var panels = fig.facet(site)
+for var ax in move panels:
+    ax.line([day[i] for i in ax.rows], [count[i] for i in ax.rows])
+    fig.attach(ax)
+fig.axes[0].set_title("Counts by site")
+fig.axes[0].set_xlabel("day")
+print(len(fig.axes), fig.axes[2].strip, fig.axes[2].rows)
+#> 3 Nice [4, 5]
+```
+
+The panels share their ranges, colors and legend, and the outer ones
+label the ticks; `scales = "free"`, `"free_x"` or `"free_y"` frees them.
+The title, the axis labels, a shared axis's limits, scale and ticks are
+set on one panel, for the grid.
+
+## A grid of unrelated panels
+
+`fig.subplots(rows, cols)` gives a fresh grid of axes
+(`list[list[Axes]]`, row-major). Draw each panel, then move every cell
+in with `for row in move grid: for a in move row: fig.attach(a)`, in
+reading order. Each has its own ranges.
 
 ```pat
 groups = ["a", "b", "c", "d"]
@@ -367,9 +448,10 @@ Every method's docstring in `runtime/std/plot.pat` lists its keywords.
 
 | Need | Axes method |
 |---|---|
-| lines, points | `line(xs, ys, color, label, width)`, `scatter(xs, ys, color_by, color, colors, cmap, size, alpha, label)` (above 20k points without groups it bins), `hexbin(xs, ys, gridsize)` |
+| lines, points | `line(xs, ys, color, label, width)`, `scatter(xs, ys, color_by, color, colors, cmap, size, alpha, label, marker, shape_by, markers, shape_label)` (above 20k points without groups it bins), `hexbin(xs, ys, gridsize)` |
 | intervals | `errorbar(xs, ys, err)`, `ribbon(xs, lo, hi)`, `regplot(xs, ys)` |
-| reference lines | `axhline(y)`, `axvline(x)` |
+| reference lines, bands | `axhline(y)`, `axvline(x)`, `axhspan(y0, y1)`, `axvspan(x0, x1)` |
+| annotations | `text(x, y, s, color, size, ha, va, bold, angle)`, `annotate(s, xy, xytext)`, `segment(x0, y0, x1, y1, color, width, dashed)`, `arrow(x0, y0, x1, y1)` |
 | distributions | `hist`, `density`, `box`, `violin`, `ridges`, `compare(a, b)`, `qq(p)` |
 | categories | `bar(cats, vals, groups, position, err, colors)`, `waterfall(pct)`, `dotplot` |
 | matrices | `heat(matrix, cmap, row_labels, col_labels, cluster_rows, cluster_cols)`, `corr(cols, names)` |
@@ -388,8 +470,7 @@ Every method's docstring in `runtime/std/plot.pat` lists its keywords.
   with `[float(n) for n in ns]`, or `.floats()` on a frame's column.
 - **Pixels, not inches.** `Figure(width, height)` is in pixels; there is
   no `dpi`: `fig.scale` sets the PNG's resolution.
-- **SVG and PNG only.** No PDF, no interactive output, no `plt.show()`:
-  write a file, or hand `fig.svg()` to whatever displays SVG.
-- **No free text or tick control.** There is no `ax.text`, `annotate`,
-  `set_xticks` or twin axis; titles, axis labels, legends and the
-  built-in annotations (p-values, AUC, r) are the texts a figure has.
+- **Files only.** SVG, PNG and PDF; no interactive output, no
+  `plt.show()`: write a file, or hand `fig.svg()` to whatever displays
+  SVG.
+- **No twin axis.** One x and one y scale per axes.

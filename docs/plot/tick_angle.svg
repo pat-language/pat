@@ -1,0 +1,57 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="800" height="620" viewBox="0 0 800 620" font-family="Helvetica, Arial, Arimo, 'Liberation Sans', sans-serif">
+<defs><clipPath id="c0"><rect x="50.58" y="35.70" width="677.83" height="417.72"/></clipPath></defs>
+<rect width="100%" height="100%" fill="#ffffff"/>
+<text x="50.58" y="21.83" font-size="16.80" font-weight="bold" fill="#1a1a1a">Enriched gene sets</text>
+<path d="M107.06,35.70L107.06,453.42" fill="none" stroke="#ebebeb" stroke-width="1.00" stroke-linejoin="round"/>
+<path d="M201.20,35.70L201.20,453.42" fill="none" stroke="#ebebeb" stroke-width="1.00" stroke-linejoin="round"/>
+<path d="M295.35,35.70L295.35,453.42" fill="none" stroke="#ebebeb" stroke-width="1.00" stroke-linejoin="round"/>
+<path d="M389.49,35.70L389.49,453.42" fill="none" stroke="#ebebeb" stroke-width="1.00" stroke-linejoin="round"/>
+<path d="M483.63,35.70L483.63,453.42" fill="none" stroke="#ebebeb" stroke-width="1.00" stroke-linejoin="round"/>
+<path d="M577.77,35.70L577.77,453.42" fill="none" stroke="#ebebeb" stroke-width="1.00" stroke-linejoin="round"/>
+<path d="M671.92,35.70L671.92,453.42" fill="none" stroke="#ebebeb" stroke-width="1.00" stroke-linejoin="round"/>
+<path d="M50.58,426.35L728.40,426.35" fill="none" stroke="#ebebeb" stroke-width="1.00" stroke-linejoin="round"/>
+<path d="M50.58,345.55L728.40,345.55" fill="none" stroke="#ebebeb" stroke-width="1.00" stroke-linejoin="round"/>
+<path d="M50.58,264.76L728.40,264.76" fill="none" stroke="#ebebeb" stroke-width="1.00" stroke-linejoin="round"/>
+<path d="M50.58,183.96L728.40,183.96" fill="none" stroke="#ebebeb" stroke-width="1.00" stroke-linejoin="round"/>
+<path d="M50.58,103.16L728.40,103.16" fill="none" stroke="#ebebeb" stroke-width="1.00" stroke-linejoin="round"/>
+<g clip-path="url(#c0)">
+<path d="M65.10,54.69L149.02,54.69L149.02,264.76L65.10,264.76Z" fill="#f8766d"/>
+<path d="M159.24,78.93L243.17,78.93L243.17,264.76L159.24,264.76Z" fill="#f8766d"/>
+<path d="M253.38,111.24L337.31,111.24L337.31,264.76L253.38,264.76Z" fill="#f8766d"/>
+<path d="M347.52,167.80L431.45,167.80L431.45,264.76L347.52,264.76Z" fill="#f8766d"/>
+<path d="M441.67,264.76L525.60,264.76L525.60,337.47L441.67,337.47Z" fill="#00bfc4"/>
+<path d="M535.81,264.76L619.74,264.76L619.74,394.03L535.81,394.03Z" fill="#00bfc4"/>
+<path d="M629.95,264.76L713.88,264.76L713.88,434.43L629.95,434.43Z" fill="#00bfc4"/>
+</g>
+<path d="M50.58,35.70L728.40,35.70L728.40,453.42L50.58,453.42Z" fill="none" stroke="#333333" stroke-width="1.00" stroke-linejoin="round"/>
+<path d="M107.06,453.42L107.06,457.62" fill="none" stroke="#333333" stroke-width="0.80" stroke-linejoin="round"/>
+<text x="110.53" y="465.13" font-size="11.20" text-anchor="end" fill="#4d4d4d" transform="rotate(-60.0 110.53,465.13)">oxidative phosphorylation</text>
+<path d="M201.20,453.42L201.20,457.62" fill="none" stroke="#333333" stroke-width="0.80" stroke-linejoin="round"/>
+<text x="204.68" y="465.13" font-size="11.20" text-anchor="end" fill="#4d4d4d" transform="rotate(-60.0 204.68,465.13)">interferon gamma response</text>
+<path d="M295.35,453.42L295.35,457.62" fill="none" stroke="#333333" stroke-width="0.80" stroke-linejoin="round"/>
+<text x="298.82" y="465.13" font-size="11.20" text-anchor="end" fill="#4d4d4d" transform="rotate(-60.0 298.82,465.13)">epithelial-mesenchymal transition</text>
+<path d="M389.49,453.42L389.49,457.62" fill="none" stroke="#333333" stroke-width="0.80" stroke-linejoin="round"/>
+<text x="392.96" y="465.13" font-size="11.20" text-anchor="end" fill="#4d4d4d" transform="rotate(-60.0 392.96,465.13)">DNA repair</text>
+<path d="M483.63,453.42L483.63,457.62" fill="none" stroke="#333333" stroke-width="0.80" stroke-linejoin="round"/>
+<text x="487.10" y="465.13" font-size="11.20" text-anchor="end" fill="#4d4d4d" transform="rotate(-60.0 487.10,465.13)">fatty acid metabolism</text>
+<path d="M577.77,453.42L577.77,457.62" fill="none" stroke="#333333" stroke-width="0.80" stroke-linejoin="round"/>
+<text x="581.25" y="465.13" font-size="11.20" text-anchor="end" fill="#4d4d4d" transform="rotate(-60.0 581.25,465.13)">TNF-alpha signaling via NF-kB</text>
+<path d="M671.92,453.42L671.92,457.62" fill="none" stroke="#333333" stroke-width="0.80" stroke-linejoin="round"/>
+<text x="675.39" y="465.13" font-size="11.20" text-anchor="end" fill="#4d4d4d" transform="rotate(-60.0 675.39,465.13)">apoptosis</text>
+<path d="M46.37,426.35L50.58,426.35" fill="none" stroke="#333333" stroke-width="0.80" stroke-linejoin="round"/>
+<text x="42.87" y="430.36" font-size="11.20" text-anchor="end" fill="#4d4d4d">−2</text>
+<path d="M46.37,345.55L50.58,345.55" fill="none" stroke="#333333" stroke-width="0.80" stroke-linejoin="round"/>
+<text x="42.87" y="349.56" font-size="11.20" text-anchor="end" fill="#4d4d4d">−1</text>
+<path d="M46.37,264.76L50.58,264.76" fill="none" stroke="#333333" stroke-width="0.80" stroke-linejoin="round"/>
+<text x="42.87" y="268.77" font-size="11.20" text-anchor="end" fill="#4d4d4d">0</text>
+<path d="M46.37,183.96L50.58,183.96" fill="none" stroke="#333333" stroke-width="0.80" stroke-linejoin="round"/>
+<text x="42.87" y="187.97" font-size="11.20" text-anchor="end" fill="#4d4d4d">1</text>
+<path d="M46.37,103.16L50.58,103.16" fill="none" stroke="#333333" stroke-width="0.80" stroke-linejoin="round"/>
+<text x="42.87" y="107.17" font-size="11.20" text-anchor="end" fill="#4d4d4d">2</text>
+<text x="19.82" y="244.56" font-size="14.00" text-anchor="middle" fill="#1a1a1a" transform="rotate(-90.0 19.82,244.56)">normalized enrichment score</text>
+<text x="741.00" y="226.83" font-size="11.90" fill="#1a1a1a">direction</text>
+<path d="M743.02,239.22L755.79,239.22L755.79,251.99L743.02,251.99Z" fill="#f8766d" fill-opacity="0.900"/>
+<text x="763.40" y="249.62" font-size="11.20" fill="#1a1a1a">up</text>
+<path d="M743.02,256.02L755.79,256.02L755.79,268.79L743.02,268.79Z" fill="#00bfc4" fill-opacity="0.900"/>
+<text x="763.40" y="266.42" font-size="11.20" fill="#1a1a1a">down</text>
+</svg>
