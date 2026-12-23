@@ -59,8 +59,8 @@ attached to each [release](https://github.com/pat-language/pat/releases):
 put its `bin/` on the `PATH`:
 
 ```console
-$ tar xzf pat-0.7.9-aarch64-apple-darwin.tar.gz
-$ export PATH="$PWD/pat-0.7.9-aarch64-apple-darwin/bin:$PATH"
+$ tar xzf pat-0.7.10-aarch64-apple-darwin.tar.gz
+$ export PATH="$PWD/pat-0.7.10-aarch64-apple-darwin/bin:$PATH"
 $ pat run hello.pat
 ```
 
@@ -233,7 +233,7 @@ semantics; the sweep checks the compiled backends against it.
 
 ## Status
 
-v0.7.9 — early release: the core language, ownership model, concurrency,
+v0.7.10 — early release: the core language, ownership model, concurrency,
 FFI and tooling are in place and tested; the stdlib covers data frames,
 plots, statistics, JSON, dates, cryptography and processes; NumPy arrays
 cross the Python boundary both ways; programs compile to wasm and run in
