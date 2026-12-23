@@ -225,6 +225,7 @@ def write_parquet(df: DataFrame, path: str) throws IoError:
         raise IoError("write_parquet needs a compiled program (patc links the parquet shim)")
     if df.names.len() == 0:
         raise IoError("write_parquet: the frame has no columns")
+    __df_must(__df_fault(df))
     var names: list[str] = []
     var kinds: list[int] = []
     var cols: list[int] = []

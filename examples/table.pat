@@ -33,8 +33,9 @@ def frames() throws IoError, ValueError:
     throws ValueError: a file does not parse.
     """
     var df = read_df("table_demo.csv")
+    var cols = df.columns()
     for i in range(len(df.names)):
-        var c = df.cols[i]
+        var c = cols[i]
         var cells: list[str] = []
         for r in range(c.len()):
             cells.append(repr_cell(c, r))

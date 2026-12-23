@@ -156,8 +156,9 @@ sort+head 0.59 s, expr+filter+groupby 0.11 s — ~2.5-4.4x off polars per
 op. Phase 9: late materialization — filter/sort/head/join record row
 selections (`DataFrame.sels`) and compose them instead of gathering;
 columns gather only on read, and head() on a pending sort runs top-k
-(quickselect + qsort, `pat_df_topk`; descending = ascending + one
-reverse, so sort and top-k agree on ties). Phase 10: kernel output
+(quickselect + qsort, `pat_df_topk`; the row index breaks ties and NaN
+comes last in both directions, so the full sort, the merge and the top-k
+give one order). Phase 10: kernel output
 lists that are fully written are malloc'd, not calloc'd
 (`pat_df_list_new_nz`); gid tables start small (sized from a 2k-row
 distinct sample, grow on load; keys stored as h+1, hk==0 = empty);
@@ -273,7 +274,8 @@ print(q.sort("s", descending = true).head(100))
   information: i → `filter`, j → `select`/`with_column`, by → `group_by`).
 - Lazy `scan_csv`/`scan_parquet` → `LazyFrame` with predicate/projection
   pushdown and column pruning at collect; eager `read_csv` for small data.
-- `join(other, on, how)` with hash join; `how` ∈ inner/left/right/full.
+- `join(other, on, how)` with hash join; `how` ∈ inner/left/right/outer (pandas'
+  names).
 - Errors on the value channel (`Result`/`Option`), per pat convention —
   e.g. `df.get("nope")` → `Option[Column]`, a bad CSV row → `Err(IoError)`.
 

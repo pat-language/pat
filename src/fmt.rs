@@ -257,7 +257,7 @@ fn compop_symbol(op: CompOp) -> &'static str {
 
 /// Escape a string body for a double-quoted (or triple double-quoted)
 /// literal.
-fn escape_str(s: &str, triple: bool) -> String {
+pub(crate) fn escape_str(s: &str, triple: bool) -> String {
     let mut out = String::new();
     let mut chars = s.chars().peekable();
     while let Some(c) = chars.next() {
@@ -375,7 +375,7 @@ fn join_field_lines(field: &str) -> String {
     out
 }
 
-fn escape_char(c: char) -> String {
+pub(crate) fn escape_char(c: char) -> String {
     match c {
         '\\' => "\\\\".to_string(),
         '\'' => "\\'".to_string(),

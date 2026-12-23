@@ -259,7 +259,7 @@ Compiled modes, macOS and Linux: `start_pty(argv, cols = 80, rows = 24, cwd = ""
 
 ### `std.dataframe`, `std.table` and `std.parquet`
 
-Columnar data frames, parallel reading of large delimited files, parquet I/O. A NaN cell is missing, as in pandas: the aggregations skip it and `write_df` writes it as an empty field, tab-separated for a `.tsv`/`.tab` path. See the [data tables page](/book/dataframe).
+Columnar data frames, parallel reading of large delimited files, parquet I/O. A NaN cell is missing, as in pandas: the aggregations skip it and `write_df` writes it as an empty field, tab-separated for a `.tsv`/`.tab` path. `sort`, `sort_values` (several keys) and `join` (`inner`, `left`, `right`, `outer`) give pandas' rows in pandas' order. See the [data tables page](/book/dataframe).
 
 ### `std.plot`
 

@@ -259,7 +259,7 @@ Modes compilés, macOS et Linux : `start_pty(argv, cols = 80, rows = 24, cwd = "
 
 ### `std.dataframe`, `std.table` et `std.parquet`
 
-Data frames en colonnes, lecture parallèle de gros fichiers délimités, entrées-sorties parquet. Une cellule NaN est manquante, comme dans pandas : les agrégations la sautent et `write_df` l'écrit comme un champ vide, séparé par des tabulations pour un chemin `.tsv`/`.tab`. Voir la [page data tables](/book/dataframe).
+Data frames en colonnes, lecture parallèle de gros fichiers délimités, entrées-sorties parquet. Une cellule NaN est manquante, comme dans pandas : les agrégations la sautent et `write_df` l'écrit comme un champ vide, séparé par des tabulations pour un chemin `.tsv`/`.tab`. `sort`, `sort_values` (plusieurs clés) et `join` (`inner`, `left`, `right`, `outer`) donnent les lignes de pandas, dans l'ordre de pandas. Voir la [page data tables](/book/dataframe).
 
 ### `std.plot`
 

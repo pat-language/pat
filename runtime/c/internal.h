@@ -1018,7 +1018,9 @@ void pat_df_scalar(int64_t packed, int64_t la, int64_t si, double sf, int64_t ow
 int64_t pat_df_select(int64_t mw, int64_t ow, int64_t n, int64_t base);
 void pat_df_gather(char k, int64_t sw, int64_t iw, int64_t ow, int64_t n);
 int64_t pat_df_gather_into(int64_t k, int64_t sw, int64_t iw, int64_t ow, int64_t lo, int64_t hi);
-void pat_df_sort_idx(char k, int64_t kw, int64_t ow, int64_t n, int64_t desc);
+int64_t pat_df_gather_na(int64_t k, int64_t sw, int64_t iw, int64_t ow, int64_t lo, int64_t hi);
+void pat_df_fillna(int64_t packed, int64_t aw, int64_t fw, int64_t ow, int64_t n);
+void pat_df_flags(int64_t k, int64_t aw, int64_t ow, int64_t n, int64_t neg);
 /* the CSV parse kernel (read_df's native path): parse returns a CsvChunk
  * word; packed = keepn | (has_header << 32), keep_word a list[int] box
  * (keepn < 0: all columns) */
@@ -1038,12 +1040,11 @@ int64_t pat_df_group_flat(int64_t gw, int64_t ng, int64_t selw);
 int64_t pat_df_firsts(int64_t bw, int64_t ng);
 int64_t pat_df_agg_groups(int64_t aw, int64_t bw, int64_t ng, int64_t packed, int64_t glo, int64_t ghi);
 int64_t pat_df_list_concat(int64_t pw);
-int64_t pat_df_sort_range(char k, int64_t kw, int64_t lo, int64_t n, int64_t desc);
-void pat_df_merge(int64_t pk, int64_t partsw, int64_t kw, int64_t ow, int64_t n, int64_t desc);
+int64_t pat_df_sort_range(int64_t k, int64_t kw, int64_t lo, int64_t n, int64_t desc);
+void pat_df_merge(int64_t k, int64_t partsw, int64_t kw, int64_t ow, int64_t n, int64_t desc);
 int64_t pat_df_join_build(char k, int64_t rw);
 void pat_df_join_free(int64_t h);
 int64_t pat_df_join_probe(int64_t hpack, int64_t lw, int64_t lo, int64_t hi);
-int64_t pat_df_merge2(int64_t pk, int64_t aw, int64_t bw, int64_t kw, int64_t desc);
 int64_t pat_df_parquet_prep(int64_t namesw, int64_t kindsw, int64_t colsw);
 void pat_df_parquet_free(int64_t colsp);
 int64_t pat_df_gids_local(char k, int64_t kw, int64_t selw, int64_t lo, int64_t hi, int64_t gw);
@@ -1065,8 +1066,7 @@ void pat_arrow_stream_release(int64_t stream);
 int64_t pat_arrow_col_import(int64_t aw, int64_t fmtw, int64_t ow, int64_t base, int64_t lo, int64_t hi);
 int64_t pat_arrow_batch_import(int64_t bw, int64_t fmtsw, int64_t owsw, int64_t base, int64_t lo, int64_t hi);
 int64_t pat_df_compose_into(int64_t sw, int64_t iw, int64_t ow, int64_t lo, int64_t hi);
-int64_t pat_df_topk(char k, int64_t kw, int64_t kk, int64_t desc);
-int64_t pat_df_reverse(int64_t iw);
+int64_t pat_df_topk(int64_t k, int64_t kw, int64_t kk, int64_t desc);
 int64_t pat_sock_prepare(int64_t fd);
 int64_t pat_sock_wait(int64_t fd, int64_t write);
 int64_t pat_sock_wait_until(int64_t fd, int64_t write, double deadline);

@@ -2541,3 +2541,50 @@ fn function_values_take_no_keywords() {
     assert!(err.contains("`y=`"), "{}", err);
     assert!(check_src(&format!("{}def main():\n    print(f(1, b = 2))\n", f)).is_ok());
 }
+
+/// A class whose own `eq`, `lt`, ... methods build a value of the class
+/// (std.dataframe's DfExpr) has no use for the operators that give a
+/// bool: each is an error naming the method, or the operator (`~`, `&`,
+/// `|`), to write.
+#[test]
+fn expression_classes_name_the_comparison_method() {
+    let class = "class E:\n    s: str\n    def eq(self, o: E) -> E:\n        return E(self.s + o.s)\n    def ne(self, o: E) -> E:\n        return E(self.s + o.s)\n    \
+                 def lt(self, o: E) -> E:\n        return E(self.s + o.s)\n    def le(self, o: E) -> E:\n        return E(self.s + o.s)\n    \
+                 def gt(self, o: E) -> E:\n        return E(self.s + o.s)\n    def ge(self, o: E) -> E:\n        return E(self.s + o.s)\n\n";
+    for (expr, help) in [
+        ("a == b", "`a.eq(b)`"),
+        ("a != b", "`a.ne(b)`"),
+        ("a < b", "`a.lt(b)`"),
+        ("a <= b", "`a.le(b)`"),
+        ("a > b", "`a.gt(b)`"),
+        ("a >= b", "`a.ge(b)`"),
+        ("a > 3", "`a.gt(b)`"),
+        ("not a", "`~e`"),
+        ("a and b", "`a & b`"),
+        ("a or b", "`a | b`"),
+    ] {
+        let err = check_src(&format!("{}def main():\n    a = E(\"a\")\n    b = E(\"b\")\n    print({})\n", class, expr)).unwrap_err();
+        assert!(err.contains("a E is an expression") && err.contains(help), "{}: {}", expr, err);
+    }
+    let ok = format!("{}def main():\n    a = E(\"a\")\n    print(a.gt(E(\"b\")).s)\n", class);
+    assert!(check_src(&ok).is_ok(), "{:?}", check_src(&ok));
+}
+
+/// A str literal given for a char parameter, or a char literal for a str
+/// one (read_csv's and read_df's separators), gets a help showing the
+/// literal of the right kind.
+#[test]
+fn a_literal_in_the_other_quotes_shows_the_right_one() {
+    let f = "def f(sep: str) -> str:\n    return sep\n\ndef g(sep: char) -> str:\n    return str(sep)\n\n";
+    for (call, help) in [
+        ("f('\\t')", "help: a str literal is in double quotes: `\"\\t\"`"),
+        ("f(sep = ',')", "help: a str literal is in double quotes: `\",\"`"),
+        ("g(\"\\t\")", "help: a char literal is in single quotes: `'\\t'`"),
+        ("g(sep = \"'\")", "help: a char literal is in single quotes: `'\\''`"),
+    ] {
+        let err = check_src(&format!("{}def main():\n    print({})\n", f, call)).unwrap_err();
+        assert!(err.contains(help), "{}: {}", call, err);
+    }
+    let err = check_src(&format!("{}def main():\n    print(g(\"ab\"))\n", f)).unwrap_err();
+    assert!(err.contains("help: a char is one character in single quotes: `','`"), "{}", err);
+}

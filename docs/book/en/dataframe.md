@@ -52,11 +52,11 @@ order  customer  category  amount  qty
 [42.5, 18.0, 60.0, 25.0] 145.5
 ```
 
-(`write_csv` and `remove` are prelude names, like `read_csv`.) A column can also be read cell by cell: `.kind`, `.len()`, `.cell(i)`, `.texts()`, or all at once `.floats()` for a numeric column. `read_df(path, only = ["amount"])` reads only the requested columns (pruning at read time). No null values in phase 1: an empty CSV field makes the column a string column (on the other hand `nan`, `-nan`, `inf`, `infinity` make the column a float column, sign included).
+(`write_csv` and `remove` are prelude names, like `read_csv`.) A column can also be read cell by cell: `.kind`, `.len()`, `.cell(i)`, `.texts()`, or all at once `.floats()` for a numeric column. `read_df(path, only = ["amount"])` reads only the requested columns (pruning at read time). `columns()` gives every column at once. Both hold the frame's rows; the field `cols` is the storage behind them, which a filtered or sorted frame shares with its source. A column has no null: an empty CSV field is a missing cell, stored as NaN in a numeric column (an int column with one becomes float) and as `""` in a string column.
 
 ## Querying: expressions and verbs
 
-A query is built with **expressions** (`DfExpr`): `column("amount") * column("qty")`, comparisons `.gt(...)` / `.lt(...)` / `.eq(...)`, literals `lit_i(...)` / `lit_f(...)` / `lit_s(...)` / `lit_b(...)`, and aggregations `.sum()` `.mean()` `.count()` `.min()` `.max()` named by `.alias("...")`. The **verbs** chain and each returns a new frame: `filter(e)`, `select(exprs)`, `with_column(name, e)`, `agg(keys, exprs)` (group-by + summary in one), `sort(by, descending)`, `head(n)`, `join(other, on, "inner")`, `drop_columns(names)`:
+A query is built with **expressions** (`DfExpr`): `column("amount") * column("qty")`, comparisons `.gt(...)` / `.lt(...)` / `.eq(...)`, literals `lit_i(...)` / `lit_f(...)` / `lit_s(...)` / `lit_b(...)`, the negation `~e`, and aggregations `.sum()` `.mean()` `.count()` `.min()` `.max()` `.median()` `.sd()` `.variance()` named by `.alias("...")`. Comparisons are methods: `column("amount") > lit_i(20)` is a compile error naming `.gt`. The **verbs** chain and each returns a new frame: `filter(e)`, `select(exprs)`, `with_column(name, e)`, `agg(keys, exprs)` (group-by + summary in one), `sort(by, descending)`, `sort_values(keys, descending)` for several keys, `head(n)`, `join(other, on, how)`, `drop_columns(names)`:
 
 ```pat
 """std.dataframe: filter, compute a column, group and aggregate, sort."""
@@ -107,11 +107,11 @@ games     ada       60.0   1       60.0
 3 rows x 5 cols
 ```
 
-Here: we keep the orders over 20, we add a `total = amount * qty` column, we group by category and customer while aggregating (sum, count, max), we sort by `spent` descending. Arithmetic: int op int stays int (`/` is a float division), a mixed numeric op goes to float, `+` on strings concatenates, comparisons return booleans (an int column compares with a float literal as floats). A missing column or an incompatible type raises a declared `ValueError`.
+Here: we keep the orders over 20, we add a `total = amount * qty` column, we group by category and customer while aggregating (sum, count, max), we sort by `spent` descending. A sort is stable (rows of equal keys keep their order) and puts NaN last, in both directions. Arithmetic: int op int stays int (`/` is a float division), a mixed numeric op goes to float, `+` on strings concatenates, comparisons return booleans (an int column compares with a float literal as floats). A missing column or an incompatible type raises a declared `ValueError`.
 
 ## Joining two tables
 
-`join(other, on, "inner")` joins on a key column; you often chain `select` (projection), `drop_columns`, `head`:
+`join(other, on, how)` joins on a key column; `how` is `"inner"` (the default), `"left"`, `"right"` or `"outer"`, with the rows and the order of pandas' `merge`; you often chain `select` (projection), `drop_columns`, `head`:
 
 ```pat
 """std.dataframe: join two frames on a key, select, head."""
@@ -151,6 +151,55 @@ order  amount  shelf
 2      60.0    games    
 2 rows x 3 cols
 2
+```
+
+A row without a match has missing cells in the other frame's columns: NaN in a numeric column, `""` in a string column (a bool column becomes `"true"`, `"false"`, `""`). `is_na()` tests a cell, `fillna(e)` fills it; `sort_values` takes one direction per key:
+
+```pat
+"""std.dataframe: a left join, its missing cells, several sort keys."""
+
+from std.dataframe import column, lit_f, read_df
+
+def main() throws IoError, ValueError:
+    """Keep every order, matched or not.
+
+    throws IoError: a CSV cannot be written or read.
+    throws ValueError: a column is missing or a type mismatches.
+    """
+    write_csv(
+        "orders.csv",
+        [["customer", "amount"], ["ada", "42.5"], ["bob", "7"], ["ada", "60"], ["grace", "18"]],
+        ',',
+    )?
+    write_csv("rates.csv", [["customer", "discount"], ["ada", "0.1"], ["grace", "0.2"]], ',')?
+    var j = read_df("orders.csv").join(read_df("rates.csv"), "customer", how = "left")
+    print(j.sort_values(["discount", "amount"], [false, true]))
+    print(j.filter(~column("discount").is_na()).height)
+    var full = j.with_column("discount", column("discount").fillna(lit_f(0.0)))
+    print(
+        full.agg(
+            ["customer"],
+            [column("amount").median().alias("median"), column("discount").max().alias("discount")],
+        ),
+    )
+    remove("orders.csv")?
+    remove("rates.csv")?
+```
+
+```sh
+$ pat run --interp df_missing.pat
+customer  amount  discount
+ada       60.0    0.1     
+ada       42.5    0.1     
+grace     18.0    0.2     
+bob       7.0     nan     
+4 rows x 3 cols
+3
+customer  median  discount
+ada       51.25   0.1     
+bob       7.0     0.0     
+grace     18.0    0.2     
+3 rows x 3 cols
 ```
 
 ## Writing: CSV and parquet
@@ -197,7 +246,7 @@ The CSV → parquet → frame round trip gives back the same schema and the same
 
 ## Summary
 
-- `read_df(path)` reads a CSV (header, inferred types — `nan`/`inf` included —, `only = [...]` to prune); `write_df` writes it. A NaN cell is missing, as in pandas: the aggregations (`sum`, `mean`, `count`, `min`, `max`) skip it and `describe` leaves it out. `std.parquet` adds `read_parquet`/`write_parquet`, in the compiled modes and `pat run`.
-- A `DataFrame` is read with `schema()`, `height`, `names`, `column(name) -> Option[Column]`, `print(df)` (first 10 lines).
-- Queries are `DfExpr`s (`column`, operators, `.gt`..., `lit_*`, aggregations `.sum()...` + `.alias`) used in the verbs `filter`, `select`, `with_column`, `agg`, `sort`, `head`, `join`, `drop_columns` — each verb returns a new frame.
+- `read_df(path)` reads a CSV (header, inferred types — `nan`/`inf` included —, `only = [...]` to prune); `write_df` writes it. A NaN cell is missing, as in pandas: the aggregations (`sum`, `mean`, `count`, `min`, `max`, `median`, `sd`, `variance`) skip it, `sort` puts it last, `is_na` and `fillna` find and fill it, and `describe` leaves it out. `std.parquet` adds `read_parquet`/`write_parquet`, in the compiled modes and `pat run`.
+- A `DataFrame` is read with `schema()`, `height`, `names`, `column(name) -> Option[Column]`, `columns()`, `print(df)` (first 10 lines).
+- Queries are `DfExpr`s (`column`, operators, `.gt`..., `lit_*`, aggregations `.sum()...` + `.alias`) used in the verbs `filter`, `select`, `with_column`, `agg`, `sort`, `sort_values`, `head`, `join`, `drop_columns` — each verb returns a new frame.
 - Errors are declared: `IoError` for files, `ValueError` for a missing column or an incompatible type.

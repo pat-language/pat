@@ -52,11 +52,11 @@ order  customer  category  amount  qty
 [42.5, 18.0, 60.0, 25.0] 145.5
 ```
 
-(`write_csv` et `remove` sont des noms du prelude, comme `read_csv`.) Une colonne se lit aussi cellule par cellule : `.kind`, `.len()`, `.cell(i)`, `.texts()`, ou d'un coup `.floats()` pour une colonne numérique. `read_df(path, only = ["amount"])` ne lit que les colonnes demandées (élagage à la lecture). Pas de valeurs nulles en phase 1 : un champ CSV vide fait de la colonne une colonne de chaînes (en revanche `nan`, `-nan`, `inf`, `infinity` font de la colonne une colonne de flottants, signe compris).
+(`write_csv` et `remove` sont des noms du prelude, comme `read_csv`.) Une colonne se lit aussi cellule par cellule : `.kind`, `.len()`, `.cell(i)`, `.texts()`, ou d'un coup `.floats()` pour une colonne numérique. `read_df(path, only = ["amount"])` ne lit que les colonnes demandées (élagage à la lecture). `columns()` rend toutes les colonnes d'un coup. Les deux contiennent les lignes du frame ; le champ `cols` est le stockage qui se trouve derrière, qu'un frame filtré ou trié partage avec sa source. Une colonne n'a pas de valeur nulle : un champ CSV vide est une cellule manquante, stockée comme NaN dans une colonne numérique (une colonne int qui en a une devient float) et comme `""` dans une colonne de chaînes.
 
 ## Requêter : expressions et verbes
 
-Une requête se construit avec des **expressions** (`DfExpr`) : `column("amount") * column("qty")`, des comparaisons `.gt(...)` / `.lt(...)` / `.eq(...)`, des littéraux `lit_i(...)` / `lit_f(...)` / `lit_s(...)` / `lit_b(...)`, et des agrégations `.sum()` `.mean()` `.count()` `.min()` `.max()` nommées par `.alias("...")`. Les **verbes** chaînent et rendent chacun un nouveau frame : `filter(e)`, `select(exprs)`, `with_column(name, e)`, `agg(keys, exprs)` (group-by + résumé en un), `sort(by, descending)`, `head(n)`, `join(other, on, "inner")`, `drop_columns(names)` :
+Une requête se construit avec des **expressions** (`DfExpr`) : `column("amount") * column("qty")`, des comparaisons `.gt(...)` / `.lt(...)` / `.eq(...)`, des littéraux `lit_i(...)` / `lit_f(...)` / `lit_s(...)` / `lit_b(...)`, la négation `~e`, et des agrégations `.sum()` `.mean()` `.count()` `.min()` `.max()` `.median()` `.sd()` `.variance()` nommées par `.alias("...")`. Les comparaisons sont des méthodes : `column("amount") > lit_i(20)` est une erreur de compilation qui nomme `.gt`. Les **verbes** chaînent et rendent chacun un nouveau frame : `filter(e)`, `select(exprs)`, `with_column(name, e)`, `agg(keys, exprs)` (group-by + résumé en un), `sort(by, descending)`, `sort_values(keys, descending)` pour plusieurs clés, `head(n)`, `join(other, on, how)`, `drop_columns(names)` :
 
 ```pat
 """std.dataframe: filter, compute a column, group and aggregate, sort."""
@@ -107,11 +107,11 @@ games     ada       60.0   1       60.0
 3 rows x 5 cols
 ```
 
-Ici : on garde les commandes de plus de 20, on ajoute une colonne `total = amount * qty`, on groupe par catégorie et client en agrégeant (somme, compte, max), on trie par `spent` décroissant. Arithmétique : int op int reste int (`/` est une division flottante), un mélange numérique passe en float, `+` sur des chaînes concatène, les comparaisons rendent des booléens (une colonne int se compare à un littéral float comme des flottants). Une colonne manquante ou un type incompatible lève un `ValueError` déclarée.
+Ici : on garde les commandes de plus de 20, on ajoute une colonne `total = amount * qty`, on groupe par catégorie et client en agrégeant (somme, compte, max), on trie par `spent` décroissant. Un tri est stable (les lignes de clés égales gardent leur ordre) et place NaN à la fin, dans les deux sens. Arithmétique : int op int reste int (`/` est une division flottante), un mélange numérique passe en float, `+` sur des chaînes concatène, les comparaisons rendent des booléens (une colonne int se compare à un littéral float comme des flottants). Une colonne manquante ou un type incompatible lève un `ValueError` déclarée.
 
 ## Joindre deux tableaux
 
-`join(other, on, "inner")` joint sur une colonne clé ; on enchaîne souvent `select` (projection), `drop_columns`, `head` :
+`join(other, on, how)` joint sur une colonne clé ; `how` vaut `"inner"` (par défaut), `"left"`, `"right"` ou `"outer"`, avec les lignes et l'ordre du `merge` de pandas ; on enchaîne souvent `select` (projection), `drop_columns`, `head` :
 
 ```pat
 """std.dataframe: join two frames on a key, select, head."""
@@ -151,6 +151,55 @@ order  amount  rayon
 2      60.0    jeux     
 2 rows x 3 cols
 2
+```
+
+Une ligne sans correspondance a des cellules manquantes dans les colonnes de l'autre frame : NaN dans une colonne numérique, `""` dans une colonne de chaînes (une colonne bool devient `"true"`, `"false"`, `""`). `is_na()` teste une cellule, `fillna(e)` la remplit ; `sort_values` prend un sens par clé :
+
+```pat
+"""std.dataframe: a left join, its missing cells, several sort keys."""
+
+from std.dataframe import column, lit_f, read_df
+
+def main() throws IoError, ValueError:
+    """Keep every order, matched or not.
+
+    throws IoError: a CSV cannot be written or read.
+    throws ValueError: a column is missing or a type mismatches.
+    """
+    write_csv(
+        "orders.csv",
+        [["customer", "amount"], ["ada", "42.5"], ["bob", "7"], ["ada", "60"], ["grace", "18"]],
+        ',',
+    )?
+    write_csv("rates.csv", [["customer", "discount"], ["ada", "0.1"], ["grace", "0.2"]], ',')?
+    var j = read_df("orders.csv").join(read_df("rates.csv"), "customer", how = "left")
+    print(j.sort_values(["discount", "amount"], [false, true]))
+    print(j.filter(~column("discount").is_na()).height)
+    var full = j.with_column("discount", column("discount").fillna(lit_f(0.0)))
+    print(
+        full.agg(
+            ["customer"],
+            [column("amount").median().alias("median"), column("discount").max().alias("discount")],
+        ),
+    )
+    remove("orders.csv")?
+    remove("rates.csv")?
+```
+
+```sh
+$ pat run --interp df_missing.pat
+customer  amount  discount
+ada       60.0    0.1     
+ada       42.5    0.1     
+grace     18.0    0.2     
+bob       7.0     nan     
+4 rows x 3 cols
+3
+customer  median  discount
+ada       51.25   0.1     
+bob       7.0     0.0     
+grace     18.0    0.2     
+3 rows x 3 cols
 ```
 
 ## Écrire : CSV et parquet
@@ -197,7 +246,7 @@ L'aller-retour CSV → parquet → frame rend le même schéma et la même frame
 
 ## Résumé
 
-- `read_df(path)` lit un CSV (en-tête, types inférés — `nan`/`inf` compris —, `only = [...]` pour élaguer) ; `write_df` l'écrit. Une cellule NaN est manquante, comme dans pandas : les agrégations (`sum`, `mean`, `count`, `min`, `max`) la sautent et `describe` la laisse de côté. `std.parquet` ajoute `read_parquet`/`write_parquet`, modes compilés et `pat run`.
-- Un `DataFrame` se lit par `schema()`, `height`, `names`, `column(name) -> Option[Column]`, `print(df)` (10 premières lignes).
-- Les requêtes sont des `DfExpr` (`column`, opérateurs, `.gt`..., `lit_*`, agrégations `.sum()...` + `.alias`) posées dans les verbes `filter`, `select`, `with_column`, `agg`, `sort`, `head`, `join`, `drop_columns` — chaque verbe rend un nouveau frame.
+- `read_df(path)` lit un CSV (en-tête, types inférés — `nan`/`inf` compris —, `only = [...]` pour élaguer) ; `write_df` l'écrit. Une cellule NaN est manquante, comme dans pandas : les agrégations (`sum`, `mean`, `count`, `min`, `max`, `median`, `sd`, `variance`) la sautent, `sort` la place à la fin, `is_na` et `fillna` la trouvent et la remplissent, et `describe` la laisse de côté. `std.parquet` ajoute `read_parquet`/`write_parquet`, modes compilés et `pat run`.
+- Un `DataFrame` se lit par `schema()`, `height`, `names`, `column(name) -> Option[Column]`, `columns()`, `print(df)` (10 premières lignes).
+- Les requêtes sont des `DfExpr` (`column`, opérateurs, `.gt`..., `lit_*`, agrégations `.sum()...` + `.alias`) posées dans les verbes `filter`, `select`, `with_column`, `agg`, `sort`, `sort_values`, `head`, `join`, `drop_columns` — chaque verbe rend un nouveau frame.
 - Les erreurs sont déclarées : `IoError` pour les fichiers, `ValueError` pour une colonne manquante ou un type incompatible.

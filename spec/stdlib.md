@@ -1994,13 +1994,29 @@ interpreter too (see docs/design/dataframe.md for the benchmark and the
 phased plan).
 
 Expressions are `DfExpr` trees: `column("name")`, arithmetic operators
-(`+ - * / % & |`, both sides `DfExpr`), comparisons as methods
-(`.eq .ne .lt .le .gt .ge`, taking a `DfExpr`), literals via `lit_i` /
-`lit_f` / `lit_s` / `lit_b`, aggregations as methods (`.sum()`, `.mean()`,
-`.count()`, `.min()`, `.max()`) named with `.alias("...")`. A NaN
-cell is missing, as in pandas: the aggregations skip it (the sum of no
-value is 0, the mean, min and max NaN; `count` counts the others), and
-`describe` leaves it out.
+(`+ - * / % & |`, both sides `DfExpr`; `~e` is the negation of a bool
+expression), comparisons as methods (`.eq .ne .lt .le .gt .ge`, taking a
+`DfExpr`), literals via `lit_i` / `lit_f` / `lit_s` / `lit_b`,
+aggregations as methods named with `.alias("...")`. The operators `==`,
+`!=`, `<`, `<=`, `>`, `>=`, `and`, `or` and `not` on a `DfExpr` are
+compile errors naming the method or the operator to write (as for any
+class whose own `eq`, `lt`, ... methods build a value of the class).
+
+- **Missing cells**: `.is_na()` is a bool expression, true for a NaN of a
+  float column and for `""` in a str column; `.fillna(e)` takes `e`'s
+  cell (a literal's or an expression's) where the cell is missing. An int
+  and a bool column have no missing cell: `is_na` is false there and
+  `fillna` leaves the column as it is. A str column does not tell an
+  empty text from a missing one
+- **Aggregations**: `.sum()`, `.mean()`, `.count()`, `.min()`, `.max()`,
+  `.median()`, `.sd()`, `.variance()` (`var` is a keyword), over a group
+  or the whole frame. `median`, `sd` and `variance` take a numeric column
+  and give a float; `sd` and `variance` are the sample's (divided by
+  n - 1: R's `sd` and `var`, pandas' `std` and `var`). A NaN cell is
+  missing, as in pandas: the aggregations skip it. The sum of no value is
+  0, its mean, min, max and median NaN; `count` counts the others; the
+  `sd` and `variance` of fewer than two values are NaN. `describe` leaves
+  NaN out
 
 - `read_df(path: str, only: list[str] = [], sep: str = ",", na_values:
   list[str] = default_na_values(), header: bool = true) -> DataFrame
@@ -2086,16 +2102,60 @@ value is 0, the mean, min and max NaN; `count` counts the others), and
   header row, then the rows, tab-separated when the path ends in `.tsv`
   or `.tab` and comma-separated otherwise; a NaN cell is an empty field
   (pandas' `to_csv`), which read_df reads back as NaN
-- `DataFrame.height: int`, `.names: list[str]`, `.cols: list[Column]`,
-  `.schema() -> list[str]`, `.column(name) -> Option[Column]` (`None`
-  for a missing name: `df.column("x").unwrap()`, or `match`)
+- `DataFrame.height: int`, `.names: list[str]`, `.schema() ->
+  list[str]`, `.column(name) -> Option[Column]` (`None` for a missing
+  name: `df.column("x").unwrap()`, or `match`), `.columns() ->
+  list[Column]` (every column, in the order of `names`): both give the
+  frame's rows, `height` cells each
+- `DataFrame.cols: list[Column]` is the storage: the columns as they were
+  read or computed, which the frames that `filter`, `sort`, `head` and
+  `join` return share with their source. Those frames keep a list of the
+  rows they select beside it, so `df.cols[i]` holds the source's rows, in
+  the source's order: read a frame's cells with `column` or `columns`
+- `DataFrame(names, cols, height)` builds a frame. Its shape is checked
+  when it is used: one name per column, a known `kind`, and `height`
+  cells in each column. A verb raises a `ValueError` naming the column at
+  fault; what declares no `ValueError` (`column`, `columns`, `schema`,
+  `head`, `drop_columns`, `print`, `write_df`, `write_parquet`) panics
+  with the same text
 - `Column.kind: str`, `.len()`, `.cell(i) -> str`, `.floats() ->
   list[float] throws ValueError` (int or float cells), `.texts() ->
   list[str]`, `.take(idx)`, `.slice(lo, hi)`
 - verbs (all return a new frame): `.filter(e)`, `.select(exprs)`,
   `.with_column(name, e)`, `.agg(keys, exprs)` (group_by + summarise in
-  one), `.sort(by, descending)`, `.head(n)`, `.join(other, on, "inner")`,
+  one), `.sort(by, descending = false)`, `.sort_values(by, descending =
+  [])`, `.head(n)`, `.join(other, on, how = "inner")`,
   `.drop_columns(names)` (not `drop`: that name is a destructor)
+  - **sort** is pandas' `sort_values(kind="stable")`: NaN last in both
+    directions, rows of equal keys in their order, descending too; `-0.0`
+    equals `0.0`, `false` comes before `true`, a str is ordered by its
+    UTF-8 bytes and `""` is an ordinary value, the least. `sort(...)`
+    followed by `head(n)` gives the first n rows of the sort without
+    sorting the others
+  - **sort_values**`(by: list[str], descending: list[bool] = [])` sorts by
+    the first key, the rows equal on it by the second, and so on. `descending`
+    holds an entry per key; one entry applies to all of them, and `[]`
+    sorts them ascending; another length is a `ValueError`
+  - **join** takes one key column present in both frames; its rows are
+    those of pandas 3's `merge(on=on, how=how)`, in its order:
+
+    | `how` | rows | order |
+    |---|---|---|
+    | `"inner"` | the matching pairs | the left frame's, a row's matches in the right frame's order |
+    | `"left"` | and the left rows without a match | the same |
+    | `"right"` | the pairs and the right rows without a match | the right frame's, a row's matches in the left frame's order |
+    | `"outer"` | all of these | by key, ascending, NaN keys last |
+
+    Another `how` is a `ValueError`. The columns are the left frame's, then
+    the right frame's without its key; a right column whose name the left
+    frame has is named `<name>_r`. The key comes from the side that has it.
+    The cells a row has no match for are missing: NaN in a float column, an
+    int column with such a cell becoming float; `""` in a str column, a
+    bool column with such a cell becoming a str one (`true`, `false`,
+    `""`). A NaN key matches a NaN key. An int and a float key compare as
+    floats, and the joined key is float for `"right"` and `"outer"` (the
+    left frame's type otherwise); keys of other different types are a
+    `ValueError`
 - `print(df)` shows the first 10 rows as a table
 
 Arithmetic: int op int is int (`/` is float division), mixed numeric is

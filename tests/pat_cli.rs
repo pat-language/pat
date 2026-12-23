@@ -11841,6 +11841,76 @@ g\tx\na\t1.0\na\t\na\t3.0\nb\t\nb\t\nc\t5.0\n\nn\n3\n1 rows x 1 cols\n";
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// std.dataframe against pandas (tests/data/dataframe/verbs.pat, whose
+/// expected output tools/dataframe_refs.py writes with pandas 3): sort,
+/// sort_values and the head after them, the four joins, is_na, fillna,
+/// `~`, median, sd and variance, over NaN, ties, empty frames, one row,
+/// repeated keys and keys of one side only. The same in every mode and on
+/// wasm.
+#[test]
+fn dataframe_verbs_as_pandas_in_every_mode() {
+    let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/dataframe");
+    let src = std::fs::read_to_string(data.join("verbs.pat")).unwrap();
+    let want = std::fs::read_to_string(data.join("verbs.expected")).unwrap();
+    runs_in_every_mode("df_verbs", &src, &want);
+    if Command::new("wasmtime").arg("--version").output().is_ok_and(|o| o.status.success()) {
+        let dir = std::env::temp_dir().join(format!("pat_cli_df_verbs_wasm_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("a.pat"), &src).unwrap();
+        let st = Command::new(env!("CARGO_BIN_EXE_patc")).args(["a.pat", "-o", "a.wasm", "--target", "wasm"]).current_dir(&dir).output().unwrap();
+        let err = String::from_utf8_lossy(&st.stderr).to_string();
+        if st.status.success() {
+            let run = Command::new("wasmtime").args(["run", "a.wasm"]).current_dir(&dir).output().unwrap();
+            assert_eq!(String::from_utf8_lossy(&run.stdout), want, "wasm: {}", String::from_utf8_lossy(&run.stderr));
+        } else {
+            assert!(err.contains("needs a WASI sysroot") || err.contains("needs wasm-ld"), "{}", err);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+/// std.dataframe's errors (tests/data/dataframe/faults.pat): every verb
+/// refuses a frame whose columns and height disagree with one ValueError
+/// naming the column, `columns()` panics with its text; a join kind, sort
+/// directions, a missing column and types that do not fit are
+/// ValueErrors; `columns()` of a filtered and sorted frame holds its
+/// rows. The same in every mode.
+#[test]
+fn dataframe_faults_in_every_mode() {
+    let dir = std::env::temp_dir().join(format!("pat_cli_df_faults_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::copy(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/dataframe/faults.pat"), dir.join("t.pat")).unwrap();
+    let want = r#"short column: [ValueError("DataFrame: column b has 1 rows, the frame's height is 3")]
+height too large: [ValueError("DataFrame: column a has 3 rows, the frame's height is 5")]
+height too small: [ValueError("DataFrame: column a has 3 rows, the frame's height is 2")]
+names: [ValueError("DataFrame: 2 names for 1 columns")]
+kind: [ValueError("DataFrame: column a has the kind "string" (a kind is "int", "float", "str" or "bool")")]
+ValueError("join: how is "inner", "left", "right" or "outer", got "cross"")
+ValueError("join: no column b")
+ValueError("join: the key a is int on the left and str on the right")
+ValueError("sort_values: 3 keys and 2 directions: descending takes one entry per key, one for all of them, or none")
+ValueError("sort_values: no column b")
+ValueError("sort: no column b")
+ValueError("cannot apply ~ to int")
+ValueError("cannot apply fillna to int and str")
+ValueError("cannot median a str column")
+ValueError("cannot sd a str column")
+2 [a, b]
+[2, 3]
+[30, 10]
+0 0 [a: int, b: int, c: int]
+"#;
+    for (mode, mut c) in every_mode_commands(&dir, "t.pat") {
+        let out = c.output().unwrap();
+        let err = String::from_utf8_lossy(&out.stderr).to_string();
+        assert_eq!(String::from_utf8_lossy(&out.stdout), want, "{}: {}", mode, err);
+        assert!(!out.status.success() && err.contains("ValueError: DataFrame: column a has 3 rows, the frame's height is 5"), "{}: {}", mode, err);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// tests/data/borrowing/spawn_own.pat: a value a `spawn` moves into its
 /// task (a temporary argument, `move c`) is the task's, as an async
 /// def's `own` parameter is: an `own` parameter drops it at the end of

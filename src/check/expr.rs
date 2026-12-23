@@ -4,6 +4,29 @@ use super::borrow;
 use super::sigs::{builtin_method, sync_deref};
 use super::*;
 
+/// A call's error on a literal argument of the other quotes: `"\t"` where
+/// a `char` is asked, `'\t'` where a `str` is, with the literal to write.
+fn quote_help(call: &HirExpr, mut e: TypeError) -> TypeError {
+    let HirExprKind::Call { args, keywords, .. } = &call.kind else { return e };
+    let Some(arg) = args.iter().chain(keywords.iter().map(|(_, v)| v)).find(|a| a.span == e.span) else { return e };
+    let help = match &arg.kind {
+        HirExprKind::Str(s) if e.message == "type mismatch: expected char, found str" => {
+            let mut cs = s.chars();
+            match (cs.next(), cs.next()) {
+                (Some(c), None) => format!("a char literal is in single quotes: `'{}'`", crate::fmt::escape_char(c)),
+                _ => "a char is one character in single quotes: `','`".to_string(),
+            }
+        }
+        HirExprKind::Char(c) if e.message == "type mismatch: expected str, found char" => {
+            format!("a str literal is in double quotes: `\"{}\"`", crate::fmt::escape_str(&c.to_string(), false))
+        }
+        _ => return e,
+    };
+    e.message.push_str("\n  help: ");
+    e.message.push_str(&help);
+    e
+}
+
 impl Checker {
     /// Check an expression, recording its type for the backends (see
     /// `ExprTypes`): every sub-expression passes through here.
@@ -96,9 +119,27 @@ impl Checker {
     }
 
     pub(crate) fn check_expr(&mut self, expr: &HirExpr) -> CResult<Type> {
-        let t = self.check_expr_inner(expr)?;
+        let t = match self.check_expr_inner(expr) {
+            Ok(t) => t,
+            Err(e) => return Err(quote_help(expr, e)),
+        };
         self.expr_types.record(expr, &t);
         Ok(t)
+    }
+
+    /// A class whose comparisons are methods that build a value of their
+    /// own (std.dataframe's DfExpr: `.gt(e)` is an expression, not a
+    /// bool): the operator would compare the two trees, and `not`, `and`
+    /// and `or` test one, so each is an error naming what builds the
+    /// expression.
+    fn builds_comparisons(&self, t: &Type) -> bool {
+        let Type::Class(n, _) = self.resolve_unq(t) else { return false };
+        ["eq", "ne", "lt", "le", "gt", "ge"].iter().all(|m| {
+            self.inherent
+                .get(&n)
+                .and_then(|ms| ms.get(*m))
+                .is_some_and(|sig| matches!(self.resolve(&sig.ret), Type::Class(r, _) if r == n))
+        })
     }
 
     fn check_expr_inner(&mut self, expr: &HirExpr) -> CResult<Type> {
@@ -283,16 +324,29 @@ impl Checker {
                     _ => Err(self.err(format!("bad operand for unary operator: {}", self.fmt(&t)), e.span)),
                 }
             }
-            HirExprKind::BoolOp { values, .. } => {
+            HirExprKind::BoolOp { op, values } => {
                 let mut acc = Type::Any;
                 for v in values {
                     let t = self.check_expr(v)?;
+                    if self.builds_comparisons(&t) {
+                        let (word, symbol) = if matches!(op, BoolOp::And) { ("and", "&") } else { ("or", "|") };
+                        return Err(self.err(
+                            format!("`{}` tests its operands as bools, and a {} is an expression\n  help: combine two expressions with `{}`: `a {} b`", word, self.fmt(&t), symbol, symbol),
+                            v.span,
+                        ));
+                    }
                     acc = self.unify(&acc, &t, v.span)?;
                 }
                 Ok(acc)
             }
             HirExprKind::Not(e) => {
-                self.check_expr(e)?;
+                let t = self.check_expr(e)?;
+                if self.builds_comparisons(&t) {
+                    return Err(self.err(
+                        format!("`not` tests its operand as a bool, and a {} is an expression\n  help: negate the expression with `~`: `~e`", self.fmt(&t)),
+                        expr.span,
+                    ));
+                }
                 Ok(Type::Bool)
             }
             // `a > b` where a's class implements `Compare` for `>`: its
@@ -350,6 +404,27 @@ impl Checker {
                     }
                     if i + 1 < types.len() {
                         let (a, b) = (types[i].clone(), types[i + 1].clone());
+                        if let Some(t) = [&a, &b].into_iter().find(|t| self.builds_comparisons(t)) {
+                            let method = match op {
+                                CompOp::Eq => "eq",
+                                CompOp::NotEq => "ne",
+                                CompOp::Lt => "lt",
+                                CompOp::LtEq => "le",
+                                CompOp::Gt => "gt",
+                                _ => "ge",
+                            };
+                            return Err(self.err(
+                                format!(
+                                    "`{}` compares two values and gives a bool, and a {} is an expression\n  help: build the comparison with its method: `a.{}(b)` for `a {} b`, both sides a {}",
+                                    op.symbol(),
+                                    self.fmt(t),
+                                    method,
+                                    op.symbol(),
+                                    self.fmt(t)
+                                ),
+                                expr.span,
+                            ));
+                        }
                         if !matches!(self.resolve(&a), Type::Any) && !matches!(self.resolve(&b), Type::Any) {
                             // an int compares with a float as a float
                             self.join(&[(&operands[i], a), (&operands[i + 1], b)], operands[i].span, false)?;

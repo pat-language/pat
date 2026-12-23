@@ -66,7 +66,9 @@ print(df.head(3))
 - `DataFrame(names, cols, height)` builds a frame from lists:
   `Column(kind, ints, flts, strs, bools)` with the matching list filled
   and the three others `[]`. `height` must equal every column's
-  length: the constructor does not check it.
+  length: the first verb or read of a frame whose lengths differ raises
+  `ValueError` (a panic from `column`, `columns`, `head`, `schema`,
+  `print`).
 
 ```pat
 lines = [
@@ -121,22 +123,24 @@ print(df.column("qty").unwrap().floats(), df.column("missing").is_none())
 #> [1.0, 1.0] true
 ```
 
+`df.columns()` gives every column that way, in the order of `df.names`.
 `df.cols[i]` is the storage under the frame, not its rows: after a
 `filter`, `sort` or `join` it still holds every original row. Read
-cells through `df.column(name)`.
+cells through `df.column(name)` or `df.columns()`.
 
 ## Selecting, filtering, computing, sorting
 
 | pandas / polars | pat |
 |---|---|
 | `df[df.amount > 20]` | `df.filter(column("amount").gt(lit_i(20)))` |
-| `(a > 1) & (b == "x")`, `\|` | `column("a").gt(lit_i(1)) & column("b").eq(lit_s("x"))`, `\|` |
+| `(a > 1) & (b == "x")`, `\|`, `~` | `column("a").gt(lit_i(1)) & column("b").eq(lit_s("x"))`, `\|`, `~` |
 | `==  !=  <  <=  >  >=` | `.eq .ne .lt .le .gt .ge`, each taking a `DfExpr` |
 | `df[["a", "b"]]`, `select` | `df.select([column("a"), column("b")])` |
 | `rename(columns={"a": "x"})` | `df.select([column("a").alias("x"), ...])` |
 | `df.assign(t=df.a * df.b)`, `with_columns` | `df.with_column("t", column("a") * column("b"))` (replaces a column of that name) |
 | `drop(columns=[...])` | `df.drop_columns([...])` |
-| `sort_values("a", ascending=False)` | `df.sort("a", descending = true)` (one key) |
+| `sort_values("a", ascending=False)` | `df.sort("a", descending = true)` |
+| `sort_values(["a", "b"], ascending=[True, False])` | `df.sort_values(["a", "b"], [false, true])` (the list says descending) |
 | `head(n)` | `df.head(n)` |
 | `len(df)`, `df.dtypes` | `df.height`, `df.schema()` |
 
@@ -146,12 +150,11 @@ cells through `df.column(name)`.
 - A literal broadcasts: `df.with_column("one", lit_i(1))`.
 - An int column compares with a float literal as floats:
   `column("n").gt(lit_f(2.5))` keeps 3 and up.
-- `&` and `|` combine bool expressions; there is no `not`: flip the
-  comparison (`.ne` for `.eq`, `.ge` for `.lt`).
-- `.sort(by, descending)` takes one column and both arguments. Ascending
-  keeps the order of equal keys and puts NaN last; descending is that
-  order reversed (NaN first, equal keys in reverse order). For several
-  keys, sort by the secondary key, then by the primary one ascending.
+- `&` and `|` combine bool expressions, `~e` negates one.
+- `.sort(by, descending = false)` takes one column, `.sort_values(by,
+  descending = [])` a list of them, the first key first, with one
+  direction per key (one entry applies to all). Both keep the order of
+  equal keys and put NaN last, in both directions.
 
 ```pat
 csv_lines = [
@@ -172,7 +175,7 @@ print(big.select([column("order"), column("customer").alias("who")]))
 #> 2 rows x 2 cols
 var t = df.with_column("total", column("amount") * column("qty"))
 t = t.with_column("share", column("qty") / lit_i(10))
-t = t.drop_columns(["order", "category"]).sort("total", false).sort("customer", false)
+t = t.drop_columns(["order", "category"]).sort_values(["customer", "total"])
 print(t)
 #> customer  amount  qty  total  share
 #> ada       60.0    1    60.0   0.1
@@ -188,7 +191,8 @@ print(t)
 `df.agg(keys, exprs)` is `group_by(keys)` and `summarise(exprs)` in one
 call: one row per group, groups in first-seen order, the key columns
 first. An aggregation is `column(...)` followed by `.sum()`, `.mean()`,
-`.count()`, `.min()` or `.max()`, named with `.alias(...)`. `keys = []`
+`.count()`, `.min()`, `.max()`, `.median()`, `.sd()` or `.variance()`
+(pandas' `std` and `var`, n - 1), named with `.alias(...)`. `keys = []`
 aggregates the whole frame into one row.
 
 ```pat
@@ -221,32 +225,41 @@ print(df.agg([], [column("qty").sum().alias("items")]))
 #> 1 rows x 1 cols
 ```
 
-The five aggregations are the whole list: a median, a standard deviation
-or a quantile per group comes from `df.describe(cols, by)` (below) or
-from std.stats on each group's `floats()`.
+The eight aggregations are the whole list: a quantile per group comes
+from `df.describe(cols, by)` (below) or from std.stats on each group's
+`floats()`.
 
 ## Joining
 
-`df.join(other, on, "inner")` is a hash join on one key column present
-in both frames: the inner join is the only kind (another `how` raises
-`ValueError`). The right frame's key column is dropped, and a right
-column whose name the left already has is renamed `<name>_r`.
+`df.join(other, on, how = "inner")` is a hash join on one key column
+present in both frames; `how` is `"inner"`, `"left"`, `"right"` or
+`"outer"`, with the rows and the order of pandas' `merge`. The key
+column appears once, and a right column whose name the left already has
+is renamed `<name>_r`.
 
 ```pat
 write_file("orders.csv", "id,customer,amount\n1,ada,42.5\n2,grace,18\n3,bob,7\n4,ada,60\n")?
 write_file("people.csv", "customer,city,id\nada,London,100\ngrace,Arlington,200\n")?
-j = read_df("orders.csv").join(read_df("people.csv"), "customer", "inner")
-print(j)
+orders = read_df("orders.csv")
+people = read_df("people.csv")
+print(orders.join(people, "customer"))
 #> id  customer  amount  city       id_r
 #> 1   ada       42.5    London     100
 #> 2   grace     18.0    Arlington  200
 #> 4   ada       60.0    London     100
 #> 3 rows x 5 cols
+print(orders.join(people, "customer", how = "left"))
+#> id  customer  amount  city       id_r
+#> 1   ada       42.5    London     100.0
+#> 2   grace     18.0    Arlington  200.0
+#> 3   bob       7.0                nan
+#> 4   ada       60.0    London     100.0
+#> 4 rows x 5 cols
 ```
 
-A left join is the inner join plus the left rows whose key the right
-frame lacks: build those rows yourself (a `set` of the right keys, then
-the left key column's cells not in it).
+The cells a row has no match for are missing: NaN in a float column (an
+int column becomes float), `""` in a str column (a bool column becomes
+str).
 
 ## Missing values
 
@@ -256,51 +269,39 @@ data, and extending `default_na_values()` adds words.
 
 | pandas | pat |
 |---|---|
-| `df.dropna(subset=["x"])`, x float | `df.filter(column("x").eq(column("x")))` (NaN differs from itself) |
-| `df.dropna(subset=["s"])`, s str | `df.filter(column("s").ne(lit_s("")))` |
-| `df.x.isna().sum()` | `df.height` minus the height of the filter above |
-| `df.fillna(0)` | build the column in pat (`isnan(v)`), then a new `DataFrame` |
+| `df.dropna(subset=["x"])` | `df.filter(~column("x").is_na())` |
+| `df.x.isna().sum()` | `df.filter(column("x").is_na()).height` |
+| `df.x.fillna(0)` | `column("x").fillna(lit_f(0.0))`, in `with_column` or `select` |
 
-`.sum()` and `.mean()` of a float column holding NaN give NaN, and
-`.count()` counts the NaN rows too; `.min()` and `.max()` pass NaN
-over. pandas' `sum`, `mean` and `count` skip NaN: filter the NaN rows
-out first to get pandas' numbers.
+`is_na` is true for NaN in a float column and for `""` in a str column.
+The aggregations skip NaN, as pandas': the `count` is of the other
+cells, the `sum` of no value is 0.
 
 ```pat
 write_file("m.csv", "g,x\na,1.5\na,NA\nb,2.0\nb,4.0\n")?
 df = read_df("m.csv")
 print(df.agg(["g"], [column("x").mean().alias("mean"), column("x").count().alias("n")]))
 #> g  mean  n
-#> a  nan   2
-#> b  3.0   2
-#> 2 rows x 3 cols
-clean = df.filter(column("x").eq(column("x")))
-print(clean.agg(["g"], [column("x").mean().alias("mean"), column("x").count().alias("n")]))
-#> g  mean  n
 #> a  1.5   1
 #> b  3.0   2
 #> 2 rows x 3 cols
-xs = df.column("x").unwrap().flts
-filled = [0.0 if isnan(v) else v for v in xs]
-fixed = DataFrame(
-    ["g", "x"],
-    [df.column("g").unwrap(), Column("float", [], filled, [], [])],
-    df.height,
-)
+print(df.filter(column("x").is_na()).height)
+#> 1
+fixed = df.with_column("x", column("x").fillna(lit_f(0.0)))
 print(fixed.column("x").unwrap().flts)
 #> [1.5, 0.0, 2.0, 4.0]
 ```
 
 ## Writing out
 
-- `write_df(df, path)`: CSV with a header, always comma-separated
-  whatever the extension; NaN is written `nan` (pandas writes an empty
-  field), which `read_df` reads back as missing.
+- `write_df(df, path)`: a header and the rows, tab-separated for a
+  `.tsv` or `.tab` path, comma-separated otherwise; NaN is written as an
+  empty field, as pandas does, which `read_df` reads back as missing.
 - `write_parquet(df, path)`: parquet (snappy), compiled programs and
   `pat run`.
 - `write_csv(path, rows, sep)`: any `list[list[str]]`, with a `char`
-  separator (`'\t'`), quoting fields as needed: the way to a TSV or to a
-  layout of your own.
+  separator (`'\t'`), quoting fields as needed: the way to a layout of
+  your own.
 
 ```pat
 var df = DataFrame(
@@ -312,7 +313,7 @@ write_df(df, "out.csv")
 print(read_file("out.csv")?)
 #> k,x
 #> a,0.5
-#> b,nan
+#> b,
 #>
 write_parquet(df, "out.parquet")
 print(read_parquet("out.parquet").schema())
@@ -361,7 +362,7 @@ print(mean(ys), median(ys), f"{sd(ys):.3f}")
 #> 4.0 3.5 2.608
 ```
 
-`describe` passes NaN into its statistics: drop the NaN rows before it.
+`describe` leaves the NaN cells out.
 
 ## Below the frame: rows and big files
 
@@ -401,21 +402,18 @@ print(total)
 ## Habits that do not carry over
 
 - **Python operators on columns.** pandas' `df.a > 3` is
-  `column("a").gt(lit_i(3))`. `column("a") > lit_i(3)` is a plain
-  `bool`, not an expression: `filter` rejects it with the compile error
-  `expected DfExpr, found bool`; a bare `3` where a
+  `column("a").gt(lit_i(3))`. `column("a") > lit_i(3)` is a compile
+  error naming the method, as are `==`, `not`, `and` and `or` (write
+  `.eq`, `~`, `&`, `|`); a bare `3` where a
   `DfExpr` is expected is `expected DfExpr, found int`.
 - **Indexing.** `df["a"]` is `DataFrame is not indexable`: use
   `df.column("a").unwrap()` for the cells, `column("a")` in an
   expression.
 - **`?` on a column.** `df.column("a")` is an `Option`: `?` is a compile
   error, write `.unwrap()`.
-- **NaN-skipping reductions.** pandas' `sum`, `mean`, `count` and
-  `describe` skip NaN; pat's propagate it (see Missing values).
 - **Mutating in place.** There is no `inplace=True` and no
   `df["c"] = ...`: every verb returns a new frame; rebind a `var`
   (`df = df.with_column(...)`).
-- **Several sort keys, a list of keys, `apply`, `pivot`, `merge(how=
-  "left")`, `concat`.** None exists: chain sorts as above, loop over the
-  columns' lists in pat for the rest, and build a new `DataFrame` from
-  the columns you computed.
+- **Joining on a list of keys, `apply`, `pivot`, `concat`.** None
+  exists: loop over the columns' lists in pat, and build a new
+  `DataFrame` from the columns you computed.

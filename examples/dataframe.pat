@@ -2,9 +2,10 @@
 
 A `DataFrame` is named columns of equal length; `column("name")` builds
 expressions (`column("amount") * column("qty")`, `.gt(lit_i(500))`),
-aggregations (`.sum()`, `.mean()`, `.count()`, `.min()`, `.max()` with
-`.alias(...)`). The verbs are dplyr's: filter, select, with_column,
-agg(keys, exprs), sort, head, join, drop_columns.
+aggregations (`.sum()`, `.mean()`, `.count()`, `.min()`, `.max()`,
+`.median()`, `.sd()`, `.variance()` with `.alias(...)`). The verbs are
+dplyr's: filter, select, with_column, agg(keys, exprs), sort,
+sort_values, head, join, drop_columns.
 """
 
 from std.dataframe import DataFrame, column, lit_f, lit_i, lit_s, read_df, write_df

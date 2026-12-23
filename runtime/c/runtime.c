@@ -6778,9 +6778,67 @@ void pat_df_gather(char k, int64_t sw, int64_t iw, int64_t ow, int64_t n) {
     O->len = n;
 }
 
-/* a float's bits mapped to a uint64 with the same order */
+/* the [lo, hi) range of a gather whose index -1 is a missing cell, as
+ * read_df stores one: NaN in a float output (an int source's values are
+ * converted), "" in a str one: 0 */
+int64_t pat_df_gather_na(int64_t k, int64_t sw, int64_t iw, int64_t ow, int64_t lo, int64_t hi) {
+    ListData *S = df_ld(sw), *I = df_ld(iw), *O = df_ld(ow);
+    if (k == 'b') {
+        Obj *none = (Obj *)box_str_n((char *)calloc(1, 1), 0, -1);
+        for (int64_t i = lo; i < hi; i++) {
+            int64_t j = I->items[i].i;
+            Obj *e = j < 0 ? none : (Obj *)S->items[j].p;
+            pat_retain(e);
+            O->items[i].p = e;
+        }
+        pat_release(none);
+        return 0;
+    }
+    for (int64_t i = lo; i < hi; i++) {
+        int64_t j = I->items[i].i;
+        df_set_f(&O->items[i], j < 0 ? NAN : df_get_f((char)k, S->items, j));
+    }
+    return 0;
+}
+
+/* out[i] = a[i], or f[i] where a[i] is missing (NaN, or "" for a str);
+ * packed = a's kind | f's kind << 8 | one << 16 (one: f is one cell, for
+ * every row) */
+void pat_df_fillna(int64_t packed, int64_t aw, int64_t fw, int64_t ow, int64_t n) {
+    char ka = (char)(packed & 0xff), kf = (char)((packed >> 8) & 0xff);
+    int64_t step = ((packed >> 16) & 1) ? 0 : 1;
+    ListData *A = df_ld(aw), *F = df_ld(fw), *O = df_ld(ow);
+    if (ka == 'b') {
+        for (int64_t i = 0; i < n; i++) {
+            Obj *e = (Obj *)A->items[i].p;
+            if (str_meta(e)->bytes == 0) e = (Obj *)F->items[i * step].p;
+            pat_retain(e);
+            O->items[i].p = e;
+        }
+        return;
+    }
+    for (int64_t i = 0; i < n; i++) {
+        double x = df_slot_f(A->items[i]);
+        df_set_f(&O->items[i], x != x ? df_get_f(kf, F->items, i * step) : x);
+    }
+}
+
+/* a bool per cell of a: whether it is missing (is_na), or for a bool list
+ * with neg its negation */
+void pat_df_flags(int64_t k, int64_t aw, int64_t ow, int64_t n, int64_t neg) {
+    ListData *A = df_ld(aw), *O = df_ld(ow);
+    for (int64_t i = 0; i < n; i++) {
+        if (neg) O->items[i].i = A->items[i].i == 0;
+        else if (k == 'f') O->items[i].i = isnan(df_slot_f(A->items[i])) != 0;
+        else if (k == 'b') O->items[i].i = str_meta((Obj *)A->items[i].p)->bytes == 0;
+        else O->items[i].i = 0;
+    }
+}
+
+/* a float's bits mapped to a uint64 with the same order (-0.0 is 0.0) */
 static uint64_t df_sortable_f(double d) {
     uint64_t u;
+    d += 0.0;
     memcpy(&u, &d, 8);
     return (u & 0x8000000000000000ULL) ? ~u : (u | 0x8000000000000000ULL);
 }
@@ -6811,28 +6869,6 @@ static void df_radix_sort(uint64_t *keys, int64_t *idx, int64_t n) {
         int64_t *si = ci; ci = ti2; ti2 = si;
     }
     free(tk); free(ti); free(cnt);
-}
-
-/* the row indices sorting the key column; descending reverses the whole
- * order (as the pat path's __pairs_idx does) */
-void pat_df_sort_idx(char k, int64_t kw, int64_t ow, int64_t n, int64_t desc) {
-    ListData *K = df_ld(kw), *O = df_ld(ow);
-    uint64_t *keys = (uint64_t *)malloc((size_t)(n > 0 ? n : 1) * 8);
-    int64_t *idx = (int64_t *)malloc((size_t)(n > 0 ? n : 1) * 8);
-    if (!keys || !idx) pat_panic_msg("out of memory");
-    for (int64_t i = 0; i < n; i++) {
-        idx[i] = i;
-        if (k == 'f') keys[i] = df_sortable_f(df_slot_f(K->items[i]));
-        else keys[i] = (uint64_t)K->items[i].i;
-    }
-    df_radix_sort(keys, idx, n);
-    if (desc) {
-        for (int64_t i = 0; i < n; i++) O->items[i].i = idx[n - 1 - i];
-    } else {
-        for (int64_t i = 0; i < n; i++) O->items[i].i = idx[i];
-    }
-    O->len = n;
-    free(keys); free(idx);
 }
 
 /* `p.parse_float(i, j)` (std.ptr; runtime/core/str.pat's __ptr_parse_float):
@@ -7835,7 +7871,7 @@ void pat_df_concat(int64_t ow, int64_t parts_word, int64_t nparts) {
 
 /* ----- group-by (agg) kernels ----- */
 
-enum { AGG_SUM = 0, AGG_MEAN, AGG_COUNT, AGG_MIN, AGG_MAX };
+enum { AGG_SUM = 0, AGG_MEAN, AGG_COUNT, AGG_MIN, AGG_MAX, AGG_MEDIAN, AGG_SD, AGG_VAR };
 
 static uint64_t df_fnv(const char *v, int64_t n) {
     uint64_t h = 1469598103934665603ULL;
@@ -7858,6 +7894,8 @@ typedef struct {
     int64_t *lc;    /* per local gid: row count, when has_lc */
     int64_t *gc;    /* per global gid: row count (merge's M only) */
     int has_lc;     /* lc was counted (low-cardinality chunk) */
+    int64_t ones;   /* the gid of the key ~0 (an int -1), whose h + 1 is the
+                     * empty slot's mark; -1: not seen */
 } GidTab;
 
 static void gidtab_init(GidTab *T, char k, int64_t cap) {
@@ -7875,6 +7913,7 @@ static void gidtab_init(GidTab *T, char k, int64_t cap) {
     T->lc = (int64_t *)calloc((size_t)cap, 8);
     T->gc = NULL;
     T->has_lc = 0;
+    T->ones = -1;
     if (!T->hk || !T->gv || !T->lh || !T->lc || (isb && (!T->ls || !T->hs))) pat_panic_msg("out of memory");
 }
 
@@ -7935,6 +7974,17 @@ static uint64_t gid_hash(char k, ListData *K, int64_t i, Obj **psv) {
  * grows when loaded past 70%) */
 static int64_t gidtab_gid(GidTab *T, uint64_t h, Obj *sv) {
     uint64_t key = h + 1; /* hk[j] == 0 marks an empty slot */
+    if (key == 0) {
+        if (!T->hs) { /* the key -1: beside the table */
+            if (T->ones >= 0) return T->ones;
+            if ((T->ng + 1) * 10 >= T->cap * 7) gidtab_grow(T);
+            T->lh[T->ng] = key;
+            T->ones = T->ng++;
+            return T->ones;
+        }
+        h--; /* a str's hash: its neighbour's (the texts are compared) */
+        key = h + 1;
+    }
     int64_t j = (int64_t)(h & (uint64_t)(T->cap - 1));
     for (;;) {
         if (T->hk[j] == 0) {
@@ -8049,6 +8099,56 @@ int64_t pat_df_firsts(int64_t bw, int64_t ng) {
     return ow;
 }
 
+/* the k-th smallest (from 0) of x[0..n), no NaN: x is partitioned
+ * around it (quickselect) */
+static double df_kth(double *x, int64_t n, int64_t k) {
+    int64_t lo = 0, hi = n - 1;
+    while (lo < hi) {
+        double a = x[lo], b = x[lo + (hi - lo) / 2], c = x[hi];
+        double p = a < b ? (b < c ? b : (a < c ? c : a)) : (a < c ? a : (b < c ? c : b));
+        int64_t i = lo, j = hi;
+        while (i <= j) {
+            while (x[i] < p) i++;
+            while (p < x[j]) j--;
+            if (i <= j) { double t = x[i]; x[i] = x[j]; x[j] = t; i++; j--; }
+        }
+        if (k <= j) hi = j;
+        else if (k >= i) lo = i;
+        else break;
+    }
+    return x[k];
+}
+
+/* the median of x[0..n), no NaN: the middle value, the mean of the two
+ * middle ones for an even n; NaN for none */
+static double df_median(double *x, int64_t n) {
+    if (n == 0) return NAN;
+    double hi = df_kth(x, n, n / 2);
+    if (n % 2 == 1) return hi;
+    double lo = x[0]; /* the largest below the middle */
+    for (int64_t i = 1; i < n / 2; i++) if (x[i] > lo) lo = x[i];
+    return (lo + hi) / 2.0;
+}
+
+/* the sample variance of x[0..n) (n - 1), std.stats' variance: the sum of
+ * the squared distances to the mean, in order; NaN below two values. No
+ * fused multiply-add: every mode gives the same bits. */
+#if defined(__GNUC__) && !defined(__clang__)
+__attribute__((optimize("fp-contract=off")))
+#endif
+static double df_variance(const double *x, int64_t n) {
+    if (n < 2) return NAN;
+    double m = 0.0, acc = 0.0;
+    for (int64_t i = 0; i < n; i++) m += x[i];
+    m /= (double)n;
+    for (int64_t i = 0; i < n; i++) {
+        double d = x[i] - m;
+        double q = d * d;
+        acc += q;
+    }
+    return acc / (double)(n - 1);
+}
+
 /* aggregate the arg list over the groups [glo, ghi) of the group
  * buffer; packed = arg storage kind | op<<8 (AGG_*). Returns the
  * result list's box word ('i', 'f' or 'b' for str min/max). */
@@ -8057,9 +8157,30 @@ int64_t pat_df_agg_groups(int64_t aw, int64_t bw, int64_t ng, int64_t packed, in
     int op = (int)((packed >> 8) & 0xff);
     ListData *A = df_ld(aw), *B = df_ld(bw);
     int64_t m = ghi - glo;
-    char rk = (op == AGG_COUNT) ? 'i' : (ak == 'f') ? 'f' : (ak == 'b') ? 'b' : (op == AGG_MEAN) ? 'f' : 'i';
+    char rk = (op == AGG_COUNT) ? 'i' : (ak == 'f') ? 'f' : (ak == 'b') ? 'b' : (op == AGG_MEAN || op >= AGG_MEDIAN) ? 'f' : 'i';
     int64_t ow = (int64_t)pat_df_list_new_nz(rk, m);
     ListData *O = df_ld(ow);
+    if (op >= AGG_MEDIAN) {
+        /* each group's values gathered (NaN skipped), then reduced */
+        int64_t most = 1;
+        for (int64_t g = glo; g < ghi; g++) {
+            int64_t c = B->items[g + 1].i - B->items[g].i;
+            if (c > most) most = c;
+        }
+        double *x = (double *)malloc((size_t)most * sizeof(double));
+        if (!x) pat_panic_msg("out of memory");
+        for (int64_t g = glo; g < ghi; g++) {
+            int64_t k = 0;
+            for (int64_t t = B->items[g].i; t < B->items[g + 1].i; t++) {
+                double v = df_get_f(ak, A->items, B->items[ng + 1 + t].i);
+                if (!isnan(v)) x[k++] = v;
+            }
+            double r = op == AGG_MEDIAN ? df_median(x, k) : df_variance(x, k);
+            df_set_f(&O->items[g - glo], op == AGG_SD ? sqrt(r) : r);
+        }
+        free(x);
+        return ow;
+    }
     for (int64_t g = glo; g < ghi; g++) {
         int64_t o0 = B->items[g].i, o1 = B->items[g + 1].i;
         int64_t j = g - glo;
@@ -8114,7 +8235,7 @@ int64_t pat_df_agg_groups(int64_t aw, int64_t bw, int64_t ng, int64_t packed, in
         int64_t acci = A->items[B->items[ng + 1 + o0].i].i;
         for (int64_t t = o0 + 1; t < o1; t++) {
             int64_t x = A->items[B->items[ng + 1 + t].i].i;
-            if (op == AGG_SUM) acci += x;
+            if (op == AGG_SUM) { if (__builtin_add_overflow(acci, x, &acci)) pat_int_overflow(); }
             else if (op == AGG_MIN) { if (x < acci) acci = x; }
             else { if (x > acci) acci = x; }
         }
@@ -8151,14 +8272,84 @@ int64_t pat_df_list_concat(int64_t pw) {
 
 /* ----- sort-range and merge kernels (the native path of DataFrame.sort) ----- */
 
-static uint64_t df_keybits(char k, Slot s) {
-    if (k == 'f') return df_sortable_f(df_slot_f(s));
-    return (uint64_t)s.i;
+/* a key cell's sort bits, for ascending unsigned order in both
+ * directions: NaN is all ones (last, ascending or descending), -0.0 is
+ * 0.0, a descending key's bits are inverted. A str's are its first 8
+ * bytes: two equal ones are told apart by df_row_cmp. */
+static inline uint64_t df_keybits(char k, Slot s, int desc) {
+    uint64_t u;
+    if (k == 'f') {
+        double d = df_slot_f(s);
+        if (d != d) return ~0ULL;
+        u = df_sortable_f(d);
+    } else if (k == 'b') {
+        Obj *e = (Obj *)s.p;
+        int64_t n = str_meta(e)->bytes;
+        u = 0;
+        for (int i = 0; i < 8; i++) u = (u << 8) | (i < n ? (uint8_t)e->u.s[i] : 0);
+    } else {
+        u = (uint64_t)s.i ^ 0x8000000000000000ULL;
+    }
+    return desc ? ~u : u;
 }
 
-/* sort key[lo..lo+n); the result is the new list of global indices.
- * Returns the new list's box word. */
-int64_t pat_df_sort_range(char k, int64_t kw, int64_t lo, int64_t n, int64_t desc) {
+/* the order of rows a and b of the key list K, whose sort bits are ka and
+ * kb: negative when a comes first, 0 for equal keys */
+static inline int df_row_cmp(char k, ListData *K, uint64_t ka, int64_t a, uint64_t kb, int64_t b, int desc) {
+    if (ka != kb) return ka < kb ? -1 : 1;
+    if (k != 'b') return 0;
+    Obj *x = (Obj *)K->items[a].p, *y = (Obj *)K->items[b].p;
+    if (x == y) return 0;
+    int64_t nx = str_meta(x)->bytes, ny = str_meta(y)->bytes;
+    int c = memcmp(x->u.s, y->u.s, (size_t)(nx < ny ? nx : ny));
+    if (c == 0) c = nx < ny ? -1 : nx > ny;
+    return desc ? -c : c;
+}
+
+/* a stable merge sort of (bits, row) pairs by df_row_cmp, for str keys:
+ * runs of 8 by insertion, then merged; keys/idx hold the result */
+static void df_merge_sort(char k, ListData *K, uint64_t *keys, int64_t *idx, int64_t n, int desc) {
+    for (int64_t lo = 0; lo < n; lo += 8) {
+        int64_t hi = lo + 8 < n ? lo + 8 : n;
+        for (int64_t i = lo + 1; i < hi; i++) {
+            uint64_t kb = keys[i];
+            int64_t r = idx[i], j = i;
+            while (j > lo && df_row_cmp(k, K, keys[j - 1], idx[j - 1], kb, r, desc) > 0) {
+                keys[j] = keys[j - 1]; idx[j] = idx[j - 1];
+                j--;
+            }
+            keys[j] = kb; idx[j] = r;
+        }
+    }
+    if (n <= 8) return;
+    uint64_t *tk = (uint64_t *)malloc((size_t)n * 8);
+    int64_t *ti = (int64_t *)malloc((size_t)n * 8);
+    if (!tk || !ti) pat_panic_msg("out of memory");
+    uint64_t *ck = keys, *ok = tk;
+    int64_t *ci = idx, *oi = ti;
+    for (int64_t w = 8; w < n; w *= 2) {
+        for (int64_t lo = 0; lo < n; lo += 2 * w) {
+            int64_t mid = lo + w < n ? lo + w : n, hi = lo + 2 * w < n ? lo + 2 * w : n;
+            int64_t i = lo, j = mid;
+            for (int64_t at = lo; at < hi; at++) {
+                int b = i >= mid || (j < hi && df_row_cmp(k, K, ck[i], ci[i], ck[j], ci[j], desc) > 0);
+                int64_t f = b ? j++ : i++;
+                ok[at] = ck[f]; oi[at] = ci[f];
+            }
+        }
+        uint64_t *sk = ck; ck = ok; ok = sk;
+        int64_t *si = ci; ci = oi; oi = si;
+    }
+    if (ck != keys) {
+        memcpy(keys, ck, (size_t)n * 8);
+        memcpy(idx, ci, (size_t)n * 8);
+    }
+    free(tk); free(ti);
+}
+
+/* sort key[lo..lo+n), NaN last and equal keys in row order, ascending or
+ * descending: the new list of global indices. Returns its box word. */
+int64_t pat_df_sort_range(int64_t k, int64_t kw, int64_t lo, int64_t n, int64_t desc) {
     ListData *K = df_ld(kw);
     int64_t ow = (int64_t)pat_df_list_new_nz('i', n);
     ListData *O = df_ld(ow);
@@ -8167,37 +8358,29 @@ int64_t pat_df_sort_range(char k, int64_t kw, int64_t lo, int64_t n, int64_t des
     if (!keys || !idx) pat_panic_msg("out of memory");
     for (int64_t i = 0; i < n; i++) {
         idx[i] = lo + i;
-        keys[i] = df_keybits(k, K->items[lo + i]);
+        keys[i] = df_keybits(k, K->items[lo + i], (int)desc);
     }
-    df_radix_sort(keys, idx, n);
-    if (desc) {
-        for (int64_t i = 0; i < n; i++) O->items[i].i = idx[n - 1 - i];
-    } else {
-        for (int64_t i = 0; i < n; i++) O->items[i].i = idx[i];
-    }
+    if (k == 'b') df_merge_sort(k, K, keys, idx, n, (int)desc);
+    else df_radix_sort(keys, idx, n);
+    for (int64_t i = 0; i < n; i++) O->items[i].i = idx[i];
     free(keys); free(idx);
     return ow;
 }
 
 typedef struct { uint64_t kb; int64_t idx; int64_t part; } df_heap_ent;
 
-/* does a win over b? asc: smaller (key, idx) — a stable merge, parts in
- * row order. desc: larger key; ties go to the earlier part, matching the
- * pat path's __merge_two (each part is itself fully reversed) */
-static int df_heap_wins(df_heap_ent a, df_heap_ent b, int64_t desc) {
-    if (desc) {
-        if (a.kb != b.kb) return a.kb > b.kb;
-        return a.part < b.part;
-    }
-    if (a.kb != b.kb) return a.kb < b.kb;
-    return a.idx < b.idx;
+/* does a win over b? The key's order, equal keys in row order (the parts
+ * are row ranges): a stable merge */
+static int df_heap_wins(char k, ListData *K, df_heap_ent a, df_heap_ent b, int desc) {
+    int c = df_row_cmp(k, K, a.kb, a.idx, b.kb, b.idx, desc);
+    return c ? c < 0 : a.idx < b.idx;
 }
 
-static void df_heap_sift(df_heap_ent *h, int64_t hn, int64_t i, int64_t desc) {
+static void df_heap_sift(char k, ListData *K, df_heap_ent *h, int64_t hn, int64_t i, int desc) {
     for (;;) {
         int64_t l = 2 * i + 1, r = 2 * i + 2, w = i;
-        if (l < hn && df_heap_wins(h[l], h[w], desc)) w = l;
-        if (r < hn && df_heap_wins(h[r], h[w], desc)) w = r;
+        if (l < hn && df_heap_wins(k, K, h[l], h[w], desc)) w = l;
+        if (r < hn && df_heap_wins(k, K, h[r], h[w], desc)) w = r;
         if (w == i) return;
         df_heap_ent t = h[i]; h[i] = h[w]; h[w] = t;
         i = w;
@@ -8205,12 +8388,12 @@ static void df_heap_sift(df_heap_ent *h, int64_t hn, int64_t i, int64_t desc) {
 }
 
 /* k-way merge of the sorted global-index lists in parts (a list of int
- * lists) by the key column, into the preallocated ow (length n).
- * pk = key storage kind | desc<<8. Descending is the full reverse of
- * ascending (ties included), as the pat path's reverse does. */
-void pat_df_merge(int64_t pk, int64_t partsw, int64_t kw, int64_t ow, int64_t n, int64_t desc) {
-    char k = (char)(pk & 0xff);
+ * lists, each a row range's pat_df_sort_range) by the key column, into
+ * the preallocated ow (length n). */
+void pat_df_merge(int64_t k, int64_t partsw, int64_t kw, int64_t ow, int64_t n, int64_t desc) {
     ListData *P = df_ld(partsw), *K = df_ld(kw), *O = df_ld(ow);
+    (void)n;
+    int d = (int)desc;
     int64_t np = P->len;
     df_heap_ent *h = (df_heap_ent *)malloc((size_t)(np > 0 ? np : 1) * sizeof(df_heap_ent));
     int64_t *pos = (int64_t *)calloc((size_t)(np > 0 ? np : 1), 8);
@@ -8219,13 +8402,13 @@ void pat_df_merge(int64_t pk, int64_t partsw, int64_t kw, int64_t ow, int64_t n,
     for (int64_t p = 0; p < np; p++) {
         ListData *S = df_ld(P->items[p].i);
         if (S->len > 0) {
-            h[hn].kb = df_keybits(k, K->items[S->items[0].i]);
+            h[hn].kb = df_keybits(k, K->items[S->items[0].i], d);
             h[hn].idx = S->items[0].i;
             h[hn].part = p;
             hn++;
         }
     }
-    for (int64_t i = hn / 2 - 1; i >= 0; i--) df_heap_sift(h, hn, i, desc);
+    for (int64_t i = hn / 2 - 1; i >= 0; i--) df_heap_sift(k, K, h, hn, i, d);
     int64_t at = 0;
     while (hn > 0) {
         df_heap_ent top = h[0];
@@ -8235,14 +8418,13 @@ void pat_df_merge(int64_t pk, int64_t partsw, int64_t kw, int64_t ow, int64_t n,
         ListData *S = df_ld(P->items[p].i);
         pos[p]++;
         if (pos[p] < S->len) {
-            h[0].kb = df_keybits(k, K->items[S->items[pos[p]].i]);
+            h[0].kb = df_keybits(k, K->items[S->items[pos[p]].i], d);
             h[0].idx = S->items[pos[p]].i;
             h[0].part = p;
-            df_heap_sift(h, hn, 0, desc);
         } else {
             h[0] = h[--hn];
-            if (hn > 0) df_heap_sift(h, hn, 0, desc);
         }
+        if (hn > 0) df_heap_sift(k, K, h, hn, 0, d);
     }
     O->len = at;
     free(h); free(pos);
@@ -8275,6 +8457,7 @@ static uint64_t df_join_key(char k, ListData *L, int64_t i, Obj **sv) {
         uint64_t h;
         memcpy(&h, &d, 8);
         if (h == 0x8000000000000000ULL) h = 0;
+        if (d != d) h = 0x7ff8000000000000ULL; /* a NaN key matches a NaN key */
         *sv = NULL;
         return h;
     }
@@ -8352,11 +8535,13 @@ void pat_df_join_free(int64_t h) {
 
 /* probe the left rows [lo, hi) against the table; returns a 2-element
  * box list [lp, rp] of the matching index pairs (left row, right row),
- * in left-row order and, per left row, right-row order.
- * hpack = handle | key kind << 32 */
+ * in left-row order and, per left row, right-row order. With keep, a
+ * left row without a match gives the pair (row, -1).
+ * hpack = handle | key kind << 32 | keep << 40 */
 int64_t pat_df_join_probe(int64_t hpack, int64_t lw, int64_t lo, int64_t hi) {
     int64_t hnd = hpack & 0xffffffffLL;
     char k = (char)((hpack >> 32) & 0xff);
+    int keep = (int)((hpack >> 40) & 1);
     JoinTab *T = (JoinTab *)g_join_tabs[hnd];
     ListData *L = df_ld(lw);
     /* one pass: the output is capped by the chunk's row count */
@@ -8375,9 +8560,9 @@ int64_t pat_df_join_probe(int64_t hpack, int64_t lw, int64_t lo, int64_t hi) {
             if (df_join_slot_eq(T, j, h, sv)) { slot = j; break; }
             j = (j + 1) & (T->cap - 1);
         }
-        if (slot < 0) continue;
-        int64_t c = 0;
-        for (int64_t t = T->head[slot]; t >= 0; t = T->nxt[t]) c++;
+        if (slot < 0 && !keep) continue;
+        int64_t c = slot < 0;
+        for (int64_t t = slot < 0 ? -1 : T->head[slot]; t >= 0; t = T->nxt[t]) c++;
         if (at + c > cap) {
             while (at + c > cap) cap *= 2;
             LP->items = (Slot *)realloc(LP->items, (size_t)cap * sizeof(Slot));
@@ -8387,7 +8572,11 @@ int64_t pat_df_join_probe(int64_t hpack, int64_t lw, int64_t lo, int64_t hi) {
             if (!LP->items || !RP->items) pat_panic_msg("out of memory");
         }
         int64_t p = at + c - 1; /* head-inserted chain: emit reversed */
-        for (int64_t t = T->head[slot]; t >= 0; t = T->nxt[t]) {
+        if (slot < 0) {
+            LP->items[p].i = i;
+            RP->items[p].i = -1;
+        }
+        for (int64_t t = slot < 0 ? -1 : T->head[slot]; t >= 0; t = T->nxt[t]) {
             LP->items[p].i = i;
             RP->items[p].i = t;
             p--;
@@ -8422,28 +8611,6 @@ int64_t pat_df_share_cols(int64_t cw) {
     return ow;
 }
 
-/* merge two sorted global-index lists by the key column; ties keep the
- * left list's row (the reference __merge_two's semantics), descending
- * included. pk = key kind | desc<<8. Returns the new list's box word. */
-int64_t pat_df_merge2(int64_t pk, int64_t aw, int64_t bw, int64_t kw, int64_t desc) {
-    char k = (char)(pk & 0xff);
-    ListData *A = df_ld(aw), *B = df_ld(bw), *K = df_ld(kw);
-    int64_t n = A->len + B->len;
-    int64_t ow = (int64_t)pat_df_list_new_nz('i', n);
-    ListData *O = df_ld(ow);
-    int64_t i = 0, j = 0, at = 0;
-    while (i < A->len && j < B->len) {
-        int64_t ai = A->items[i].i, bj = B->items[j].i;
-        uint64_t ka = df_keybits(k, K->items[ai]), kb = df_keybits(k, K->items[bj]);
-        int take_a = desc ? (ka >= kb) : (ka <= kb);
-        O->items[at++].i = take_a ? ai : bj;
-        if (take_a) i++; else j++;
-    }
-    while (i < A->len) { O->items[at].i = A->items[i].i; at++; i++; }
-    while (j < B->len) { O->items[at].i = B->items[j].i; at++; j++; }
-    return ow;
-}
-
 /* out[p] = sel[idx[p]]: compose two row selections (a filter/sort/head on
  * an already-selected frame). Returns the new 'i' list's box word. */
 int64_t pat_df_compose_into(int64_t sw, int64_t iw, int64_t ow, int64_t lo, int64_t hi) {
@@ -8459,26 +8626,27 @@ int64_t pat_df_compose(int64_t sw, int64_t iw) {
     return ow;
 }
 
-/* a before b in a full sort's order: key ascending, or descending when
- * desc (descending = ascending reversed, so ties by index descending) */
-static int topk_before(uint64_t ka, int64_t ia, uint64_t kb, int64_t ib, int desc) {
-    if (ka != kb) return desc ? (ka > kb) : (ka < kb);
-    return desc ? (ia > ib) : (ia < ib);
+/* a before b in a full sort's order: the key's, equal keys in row order */
+static inline int topk_before(char k, ListData *K, uint64_t ka, int64_t ia, uint64_t kb, int64_t ib, int desc) {
+    int c = df_row_cmp(k, K, ka, ia, kb, ib, desc);
+    return c ? c < 0 : ia < ib;
 }
 
 /* qsort's comparator reads the keys here: per thread (two tasks may sort
  * at once) */
 static __thread uint64_t *g_topk_bits;
+static __thread ListData *g_topk_keys;
+static __thread char g_topk_kind;
 static __thread int g_topk_desc;
 static int topk_cmp(const void *pa, const void *pb) {
     int64_t a = *(const int64_t *)pa, b = *(const int64_t *)pb;
-    return topk_before(g_topk_bits[a], a, g_topk_bits[b], b, g_topk_desc) ? -1 : 1;
+    return topk_before(g_topk_kind, g_topk_keys, g_topk_bits[a], a, g_topk_bits[b], b, g_topk_desc) ? -1 : 1;
 }
 
 /* top-k: the k best key indices in sorted-head order — the first k of a
  * full sort. One pass: quickselect at k with the sort's comparator, then
  * qsort the k survivors. Returns the new 'i' list's box word. */
-int64_t pat_df_topk(char k, int64_t kw, int64_t kk, int64_t desc) {
+int64_t pat_df_topk(int64_t k, int64_t kw, int64_t kk, int64_t desc) {
     ListData *K = df_ld(kw);
     int64_t n = K->len;
     int64_t top = kk;
@@ -8490,7 +8658,7 @@ int64_t pat_df_topk(char k, int64_t kw, int64_t kk, int64_t desc) {
     uint64_t *bits = (uint64_t *)malloc((size_t)n * 8);
     int64_t *idx = (int64_t *)malloc((size_t)n * 8);
     if (!bits || !idx) pat_panic_msg("out of memory");
-    for (int64_t i = 0; i < n; i++) { bits[i] = df_keybits(k, K->items[i]); idx[i] = i; }
+    for (int64_t i = 0; i < n; i++) { bits[i] = df_keybits(k, K->items[i], (int)desc); idx[i] = i; }
     int64_t lo = 0, hi = n - 1;
     while (lo < hi) {
         int64_t mid = lo + (hi - lo) / 2;
@@ -8498,8 +8666,8 @@ int64_t pat_df_topk(char k, int64_t kw, int64_t kk, int64_t desc) {
         int64_t pi = idx[mid];
         int64_t i = lo, j = hi;
         while (i <= j) {
-            while (topk_before(bits[idx[i]], idx[i], pb, pi, desc)) i++;
-            while (topk_before(pb, pi, bits[idx[j]], idx[j], desc)) j--;
+            while (topk_before(k, K, bits[idx[i]], idx[i], pb, pi, (int)desc)) i++;
+            while (topk_before(k, K, pb, pi, bits[idx[j]], idx[j], (int)desc)) j--;
             if (i <= j) { int64_t t = idx[i]; idx[i] = idx[j]; idx[j] = t; i++; j--; }
         }
         if (top - 1 <= j) hi = j;
@@ -8507,19 +8675,12 @@ int64_t pat_df_topk(char k, int64_t kw, int64_t kk, int64_t desc) {
         else break;
     }
     g_topk_bits = bits;
+    g_topk_keys = K;
+    g_topk_kind = k;
     g_topk_desc = (int)desc;
     qsort(idx, (size_t)top, sizeof(int64_t), topk_cmp);
     for (int64_t t = 0; t < top; t++) O->items[t].i = idx[t];
     free(bits); free(idx);
-    return ow;
-}
-
-/* the reversed index list (descending sort = ascending + reversed) */
-int64_t pat_df_reverse(int64_t iw) {
-    ListData *I = df_ld(iw);
-    int64_t ow = (int64_t)pat_df_list_new_nz('i', I->len);
-    ListData *O = df_ld(ow);
-    for (int64_t t = 0; t < I->len; t++) O->items[t].i = I->items[I->len - 1 - t].i;
     return ow;
 }
 

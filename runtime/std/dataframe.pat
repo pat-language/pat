@@ -6,15 +6,20 @@ A `DataFrame` is named columns of equal length (R's data.frame shape,
 Arrow's columnar layout): each `Column` is a kind tag ("int", "float",
 "str" or "bool") plus the cells in the matching list. There are no nulls:
 read_df reads a delimited file as pandas' read_csv does, a missing field
-(pandas' NA words) being NaN in a float column and "" in a str column.
+(pandas' NA words) being NaN in a float column and "" in a str column. A
+join's missing cells are stored the same way. `column(name)` and
+`columns()` give the columns at the frame's rows; the field `cols` is the
+storage, which a filter, a sort, a head or a join leaves as it is.
 
 Expressions are `DfExpr` trees: `column("name")` plus the arithmetic
 operators (`column("amount") * column("qty")`; a literal is `lit_i(2)` /
 `lit_f` / `lit_s` / `lit_b`), comparisons as methods
-(`column("amount").gt(lit_i(500))`), aggregations as methods (`.sum()`,
-`.mean()`, `.count()`, `.min()`, `.max()`) named with `.alias("...")`.
-The verbs are dplyr's: `filter`, `select`, `with_column`,
-`agg(keys, exprs)` (group_by + summarise in one), `sort`, `head`, `join`, `drop_columns`.
+(`column("amount").gt(lit_i(500))`), `~e` for not, `.is_na()` and
+`.fillna(e)` for the missing cells, aggregations as methods (`.sum()`,
+`.mean()`, `.count()`, `.min()`, `.max()`, `.median()`, `.sd()`,
+`.variance()`) named with `.alias("...")`. The verbs are dplyr's:
+`filter`, `select`, `with_column`, `agg(keys, exprs)` (group_by +
+summarise in one), `sort`, `sort_values`, `head`, `join`, `drop_columns`.
 
     from std.dataframe import column, read_df
 
@@ -27,7 +32,9 @@ Phase 1/2: eager, delimited text, in memory; the hot passes (parse, filter,
 join, sort, aggregation) run chunked over the task pool (`par_map`) when
 the frame is large. The loops compile with the program (or interpret in
 --interp). A missing column or a type mismatch raises ValueError; a bad
-CSV file is IoError.
+CSV file is IoError. A frame whose columns do not all have its height is
+refused by the first verb that reads it: a ValueError, raised by the verbs
+that declare it and a panic from the others.
 
 Phase 4: in the compiled modes (`__native()`) the inner loops of the
 vectorizable passes — column binops and comparisons, scalar broadcasts,
@@ -217,10 +224,10 @@ class Column:
 class DfExpr:
     """An expression tree the verbs evaluate against a frame.
 
-    kind: "col", "lit", "bin", "agg" or "alias".
+    kind: "col", "lit", "un", "bin", "agg" or "alias".
     name: the column name, the operator, the aggregation or the alias.
     lit: the literal, when kind is "lit".
-    left: the left child, when kind is "bin" or "agg".
+    left: the left child, when kind is "un", "bin", "agg" or "alias".
     right: the right child, when kind is "bin".
     """
     kind: str
@@ -292,6 +299,34 @@ class DfExpr:
         """
         return __bin("|", self.clone(), other.clone())
 
+    @trait(BitNot)
+    operator ~(self: DfExpr) -> DfExpr:
+        """`~self` (not: the rows a filter leaves out).
+
+        returns: the tree node.
+        """
+        return __un("~", self.clone())
+
+    def is_na(self) -> DfExpr:
+        """Whether each cell is missing, as read_df stores a missing field:
+        NaN in a float column, "" in a str column (never in an int or a
+        bool column).
+
+        returns: the bool node.
+        """
+        return __un("is_na", self.clone())
+
+    def fillna(self, other: DfExpr) -> DfExpr:
+        """`self`, with `other`'s cell where a cell is missing (is_na):
+        a literal or an expression of the frame. A float column takes
+        numbers, a str column strings; an int or a bool column has no
+        missing cell and stays as it is.
+
+        other: the replacement cells.
+        returns: the tree node.
+        """
+        return __bin("fillna", self.clone(), other.clone())
+
     def eq(self, other: DfExpr) -> DfExpr:
         """`self == other`.
 
@@ -355,7 +390,7 @@ class DfExpr:
         return __agg("mean", self.clone())
 
     def count(self) -> DfExpr:
-        """Row count, per group.
+        """Count of the cells that are not NaN, per group.
 
         returns: the aggregation node.
         """
@@ -374,6 +409,31 @@ class DfExpr:
         returns: the aggregation node.
         """
         return __agg("max", self.clone())
+
+    def median(self) -> DfExpr:
+        """Median of a numeric column, per group, as a float: the middle
+        value, the mean of the two middle ones for an even count. NaN is
+        skipped; NaN for a group without a value.
+
+        returns: the aggregation node.
+        """
+        return __agg("median", self.clone())
+
+    def sd(self) -> DfExpr:
+        """Sample standard deviation (n - 1: R's sd, pandas' std), per
+        group. NaN is skipped; NaN for fewer than two values.
+
+        returns: the aggregation node.
+        """
+        return __agg("sd", self.clone())
+
+    def variance(self) -> DfExpr:
+        """Sample variance (n - 1: R's and pandas' var), per group. NaN is
+        skipped; NaN for fewer than two values.
+
+        returns: the aggregation node.
+        """
+        return __agg("variance", self.clone())
 
     def alias(self, name: str) -> DfExpr:
         """Name the expression's output column.
@@ -433,6 +493,15 @@ def __bin(op: str, l: DfExpr, r: DfExpr) -> DfExpr:
     """
     return DfExpr("bin", op, None, Some(l.clone()), Some(r.clone()))
 
+def __un(op: str, arg: DfExpr) -> DfExpr:
+    """A unary node.
+
+    op: "~" or "is_na".
+    arg: the operand.
+    returns: the node.
+    """
+    return DfExpr("un", op, None, Some(arg.clone()), None)
+
 def __agg(op: str, arg: DfExpr) -> DfExpr:
     """An aggregation node.
 
@@ -447,8 +516,12 @@ class DataFrame:
     """A columnar table: named columns plus an optional row selection.
 
     names: the column names, in order.
-    cols: the columns, in the same order.
-    height: the row count of the view.
+    cols: the storage of the columns, in the same order: after a filter, a
+        sort, a head or a join its cells are not the frame's rows (`sels`
+        and `sort_by` say which are). `columns()` and `column(name)` give
+        the columns at the frame's rows.
+    height: the row count of the view; each column of a frame a program
+        builds has that many cells.
     sels: per-column row selections (late materialization): empty means
         every column is an identity view (column i's row r is cols[i]'s
         row r); otherwise sels[i] maps the view's rows to cols[i]'s rows
@@ -482,14 +555,30 @@ class DataFrame:
         """
         var i = __df_find(self, name)
         if i >= 0:
+            __df_must(__df_col_fault(self, i))
             return Some(__vcol(self, i))
         return None
+
+    def columns(self) -> list[Column]:
+        """Every column at the frame's rows, in the order of `names`: a
+        pending sort applied, the row selections of filter, head and join
+        gathered (the field `cols` is the storage behind them).
+
+        returns: one column per name, each of `height` cells.
+        """
+        __df_must(__df_fault(self))
+        var sv = __sorted_view(self)
+        var idxs: list[int] = []
+        for i in range(sv.names.len()):
+            idxs.append(i)
+        return __view_cols(sv, idxs)
 
     def schema(self) -> list[str]:
         """The columns as "name: kind" strings.
 
         returns: one string per column.
         """
+        __df_must(__df_fault(self))
         var out: list[str] = []
         for i in range(self.names.len()):
             out.append(self.names[i] + ": " + self.cols[i].kind)
@@ -502,6 +591,7 @@ class DataFrame:
         returns: the filtered frame.
         throws ValueError: the expression is not a bool column.
         """
+        __df_need(self)
         var idx: list[int] = []
         if __native():
             # late materialization: evaluate only the referenced columns at
@@ -525,15 +615,7 @@ class DataFrame:
                 )
                 __df_attach(fr_)
                 return fr_
-            var fr_ = DataFrame(
-                sv.names.clone(),
-                dfc_share_cols(sv.cols),
-                idx.len(),
-                __sels_after(sv, idx),
-                index = __df_ix(sv.index),
-            )
-            __df_attach(fr_)
-            return fr_
+            return __at_rows(sv, idx)
         var chunks = __chunk_ranges(self.height, __nchunks(self.height))
         if chunks.len() > 1:
             var parts = par_map(chunks, lambda c: __filter_range(self, e, c[0], c[1]))
@@ -556,6 +638,7 @@ class DataFrame:
         returns: the projected frame.
         throws ValueError: an expression fails.
         """
+        __df_need(self)
         var names: list[str] = []
         for e in exprs:
             names.append(__expr_name(e))
@@ -593,6 +676,7 @@ class DataFrame:
         returns: the extended frame.
         throws ValueError: the expression fails or has the wrong length.
         """
+        __df_need(self)
         var sv = __sorted_view(self)
         var refs0: list[str] = []
         var tv = __eval_frame(sv, __expr_cols(e, refs0))
@@ -646,6 +730,7 @@ class DataFrame:
         names: the columns to drop.
         returns: the frame.
         """
+        __df_must(__df_fault(self))
         var keep: list[int] = []
         for i in range(self.names.len()):
             var found = false
@@ -660,7 +745,7 @@ class DataFrame:
         var ss: list[list[int]] = []
         for i in keep:
             ns.append(sv.names[i].clone())
-            cs.append(sv.cols[i].clone())
+            cs.append(dfc_share(sv.cols[i]) if __native() else sv.cols[i].clone())
             if sv.sels.len() > 0:
                 ss.append(dfc_share_i(sv.sels[i]))
         var fr_ = DataFrame(ns, cs, sv.height, ss)
@@ -668,61 +753,31 @@ class DataFrame:
         return fr_
 
     def head(self, n: int) -> DataFrame:
-        """The first n rows (a top-k when a sort is pending on a numeric
-        key and n is small).
+        """The first n rows (a top-k when a sort is pending and n is
+        small).
 
         n: the row count.
         returns: the frame.
         """
+        __df_must(__df_fault(self))
         var n2 = n
         if n2 > self.height:
             n2 = self.height
         if n2 < 0:
             n2 = 0
         if __native():
-            var base = __share_frame(self)
-            if self.sort_by != "":
-                var bi = 0
-                while bi < self.names.len() and self.names[bi] != self.sort_by:
-                    bi += 1
-                var key = __vcol_raw(self, bi)
-                if key.kind != "str" and n2 > 0 and n2 * 4 < self.height:
-                    var tk = dfc_topk(key, n2, self.sort_desc)
-                    var fr_ = DataFrame(
-                        self.names.clone(),
-                        dfc_share_cols(self.cols),
-                        tk.len(),
-                        __sels_after(self, tk),
-                        "",
-                        false,
-                        index = __df_ix(self.index),
-                    )
-                    __df_attach(fr_)
-                    return fr_
-                base = __sorted_view(self)
+            if self.sort_by != "" and n2 > 0 and n2 * 4 < self.height:
+                var key = __vcol_raw(self, __df_scan(self.names, self.sort_by))
+                return __at_rows(self, dfc_topk(key, n2, self.sort_desc))
+            var base = __sorted_view(self)
             if base.sels.len() == 0 and n2 == base.height:
-                var fr_ = DataFrame(
-                    base.names.clone(),
-                    dfc_share_cols(base.cols),
-                    base.height,
-                    index = __df_ix(base.index),
-                )
-                __df_attach(fr_)
-                return fr_
+                return base
             var idx: list[int] = []
             var i = 0
             while i < n2:
                 idx.append(i)
                 i += 1
-            var fr_ = DataFrame(
-                base.names.clone(),
-                dfc_share_cols(base.cols),
-                n2,
-                __sels_after(base, idx),
-                index = __df_ix(base.index),
-            )
-            __df_attach(fr_)
-            return fr_
+            return __at_rows(base, idx)
         var idx: list[int] = []
         var i = 0
         while i < n2:
@@ -730,60 +785,68 @@ class DataFrame:
             i += 1
         return __take_frame(self, idx)
 
-    def sort(self, by: str, descending: bool) -> DataFrame throws ValueError:
-        """The rows sorted by a column. In compiled modes the permutation
-        is pending: the first read sorts, and head right after turns it
-        into a top-k.
+    def sort(self, by: str, descending: bool = false) -> DataFrame throws ValueError:
+        """The rows sorted by a column, as pandas' `sort_values(by,
+        kind="stable")`: NaN last in both directions, rows of equal keys
+        in their order. In compiled modes the permutation is pending: the
+        first read sorts, and head right after turns it into a top-k.
 
         by: the key column's name.
         descending: sort descending when true.
         returns: the sorted frame.
         throws ValueError: no such column.
         """
-        var found = false
-        var i = 0
-        while i < self.names.len():
-            if self.names[i] == by:
-                found = true
-            i += 1
-        if not found:
+        __df_need(self)
+        var at = __df_scan(self.names, by)
+        if at < 0:
             raise ValueError("sort: no column " + by)
-        if __native():
-            # pending sort: record the key, compute nothing
-            var base = __sorted_view(self)
-            var sels2: list[list[int]] = []
-            for s in base.sels:
-                sels2.append(dfc_share_i(s))
-            var fr_ = DataFrame(
-                base.names.clone(),
-                dfc_share_cols(base.cols),
-                base.height,
-                sels2,
-                by,
-                descending,
-                index = __df_ix(base.index),
+        if not __native():
+            return __take_frame(self, __sort_perm(self.cols[at], descending))
+        var base = __sorted_view(self)
+        if by == "":
+            # "" says no sort is pending: a column of that name sorts now
+            return __at_rows(base, __sort_perm(__vcol_raw(base, at), descending))
+        # pending sort: record the key, compute nothing
+        base.sort_by = by
+        base.sort_desc = descending
+        return base
+
+    def sort_values(
+        self,
+        by: list[str],
+        descending: list[bool] = [],
+    ) -> DataFrame throws ValueError:
+        """The rows sorted by several columns, as pandas' `sort_values`:
+        by the first key, rows equal on it by the second, and so on; NaN
+        last for each key in both directions, rows equal on every key in
+        their order.
+
+        by: the key columns' names (none: the rows as they are).
+        descending: for each key, sort descending when true; one entry
+            applies to every key, none sorts them all ascending.
+        returns: the sorted frame.
+        throws ValueError: no such column, or a number of directions that
+            is neither 0, 1 nor the number of keys.
+        """
+        __df_need(self)
+        var nd = descending.len()
+        if nd > 1 and nd != by.len():
+            raise ValueError(
+                f"sort_values: {by.len()} keys and {nd} directions: descending takes one entry per key, one for all of them, or none",
             )
-            __df_attach(fr_)
-            return fr_
-        var c = self.column(by)
-        match c:
-            case Some(key):
-                var n = key.len()
-                var k16 = __nchunks(n)
-                if k16 > 16:
-                    k16 = 16
-                var chunks = __chunk_ranges(n, k16)
-                var idx: list[int] = []
-                if chunks.len() > 1:
-                    var parts = par_map(chunks, lambda r: __sort_range(key, r[0], r[1], false))
-                    idx = __merge_sorted(parts, key, false)
-                else:
-                    idx = __sort_indices(key, false)
-                if descending:
-                    idx = __reverse_i(idx)
-                return __take_frame(self, idx)
-            case None:
-                raise ValueError("sort: no column " + by)
+        for k in by:
+            if __df_scan(self.names, k) < 0:
+                raise ValueError("sort_values: no column " + k)
+        # stable sorts from the last key to the first
+        var out = __share_frame(self)
+        var i = by.len()
+        while i > 0:
+            i -= 1
+            var d = false
+            if nd > 0:
+                d = descending[i] if nd > 1 else descending[0]
+            out = out.sort(by[i], d)
+        return out
 
     def agg(self, keys: list[str], exprs: list[DfExpr]) -> DataFrame throws ValueError:
         """Aggregate: one row per group of the key columns (group_by +
@@ -795,115 +858,34 @@ class DataFrame:
         throws ValueError: no such key column, or an expression is not an
             aggregation or fails.
         """
+        __df_need(self)
         var refs: list[str] = []
         for k in keys:
-            var found = false
-            for n in refs:
-                if n == k:
-                    found = true
-            if not found:
+            if __df_scan(self.names, k) < 0:
+                raise ValueError("agg: no column " + k)
+            if __df_scan(refs, k) < 0:
                 refs.append(k.clone())
         for e in exprs:
             refs = __expr_cols(e, refs)
-        var view_ok = __native() and keys.len() == 1 and __agg_args_plain(exprs)
-        var src = __eval_frame(self, refs)
-        var key_cols: list[Column] = []
-        var key_sel: list[list[int]] = []
-        if view_ok:
-            # keep the view: the gid kernels take the key column's selection
-            # and store storage rows in the group buffer, so the referenced
-            # columns are never gathered
-            src = __view_keep(self, refs)
-            for k in keys:
-                var i = 0
-                var found = false
-                while i < src.names.len():
-                    if src.names[i] == k:
-                        found = true
-                        key_cols.append(dfc_share(src.cols[i]))
-                        if src.sels.len() == src.cols.len():
-                            key_sel.append(dfc_share_i(src.sels[i]))
-                        else:
-                            key_sel.append([])
-                    i += 1
-                if not found:
-                    raise ValueError("agg: no column " + k)
-        else:
-            for k in keys:
-                var c = src.column(k)
-                match c:
-                    case Some(col):
-                        key_cols.append(dfc_share(col) if __native() else col.clone())
-                    case None:
-                        raise ValueError("agg: no column " + k)
-        # group id per row; groups in first-seen order. A single key
-        # column uses a typed dict (no per-row string building); several
-        # keys join length-prefixed cell strings
-        var row_gid: list[int] = []
-        var ngroups = 0
-        var buf: list[int] = []
-        var native_single = view_ok
-        if native_single:
-            row_gid = dfc_list_new_i(src.height)
-            var chunks2 = __chunk_ranges(src.height, __nchunks(src.height))
-            var handles: list[int] = []
-            if chunks2.len() > 1:
-                handles = par_map(
-                    chunks2,
-                    lambda c: dfc_gids_local(key_cols[0], key_sel[0], c[0], c[1], row_gid),
-                )
+        # the kernels take one key column, or none
+        var native = __native() and keys.len() <= 1
+        var src = __view_keep(self, refs) if native and __agg_args_plain(exprs) else __eval_frame(self, refs)
+        var sel: list[int] = []
+        if native and src.sels.len() > 0:
+            if __one_selection(src):
+                # keep the view: the kernels take the selection and store
+                # storage rows in the group buffer, so the referenced
+                # columns are never gathered
+                sel = dfc_share_i(src.sels[0])
             else:
-                handles.append(dfc_gids_local(key_cols[0], key_sel[0], 0, src.height, row_gid))
-            var chflat: list[int] = []
-            for c in chunks2:
-                chflat.append(c[0])
-                chflat.append(c[1])
-            var mr = dfc_gids_merge(handles, chflat, row_gid, key_sel[0])
-            ngroups = mr[0][0]
-            buf = mr[1]
-            if buf.len() == 0:
-                # high-cardinality keys: the merge remapped row_gid in
-                # place, build the group buffer separately
-                buf = dfc_group_flat(row_gid, ngroups, key_sel[0])
-        elif keys.len() == 1:
-            ngroups = __assign_gids_typed(key_cols[0], row_gid)
-        else:
-            var gids: dict[str, int] = {}
-            var group_keys: list[str] = []
-            for r in range(src.height):
-                var key = ""
-                for c in key_cols:
-                    var cell = c.cell(r)
-                    key += str(cell.len()) + ":" + cell
-                var g = gids.get(key)
-                match g:
-                    case Some(id):
-                        row_gid.append(id)
-                    case None:
-                        var id = group_keys.len()
-                        gids[key] = id
-                        group_keys.append(key)
-                        row_gid.append(id)
-            ngroups = group_keys.len()
-        var group_rows: list[list[int]] = []
-        var firsts: list[int] = []
-        if native_single:
-            firsts = dfc_firsts(buf, ngroups)
-        else:
-            for g in range(ngroups):
-                group_rows.append([])
-            for r in range(src.height):
-                group_rows[row_gid[r]].append(r)
-            # the key columns: one cell per group (the group's first row)
-            for g in range(ngroups):
-                firsts.append(group_rows[g][0])
+                src = __view_refs(src, refs)
         var names: list[str] = []
-        var cols: list[Column] = []
-        for i in range(keys.len()):
-            names.append(keys[i].clone())
-            cols.append(key_cols[i].take(firsts))
-        # the aggregations: evaluate the arguments once, aggregate per
-        # group (over the pool when there are many groups)
+        var key_cols: list[Column] = []
+        for k in keys:
+            var i = __df_scan(src.names, k)
+            names.append(k.clone())
+            key_cols.append(dfc_share(src.cols[i]) if __native() else src.cols[i].clone())
+        # the aggregations' arguments, evaluated once
         var arg_cols: list[Column] = []
         var arg_ops: list[str] = []
         for e in exprs:
@@ -914,78 +896,113 @@ class DataFrame:
                 inner = e.left.unwrap()
             if inner.kind != "agg":
                 raise ValueError("agg: expected an aggregation, got " + inner.kind)
+            var arg = inner.left.unwrap()
             if name == "":
-                name = inner.name + "(" + __expr_name(inner.left.unwrap()) + ")"
+                name = inner.name + "(" + __expr_name(arg) + ")"
             names.append(name)
-            if view_ok:
-                var an = inner.left.unwrap().name
-                var j = 0
-                while j < src.names.len() and src.names[j] != an:
-                    j += 1
-                if j < src.names.len():
-                    arg_cols.append(dfc_share(src.cols[j]))
-                else:
-                    arg_cols.append(__eval(src, inner.left.unwrap()))
-            else:
-                arg_cols.append(__eval(src, inner.left.unwrap()))
+            var j = __df_scan(src.names, arg.name) if arg.kind == "col" else -1
+            var ac = __eval(src, arg) if j < 0 or not __native() else dfc_share(src.cols[j])
+            __agg_kind(inner.name, ac.kind)
+            arg_cols.append(ac)
             arg_ops.append(inner.name)
-        if native_single:
+        var cols: list[Column] = []
+        if src.height == 0:
+            # no row, no group
+            for c in key_cols:
+                cols.append(__empty_col(c.kind))
+            for a in range(arg_cols.len()):
+                cols.append(__empty_col(__agg_kind(arg_ops[a], arg_cols[a].kind)))
+            var fr_ = DataFrame(names, cols, 0)
+            __df_attach(fr_)
+            return fr_
+        # group id per row; groups in first-seen order. A single key
+        # column uses a typed dict (no per-row string building); several
+        # keys join length-prefixed cell strings
+        if native:
+            var ngroups = 1
+            var buf: list[int] = []
+            if keys.len() == 0:
+                buf = dfc_one_group(sel, src.height)
+            else:
+                var row_gid = dfc_list_new_i(src.height)
+                var chunks2 = __chunk_ranges(src.height, __nchunks(src.height))
+                var handles: list[int] = []
+                if chunks2.len() > 1:
+                    handles = par_map(
+                        chunks2,
+                        lambda c: dfc_gids_local(key_cols[0], sel, c[0], c[1], row_gid),
+                    )
+                else:
+                    handles.append(dfc_gids_local(key_cols[0], sel, 0, src.height, row_gid))
+                var chflat: list[int] = []
+                for c in chunks2:
+                    chflat.append(c[0])
+                    chflat.append(c[1])
+                var mr = dfc_gids_merge(handles, chflat, row_gid, sel)
+                ngroups = mr[0][0]
+                buf = mr[1]
+                if buf.len() == 0:
+                    # high-cardinality keys: the merge remapped row_gid in
+                    # place, build the group buffer separately
+                    buf = dfc_group_flat(row_gid, ngroups, sel)
+                cols.append(key_cols[0].take(dfc_firsts(buf, ngroups)))
             # one C call per chunk of groups; the per-chunk results are
             # concatenated with the C kernel (no per-group Columns)
             var gchunks = __chunk_ranges(ngroups, __nchunks(ngroups))
             for a in range(arg_cols.len()):
                 var ac = arg_cols[a]
                 var op = arg_ops[a]
-                if ac.kind == "bool":
-                    raise ValueError("cannot " + op + " a bool column")
-                if ac.kind == "str" and (op == "sum" or op == "mean"):
-                    raise ValueError("cannot " + op + " a str column")
                 var words: list[int] = []
                 if ngroups > 1:
                     words = par_map(
                         gchunks,
                         lambda c: dfc_agg_groups(ac, buf, ngroups, op, c[0], c[1]),
                     )
-                elif ngroups == 1:
-                    words.append(dfc_agg_groups(ac, buf, ngroups, op, 0, 1))
-                if op == "count":
-                    var parts: list[list[int]] = []
-                    for w in words:
-                        unsafe:
-                            var xs: list[int] = __from_addr(w)
-                            parts.append(xs)
-                    cols.append(Column("int", dfc_list_concat_i(parts), [], [], []))
-                elif ac.kind == "str":
-                    var parts: list[list[str]] = []
-                    for w in words:
-                        unsafe:
-                            var xs: list[str] = __from_addr(w)
-                            parts.append(xs)
-                    cols.append(Column("str", [], [], dfc_list_concat_s(parts), []))
-                elif ac.kind == "float" or op == "mean":
-                    var parts: list[list[float]] = []
-                    for w in words:
-                        unsafe:
-                            var xs: list[float] = __from_addr(w)
-                            parts.append(xs)
-                    cols.append(Column("float", [], dfc_list_concat_f(parts), [], []))
                 else:
-                    var parts: list[list[int]] = []
-                    for w in words:
-                        unsafe:
-                            var xs: list[int] = __from_addr(w)
-                            parts.append(xs)
-                    cols.append(Column("int", dfc_list_concat_i(parts), [], [], []))
+                    words.append(dfc_agg_groups(ac, buf, ngroups, op, 0, 1))
+                var parts: list[Column] = []
+                for w in words:
+                    parts.append(dfc_col_from_box(__agg_kind(op, ac.kind), w))
+                cols.append(dfc_col_concat(parts))
             var fr_ = DataFrame(names, cols, ngroups)
             __df_attach(fr_)
             return fr_
+        var row_gid: list[int] = []
+        var ngroups = 0
+        if keys.len() == 1:
+            ngroups = __assign_gids_typed(key_cols[0], row_gid)
+        else:
+            var gids: dict[str, int] = {}
+            for r in range(src.height):
+                var key = ""
+                for c in key_cols:
+                    var cell = c.cell(r)
+                    key += str(cell.len()) + ":" + cell
+                match gids.get(key):
+                    case Some(id):
+                        row_gid.append(id)
+                    case None:
+                        gids[key] = ngroups
+                        row_gid.append(ngroups)
+                        ngroups += 1
+        var group_rows: list[list[int]] = []
+        for g in range(ngroups):
+            group_rows.append([])
+        for r in range(src.height):
+            group_rows[row_gid[r]].append(r)
+        # the key columns: one cell per group (the group's first row)
+        var firsts: list[int] = []
+        for g in range(ngroups):
+            firsts.append(group_rows[g][0])
+        for c in key_cols:
+            cols.append(c.take(firsts))
         var gidx: list[int] = []
         for g in range(ngroups):
             gidx.append(g)
         var per_group: list[list[Column]] = []
         if ngroups > 1:
             per_group = par_map(gidx, lambda g: __agg_one_group(arg_cols, arg_ops, group_rows[g]))
-        elif ngroups == 1:
+        else:
             per_group.append(__agg_one_group(arg_cols, arg_ops, group_rows[0]))
         for a in range(arg_cols.len()):
             var cells: list[Column] = []
@@ -996,103 +1013,119 @@ class DataFrame:
         __df_attach(fr_)
         return fr_
 
-    def join(self, other: DataFrame, on: str, how: str) -> DataFrame throws ValueError:
-        """A hash join on one key column.
+    def join(self, other: DataFrame, on: str, how: str = "inner") -> DataFrame throws ValueError:
+        """A hash join on one key column, its rows in the order of pandas'
+        `merge`. "inner" and "left" keep the left frame's order (the
+        matches of a row in the right frame's), "right" the right frame's,
+        and "outer" sorts by the key, ascending. A NaN key matches a NaN
+        key; an int and a float key compare as floats.
+
+        A row without a match has missing cells in the other frame's
+        columns, stored as read_df stores a missing field: NaN (an int
+        column becomes a float one), "" in a str column; a bool column
+        with a missing cell becomes a str one ("true", "false", ""). The
+        key comes from whichever frame has it.
 
         other: the right frame.
         on: the key column's name, present in both.
-        how: "inner" (phase 1: the only kind).
+        how: "inner", "left" (every row of the left frame), "right" (every
+            row of the right one) or "outer" (every row of both).
         returns: the joined frame: the left columns, then the right's
             (the right's key column dropped; a name collision renames the
             right's to "<name>_r").
-        throws ValueError: no such column, or how is not "inner".
+        throws ValueError: no such column, keys of types that do not
+            compare, or a how that is not one of the four.
         """
-        if how != "inner":
-            raise ValueError("join: phase 1 supports only inner joins, got " + how)
-        var lk = self.column(on)
-        var rk = other.column(on)
-        if lk.is_none() or rk.is_none():
+        if how != "inner" and how != "left" and how != "right" and how != "outer":
+            raise ValueError(
+                "join: how is \"inner\", \"left\", \"right\" or \"outer\", got \"" + how + "\"",
+            )
+        __df_need(self)
+        __df_need(other)
+        var base = __sorted_view(self)
+        var obase = __sorted_view(other)
+        var ki = __df_scan(base.names, on)
+        var kj = __df_scan(obase.names, on)
+        if ki < 0 or kj < 0:
             raise ValueError("join: no column " + on)
+        var keys = __join_keys(__vcol_raw(base, ki), __vcol_raw(obase, kj), on)
+        # the pairs of rows; -1: no row on that side
         var lp: list[int] = []
         var rp: list[int] = []
-        var lkc = lk.unwrap()
-        var rkc = rk.unwrap()
-        var jk = __nchunks(lkc.len())
-        if jk > 16:
-            jk = 16
-        var chunks = __chunk_ranges(lkc.len(), jk)
-        if __native() and lkc.kind == rkc.kind and lkc.kind != "bool":
-            # build the right table once in C, probe per chunk in C
-            var h = dfc_join_build(rkc)
-            var words: list[int] = []
-            if chunks.len() > 1:
-                words = par_map(chunks, lambda c: dfc_join_probe(h, lkc, c[0], c[1]))
-            else:
-                words.append(dfc_join_probe(h, lkc, 0, lkc.len()))
-            dfc_join_free(h)
-            var lparts: list[list[int]] = []
-            var rparts: list[list[int]] = []
-            var kept: list[list[list[int]]] = []
-            for w in words:
-                unsafe:
-                    var pr: list[list[int]] = __from_addr(w)
-                    # share the part (one retain), and keep pr alive until
-                    # the concat: cloning here would copy 2 x 80MB
-                    lparts.append(dfc_share_i(pr[0]))
-                    rparts.append(dfc_share_i(pr[1]))
-                    kept.append(pr)
-            lp = dfc_list_concat_i(lparts)
-            rp = dfc_list_concat_i(rparts)
-        elif chunks.len() > 1:
-            var parts = par_map(chunks, lambda c: __hash_join_range(lkc, rkc, c[0], c[1]))
-            for p in parts:
-                for i in range(p[0].len()):
-                    lp.append(p[0][i])
-                    rp.append(p[1][i])
+        if how == "right":
+            var pr = __join_pairs(keys[1], keys[0], true)
+            lp = __share_rows(pr[1])
+            rp = __share_rows(pr[0])
         else:
-            __hash_join(lkc, rkc, lp, rp, 0, lkc.len())
-        if __native():
-            # late materialization: lp/rp become the row selections of the
-            # left/right columns; nothing is gathered
-            var base = __sorted_view(self)
-            var obase = __sorted_view(other)
-            var names = base.names.clone()
-            var cols = dfc_share_cols(base.cols)
-            var sels2 = __sels_after(base, lp)
-            for j in range(obase.names.len()):
-                if obase.names[j] == on:
-                    continue
-                var n = obase.names[j].clone()
-                var i = 0
-                while i < names.len():
-                    if names[i] == n:
-                        n = n + "_r"
-                    i += 1
-                names.append(n)
-                cols.append(dfc_share(obase.cols[j]))
-                if obase.sels.len() > 0 and obase.sels[j].len() > 0:
-                    sels2.append(__compose(obase.sels[j], rp))
-                else:
-                    sels2.append(dfc_share_i(rp))
-            var fr_ = DataFrame(names, cols, lp.len(), sels2)
-            __df_attach(fr_)
-            return fr_
-        var names = self.names.clone()
+            var pr = __join_pairs(keys[0], keys[1], how != "inner")
+            lp = __share_rows(pr[0])
+            rp = __share_rows(pr[1])
+        if how == "outer":
+            var seen: list[bool] = []
+            for j in range(obase.height):
+                seen.append(false)
+            for j in rp:
+                if j >= 0:
+                    seen[j] = true
+            for j in range(obase.height):
+                if not seen[j]:
+                    lp.append(-1)
+                    rp.append(j)
+        # the key from either side: the two key columns end to end
+        var both: list[int] = []
+        var kcol = keys[0]
+        if how == "right" or how == "outer":
+            for p in range(lp.len()):
+                both.append(lp[p] if lp[p] >= 0 else base.height + rp[p])
+            kcol = __col_concat(keys)
+        if how == "outer":
+            var perm = __sort_perm(kcol.take(both), false)
+            lp = __compose(lp, perm)
+            rp = __compose(rp, perm)
+            both = __compose(both, perm)
+        var lna = (how == "right" or how == "outer") and __any_missing(lp)
+        var rna = (how == "left" or how == "outer") and __any_missing(rp)
+        # late materialization: without a missing cell, lp/rp become the
+        # row selections of the left/right columns; nothing is gathered
+        var lazy = __native() and lp.len() > 0
+        var lsels: list[list[int]] = []
+        var rsels: list[list[int]] = []
+        if lazy and not lna:
+            lsels = __sels_after(base, lp)
+        if lazy and not rna:
+            rsels = __sels_after(obase, rp)
+        var names = base.names.clone()
         var cols: list[Column] = []
-        for c in self.cols:
-            cols.append(c.take(lp))
-        for j in range(other.names.len()):
-            if other.names[j] == on:
+        var sels: list[list[int]] = []
+        for i in range(base.names.len()):
+            if i == ki and (how == "right" or how == "outer"):
+                cols.append(kcol.take(both))
+                sels.append([])
+            elif lsels.len() > 0:
+                cols.append(dfc_share(base.cols[i]))
+                sels.append(dfc_share_i(lsels[i]))
+            else:
+                cols.append(__take_na(__vcol_raw(base, i), lp, lna))
+                sels.append([])
+        for j in range(obase.names.len()):
+            if obase.names[j] == on:
                 continue
-            var n = other.names[j].clone()
+            var n = obase.names[j].clone()
             var i = 0
             while i < names.len():
                 if names[i] == n:
                     n = n + "_r"
                 i += 1
             names.append(n)
-            cols.append(other.cols[j].take(rp))
-        var fr_ = DataFrame(names, cols, lp.len())
+            if rsels.len() > 0:
+                cols.append(dfc_share(obase.cols[j]))
+                sels.append(dfc_share_i(rsels[j]))
+            else:
+                cols.append(__take_na(__vcol_raw(obase, j), rp, rna))
+                sels.append([])
+        if not lazy:
+            sels = []
+        var fr_ = DataFrame(names, cols, lp.len(), sels)
         __df_attach(fr_)
         return fr_
 
@@ -1102,6 +1135,7 @@ class DataFrame:
 
         returns: the text.
         """
+        __df_must(__df_fault(self))
         var show = self.height
         if show > 10:
             show = 10
@@ -1676,6 +1710,65 @@ def __df_find(df: DataFrame, name: str) -> int:
         return __df_scan(df.names, name)
     return __df_find_slow(df, name)
 
+def __df_col_fault(df: DataFrame, i: int) -> str:
+    """What is wrong with a column of a frame a program built, if
+    anything: a kind that is not one, or a length that is not the frame's
+    height.
+
+    df: the frame.
+    i: the column's position.
+    returns: the message, or "".
+    """
+    if i >= df.cols.len():
+        return f"DataFrame: {df.names.len()} names for {df.cols.len()} columns"
+    var k = df.cols[i].kind
+    if k != "int" and k != "float" and k != "str" and k != "bool":
+        return f"DataFrame: column {df.names[i]} has the kind \"{k}\" (a kind is \"int\", \"float\", \"str\" or \"bool\")"
+    var n = df.cols[i].len()
+    if df.sels.len() > 0:
+        if df.sels.len() != df.cols.len():
+            return "DataFrame: a column was added to the fields of a filtered, sorted or joined frame (with_column adds one to any frame)"
+        if df.sels[i].len() > 0:
+            n = df.sels[i].len()
+    if n != df.height:
+        return f"DataFrame: column {df.names[i]} has {n} rows, the frame's height is {df.height}"
+    return ""
+
+def __df_fault(df: DataFrame) -> str:
+    """What is wrong with a frame a program built, if anything: names and
+    columns that do not pair, or a column __df_col_fault refuses. A verb's
+    result is right by construction; the check reads each column's length,
+    not its cells.
+
+    df: the frame.
+    returns: the message, or "".
+    """
+    if df.names.len() != df.cols.len():
+        return f"DataFrame: {df.names.len()} names for {df.cols.len()} columns"
+    for i in range(df.cols.len()):
+        var m = __df_col_fault(df, i)
+        if m != "":
+            return m
+    return ""
+
+def __df_need(df: DataFrame) throws ValueError:
+    """Refuse a frame whose columns do not all have its height.
+
+    df: the frame.
+    throws ValueError: such a frame.
+    """
+    var m = __df_fault(df)
+    if m != "":
+        raise ValueError(m)
+
+def __df_must(fault: str):
+    """As __df_need, for the methods that declare no error: a panic.
+
+    fault: __df_fault's or __df_col_fault's message.
+    """
+    if fault != "":
+        panic("ValueError: " + fault)
+
 def __df_col(df: DataFrame, name: str) -> Column throws ValueError:
     """A column by name, at the view's rows.
 
@@ -1684,6 +1777,7 @@ def __df_col(df: DataFrame, name: str) -> Column throws ValueError:
     returns: the column.
     throws ValueError: no such column.
     """
+    __df_need(df)
     match df.column(name):
         case Some(c):
             return c
@@ -1699,6 +1793,7 @@ def __df_cols(df: DataFrame, names: list[str]) -> list[Column] throws ValueError
     returns: the columns, in order.
     throws ValueError: no such column.
     """
+    __df_need(df)
     var at: dict[str, int] = {}
     for i in range(df.names.len()):
         if not at.contains(df.names[i]):
@@ -1870,6 +1965,7 @@ def __df_with_all(
     returns: the new frame.
     throws ValueError: a column of the frame unreadable.
     """
+    __df_need(df)
     var outn: list[str] = []
     var outc: list[Column] = []
     var repl: dict[str, int] = {}
@@ -2587,6 +2683,7 @@ def write_df(df: DataFrame, path: str) -> none throws IoError:
     path: the file.
     throws IoError: the file cannot be written.
     """
+    __df_must(__df_fault(df))
     var rows: list[list[str]] = []
     rows.append(df.names.clone())
     var sv = __sorted_view(df)
@@ -2633,6 +2730,8 @@ def __eval(df: DataFrame, e: DfExpr) -> Column throws ValueError:
         return __eval(df, e.left.unwrap())
     if e.kind == "agg":
         raise ValueError("an aggregation needs agg(): " + e.name)
+    if e.kind == "un":
+        return __col_un(e.name, __eval(df, e.left.unwrap()))
     return __eval_bin(df, e)
 
 def __eval_bin(df: DataFrame, e: DfExpr) -> Column throws ValueError:
@@ -2645,6 +2744,9 @@ def __eval_bin(df: DataFrame, e: DfExpr) -> Column throws ValueError:
     """
     var l = e.left.unwrap()
     var r = e.right.unwrap()
+    if e.name == "fillna":
+        var one = r.kind == "lit"
+        return __fillna(__eval(df, l), __lit_col(1, r.lit.unwrap()) if one else __eval(df, r), one)
     if l.kind == "lit":
         return __scalar_bin(e.name, l.lit.unwrap(), __eval(df, r), true)
     if r.kind == "lit":
@@ -2678,6 +2780,8 @@ def __eval_r(df: DataFrame, e: DfExpr, lo: int, hi: int) -> Column throws ValueE
         return __eval_r(df, e.left.unwrap(), lo, hi)
     if e.kind == "agg":
         raise ValueError("an aggregation needs agg(): " + e.name)
+    if e.kind == "un":
+        return __col_un(e.name, __eval_r(df, e.left.unwrap(), lo, hi))
     return __eval_bin_r(df, e, lo, hi)
 
 def __eval_bin_r(df: DataFrame, e: DfExpr, lo: int, hi: int) -> Column throws ValueError:
@@ -2692,6 +2796,10 @@ def __eval_bin_r(df: DataFrame, e: DfExpr, lo: int, hi: int) -> Column throws Va
     """
     var l = e.left.unwrap()
     var r = e.right.unwrap()
+    if e.name == "fillna":
+        var one = r.kind == "lit"
+        var f = __lit_col(1, r.lit.unwrap()) if one else __eval_r(df, r, lo, hi)
+        return __fillna(__eval_r(df, l, lo, hi), f, one)
     if l.kind == "lit":
         return __scalar_bin(e.name, l.lit.unwrap(), __eval_r(df, r, lo, hi), true)
     if r.kind == "lit":
@@ -2725,7 +2833,9 @@ extern "C":
     fn __c_pat_df_select(mw: int, ow: int, n: int, base: int) -> int
     fn __c_pat_df_gather(k: int, sw: int, iw: int, ow: int, n: int)
     fn __c_pat_df_gather_into(k: int, sw: int, iw: int, ow: int, lo: int, hi: int) -> int
-    fn __c_pat_df_sort_idx(k: int, kw: int, ow: int, n: int, desc: int)
+    fn __c_pat_df_gather_na(k: int, sw: int, iw: int, ow: int, lo: int, hi: int) -> int
+    fn __c_pat_df_fillna(pk: int, aw: int, fw: int, ow: int, n: int)
+    fn __c_pat_df_flags(k: int, aw: int, ow: int, n: int, neg: int)
     fn __c_pat_df_tab_cfg(sep: int, naw: int, ncols_all: int, keepw: int) -> int
     fn __c_pat_df_tab_cfg_free(cw: int)
     fn __c_pat_df_tab_first(sep: int, tp: int, lo: int, hi: int, end: ptr[int]) -> int
@@ -2750,18 +2860,16 @@ extern "C":
     fn __c_pat_df_agg_groups(aw: int, bw: int, ng: int, packed: int, glo: int, ghi: int) -> int
     fn __c_pat_df_list_concat(pw: int) -> int
     fn __c_pat_df_sort_range(k: int, kw: int, lo: int, n: int, desc: int) -> int
-    fn __c_pat_df_merge(pk: int, partsw: int, kw: int, ow: int, n: int, desc: int)
+    fn __c_pat_df_merge(k: int, partsw: int, kw: int, ow: int, n: int, desc: int)
     fn __c_pat_df_join_build(k: int, rw: int) -> int
     fn __c_pat_df_join_probe(hpack: int, lw: int, lo: int, hi: int) -> int
     fn __c_pat_df_join_free(h: int)
-    fn __c_pat_df_merge2(pk: int, aw: int, bw: int, kw: int, desc: int) -> int
     fn __c_pat_df_share_col(w: int) -> int
     fn __c_pat_df_share_cols(cw: int) -> int
     fn __c_pat_df_compose(sw: int, iw: int) -> int
     fn __c_pat_df_compose_into(sw: int, iw: int, ow: int, lo: int, hi: int) -> int
     fn __c_pat_df_list_new_nz(kind: int, n: int) -> int
     fn __c_pat_df_topk(k: int, kw: int, kk: int, desc: int) -> int
-    fn __c_pat_df_reverse(iw: int) -> int
     fn __c_pat_retain(w: int) -> int
 
 def dfc_box[T](xs: list[T]) -> int:
@@ -2987,6 +3095,67 @@ def dfc_take(c: Column, idx: list[int]) -> Column:
     var xs: list[bool] = __from_addr(ow)
     return Column("bool", [], [], [], xs)
 
+def dfc_na_into(c: Column, idx: list[int], ow: int, lo: int, hi: int) -> int:
+    """Gather c's rows idx[lo..hi), -1 a missing cell, into the
+    preallocated list ow (C).
+
+    c: the column (int, float or str).
+    idx: the row indices.
+    ow: the output list's box word, preallocated to idx.len().
+    lo: the first position.
+    hi: one past the last position.
+    returns: 0.
+    """
+    unsafe:
+        return __c_pat_df_gather_na(dfc_kind(c.kind), dfc_col_box(c), dfc_box(idx), ow, lo, hi)
+
+def dfc_take_na(c: Column, idx: list[int]) -> Column:
+    """The C-kernel path of __take_na, chunked over the task pool.
+
+    c: the column (int, float or str).
+    idx: the row indices, -1 a missing cell.
+    returns: the gathered column: float for an int one.
+    """
+    var n = idx.len()
+    var kind = "str" if c.kind == "str" else "float"
+    var ow = 0
+    unsafe:
+        ow = __c_pat_df_list_new_nz(dfc_kind(kind), n)
+    var chunks = __chunk_ranges(n, __nchunks(n) if n >= 32768 else 1)
+    if chunks.len() > 1:
+        par_map(chunks, lambda ch: dfc_na_into(c, idx, ow, ch[0], ch[1]))
+    else:
+        dfc_na_into(c, idx, ow, 0, n)
+    return dfc_col_from_box(kind, ow)
+
+def dfc_flags(c: Column, neg: bool) -> Column:
+    """The C-kernel path of __col_un.
+
+    c: the column.
+    neg: negate a bool column; else tell its missing cells.
+    returns: the bool column.
+    """
+    var n = c.len()
+    unsafe:
+        var ow = __c_pat_df_list_new_nz(111, n)
+        __c_pat_df_flags(dfc_kind(c.kind), dfc_col_box(c), ow, n, 1 if neg else 0)
+        return dfc_col_from_box("bool", ow)
+
+def dfc_fillna(c: Column, f: Column, one: bool) -> Column:
+    """The C-kernel path of __fillna.
+
+    c: the column (float or str).
+    f: the replacement cells, or one cell for them all.
+    one: f is one cell.
+    returns: the column filled.
+    """
+    var n = c.len()
+    var pk = dfc_kind(c.kind) + dfc_kind(f.kind) * 256 + (65536 if one else 0)
+    unsafe:
+        var ow = __c_pat_df_list_new_nz(dfc_kind(c.kind), n)
+        __c_pat_df_fillna(pk, dfc_col_box(c), dfc_col_box(f), ow, n)
+        return dfc_col_from_box(c.kind, ow)
+
 def dfc_share(c: Column) -> Column:
     """A column shared, not copied (the C kernel retains the box), so
     two frames can hold the same column in O(1). Columns are never
@@ -3025,7 +3194,7 @@ def dfc_share_i(xs: list[int]) -> list[int]:
 def dfc_topk(key: Column, k: int, descending: bool) -> list[int]:
     """The k best key indices in sorted-head order (top-k, one C pass).
 
-    key: the key column (int, float or bool).
+    key: the key column.
     k: the count.
     descending: take the k largest when true.
     returns: the view-local indices.
@@ -3037,32 +3206,6 @@ def dfc_topk(key: Column, k: int, descending: bool) -> list[int]:
         var ow = __c_pat_df_topk(dfc_kind(key.kind), dfc_col_box(key), k, desc)
         var xs: list[int] = __from_addr(ow)
         return xs
-
-def dfc_reverse(xs: list[int]) -> list[int]:
-    """The reversed index list (descending sort = ascending + reversed).
-
-    xs: the list.
-    returns: the reversed list.
-    """
-    if __native():
-        unsafe:
-            var ow = __c_pat_df_reverse(dfc_box(xs))
-            var out: list[int] = __from_addr(ow)
-            return out
-    return __reverse_i(xs)
-
-def __reverse_i(xs: list[int]) -> list[int]:
-    """The reversed list, in pat.
-
-    xs: the list.
-    returns: the reversed list.
-    """
-    var out: list[int] = []
-    var i = xs.len()
-    while i > 0:
-        i -= 1
-        out.append(xs[i])
-    return out
 
 def dfc_compose(sel: list[int], idx: list[int]) -> list[int]:
     """Compose two row selections (out[p] = sel[idx[p]]) in C.
@@ -3118,15 +3261,18 @@ def dfc_list_new_i(n: int) -> list[int]:
 def dfc_agg_op(op: str) -> int:
     """An aggregation name as the C kernels' op code.
 
-    op: "sum", "mean", "count", "min" or "max".
-    returns: 0..4 (AGG_SUM..AGG_MAX in runtime.c).
+    op: the aggregation's name.
+    returns: 0..7 (AGG_SUM..AGG_VAR in runtime.c).
     """
     return match op:
         case "sum": 0
         case "mean": 1
         case "count": 2
         case "min": 3
-        case _: 4
+        case "max": 4
+        case "median": 5
+        case "sd": 6
+        case _: 7
 
 def dfc_gids(key: Column, row_gid: list[int]) -> int:
     """The C-kernel gid assignment: fill row_gid with a group id per row.
@@ -3155,6 +3301,23 @@ def dfc_group_flat(row_gid: list[int], ng: int, sel: list[int]) -> list[int]:
         var ow = __c_pat_df_group_flat(dfc_box(row_gid), ng, selw)
         var xs: list[int] = __from_addr(ow)
         return xs
+
+def dfc_one_group(sel: list[int], n: int) -> list[int]:
+    """The group buffer of a frame taken as one group.
+
+    sel: the view's row selection, or empty for identity.
+    n: the frame's rows.
+    returns: [0, n], then the storage rows.
+    """
+    var head = [0, n]
+    if sel.len() > 0:
+        return dfc_list_concat_i([head, dfc_share_i(sel)])
+    var out = dfc_list_new_i(n + 2)
+    out[0] = 0
+    out[1] = n
+    for i in range(n):
+        out[i + 2] = i
+    return out
 
 def dfc_firsts(buf: list[int], ng: int) -> list[int]:
     """Each group's first row, from the group buffer.
@@ -3225,7 +3388,7 @@ def dfc_list_concat_s(parts: list[list[str]]) -> list[str]:
 def dfc_sort_range(key: Column, lo: int, len: int, descending: bool) -> int:
     """The C kernel sorting key[lo..lo+len): global sorted indices.
 
-    key: the key column (non-str).
+    key: the key column.
     lo: the first row.
     len: the row count.
     descending: sort descending when true.
@@ -3240,7 +3403,7 @@ def dfc_sort_range(key: Column, lo: int, len: int, descending: bool) -> int:
 def dfc_merge(key: Column, parts: list[list[int]], n: int, descending: bool) -> list[int]:
     """The C k-way merge of sorted partial index lists.
 
-    key: the key column (non-str).
+    key: the key column.
     parts: the sorted global-index lists, in row order.
     n: the total row count.
     descending: merge descending when true.
@@ -3252,7 +3415,7 @@ def dfc_merge(key: Column, parts: list[list[int]], n: int, descending: bool) -> 
     var ow = 0
     unsafe:
         ow = __c_pat_df_list_new(105, n)
-        __c_pat_df_merge(dfc_kind(key.kind) + d * 256, dfc_box(parts), dfc_col_box(key), ow, n, d)
+        __c_pat_df_merge(dfc_kind(key.kind), dfc_box(parts), dfc_col_box(key), ow, n, d)
         var xs: list[int] = __from_addr(ow)
         return xs
 
@@ -3265,17 +3428,19 @@ def dfc_join_build(rk: Column) -> int:
     unsafe:
         return __c_pat_df_join_build(dfc_kind(rk.kind), dfc_col_box(rk))
 
-def dfc_join_probe(h: int, lk: Column, lo: int, hi: int) -> int:
+def dfc_join_probe(h: int, lk: Column, lo: int, hi: int, keep: bool) -> int:
     """The C kernel probing the left rows [lo, hi) against the table.
 
     h: the table's handle.
     lk: the left key column.
     lo: the first left row.
     hi: one past the last left row.
+    keep: a left row without a match gives the pair (row, -1).
     returns: a 2-element list's box word [lp, rp].
     """
     unsafe:
-        return __c_pat_df_join_probe(h + dfc_kind(lk.kind) * 4294967296, dfc_col_box(lk), lo, hi)
+        var pk = h + dfc_kind(lk.kind) * 4294967296 + (1099511627776 if keep else 0)
+        return __c_pat_df_join_probe(pk, dfc_col_box(lk), lo, hi)
 
 def dfc_join_free(h: int):
     """Free the C join table.
@@ -3330,27 +3495,6 @@ def dfc_col_concat(parts: list[Column]) -> Column:
             var xs: list[bool] = __from_addr(__c_pat_df_share_col(dfc_col_box(p)))
             ls.append(xs)
     return Column("bool", [], [], [], dfc_list_concat_b(ls))
-
-def dfc_merge2(key: Column, a: list[int], b: list[int], descending: bool) -> int:
-    """The C kernel merging two sorted index lists.
-
-    key: the key column (non-str).
-    a: the first sorted global indices (earlier rows).
-    b: the second.
-    descending: merge descending when true.
-    returns: the merged list's box word.
-    """
-    var d = 0
-    if descending:
-        d = 1
-    unsafe:
-        return __c_pat_df_merge2(
-            dfc_kind(key.kind) + d * 256,
-            dfc_box(a),
-            dfc_box(b),
-            dfc_col_box(key),
-            d,
-        )
 
 def dfc_gids_local(key: Column, sel: list[int], lo: int, hi: int, row_gid: list[int]) -> int:
     """Per-chunk local gid assignment (C kernel, parallel over chunks).
@@ -3459,6 +3603,60 @@ def __scalar_bin(op: str, l: Lit, c: Column, lit_on_left: bool) -> Column throws
     if l.kind == "bool" and c.kind == "bool":
         return __bool_lit(op, l.b, c.bools, lit_on_left)
     raise ValueError("cannot apply " + op + " to " + l.kind + " and " + c.kind)
+
+def __col_un(op: str, c: Column) -> Column throws ValueError:
+    """A unary operator over a column.
+
+    op: "~" (a bool column's negation) or "is_na" (each cell missing).
+    c: the column.
+    returns: the bool column.
+    throws ValueError: `~` of a column that is not bool.
+    """
+    if op == "~" and c.kind != "bool":
+        raise ValueError("cannot apply ~ to " + c.kind)
+    if __native():
+        return dfc_flags(c, op == "~")
+    var out: list[bool] = []
+    for i in range(c.len()):
+        if op == "~":
+            out.append(not c.bools[i])
+        elif c.kind == "float":
+            out.append(isnan(c.flts[i]))
+        elif c.kind == "str":
+            out.append(c.strs[i] == "")
+        else:
+            out.append(false)
+    return Column("bool", [], [], [], out)
+
+def __fillna(c: Column, f: Column, one: bool) -> Column throws ValueError:
+    """The column, its missing cells (NaN, "" in a str column) replaced.
+
+    c: the column.
+    f: the replacement cells, or one cell for them all.
+    one: f is one cell.
+    returns: the column filled.
+    throws ValueError: cells of a type the column does not take.
+    """
+    var fnum = f.kind == "int" or f.kind == "float"
+    if c.kind == "float" or c.kind == "int":
+        if not fnum:
+            raise ValueError("cannot apply fillna to " + c.kind + " and " + f.kind)
+    elif c.kind != f.kind:
+        raise ValueError("cannot apply fillna to " + c.kind + " and " + f.kind)
+    if c.kind == "int" or c.kind == "bool":
+        return dfc_share(c) if __native() else c.clone()
+    if __native():
+        return dfc_fillna(c, f, one)
+    if c.kind == "str":
+        var out: list[str] = []
+        for i in range(c.strs.len()):
+            out.append(c.strs[i].clone() if c.strs[i] != "" else f.strs[0 if one else i].clone())
+        return Column("str", [], [], out, [])
+    var by = __as_floats(f)
+    var out: list[float] = []
+    for i in range(c.flts.len()):
+        out.append(by[0 if one else i] if isnan(c.flts[i]) else c.flts[i])
+    return Column("float", [], out, [], [])
 
 def __as_floats(c: Column) -> list[float]:
     """A numeric column as floats.
@@ -3788,6 +3986,69 @@ def __take_frame(df: DataFrame, idx: list[int]) -> DataFrame:
     __df_attach(fr_)
     return fr_
 
+def __empty_col(kind: str) -> Column:
+    """A column of no cell.
+
+    kind: its kind.
+    returns: the column.
+    """
+    return Column(kind, [], [], [], [])
+
+def __at_rows(df: DataFrame, idx: list[int]) -> DataFrame:
+    """The view's rows at the indices, recorded as row selections: the
+    columns are shared, not gathered (compiled modes). A frame of no row
+    has empty columns: an empty selection would say "identity".
+
+    df: the frame (its pending sort, if any, is not applied).
+    idx: the row indices, in the view's coordinates.
+    returns: the frame.
+    """
+    var cols: list[Column] = []
+    var sels: list[list[int]] = []
+    if idx.len() > 0:
+        cols = dfc_share_cols(df.cols)
+        sels = __sels_after(df, idx)
+    else:
+        for c in df.cols:
+            cols.append(__empty_col(c.kind))
+    var fr_ = DataFrame(df.names.clone(), cols, idx.len(), sels, index = __df_ix(df.index))
+    __df_attach(fr_)
+    return fr_
+
+def __one_selection(df: DataFrame) -> bool:
+    """Whether a view's columns are all read through the same row
+    selection, or none has one: a join gives its two sides' columns two,
+    and a column with_column adds has none.
+
+    df: the frame, with selections.
+    returns: true when one selection reads them all.
+    """
+    var w = 0
+    for i in range(df.sels.len()):
+        var v = 0
+        if df.sels[i].len() > 0:
+            v = dfc_box(df.sels[i])
+        if i == 0:
+            w = v
+        elif v != w:
+            return false
+    return true
+
+def __view_cols(sv: DataFrame, idxs: list[int]) -> list[Column]:
+    """Columns at the view's rows, over the pool for a large frame (one
+    pass each).
+
+    sv: the frame, without a pending sort.
+    idxs: the columns' positions.
+    returns: the columns.
+    """
+    if __native() and __has_sel(sv) and idxs.len() > 1 and sv.height >= 65536:
+        return par_map(idxs, lambda i: __vcol_raw(sv, i))
+    var cols: list[Column] = []
+    for i in idxs:
+        cols.append(__vcol_raw(sv, i))
+    return cols
+
 def __has_sel(df: DataFrame) -> bool:
     """Whether any column has a row selection.
 
@@ -3876,51 +4137,8 @@ def __sorted_view(df: DataFrame) -> DataFrame:
     """
     if df.sort_by == "" or not __native():
         return __share_frame(df)
-    var bi = 0
-    while bi < df.names.len() and df.names[bi] != df.sort_by:
-        bi += 1
-    var key = __vcol_raw(df, bi)
-    var n = key.len()
-    var k16 = __nchunks(n)
-    if k16 > 16:
-        k16 = 16
-    var chunks = __chunk_ranges(n, k16)
-    var idx: list[int] = []
-    # ascending everywhere (ties by row index), reversed once when
-    # descending: one ordering rule for the full sort and the top-k
-    if key.kind != "str":
-        if chunks.len() > 1:
-            var words = par_map(chunks, lambda c: dfc_sort_range(key, c[0], c[1] - c[0], false))
-            var cur: list[list[int]] = []
-            for w in words:
-                unsafe:
-                    var xs: list[int] = __from_addr(w)
-                    cur.append(xs)
-            idx = dfc_merge(key, cur, n, false)
-        else:
-            var ow = dfc_sort_range(key, 0, n, false)
-            unsafe:
-                var xs: list[int] = __from_addr(ow)
-                idx = xs
-    elif chunks.len() > 1:
-        var parts = par_map(chunks, lambda c: __sort_range(key, c[0], c[1], false))
-        idx = __merge_sorted(parts, key, false)
-    else:
-        idx = __sort_indices(key, false)
-    if df.sort_desc:
-        idx = dfc_reverse(idx)
-    var sels2 = __sels_after(df, idx)
-    var fr_ = DataFrame(
-        df.names.clone(),
-        dfc_share_cols(df.cols),
-        df.height,
-        sels2,
-        "",
-        false,
-        index = __df_ix(df.index),
-    )
-    __df_attach(fr_)
-    return fr_
+    var key = __vcol_raw(df, __df_scan(df.names, df.sort_by))
+    return __at_rows(df, __sort_perm(key, df.sort_desc))
 
 def __expr_cols(e: DfExpr, out: var list[str]) -> list[str]:
     """The column names an expression references, deduplicated.
@@ -4011,14 +4229,7 @@ def __view_refs(df: DataFrame, refs: list[str]) -> DataFrame:
                 names.append(sv.names[i].clone())
                 idxs.append(i)
             i += 1
-    var cols: list[Column] = []
-    if __native() and __has_sel(sv) and idxs.len() > 1 and sv.height >= 65536:
-        # gather the referenced columns over the pool (one pass each)
-        cols = par_map(idxs, lambda i: __vcol_raw(sv, i))
-    else:
-        for i in idxs:
-            cols.append(__vcol_raw(sv, i))
-    var fr_ = DataFrame(names, cols, sv.height)
+    var fr_ = DataFrame(names, __view_cols(sv, idxs), sv.height)
     __df_attach(fr_)
     return fr_
 
@@ -4131,175 +4342,293 @@ def __expr_name(e: DfExpr) -> str:
         return e.name
     return "expr"
 
-def __sort_indices(key: Column, descending: bool) -> list[int]:
-    """The row indices sorting a key column.
+def __sort_perm(key: Column, descending: bool) -> list[int]:
+    """The rows in the order of a key column: NaN last in both directions,
+    rows of equal keys in their order (-0.0 equals 0.0). Compiled modes
+    sort up to 16 row ranges over the pool, then merge them.
 
     key: the key column.
     descending: sort descending when true.
-    returns: the indices.
+    returns: the row indices.
     """
+    if not __native():
+        return __sort_ref(key, descending)
     var n = key.len()
-    if __native() and key.kind != "str":
-        var d = 0
-        if descending:
-            d = 1
-        var ow = 0
-        unsafe:
-            ow = __c_pat_df_list_new(105, n)
-            __c_pat_df_sort_idx(dfc_kind(key.kind), dfc_col_box(key), ow, n, d)
-        var xs: list[int] = __from_addr(ow)
+    var k16 = __nchunks(n)
+    if k16 > 16:
+        k16 = 16
+    var chunks = __chunk_ranges(n, k16)
+    if chunks.len() <= 1:
+        return __from_word(dfc_sort_range(key, 0, n, descending))
+    var words = par_map(chunks, lambda c: dfc_sort_range(key, c[0], c[1] - c[0], descending))
+    var parts: list[list[int]] = []
+    for w in words:
+        parts.append(__from_word(w))
+    return dfc_merge(key, parts, n, descending)
+
+def __from_word(w: int) -> list[int]:
+    """An int list from the box word a kernel returned.
+
+    w: the word.
+    returns: the list.
+    """
+    unsafe:
+        var xs: list[int] = __from_addr(w)
         return xs
+
+def __sort_ref(key: Column, descending: bool) -> list[int]:
+    """__sort_perm in pat, the interpreter's.
+
+    key: the key column.
+    descending: sort descending when true.
+    returns: the row indices.
+    """
+    # (key, row) pairs; for a descending sort the row negated and the
+    # sorted pairs read backwards, which keeps equal keys in row order
+    var sign = -1 if descending else 1
     if key.kind == "int":
         var pairs: list[(int, int)] = []
-        for i in range(n):
-            pairs.append((key.ints[i], i))
-        pairs.sort()
+        for i in range(key.ints.len()):
+            pairs.append((key.ints[i], sign * i))
         return __pairs_idx(pairs, descending)
     if key.kind == "float":
         var pairs: list[(float, int)] = []
-        for i in range(n):
-            pairs.append((key.flts[i], i))
-        pairs.sort()
-        return __pairs_idx(pairs, descending)
+        var nans: list[int] = []
+        for i in range(key.flts.len()):
+            if isnan(key.flts[i]):
+                nans.append(i)
+            else:
+                pairs.append((key.flts[i], sign * i))
+        var out = __pairs_idx(pairs, descending)
+        for i in nans:
+            out.append(i)
+        return out
     if key.kind == "str":
         var pairs: list[(str, int)] = []
-        for i in range(n):
-            pairs.append((key.strs[i].clone(), i))
-        pairs.sort()
+        for i in range(key.strs.len()):
+            pairs.append((key.strs[i].clone(), sign * i))
         return __pairs_idx(pairs, descending)
-    var pairs: list[(bool, int)] = []
-    for i in range(n):
-        pairs.append((key.bools[i], i))
-    pairs.sort()
+    var pairs: list[(int, int)] = []
+    for i in range(key.bools.len()):
+        pairs.append((1 if key.bools[i] else 0, sign * i))
     return __pairs_idx(pairs, descending)
 
-def __pairs_idx[T](pairs: list[(T, int)], descending: bool) -> list[int]:
-    """The indices of sorted (key, index) pairs.
+def __pairs_idx[T: Ord](pairs: var list[(T, int)], descending: bool) -> list[int]:
+    """The rows of (key, row) pairs, sorted.
 
-    pairs: the sorted pairs.
-    descending: reverse when true.
-    returns: the indices.
+    pairs: the pairs, sorted in place; the rows negated when descending.
+    descending: read them backwards.
+    returns: the rows.
     """
+    pairs.sort()
     var out: list[int] = []
-    for p in pairs:
-        out.append(p[1])
-    if descending:
-        var rev: list[int] = []
-        var i = out.len()
-        while i > 0:
-            i -= 1
-            rev.append(out[i])
-        return rev
+    var n = pairs.len()
+    for i in range(n):
+        if descending:
+            out.append(-pairs[n - 1 - i][1])
+        else:
+            out.append(pairs[i][1])
     return out
 
-def __hash_join(
-    lk: Column,
-    rk: Column,
-    lp: var list[int],
-    rp: var list[int],
-    lo: int,
-    hi: int,
-) -> none:
-    """Fill the left/right row indices of an inner join on a key.
+def __any_missing(idx: list[int]) -> bool:
+    """Whether a join's rows of one side hold -1 (no row there).
+
+    idx: the rows.
+    returns: true when one is -1.
+    """
+    for i in idx:
+        if i < 0:
+            return true
+    return false
+
+def __take_na(c: Column, idx: list[int], missing: bool) -> Column:
+    """The column of the rows at the indices, -1 giving a missing cell as
+    read_df stores one: NaN in a float column (an int one becomes float),
+    "" in a str one (a bool one becomes str).
+
+    c: the column.
+    idx: the row indices.
+    missing: whether an index is -1.
+    returns: the new column.
+    """
+    if not missing:
+        return c.take(idx)
+    if c.kind == "bool":
+        return __take_na(Column("str", [], [], c.texts(), []), idx, true)
+    if __native():
+        return dfc_take_na(c, idx)
+    if c.kind == "str":
+        var out: list[str] = []
+        for i in idx:
+            out.append(c.strs[i].clone() if i >= 0 else "")
+        return Column("str", [], [], out, [])
+    var out: list[float] = []
+    for i in idx:
+        if i < 0:
+            out.append(nan)
+        else:
+            out.append(float(c.ints[i]) if c.kind == "int" else c.flts[i])
+    return Column("float", [], out, [], [])
+
+def __join_keys(l: own Column, r: own Column, on: str) -> list[Column] throws ValueError:
+    """The two key columns of a join, of one kind: an int and a float one
+    compare as floats, a column without a row takes the other's kind.
+
+    l: the left key column.
+    r: the right key column.
+    on: the key's name.
+    returns: the left and the right column.
+    throws ValueError: kinds that do not compare.
+    """
+    if l.kind == r.kind:
+        return [move l, move r]
+    if l.len() == 0:
+        return [__empty_col(r.kind), move r]
+    if r.len() == 0:
+        var empty = __empty_col(l.kind)
+        return [move l, empty]
+    if (l.kind == "int" or l.kind == "float") and (r.kind == "int" or r.kind == "float"):
+        return [__df_float_col(__as_floats(l)), __df_float_col(__as_floats(r))]
+    raise ValueError(f"join: the key {on} is {l.kind} on the left and {r.kind} on the right")
+
+def __share_rows(xs: list[int]) -> list[int]:
+    """A list of rows held twice: shared in the compiled modes, copied in
+    the interpreter.
+
+    xs: the rows.
+    returns: the same rows.
+    """
+    if __native():
+        return dfc_share_i(xs)
+    return xs.clone()
+
+def __join_pairs(lk: Column, rk: Column, keep: bool) -> list[list[int]]:
+    """The pairs of rows with equal keys, in the left rows' order and, for
+    each, the right rows'.
 
     lk: the left key column.
-    rk: the right key column.
-    lp: the left row indices, appended.
-    rp: the right row indices, appended.
-    lo: probe only the left rows [lo, hi).
-    hi: one past the last probed left row.
+    rk: the right key column, of the same kind.
+    keep: a left row without a match gives the pair (row, -1).
+    returns: the left rows and the right rows.
     """
-    if rk.kind == "int" and lk.kind == "int":
-        var table: dict[int, list[int]] = {}
-        for j in range(rk.ints.len()):
-            var v = table.get(rk.ints[j])
-            match v:
-                case Some(js):
-                    var js2 = js.clone()
-                    js2.append(j)
-                    table[rk.ints[j]] = js2
-                case None:
-                    table[rk.ints[j]] = [j]
-        for i in range(lo, hi):
-            var hit = table.get(lk.ints[i])
-            match hit:
-                case Some(js):
-                    for j in js:
-                        lp.append(i)
-                        rp.append(j)
-                case None:
-                    pass
-    elif rk.kind == "float" and lk.kind == "float":
-        var table: dict[float, list[int]] = {}
-        for j in range(rk.flts.len()):
-            var v = table.get(rk.flts[j])
-            match v:
-                case Some(js):
-                    var js2 = js.clone()
-                    js2.append(j)
-                    table[rk.flts[j]] = js2
-                case None:
-                    table[rk.flts[j]] = [j]
-        for i in range(lo, hi):
-            var hit = table.get(lk.flts[i])
-            match hit:
-                case Some(js):
-                    for j in js:
-                        lp.append(i)
-                        rp.append(j)
-                case None:
-                    pass
-    elif rk.kind == "str" and lk.kind == "str":
-        var table: dict[str, list[int]] = {}
-        for j in range(rk.strs.len()):
-            var v = table.get(rk.strs[j])
-            match v:
-                case Some(js):
-                    var js2 = js.clone()
-                    js2.append(j)
-                    table[rk.strs[j].clone()] = js2
-                case None:
-                    table[rk.strs[j].clone()] = [j]
-        for i in range(lo, hi):
-            var hit = table.get(lk.strs[i])
-            match hit:
-                case Some(js):
-                    for j in js:
-                        lp.append(i)
-                        rp.append(j)
-                case None:
-                    pass
-    elif rk.kind == "bool" and lk.kind == "bool":
-        var table: dict[bool, list[int]] = {}
-        for j in range(rk.bools.len()):
-            var v = table.get(rk.bools[j])
-            match v:
-                case Some(js):
-                    var js2 = js.clone()
-                    js2.append(j)
-                    table[rk.bools[j]] = js2
-                case None:
-                    table[rk.bools[j]] = [j]
-        for i in range(lo, hi):
-            var hit = table.get(lk.bools[i])
-            match hit:
-                case Some(js):
-                    for j in js:
-                        lp.append(i)
-                        rp.append(j)
-                case None:
-                    pass
+    if not __native():
+        if lk.kind == "int":
+            return __hash_join(lk.ints, rk.ints, keep)
+        if lk.kind == "float":
+            return __hash_join(__nan_keys(lk.flts), __nan_keys(rk.flts), keep)
+        if lk.kind == "str":
+            return __hash_join(lk.strs, rk.strs, keep)
+        return __hash_join(lk.bools, rk.bools, keep)
+    # build the right table once in C, probe per chunk in C
+    var n = lk.len()
+    var jk = __nchunks(n)
+    if jk > 16:
+        jk = 16
+    var chunks = __chunk_ranges(n, jk)
+    var h = dfc_join_build(rk)
+    var words: list[int] = []
+    if chunks.len() > 1:
+        words = par_map(chunks, lambda c: dfc_join_probe(h, lk, c[0], c[1], keep))
+    else:
+        words.append(dfc_join_probe(h, lk, 0, n, keep))
+    dfc_join_free(h)
+    var lparts: list[list[int]] = []
+    var rparts: list[list[int]] = []
+    var kept: list[list[list[int]]] = []
+    for w in words:
+        unsafe:
+            var pr: list[list[int]] = __from_addr(w)
+            # share the part (one retain), and keep pr alive until
+            # the concat: cloning here would copy 2 x 80MB
+            lparts.append(dfc_share_i(pr[0]))
+            rparts.append(dfc_share_i(pr[1]))
+            kept.append(pr)
+    return [dfc_list_concat_i(lparts), dfc_list_concat_i(rparts)]
+
+def __nan_keys(xs: list[float]) -> list[(bool, float)]:
+    """Float keys a dict finds again: every NaN is the same key.
+
+    xs: the keys.
+    returns: (is NaN, the value or 0.0) per key.
+    """
+    var out: list[(bool, float)] = []
+    for x in xs:
+        out.append((true, 0.0) if isnan(x) else (false, x))
+    return out
+
+def __hash_join[T: Hash + Eq + Clone](lk: list[T], rk: list[T], keep: bool) -> list[list[int]]:
+    """__join_pairs in pat, the interpreter's.
+
+    lk: the left keys.
+    rk: the right keys.
+    keep: a left row without a match gives the pair (row, -1).
+    returns: the left rows and the right rows.
+    """
+    var at: dict[T, int] = {}
+    var rows: list[list[int]] = []
+    for j in range(rk.len()):
+        match at.get(rk[j]):
+            case Some(g):
+                rows[g].append(j)
+            case None:
+                at[rk[j].clone()] = rows.len()
+                rows.append([j])
+    var lp: list[int] = []
+    var rp: list[int] = []
+    for i in range(lk.len()):
+        match at.get(lk[i]):
+            case Some(g):
+                for j in rows[g]:
+                    lp.append(i)
+                    rp.append(j)
+            case None:
+                if keep:
+                    lp.append(i)
+                    rp.append(-1)
+    return [move lp, move rp]
+
+def __agg_kind(op: str, kind: str) -> str throws ValueError:
+    """The kind of an aggregation's result.
+
+    op: the aggregation's name.
+    kind: its argument's kind.
+    returns: "int", "float" or "str".
+    throws ValueError: the aggregation does not take that kind.
+    """
+    if op == "count":
+        return "int"
+    if kind == "bool" or (kind == "str" and op != "min" and op != "max"):
+        raise ValueError("cannot " + op + " a " + kind + " column")
+    if op == "mean" or op == "median" or op == "sd" or op == "variance":
+        return "float"
+    return kind.clone()
 
 def __agg_col(arg: Column, op: str, groups: list[list[int]]) -> Column throws ValueError:
     """Aggregate a column over the groups.
 
     arg: the column, of the frame's height.
-    op: "sum", "mean", "count", "min" or "max".
+    op: the aggregation's name.
     groups: the row indices of each group.
     returns: the result column, one cell per group.
     throws ValueError: the aggregation does not fit the column's kind.
     """
     var ng = groups.len()
+    var kind = __agg_kind(op, arg.kind)
+    if op == "median" or op == "sd" or op == "variance":
+        var flts: list[float] = []
+        for g in range(ng):
+            var xs: list[float] = []
+            for r in groups[g]:
+                var x = float(arg.ints[r]) if arg.kind == "int" else arg.flts[r]
+                if not isnan(x):
+                    xs.append(x)
+            if op == "median":
+                flts.append(__median(xs))
+            elif op == "sd":
+                flts.append(sqrt(variance(xs)))
+            else:
+                flts.append(variance(xs))
+        return Column("float", [], flts, [], [])
     if op == "count":
         var out: list[int] = []
         for g in range(ng):
@@ -4338,59 +4667,47 @@ def __agg_col(arg: Column, op: str, groups: list[list[int]]) -> Column throws Va
             flts.append(acc)
         return Column("float", [], flts, [], [])
     if arg.kind == "int":
-        var xs = __as_floats(arg)
-        var want_int = arg.kind == "int" and op == "sum"
-        if op == "sum" or op == "mean":
-            var ints: list[int] = []
-            var flts: list[float] = []
-            for g in range(ng):
-                var acc = 0.0
-                for r in groups[g]:
-                    acc += xs[r]
-                var n = groups[g].len()
-                if op == "mean" and n > 0:
-                    acc = acc / float(n)
-                if want_int:
-                    ints.append(int(acc))
-                else:
-                    flts.append(acc)
-            if want_int:
-                return Column("int", ints, [], [], [])
-            return Column("float", [], flts, [], [])
         var ints: list[int] = []
         var flts: list[float] = []
         for g in range(ng):
-            var acc = xs[groups[g][0]]
-            for r in groups[g]:
-                if op == "min":
-                    if xs[r] < acc:
-                        acc = xs[r]
-                else:
-                    if xs[r] > acc:
-                        acc = xs[r]
-            if arg.kind == "int":
-                ints.append(int(acc))
-            else:
-                flts.append(acc)
-        if arg.kind == "int":
-            return Column("int", ints, [], [], [])
-        return Column("float", [], flts, [], [])
-    if arg.kind == "str":
-        if op == "sum" or op == "mean":
-            raise ValueError("cannot " + op + " a str column")
-        var out: list[str] = []
-        for g in range(ng):
-            var acc = arg.strs[groups[g][0]].clone()
-            for r in groups[g]:
-                if op == "min":
-                    if arg.strs[r] < acc:
-                        acc = arg.strs[r].clone()
-                else:
-                    if arg.strs[r] > acc:
-                        acc = arg.strs[r].clone()
-            out.append(acc)
-        return Column("str", [], [], out, [])
-    raise ValueError("cannot " + op + " a bool column")
+            if kind == "float":
+                var acc = 0.0
+                for r in groups[g]:
+                    acc += float(arg.ints[r])
+                flts.append(acc / float(groups[g].len()))
+                continue
+            var acc = arg.ints[groups[g][0]]
+            for k in range(1, groups[g].len()):
+                var x = arg.ints[groups[g][k]]
+                if op == "sum":
+                    acc += x
+                elif (op == "min" and x < acc) or (op == "max" and x > acc):
+                    acc = x
+            ints.append(acc)
+        return Column(kind, ints, flts, [], [])
+    var out: list[str] = []
+    for g in range(ng):
+        var acc = arg.strs[groups[g][0]].clone()
+        for r in groups[g]:
+            if (op == "min" and arg.strs[r] < acc) or (op == "max" and arg.strs[r] > acc):
+                acc = arg.strs[r].clone()
+        out.append(acc)
+    return Column("str", [], [], out, [])
+
+def __median(xs: var list[float]) -> float:
+    """The median: the middle value, the mean of the two middle ones for
+    an even count.
+
+    xs: the values, none NaN; sorted in place.
+    returns: it (NaN for none).
+    """
+    var n = xs.len()
+    if n == 0:
+        return nan
+    xs.sort()
+    if n % 2 == 1:
+        return xs[n / 2]
+    return (xs[n / 2 - 1] + xs[n / 2]) / 2.0
 
 def __pad(s: str, w: int) -> str:
     """A string padded on the right to a width.
@@ -4464,109 +4781,6 @@ def __filter_range(df: DataFrame, e: DfExpr, lo: int, hi: int) -> list[int] thro
         if c.bools[i]:
             out.append(lo + i)
     return out
-
-def __sort_range(key: Column, lo: int, hi: int, descending: bool) -> list[int]:
-    """The global indices of [lo, hi) sorted by the key.
-
-    key: the key column.
-    lo: the first row.
-    hi: one past the last row.
-    descending: sort descending when true.
-    returns: the sorted global indices.
-    """
-    var local = __sort_indices(key.slice(lo, hi), descending)
-    var out: list[int] = []
-    for i in local:
-        out.append(lo + i)
-    return out
-
-def __cell_lt_idx(key: Column, a: int, b: int) -> bool:
-    """Is the key cell at row a less than at row b?
-
-    key: the key column.
-    a: the first row.
-    b: the second row.
-    returns: the comparison.
-    """
-    if key.kind == "int":
-        return key.ints[a] < key.ints[b]
-    if key.kind == "float":
-        return key.flts[a] < key.flts[b]
-    if key.kind == "str":
-        return key.strs[a] < key.strs[b]
-    return key.bools[a] < key.bools[b]
-
-def __merge_two(a: list[int], b: list[int], key: Column, descending: bool) -> list[int]:
-    """Merge two sorted index lists; ties keep the left list's row (stable).
-
-    a: the first sorted indices.
-    b: the second sorted indices.
-    key: the key column.
-    descending: merge descending when true.
-    returns: the merged indices.
-    """
-    var out: list[int] = []
-    var i = 0
-    var j = 0
-    while i < a.len() and j < b.len():
-        var ai = a[i]
-        var bj = b[j]
-        var take_a = not __cell_lt_idx(key, bj, ai)
-        if descending:
-            take_a = not __cell_lt_idx(key, ai, bj)
-        if take_a:
-            out.append(ai)
-            i += 1
-        else:
-            out.append(bj)
-            j += 1
-    while i < a.len():
-        out.append(a[i])
-        i += 1
-    while j < b.len():
-        out.append(b[j])
-        j += 1
-    return out
-
-def __merge_sorted(parts: list[list[int]], key: Column, descending: bool) -> list[int]:
-    """Merge sorted partial index lists pairwise: O(n log k) comparisons,
-    not the O(n*k) of a linear scan over all heads per output row.
-
-    parts: the sorted partial index lists.
-    key: the key column.
-    descending: merge descending when true.
-    returns: the merged indices.
-    """
-    var cur = parts
-    while cur.len() > 1:
-        var nxt: list[list[int]] = []
-        var i = 0
-        while i < cur.len():
-            if i + 1 < cur.len():
-                nxt.append(__merge_two(cur[i].clone(), cur[i + 1].clone(), key, descending))
-            else:
-                nxt.append(cur[i].clone())
-            i += 2
-        cur = nxt
-    if cur.len() == 0:
-        var empty: list[int] = []
-        return empty
-    return cur[0].clone()
-
-def __hash_join_range(lk: Column, rk: Column, lo: int, hi: int) -> (list[int], list[int]):
-    """The join output rows for the left rows [lo, hi): probe the right
-    table (built once per chunk) and keep only this range's pairs.
-
-    lk: the left key column.
-    rk: the right key column.
-    lo: the first left row.
-    hi: one past the last left row.
-    returns: the (left, right) index pairs.
-    """
-    var lp: list[int] = []
-    var rp: list[int] = []
-    __hash_join(lk, rk, lp, rp, lo, hi)
-    return (lp, rp)
 
 def __assign_gids_typed(key: Column, row_gid: var list[int]) -> int:
     """Assign a group id per row for a single key column, with a typed

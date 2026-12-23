@@ -704,6 +704,47 @@ v0.1.0 and v0.3.0:
     `mean`, `count`, `min` and `max` skip it, grouped or not, and
     `describe` leaves it out. `write_df` writes tabs to a `.tsv` (or
     `.tab`) path and a NaN cell as an empty field.
+    `sort` is pandas' stable sort: NaN last in both directions, equal
+    keys in their order; `sort_values(by, descending)` takes several
+    keys, a direction for each. `join(other, on, how)` does `"inner"`,
+    `"left"`, `"right"` and `"outer"`, the rows in the order of pandas'
+    `merge`, missing cells stored as read_df stores them. Expressions
+    gain `.is_na()`, `.fillna(e)`, the negation `~e`, and the
+    aggregations `.median()`, `.sd()` and `.variance()`, grouped or not.
+    `df.columns()` gives every column at the frame's rows (`df.cols` is
+    the storage behind them). A frame whose columns differ in length, or
+    from its height, is a ValueError naming the column. `column("a") >
+    lit_i(3)` is a compile error naming `.gt` (likewise `==`, `not`,
+    `and`, ...), and a separator quoted as the other kind of literal
+    (`read_df(p, sep = '\t')`, `read_csv(p, ",")`) gets a help showing
+    the right one. The compiled modes sort negative ints before positive
+    ones, group a key of -1 as one group, aggregate a joined or extended
+    view at its own rows, and give a filter that keeps nothing an empty
+    column; an int `sum` past int64 is an integer overflow in every mode.
+    tools/dataframe_refs.py checks it all against pandas 3.
+  - *std.process*: raw descriptors, for a loop that waits on several
+    pipes and sockets at once: `poll_fds`, `read_fd`, `write_fd` (and
+    their `_bytes` forms), `set_blocking`, `socketpair`, Unix sockets
+    (`listen_unix_fd`, `connect_unix_fd`, `accept_fd`), files at an
+    offset (`open_fd`, `read_at`, `write_at`); `exe_path`, `getpid`,
+    `setsid`, `signal_process` and `process_exists`.
+  - *std.net*: `Conn.set_timeout(seconds)` bounds each read and write of
+    a plain connection, as TlsConn's does; `tls_upgrade` bounds its
+    handshake by it and keeps it.
+  - *std.pty*: after a hangup, SIGHUP is sent again only to a program
+    that has written nothing since the last one, at doubling intervals
+    up to 6.4 s: a shell writing from its HUP trap runs it to its end.
+  - *Receivers*: `self: var A` is a mutating receiver, as `var self`, and
+    `self: own A` consumes it, as `own self`, with the same errors. A
+    mutating method on a loop variable, a block's local or a pattern's
+    binding is checked as on any binding; for a loop variable the error
+    names `for var x in xs`, which changes the elements of `xs`.
+  - *Panics*: a panic in a call drops the call's temporary arguments in
+    the compiled modes, as in the interpreter.
+  - *Embedding the interpreter*: a generator, task or future is resumed
+    only by the interpreter that started it, at the place it started: an
+    `Interp` moved or dropped since gives a RuntimeError or a failed
+    task (it ran against freed memory).
   - *str and char classifications*: `isdigit`, `isalpha`, `isalnum`,
     `isspace`, `isupper`, `islower` (and `isdecimal`, `isnumeric`, as
     `isdigit`) on a `str` and on a `char`, Python's on ASCII text, in
@@ -903,6 +944,15 @@ v0.1.0 and v0.3.0:
   at most 16 MiB a call. The interpreter raises TypeErrors where it
   dropped data (`str.join`, `write_bytes`), and a raising `finally`
   replaces the body's error.
+  A mutating method on a variable of `for x in xs`, or on a receiver
+  spelled `self: var A` through a binding that may not change, is a
+  compile error (`for var x in xs` changes the elements).
+  std.dataframe's descending `sort` keeps equal keys in their order and
+  puts NaN last (it reversed the ties and put NaN first); an ascending
+  sort is unchanged but for the compiled modes' negative ints, which come
+  before the positive ones. A comparison operator, `not`, `and` or `or`
+  on a `DfExpr` is a compile error, and a frame whose columns and height
+  disagree a ValueError.
 
 - **v0.7.9** (2026-12-15, tag `v0.7.9`): ECDSA P-256.
   - *std.crypto*: ECDSA verification over P-256 with SHA-256 (ES256,
