@@ -484,8 +484,14 @@ with var f = open("data.txt", "r"):   # f: File; an IoError raises here
 - **A store through a pointer changes memory, not the binding.** Every
   place reached through a `ptr`'s element is written through the pointer:
   `p[i] = v`, `p[i] op= v`, `q[i].field = v`, `q[i].field op= v`,
-  `q[i].xs[j] = v`. An immutable binding or parameter `p` takes them all,
-  inside `unsafe:` as every pointer access.
+  `q[i].xs[j] = v`, whatever the element's type and however deep the
+  field. An immutable binding or parameter `p` takes them all, inside
+  `unsafe:` as every pointer access. The element is also the place of a
+  `var` parameter (`f(p[i])`, `f(q[i].field)`) and of a `var self`
+  method (`q[i].m()`): what they change, and the new value they give it,
+  is in the memory after the call, and the value replaced is dropped.
+- A `Copy` value read through a pointer is a copy, as from any place: after
+  `x = q[i]` of a `@copy` class, `q[i].field = v` leaves `x` as it was.
 - `extern "C"` blocks declare C functions; a call to one must be inside
   an `unsafe` block (compile error otherwise); wrap them in safe APIs
   (unsafe core, safe shell).

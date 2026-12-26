@@ -18,11 +18,14 @@ use super::*;
 use crate::hir::*;
 use crate::mir::*;
 
-/// The root binding name of a receiver expression (`self.items[0]` →
-/// `self`), or None for temporaries (`get_list().append(...)`).
+/// The binding a change of a place changes (`self.items[0]` → `self`),
+/// or None for temporaries (`get_list().append(...)`) and for a place
+/// reached through a pointer's element: a store through a pointer
+/// changes memory, not the binding (spec/ownership.md).
 fn hir_root_name(expr: &MirExpr) -> Option<&str> {
     match &expr.kind {
         MirExprKind::Name(n) => Some(n),
+        MirExprKind::Index { value, .. } if is_ptr(value) => None,
         MirExprKind::Attr { value, .. } | MirExprKind::Index { value, .. } => hir_root_name(value),
         _ => None,
     }
@@ -651,7 +654,23 @@ impl Interp {
             let Some(a) = receiver.or_else(|| i.checked_sub(lead).and_then(|j| args.get(j))) else { continue };
             if panicking && !matches!(a.kind, MirExprKind::Name(_)) {
                 self.drop_held(vec![v]);
-            } else if matches!(a.kind, MirExprKind::Name(_) | MirExprKind::Attr { .. } | MirExprKind::Index { .. }) {
+            } else if let MirExprKind::Index { value: p, index } = &a.kind {
+                let at = if is_ptr(p) {
+                    (self.eval_mir_expr(env, p)?, self.eval_mir_expr(env, index)?)
+                } else {
+                    (Value::None, Value::None)
+                };
+                match at {
+                    // a pointer's element: the value it held goes (`p[i] = v`
+                    // leaves it to the program, which cannot reach it here)
+                    (Value::Ptr(p), Value::Int(i)) => {
+                        let old = self.ptr_read(&p, i, true)?;
+                        self.ptr_write(&p, i, v)?;
+                        self.run_drop(old);
+                    }
+                    _ => self.assign_mir_place(env, a, v)?,
+                }
+            } else if matches!(a.kind, MirExprKind::Name(_) | MirExprKind::Attr { .. }) {
                 self.assign_mir_place(env, a, v)?;
             }
         }
@@ -1217,10 +1236,8 @@ impl Interp {
                 }
             }
             MirExprKind::Index { value: container, index } => {
-                // `l[i] = ...` / `d[k] = ...` mutate the container (a store
-                // through a pointer changes memory, not the binding)
-                let through_ptr = matches!(crate::codegen::strip_qual(container.ty.as_ref().unwrap_or(&crate::check::Type::Any)), crate::check::Type::Ptr(_));
-                if let Some(n) = hir_root_name(container).filter(|_| !through_ptr) {
+                // `l[i] = ...` / `d[k] = ...` mutate the container
+                if let Some(n) = hir_root_name(target) {
                     if env.can_mutate_through(n) == Some(false) {
                         return Err(Signal::Panic(exception(
                             "TypeError",
@@ -1281,6 +1298,11 @@ impl Interp {
             _ => Err(type_error("invalid assignment target".to_string())),
         }
     }
+}
+
+/// Is this expression a raw pointer (`ptr[T]`, `own ptr[T]`)?
+fn is_ptr(e: &MirExpr) -> bool {
+    matches!(e.ty.as_ref().map(crate::codegen::strip_qual), Some(crate::check::Type::Ptr(_)))
 }
 
 /// The zero of a type: 0 of a number, false, "", an empty container;

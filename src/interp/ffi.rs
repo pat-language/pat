@@ -175,8 +175,9 @@ pub(crate) fn resolve(f: &ExternFn) -> InterpResult<Value> {
     Ok(Value::ExternFn(Rc::new(ExternFnVal { name: f.name.clone(), params, ret, ret_num, ret_elem, addr })))
 }
 
-/// The elements of a declared `ptr[T]` / `own ptr[T]` of a scalar T
-/// (what the result is indexed as), None for any other type.
+/// The elements of a declared `ptr[T]` / `own ptr[T]` (what the result
+/// is indexed as): a scalar's, or a box type's; None for a simd's and for
+/// any other type.
 fn ptr_elem_of_type_expr(t: &Option<crate::ast::TypeExpr>) -> Option<super::PtrElem> {
     use crate::ast::TypeExpr;
     use super::PtrElem;
@@ -188,9 +189,11 @@ fn ptr_elem_of_type_expr(t: &Option<crate::ast::TypeExpr>) -> Option<super::PtrE
                 "float" => Some(PtrElem::Float),
                 "bool" => Some(PtrElem::Bool),
                 "char" => Some(PtrElem::Char),
-                n => crate::num::Num::from_name(n).map(PtrElem::Num),
+                "none" => None,
+                n => Some(crate::num::Num::from_name(n).map_or(PtrElem::Boxed, PtrElem::Num)),
             },
-            _ => None,
+            TypeExpr::Generic { name, .. } if name == "simd" => None,
+            _ => Some(PtrElem::Boxed),
         },
         _ => None,
     }

@@ -1,0 +1,15 @@
+small bump 3
+small var 99
+small whole 98
+small field var 99
+big bump 3
+big var 99
+big field var 99
+nested bump 3 3
+nested var 99 99
+plain 2 3
+plain var 99
+int 99
+option Some(99)
+list [1, 99]
+tuple (99, 99)

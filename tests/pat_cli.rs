@@ -9763,6 +9763,32 @@ fn a_field_write_through_a_ptr_parameter_runs_in_every_mode() {
     same_in_every_mode("borrowing/ptr_field_store.pat", "126 0.375 [8, 2] 3 [5]\n");
 }
 
+/// A store through a pointer to a `@copy` class writes the memory, whatever
+/// the class's size, field types and nesting (fixed bug: a field store into
+/// a class held as its words was lost in the compiled modes, and refused by
+/// the interpreter through an immutable binding), and a value read out of
+/// it is a copy (tests/data/borrowing/ptr_copy_class.pat).
+#[test]
+fn a_store_through_a_ptr_to_a_copy_class_writes_memory_in_every_mode() {
+    same_as_its_out("borrowing/ptr_copy_class");
+}
+
+/// A pointer's element is a place a `var` parameter and a `var self` method
+/// change: in place (tests/data/borrowing/ptr_var_places.pat), or by a new
+/// value of any type written back, a list's element's field too
+/// (ptr_var_new_value.pat; fixed bug: the compiled modes lost both).
+#[test]
+fn a_ptr_element_is_the_place_of_a_var_parameter_in_every_mode() {
+    same_as_its_out("borrowing/ptr_var_places");
+    same_as_its_out("borrowing/ptr_var_new_value");
+}
+
+/// `same_in_every_mode` of tests/data/`stem`.pat, printing its `.out`.
+fn same_as_its_out(stem: &str) {
+    let want = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("tests/data/{}.out", stem))).unwrap();
+    same_in_every_mode(&format!("{}.pat", stem), &want);
+}
+
 /// `c in s` of a char and a str is true when s holds c, as Python's (fixed
 /// bug: the interpreter answered false and the compiled modes crashed),
 /// and `in` searches the other containers in every mode: a list, a set, a

@@ -210,6 +210,9 @@ enum TrampBackKind {
 enum WriteTarget {
     Nothing,
     Place(crate::mir::MirExpr),
+    /// a pointer's element `p[i]`, `p` and `i` names: the box it held is
+    /// released (`p[i] = v` leaves it to the program)
+    Elem(crate::mir::MirExpr),
     Call(String, Vec<crate::mir::MirExpr>),
 }
 
@@ -4750,9 +4753,56 @@ impl<M: Module> Codegen<M> {
         Ok(result)
     }
 
-    /// Is this argument a place held in a box — a field path of a
-    /// variable, or a list's element (the runtime library's getter)?
+    /// Is this argument a place held in a box: a field, a list's element
+    /// (the runtime library's getter), a pointer's element?
     fn boxed_place(a: &crate::mir::MirExpr) -> bool {
+        match &a.kind {
+            MirExprKind::Attr { .. } => true,
+            MirExprKind::Index { value, .. } => crate::codegen::ptr_elem_of(value).is_some(),
+            _ => Self::list_getter(a).is_some(),
+        }
+    }
+
+    /// A list's element read (the runtime library's getter): the getter's
+    /// name and its arguments, the list and the index.
+    fn list_getter(a: &crate::mir::MirExpr) -> Option<(&str, &[crate::mir::MirExpr])> {
+        match &a.kind {
+            MirExprKind::Call { func, args, .. } if args.len() == 2 => match &func.kind {
+                MirExprKind::Name(g) if g.starts_with("__list_get__") => Some((g, args)),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// Where a new value of a place held in a box (`stable_place`'s) goes;
+    /// None when the expression is no such place.
+    fn held_target(&self, a: &crate::mir::MirExpr) -> Option<WriteTarget> {
+        match &a.kind {
+            MirExprKind::Attr { .. } => Some(WriteTarget::Place(a.clone())),
+            MirExprKind::Index { value, .. } if crate::codegen::ptr_elem_of(value).is_some() => Some(WriteTarget::Elem(a.clone())),
+            MirExprKind::Index { .. } => Some(WriteTarget::Place(a.clone())),
+            _ => {
+                let (g, args) = Self::list_getter(a)?;
+                let set = g.replacen("__list_get__", "__list_set__", 1);
+                self.funcs.contains_key(&set).then(|| WriteTarget::Call(set, args.to_vec()))
+            }
+        }
+    }
+
+    /// A place read and then written, its parts evaluated once: a list's
+    /// element's list and index, a pointer's element's pointer and index,
+    /// the object of a field no name path reaches, each held by a
+    /// temporary (`extra`, bound for both uses) the place then names; any
+    /// other expression as it is.
+    fn stable_place(
+        &mut self,
+        builder: &mut FunctionBuilder,
+        a: &crate::mir::MirExpr,
+        vars: &Vars,
+        extra: &mut Vec<(String, VarSlot)>,
+        release: &mut Vec<Value>,
+    ) -> Result<crate::mir::MirExpr, String> {
         fn path(e: &crate::mir::MirExpr) -> bool {
             match &e.kind {
                 MirExprKind::Name(_) => true,
@@ -4760,61 +4810,67 @@ impl<M: Module> Codegen<M> {
                 _ => false,
             }
         }
-        match &a.kind {
-            MirExprKind::Attr { value, .. } => path(value),
-            MirExprKind::Call { func, args, .. } => {
-                args.len() == 2 && matches!(&func.kind, MirExprKind::Name(g) if g.starts_with("__list_get__"))
-            }
-            _ => false,
+        // (the part's value, its representation) of each part to hold
+        let part = |e: &crate::mir::MirExpr, r: Repr| (e.clone(), r);
+        let parts = match &a.kind {
+            MirExprKind::Attr { value, .. } if !path(value) => vec![part(value, Repr::Boxed)],
+            MirExprKind::Index { value, index } if crate::codegen::ptr_elem_of(value).is_some() => vec![part(value, Repr::Ptr), part(index, Repr::Int)],
+            _ => match Self::list_getter(a) {
+                Some((_, args)) => vec![part(&args[0], Repr::Boxed), part(&args[1], Repr::Int)],
+                None => return Ok(a.clone()),
+            },
+        };
+        self.wb_counter += 1;
+        let mut names = Vec::new();
+        for (k, (e, r)) in parts.into_iter().enumerate() {
+            let v = if r == Repr::Boxed {
+                let (v, rel) = self.lower_boxed(builder, &e, vars)?;
+                if rel {
+                    release.push(v);
+                }
+                v
+            } else {
+                self.lower_as(builder, &e, r, vars)?
+            };
+            let vs = Self::new_var_reg(builder, r);
+            self.slot_store(builder, vs, v);
+            let n = format!("__wbp{}_{}", self.wb_counter, k);
+            extra.push((n.clone(), vs));
+            names.push(crate::mir::MirExpr { kind: MirExprKind::Name(n), ty: if r == Repr::Int { Some(crate::check::Type::Int) } else { e.ty.clone() }, span: a.span });
         }
+        let mut names = names.into_iter();
+        let mut next = || Box::new(names.next().expect("a name per part"));
+        let kind = match &a.kind {
+            MirExprKind::Attr { name, .. } => MirExprKind::Attr { value: next(), name: name.clone() },
+            MirExprKind::Index { .. } => MirExprKind::Index { value: next(), index: next() },
+            MirExprKind::Call { func, .. } => MirExprKind::Call { func: func.clone(), args: vec![*next(), *next()], keywords: vec![] },
+            _ => unreachable!("a place with parts"),
+        };
+        Ok(crate::mir::MirExpr { kind, ty: a.ty.clone(), span: a.span })
     }
 
     /// A `var` enum argument from a place held in a box: the place's
     /// value in an aggregate the call writes (its list and index
     /// evaluated once), and how to store it back.
     fn write_back_arg(&mut self, builder: &mut FunctionBuilder, a: &crate::mir::MirExpr, repr: Repr, vars: &Vars) -> Result<WriteBack, String> {
-        self.wb_counter += 1;
-        let n = self.wb_counter;
         let mut extra = Vec::new();
         let mut release = Vec::new();
-        let name = |s: &str, ty: Option<crate::check::Type>| crate::mir::MirExpr { kind: MirExprKind::Name(s.to_string()), ty, span: a.span };
-        let (read, target) = match &a.kind {
-            // a list's element (its library getter, two arguments)
-            MirExprKind::Call { func, args, .. } if args.len() == 2 && matches!(&func.kind, MirExprKind::Name(g) if g.starts_with("__list_get__")) => {
-                let MirExprKind::Name(g) = &func.kind else { unreachable!() };
-                // the list and the index, once
-                let (xs, rel) = self.lower_boxed(builder, &args[0], vars)?;
-                if rel {
-                    release.push(xs);
+        let read = self.stable_place(builder, a, vars, &mut extra, &mut release)?;
+        let target = match &read.kind {
+            MirExprKind::Name(_) => WriteTarget::Place(read.clone()),
+            _ => match self.held_target(&read) {
+                Some(t) => t,
+                None if Self::list_getter(&read).is_some() => {
+                    return Err("Cranelift backend: no `__list_set__` for a `var` argument's write-back".to_string());
                 }
-                let xs_vs = Self::new_var_reg(builder, Repr::Boxed);
-                self.slot_store(builder, xs_vs, xs);
-                let i = self.lower_as(builder, &args[1], Repr::Int, vars)?;
-                let i_vs = Self::new_var_reg(builder, Repr::Int);
-                self.slot_store(builder, i_vs, i);
-                let (xs_n, i_n) = (format!("__wbxs{}", n), format!("__wbi{}", n));
-                extra.push((xs_n.clone(), xs_vs));
-                extra.push((i_n.clone(), i_vs));
-                let xs_e = name(&xs_n, args[0].ty.clone());
-                let i_e = name(&i_n, Some(crate::check::Type::Int));
-                let read = crate::mir::MirExpr {
-                    kind: MirExprKind::Call { func: func.clone(), args: vec![xs_e.clone(), i_e.clone()], keywords: vec![] },
-                    ty: a.ty.clone(),
-                    span: a.span,
-                };
-                let set = g.replacen("__list_get__", "__list_set__", 1);
-                if !self.funcs.contains_key(&set) {
-                    return Err(format!("Cranelift backend: no `{}` for a `var` argument's write-back", set));
-                }
-                (read, WriteTarget::Call(set, vec![xs_e, i_e]))
-            }
-            MirExprKind::Name(_) | MirExprKind::Attr { .. } => (a.clone(), WriteTarget::Place(a.clone())),
-            MirExprKind::Index { value, .. } if crate::codegen::ptr_elem_of(value).is_none() => (a.clone(), WriteTarget::Place(a.clone())),
-            // a value, not a place: nothing to write back
-            // (a guard's value, `__guard_get`, is the box the guard holds:
-            // a `var` method changes it in place)
-            _ => (a.clone(), WriteTarget::Nothing),
+                // a value, not a place: nothing to write back
+                // (a guard's value, `__guard_get`, is the box the guard holds:
+                // a `var` method changes it in place)
+                None => WriteTarget::Nothing,
+            },
         };
+        self.wb_counter += 1;
+        let n = self.wb_counter;
         let mut vars2 = vars.clone();
         vars2.extend(extra.iter().cloned());
         let framed;
@@ -4892,6 +4948,22 @@ impl<M: Module> Codegen<M> {
                 let stmt = MirStmt { kind: MirStmtKind::Assign { target, value }, span: crate::lexer::Span::default() };
                 let (mut terminated, mut loops) = (false, Vec::new());
                 self.lower_stmt(builder, &stmt, &mut vars2, &mut terminated, &mut loops)?;
+            }
+            WriteTarget::Elem(target) => {
+                let MirExprKind::Index { value: p, index } = &target.kind else { unreachable!("a pointer's element") };
+                let (r, w) = crate::codegen::ptr_elem_of(p).ok_or("not a pointer's element")??;
+                let old = if r == Repr::Boxed && crate::codegen::ptr_simd_of(p).is_none() {
+                    let at = self.ptr_slot(builder, p, index, w, &vars2)?;
+                    Some(self.ptr_load(builder, at, r, false)?.v)
+                } else {
+                    None
+                };
+                let stmt = MirStmt { kind: MirStmtKind::Assign { target, value }, span: crate::lexer::Span::default() };
+                let (mut terminated, mut loops) = (false, Vec::new());
+                self.lower_stmt(builder, &stmt, &mut vars2, &mut terminated, &mut loops)?;
+                if let Some(old) = old {
+                    self.release(builder, old)?;
+                }
             }
             WriteTarget::Call(set, mut args) => {
                 args.push(value);
@@ -5132,10 +5204,7 @@ impl<M: Module> Codegen<M> {
                 return Ok((self.class_copy(builder, value, id, vars)?, true));
             }
             // a class by value in a place (a box's field slots): its words
-            MirExprKind::Name(_) | MirExprKind::Attr { .. } if l.class => {
-                return Ok((self.class_copy(builder, e, id, vars)?, true));
-            }
-            MirExprKind::Index { value, .. } if l.class && crate::codegen::ptr_elem_of(value).is_none() => {
+            MirExprKind::Name(_) | MirExprKind::Attr { .. } | MirExprKind::Index { .. } if l.class => {
                 return Ok((self.class_copy(builder, e, id, vars)?, true));
             }
             // a variant without payload
@@ -5262,8 +5331,8 @@ impl<M: Module> Codegen<M> {
                 let addr = self.field_slot_addr(builder, b, 0);
                 return Ok((addr, if vrel { Some(v) } else { None }));
             }
-            MirExprKind::Name(_) | MirExprKind::Attr { .. } => {}
-            MirExprKind::Index { value, .. } if crate::codegen::ptr_elem_of(value).is_none() => {}
+            // (a pointer's element is a box the memory holds)
+            MirExprKind::Name(_) | MirExprKind::Attr { .. } | MirExprKind::Index { .. } => {}
             // a container's element (the runtime library's getter): its box
             MirExprKind::Call { .. } if !self.class_built(e, id, vars) => {}
             _ => {
@@ -5312,40 +5381,17 @@ impl<M: Module> Codegen<M> {
     }
 
     /// The arguments of a call through the runtime, ready for a `var`
-    /// parameter's new value: a list's element read from temporaries
-    /// naming its list and index (evaluated once, the setter writing it
-    /// back); the bindings those temporaries need.
+    /// parameter's new value: each place's parts evaluated once
+    /// (`stable_place`); the bindings its temporaries need.
     fn stable_args(&mut self, builder: &mut FunctionBuilder, args: &[crate::mir::MirExpr], vars: &Vars) -> Result<(Vec<crate::mir::MirExpr>, Vars, Vec<Value>), String> {
-        let mut vars2 = vars.clone();
+        let mut extra = Vec::new();
         let mut out = Vec::new();
         let mut release = Vec::new();
         for a in args {
-            match &a.kind {
-                MirExprKind::Call { func, args: ga, .. } if Self::boxed_place(a) && !matches!(a.kind, MirExprKind::Attr { .. }) => {
-                    self.wb_counter += 1;
-                    let n = self.wb_counter;
-                    let (xs, rel) = self.lower_boxed(builder, &ga[0], vars)?;
-                    if rel {
-                        release.push(xs);
-                    }
-                    let xs_vs = Self::new_var_reg(builder, Repr::Boxed);
-                    self.slot_store(builder, xs_vs, xs);
-                    let i = self.lower_as(builder, &ga[1], Repr::Int, vars)?;
-                    let i_vs = Self::new_var_reg(builder, Repr::Int);
-                    self.slot_store(builder, i_vs, i);
-                    let (xs_n, i_n) = (format!("__wbxs{}", n), format!("__wbi{}", n));
-                    vars2.insert(xs_n.clone(), xs_vs);
-                    vars2.insert(i_n.clone(), i_vs);
-                    let name = |s: &str, ty| crate::mir::MirExpr { kind: MirExprKind::Name(s.to_string()), ty, span: a.span };
-                    out.push(crate::mir::MirExpr {
-                        kind: MirExprKind::Call { func: func.clone(), args: vec![name(&xs_n, ga[0].ty.clone()), name(&i_n, Some(crate::check::Type::Int))], keywords: vec![] },
-                        ty: a.ty.clone(),
-                        span: a.span,
-                    });
-                }
-                _ => out.push(a.clone()),
-            }
+            out.push(self.stable_place(builder, a, vars, &mut extra, &mut release)?);
         }
+        let mut vars2 = vars.clone();
+        vars2.extend(extra);
         Ok((out, vars2, release))
     }
 
@@ -5368,15 +5414,10 @@ impl<M: Module> Codegen<M> {
         for (i, a) in args.iter().enumerate() {
             let target = match &a.kind {
                 MirExprKind::Name(n) if vars.contains_key(n) || self.indirect.contains_key(n) || self.globals.contains(n) => WriteTarget::Place(a.clone()),
-                MirExprKind::Attr { .. } if Self::boxed_place(a) => WriteTarget::Place(a.clone()),
-                MirExprKind::Call { func, args: ga, .. } if Self::boxed_place(a) => {
-                    let MirExprKind::Name(g) = &func.kind else { continue };
-                    let set = g.replacen("__list_get__", "__list_set__", 1);
-                    if !self.funcs.contains_key(&set) {
-                        continue;
-                    }
-                    WriteTarget::Call(set, ga.clone())
-                }
+                _ if Self::boxed_place(a) => match self.held_target(a) {
+                    Some(t) => t,
+                    None => continue,
+                },
                 _ => continue,
             };
             let now = builder.ins().load(types::I64, MemFlagsData::new(), arr, (i * 8) as i32);
@@ -11255,7 +11296,11 @@ impl<M: Module> Codegen<M> {
                     if let Some(tv) = self.lower_fast_method(builder, value, attr_name, args, vars)? {
                         return Ok(tv);
                     }
-                    let (recv, rrel) = self.lower_boxed(builder, value, vars)?;
+                    // (its parts evaluated once: read here, and written when
+                    // the method gives a `var self` a new value)
+                    let (place, rvars, held) = self.stable_args(builder, std::slice::from_ref(&**value), vars)?;
+                    let place = &place[0];
+                    let (recv, rrel) = self.lower_boxed(builder, place, &rvars)?;
                     let name_addr = self.str_addr(builder, attr_name)?;
                     let (sargs, vars2, rel) = self.stable_args(builder, args, vars)?;
                     // the receiver's place, when the call names one: a
@@ -11263,19 +11308,7 @@ impl<M: Module> Codegen<M> {
                     // back there (bit 41 asks for it, in an extra slot)
                     let recv_place = match &value.kind {
                         MirExprKind::Name(n) if vars.contains_key(n) || self.indirect.contains_key(n) || self.globals.contains(n) => Some(WriteTarget::Place((**value).clone())),
-                        MirExprKind::Attr { .. } if Self::boxed_place(value) => Some(WriteTarget::Place((**value).clone())),
-                        MirExprKind::Call { func, args: ga, .. } if Self::boxed_place(value) => {
-                            if let MirExprKind::Name(g) = &func.kind {
-                                let set = g.replacen("__list_get__", "__list_set__", 1);
-                                if self.funcs.contains_key(&set) {
-                                    Some(WriteTarget::Call(set, ga.clone()))
-                                } else {
-                                    None
-                                }
-                            } else {
-                                None
-                            }
-                        }
+                        _ if Self::boxed_place(place) => self.held_target(place),
                         _ => None,
                     };
                     // bit 40 asks for changed `var` arguments back (a
@@ -11336,7 +11369,7 @@ impl<M: Module> Codegen<M> {
                             release: vec![],
                             framed: false,
                         };
-                        self.finish_write_back(builder, wb, vars)?;
+                        self.finish_write_back(builder, wb, &rvars)?;
                     } else {
                         self.release(builder, recv_new)?;
                     }
@@ -11349,6 +11382,7 @@ impl<M: Module> Codegen<M> {
                     if rrel {
                         self.release(builder, recv)?;
                     }
+                    self.release_all(builder, &held)?;
                     return Ok(Self::boxed(self.lower_unwrap_or_propagate(builder, r)?));
                 }
                 // any other function-typed expression (an index into a

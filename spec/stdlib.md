@@ -1930,8 +1930,9 @@ resize and SIGINT when ^C is typed.
   - `alloc(n: int) -> ptr[T]` — room for `n` values, zeroed, from the C
     allocator (`T` is the expected type's: `var p: ptr[int] = alloc(8)`)
   - `p[i]` — the value at index `i`; for a box type, a new reference to
-    it. `p[i] = v` stores `v` (a box type's reference moves in; the value
-    the slot held is not released: the program manages what it stores);
+    it (of a `@copy` class, stored or bound it is a copy). `p[i] = v`
+    stores `v` (a box type's reference moves in; the value the slot held
+    is not released: the program manages what it stores);
     `p.take(i) -> T` moves the value out (a box type's reference is the
     caller's: the slot no longer counts as holding it)
   - `p.resize(n: int) -> ptr[T]` — the values moved to room for `n`

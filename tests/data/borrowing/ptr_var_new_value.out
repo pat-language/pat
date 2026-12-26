@@ -1,0 +1,17 @@
+list elem field Some(99) (99, 99)
+list renew 50
+ptr elem field Some(99) (99, 99)
+ptr renew 50
+small reset 0 0
+drop 1
+res 2
+list [5, 6]
+uint8 0 77
+str a!
+simd simd[2, 4, 6, 8]
+apply 9
+fn value 9
+take Some(3) None
+again Some(99)
+drop 2
+end

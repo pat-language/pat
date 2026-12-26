@@ -87,12 +87,13 @@ impl Pass<'_> {
         }
     }
 
-    /// A place: a variable, a field, a container's element (not a
-    /// pointer's: raw memory is the program's to manage).
+    /// A place: a variable, a field, a container's or a pointer's element
+    /// (not a pointer's in the runtime library, whose containers hand out
+    /// the very value they hold: `xs[i].f = v` writes it).
     fn is_place(e: &MirExpr) -> bool {
         match &e.kind {
             MirExprKind::Name(_) | MirExprKind::Attr { .. } => true,
-            MirExprKind::Index { value, .. } => crate::codegen::ptr_elem_of(value).is_none(),
+            MirExprKind::Index { value, .. } => crate::codegen::ptr_elem_of(value).is_none() || crate::codegen::library_index_of_file(value.span.file).is_none(),
             _ => false,
         }
     }
