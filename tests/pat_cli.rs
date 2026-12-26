@@ -9907,6 +9907,14 @@ fn a_dict_element_given_to_a_call_that_panics_goes_once_in_every_mode() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// The place a call may give a new value is evaluated once, before the
+/// call (tests/data/borrowing/var_place_once.pat; fixed bug: the
+/// interpreter evaluated its index again to write the value).
+#[test]
+fn a_var_argument_s_place_is_evaluated_once_in_every_mode() {
+    same_as_its_out("borrowing/var_place_once");
+}
+
 /// `same_in_every_mode` of tests/data/`stem`.pat, printing its `.out`.
 fn same_as_its_out(stem: &str) {
     let want = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("tests/data/{}.out", stem))).unwrap();

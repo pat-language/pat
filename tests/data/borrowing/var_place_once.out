@@ -1,0 +1,19 @@
+said 1
+said 2
+[1, 9] {1: 1, 2: 9}
+said 0
+said 1
+[9, 9] {1: 9, 2: 9}
+said 0
+said 3
+said 0
+9
+said 1
+said 4
+5
+said 1
+said 0
+[[1, 2], [9, 4]]
+other k1 {k1: 5}
+1 [5, 2]
+{new: 0} [0]

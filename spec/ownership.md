@@ -297,7 +297,8 @@ Compile errors (each with a span and a suggested fix):
   result becomes the error. This holds whatever the place (a binding, a
   field, a list's or a dict's element, the caller's own `var` parameter)
   and however the function is called (by name, as a function value, as a
-  method). A dict's element is read as `d[k]` is: a missing key panics,
+  method). The place's parts (`xs` and `f()` in `reset(xs[f()])`) are
+  evaluated once, before the call. A dict's element is read as `d[k]` is: a missing key panics,
   and nothing is inserted.
   `var self` is the receiver's place the same way (`self = P(0, 0)`
   replaces it). The value an assignment replaces is dropped then. The

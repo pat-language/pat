@@ -31,6 +31,24 @@ fn hir_root_name(expr: &MirExpr) -> Option<&str> {
     }
 }
 
+/// The parts of a call's places evaluated before it (`hold_parts`), bound
+/// in a scope of their own.
+#[derive(Default)]
+struct HeldParts {
+    env: Option<Rc<Env>>,
+    n: usize,
+}
+
+impl HeldParts {
+    /// Bind the value of the part `e`: the name standing for it.
+    fn bind(&mut self, env: &Rc<Env>, e: &MirExpr, v: Value) -> MirExpr {
+        let name = format!("__held{}", self.n);
+        self.n += 1;
+        self.env.get_or_insert_with(|| env.child()).define(&name, v, true);
+        MirExpr { kind: MirExprKind::Name(name), ty: e.ty.clone(), span: e.span }
+    }
+}
+
 impl Interp {
     /// Run a lowered MIR module: execute the module statements in the
     /// global environment, then call `main()` if defined. Globals are
@@ -677,6 +695,65 @@ impl Interp {
         Ok(())
     }
 
+    /// A place a call may give a new value, its parts evaluated once: an
+    /// element's container and index (`names`: an argument's, which the
+    /// callee may give a new value; a receiver's, when evaluating the index
+    /// calls something), and the call's result a field or an element is
+    /// read from. Each part is bound in `held`, and the place naming them
+    /// returned; None when the place is read as it is.
+    fn hold_parts(&mut self, env: &Rc<Env>, held: &mut HeldParts, e: &MirExpr, names: bool) -> InterpResult<Option<MirExpr>> {
+        let r = self.hold_parts_of(env, held, e, names);
+        if r.is_err() {
+            self.parts_done(std::mem::take(held));
+        }
+        r
+    }
+
+    fn hold_parts_of(&mut self, env: &Rc<Env>, held: &mut HeldParts, e: &MirExpr, names: bool) -> InterpResult<Option<MirExpr>> {
+        fn calls(e: &MirExpr) -> bool {
+            let mut found = false;
+            e.walk(&mut |x| found |= matches!(x.kind, MirExprKind::Call { .. }));
+            found
+        }
+        let kind = match &e.kind {
+            MirExprKind::Attr { value, name } => match self.hold_base(env, held, value, names)? {
+                Some(v) => MirExprKind::Attr { value: Box::new(v), name: name.clone() },
+                None => return Ok(None),
+            },
+            MirExprKind::Index { value, index } if names || calls(index) => {
+                let v = self.eval_mir_expr(env, value)?;
+                let v = held.bind(env, value, v);
+                let i = self.eval_mir_expr(env, index)?;
+                MirExprKind::Index { value: Box::new(v), index: Box::new(held.bind(env, index, i)) }
+            }
+            MirExprKind::Index { value, index } => match self.hold_base(env, held, value, names)? {
+                Some(v) => MirExprKind::Index { value: Box::new(v), index: index.clone() },
+                None => return Ok(None),
+            },
+            _ => return Ok(None),
+        };
+        Ok(Some(MirExpr { kind, ty: e.ty.clone(), span: e.span }))
+    }
+
+    /// `hold_parts` of what a field or an element is read from.
+    fn hold_base(&mut self, env: &Rc<Env>, held: &mut HeldParts, e: &MirExpr, names: bool) -> InterpResult<Option<MirExpr>> {
+        if matches!(e.kind, MirExprKind::Call { .. }) {
+            let v = self.eval_mir_expr(env, e)?;
+            return Ok(Some(held.bind(env, e, v)));
+        }
+        self.hold_parts_of(env, held, e, names)
+    }
+
+    /// Let the parts of a call's places go, the last evaluated first.
+    fn parts_done(&mut self, held: HeldParts) {
+        let Some(env) = held.env else { return };
+        let mut parts = env.bindings_in_order();
+        env.vars.borrow_mut().clear();
+        while let Some((_, v)) = parts.pop() {
+            self.done_with(v, None);
+        }
+    }
+
     /// Evaluate one of several values a call or a literal holds until it
     /// is complete (`held`, those evaluated before it): when it raises,
     /// the unwinding lets the held ones go first — a name moved into
@@ -939,7 +1016,39 @@ impl Interp {
                 }
             }
             MirExprKind::Call { func, args, keywords } => {
-                let f = self.eval_mir_expr(env, func)?;
+                // the receiver's place, its parts evaluated once
+                let mut held = HeldParts::default();
+                let callee = match &func.kind {
+                    MirExprKind::Attr { value, name } => self.hold_parts(env, &mut held, value, false)?.map(|v| MirExpr {
+                        kind: MirExprKind::Attr { value: Box::new(v), name: name.clone() },
+                        ty: func.ty.clone(),
+                        span: func.span,
+                    }),
+                    _ => None,
+                };
+                let func = callee.as_ref().unwrap_or(func);
+                let f = match self.eval_mir_expr(held.env.as_ref().unwrap_or(env), func) {
+                    Ok(f) => f,
+                    Err(e) => {
+                        self.parts_done(held);
+                        return Err(e);
+                    }
+                };
+                let params = match &f {
+                    Value::MirFunction(g) => Some(&g.def.params),
+                    Value::MirClosure(c) => Some(&c.func.def.params),
+                    Value::BoundMethod(bm) => match &bm.kind {
+                        BoundKind::MirFunc(g) => Some(&g.def.params),
+                        _ => None,
+                    },
+                    _ => None,
+                };
+                let gives_back = params.is_some_and(|ps| {
+                    ps.iter().any(|p| matches!(&p.kind, ParamKind::SelfMut | ParamKind::Normal { ty: Some(crate::ast::TypeExpr::MutRef(_)), .. }))
+                });
+                if !gives_back {
+                    self.parts_done(std::mem::take(&mut held));
+                }
                 // spawn_blocking(<expr>): the work's errors are captured
                 // in the task (like `spawn`), not raised at the call site
                 if let Value::Builtin(name, _) = &f {
@@ -970,14 +1079,34 @@ impl Interp {
                 // its text made, let go
                 let printed = matches!(&f, Value::Builtin(n, _) if n == "print" || n == "eprint");
                 let mut argv = Vec::new();
+                let mut places: Vec<Option<MirExpr>> = Vec::new();
                 for a in args {
-                    let mut v = match self.eval_held(env, a, &mut argv) {
+                    let place = if gives_back {
+                        match self.hold_parts(env, &mut held, a, true) {
+                            Ok(p) => p,
+                            Err(s) => {
+                                self.drop_held(std::mem::take(&mut argv));
+                                self.drop_held(vec![f]);
+                                self.parts_done(held);
+                                return Err(s);
+                            }
+                        }
+                    } else {
+                        None
+                    };
+                    let v = match &place {
+                        Some(p) => self.eval_held(held.env.as_ref().unwrap_or(env), p, &mut argv),
+                        None => self.eval_held(env, a, &mut argv),
+                    };
+                    places.push(place);
+                    let mut v = match v {
                         Ok(v) => v,
                         Err(s) => {
                             // the function value goes last: a temporary
                             // receiver, held by the bound method made for
                             // the call
                             self.drop_held(vec![f]);
+                            self.parts_done(held);
                             return Err(s);
                         }
                     };
@@ -1044,7 +1173,15 @@ impl Interp {
                 };
                 // a raise leaves the callee's writes made so far, as a
                 // place written in place does
-                let wb = self.write_back_var_params(env, f, func, args, matches!(r, Err(Signal::Panic(_))));
+                let panicking = matches!(r, Err(Signal::Panic(_)));
+                let wb = match held.env.clone() {
+                    Some(env) => {
+                        let args: Vec<MirExpr> = places.into_iter().zip(args).map(|(p, a)| p.unwrap_or_else(|| a.clone())).collect();
+                        self.write_back_var_params(&env, f, func, &args, panicking)
+                    }
+                    None => self.write_back_var_params(env, f, func, args, panicking),
+                };
+                self.parts_done(held);
                 match r {
                     Ok(v) => {
                         // a task handle the call let go unended (in a
