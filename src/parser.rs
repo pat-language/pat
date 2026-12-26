@@ -303,6 +303,7 @@ impl Parser {
 
     /// `@name` or `@name(TypeExpr)` — a decorator with an optional argument.
     fn parse_decorator(&mut self) -> PResult<Decorator> {
+        let span = self.peek_span();
         self.expect(&TokenKind::At, "'@'")?;
         // `trait` is a keyword but is also a decorator name (`@trait(Add)`)
         let name = if self.at_kw(Keyword::Trait) {
@@ -333,17 +334,23 @@ impl Parser {
             }
             self.expect(&TokenKind::RParen, "')'")?;
             self.expect_newline()?;
-            return Ok(Decorator { name, arg: None, meta });
+            return Ok(Decorator { name, arg: None, meta, span });
         }
         let arg = if self.eat(&TokenKind::LParen) {
-            let t = self.parse_type()?;
-            self.expect(&TokenKind::RParen, "')'")?;
-            Some(t)
+            let t = self.parse_type().and_then(|t| self.expect(&TokenKind::RParen, "')'").map(|_| t));
+            // an unknown decorator's argument may be anything: the
+            // decorator is what is wrong
+            Some(t.map_err(|e| self.unknown_decorator(&Decorator { name: name.clone(), arg: None, meta: Vec::new(), span }, "").unwrap_or(e))?)
         } else {
             None
         };
         self.expect_newline()?;
-        Ok(Decorator { name, arg, meta })
+        Ok(Decorator { name, arg, meta, span })
+    }
+
+    /// The error for a decorator pat does not have, on a `what`.
+    fn unknown_decorator(&self, d: &Decorator, what: &str) -> Option<ParseError> {
+        crate::check::decorators::unknown(d, what).map(|message| ParseError { message, span: d.span })
     }
 
     fn parse_stmt(&mut self) -> PResult<Stmt> {
@@ -371,6 +378,17 @@ impl Parser {
                     e.decorators = decorators;
                 }
                 return Ok(stmt);
+            }
+            // (a class's and a function's are the checker's to refuse)
+            let what = if self.at_kw(Keyword::Enum) {
+                "enum"
+            } else if self.at_kw(Keyword::Trait) {
+                "trait"
+            } else {
+                "function"
+            };
+            if let Some(e) = decorators.iter().find_map(|d| self.unknown_decorator(d, what)) {
+                return Err(e);
             }
             return Err(self.err("expected 'class' or 'def' after a decorator (an enum takes `@schema(...)` only)"));
         }

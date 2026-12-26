@@ -245,14 +245,22 @@ type_arg      = type | ["-"] INT ;               (* an integer: a value
 decorator     = "@" IDENT ["(" type ")"] NEWLINE ;
                 (* `@constructor(C)` on a module-level `def` marks a factory
                    for class `C` — see ownership.md#privacy-and-construction *)
-                (* `@copy`, `@clone` on classes; `@trait(Name)` on methods;
-                   `@staticmethod` on a method without `self` *)
+                (* the decorators, by what they decorate:
+                   a class: `@clone`, `@copy`, `@send`, `@schema(key=literal,
+                   ...)` (spec/types.md);
+                   an enum: `@schema(...)`;
+                   a module-level `def`: `@constructor(C)`, `@kernel` or
+                   `@kernel(WorkgroupSize[X, Y, Z])` (spec/stdlib.md, std.gpu);
+                   a method: `@trait(Name)`, and `@staticmethod` on one
+                   without `self`.
+                   Any other name is a compile error at the decorator, which
+                   lists the ones known there *)
 
 class_def     = { decorator } "class" IDENT ["[" type_params "]"] ":" class_suite ;
 class_suite   = NEWLINE INDENT [docstring] { field | method } DEDENT ;
 field         = ["private"] IDENT ":" type [ "=" expr ] NEWLINE ;
 
-enum_def      = "enum" IDENT ["[" type_params "]"] ":" enum_suite ;
+enum_def      = { decorator } "enum" IDENT ["[" type_params "]"] ":" enum_suite ;
 enum_suite    = NEWLINE INDENT [docstring] { variant | method } DEDENT ;
 variant       = IDENT ["(" [type { "," type }] ")"] NEWLINE ;
 
@@ -668,5 +676,6 @@ def main():
 - `yield` as an expression (a value sent into the generator: Python's
   `gen.send(v)`), `yield from`, and a method or a nested function that
   yields
-- function decorators (class decorators `@copy` / `@clone` are in v1)
+- decorators a program defines (the ones pat has are listed at
+  `decorator` above)
 - `is` / `is not` identity operators

@@ -718,6 +718,38 @@ fn ref_returns_elided_lifetimes() {
     assert!(err.contains("cannot return `y`: it is a shared borrow"), "{}", err);
 }
 
+/// A decorator pat does not have is an error at the decorator, naming the
+/// ones what it decorates takes; one it has is accepted anywhere.
+#[test]
+fn an_unknown_decorator_is_an_error() {
+    // the parser refuses some (before an `enum`, a `trait`, an `export`)
+    let err_of = |src: &str| match parser::parse(lexer::lex(src).unwrap()) {
+        Err(e) => format!("{}:{}: {}", e.span.line, e.span.col, e.message),
+        Ok(_) => check_src(src).unwrap_err(),
+    };
+    let on_class = "(a class takes `@clone`, `@copy`, `@schema(...)`, `@send`)";
+    let on_function = "(a function takes `@constructor(C)`, `@kernel`)";
+    let on_method = "(a method takes `@staticmethod`, `@trait(T)`)";
+    for (src, line, want) in [
+        ("def g():\n    pass\n\n@naked\ndef f():\n    pass\n", 4, format!("unknown decorator `@naked` {}", on_function)),
+        ("@inline\nexport def f() -> none:\n    pass\n", 1, format!("unknown decorator `@inline` {}", on_function)),
+        ("def f():\n    if true:\n        @cache\n        def g():\n            pass\n        g()\n", 3, format!("unknown decorator `@cache` {}", on_function)),
+        ("@copy\n@packed\nclass C:\n    a: int\n", 2, format!("unknown decorator `@packed` {}", on_class)),
+        ("@packed(int)\nclass C:\n    a: int\n", 1, format!("unknown decorator `@packed` {}", on_class)),
+        ("class C:\n    a: int\n\n    @property\n    def f(self) -> int:\n        return 1\n", 4, format!("unknown decorator `@property` {}", on_method)),
+        ("class C:\n    a: int\n\n    @fast\n    @staticmethod\n    def f() -> int:\n        return 1\n", 4, format!("unknown decorator `@fast` {}", on_method)),
+        ("class C:\n    a: int\n\n    @fast\n    @trait(Add)\n    operator +(self, o: C) -> C:\n        return C(1)\n", 4, format!("unknown decorator `@fast` {}", on_method)),
+        ("enum E:\n    A\n\n    @fast\n    def f(self) -> int:\n        return 1\n", 4, format!("unknown decorator `@fast` {}", on_method)),
+        ("@packed\nenum E:\n    A\n", 1, "unknown decorator `@packed` (an enum takes `@schema(...)`)".to_string()),
+        ("@sealed\ntrait T:\n    def f(self) -> int\n", 1, "unknown decorator `@sealed` (a trait takes no decorator)".to_string()),
+        ("@section(\".text\")\ndef f():\n    pass\n", 1, "unknown decorator `@section` (a class takes".to_string()),
+    ] {
+        let err = err_of(src);
+        assert!(err.contains(&want) && err.starts_with(&format!("{}:", line)), "{}: {}", src, err);
+    }
+    check_src("@copy\ndef f():\n    pass\n\n@clone\n@send\n@schema(title=\"c\")\nclass C:\n    a: int\n").unwrap();
+}
+
 #[test]
 fn ffi_rules() {
     // an extern "C" function needs an unsafe block

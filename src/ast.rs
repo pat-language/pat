@@ -84,6 +84,8 @@ pub struct Decorator {
     pub arg: Option<TypeExpr>,
     /// `@schema(key=literal, ...)`: the keys and their values as JSON
     pub meta: Vec<(String, String)>,
+    /// where it is written (its `@`)
+    pub span: Span,
 }
 
 #[derive(Debug, Clone)]

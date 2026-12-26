@@ -22,6 +22,7 @@
 //! - `match` exhaustiveness is not checked
 
 pub(crate) mod borrow;
+pub(crate) mod decorators;
 mod expr;
 pub(crate) mod flow;
 pub(crate) mod handles;
@@ -2918,6 +2919,9 @@ impl Checker {
     // ----- module -----
 
     fn check_module(&mut self, module: &HirModule) -> CResult<()> {
+        if let Some((message, span)) = decorators::first_unknown(&module.stmts) {
+            return Err(self.err(message, span));
+        }
         // pass 0: the classes' and enums' names, so that a signature may
         // name a type defined further down (a function before its
         // parameter's class; the program before the appended stdlib)
@@ -3132,6 +3136,9 @@ impl Checker {
                     globals.push((name.clone(), true));
                 }
             }
+        }
+        if let Some((message, span)) = decorators::first_unknown(&module.stmts) {
+            return Err(self.err(message, span));
         }
         let mut trial = self.clone();
         trial.preregister_types(&module.stmts);

@@ -128,7 +128,7 @@ fn declaration_only(s: &crate::hir::HirStmt) -> crate::hir::HirStmt {
     fn strip(f: &crate::hir::HirFunc) -> crate::hir::HirFunc {
         let mut f = f.clone();
         f.body = Vec::new();
-        f.decorators.push(crate::ast::Decorator { name: crate::lir::lower::COMPILED.to_string(), arg: None, meta: Vec::new() });
+        f.decorators.push(crate::ast::Decorator { name: crate::lir::lower::COMPILED.to_string(), arg: None, meta: Vec::new(), span: Default::default() });
         f
     }
     fn strip_methods(ms: &[crate::hir::HirStmt]) -> Vec<crate::hir::HirStmt> {
