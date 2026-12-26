@@ -750,6 +750,21 @@ fn an_unknown_decorator_is_an_error() {
     check_src("@copy\ndef f():\n    pass\n\n@clone\n@send\n@schema(title=\"c\")\nclass C:\n    a: int\n").unwrap();
 }
 
+/// An exported function declares its result: without one the error asks
+/// for `-> none`, and the allowed types are spelled as pat spells them.
+#[test]
+fn an_export_without_a_result_type_asks_for_none() {
+    for src in ["export def f():\n    pass\n", "export def f(x: int):\n    return x\n"] {
+        let err = check_src(src).unwrap_err();
+        assert!(err.contains("exported function `f` declares no result type: write `-> none`"), "{}", err);
+    }
+    check_src("export def f() -> none:\n    pass\n").unwrap();
+    for src in ["export def f(xs: list[int]) -> none:\n    pass\n", "extern \"C\":\n    fn f(xs: list[int])\n"] {
+        let err = check_src(src).unwrap_err();
+        assert!(err.contains("not FFI-safe") && err.contains("ptr[T], none") && !err.contains("None"), "{}", err);
+    }
+}
+
 #[test]
 fn ffi_rules() {
     // an extern "C" function needs an unsafe block

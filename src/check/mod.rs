@@ -3510,7 +3510,7 @@ impl Checker {
                         if !is_ffi_safe(&self.resolve(t)) {
                             return Err(self.err(
                                 format!(
-                                    "`{}` is not FFI-safe in `extern \"C\"` function `{}` (allowed: int, float, the fixed widths but float16 and bfloat16, bool, str, ptr[T], None)",
+                                    "`{}` is not FFI-safe in `extern \"C\"` function `{}` (allowed: int, float, the fixed widths but float16 and bfloat16, bool, str, ptr[T], none)",
                                     self.fmt(t),
                                     f.name
                                 ),
@@ -4036,11 +4036,18 @@ impl Checker {
                     span,
                 ));
             }
+            // the C signature is the declaration's: nothing is inferred
+            if f.ret.is_none() {
+                return Err(self.err(
+                    format!("exported function `{0}` declares no result type: write `-> none` (`export def {0}(...) -> none:`), or the type of the value it returns", f.name),
+                    span,
+                ));
+            }
             for t in params.iter().chain(std::iter::once(&ret)) {
                 if !is_ffi_safe(&self.resolve(t)) && !is_export_array(&self.resolve(t)) {
                     return Err(self.err(
                         format!(
-                            "`{}` is not FFI-safe in exported function `{}` (allowed: int, float, the fixed widths but float16 and bfloat16, bool, str, ptr[T], None, and for a Python module ndarray[T, N] of a number type but bfloat16)",
+                            "`{}` is not FFI-safe in exported function `{}` (allowed: int, float, the fixed widths but float16 and bfloat16, bool, str, ptr[T], none, and for a Python module ndarray[T, N] of a number type but bfloat16)",
                             self.fmt(t),
                             f.name
                         ),

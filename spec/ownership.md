@@ -512,9 +512,11 @@ with var f = open("data.txt", "r"):   # f: File; an IoError raises here
   passed differently (on ARM64 macOS they go on the stack: the callee
   reads garbage); call it through a C function with a fixed signature.
 - `export def` emits a C-ABI symbol of the function's name (its pat body
-  keeps the `name__pat` symbol); an exported function cannot declare
-  `throws` (C has no error channel). `patc --lib -o libx.a` (static) or
-  `-o libx.so` / `.dylib` (shared) builds a library a C program links
+  keeps the `name__pat` symbol). It declares its result type, `-> none`
+  when it returns nothing: the C signature is the declaration's. An
+  exported function cannot declare `throws` (C has no error channel).
+  `patc --lib -o libx.a` (static) or `-o libx.so` / `.dylib` (shared)
+  builds a library a C program links
   (a static library leaves the runtime's own libraries to that link:
   `-lm -lz`). `patc --link name` adds `-lname` to the link of an
   executable.
