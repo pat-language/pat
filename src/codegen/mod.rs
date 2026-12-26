@@ -1411,10 +1411,11 @@ const BACKEND_CALLED: &[&str] = &["__tuple_alloc", "__tuple_field"];
 /// function kept with it, whether it is kept at the same instance). A
 /// list's element read (`__list_get__T`) may be read borrowed
 /// (`__list_box_at`, lir/lower.rs's lower_recv) and written back when a
-/// `var` parameter gives it a new value (`__list_set__T`). The test
+/// `var` parameter gives it a new value (`__list_set__T`), as a dict's is
+/// (`__dict_fetch__K__V`, `__dict_put__K__V`). The test
 /// `backend_called_library_functions_are_kept` reads lower.rs for every
 /// name it calls the library by: each is in BACKEND_CALLED or here.
-const BACKEND_COMPANIONS: &[(&str, &str, bool)] = &[("__list_get", "__list_box_at", false), ("__list_get", "__list_set", true)];
+const BACKEND_COMPANIONS: &[(&str, &str, bool)] = &[("__list_get", "__list_box_at", false), ("__list_get", "__list_set", true), ("__dict_fetch", "__dict_put", true)];
 
 /// The library instances a list, set or dict literal is built with: the
 /// constructor's and the one adding an element (an entry). Elements
@@ -4648,7 +4649,7 @@ mod tests {
     fn backend_called_library_functions_are_kept() {
         let src = include_str!("../lir/lower.rs");
         let mut named: Vec<String> = Vec::new();
-        for pat in ["call_library(builder, \"", "instance_name(\"", "replacen(\"__list_get__\", \""] {
+        for pat in ["call_library(builder, \"", "instance_name(\"", "replacen(\"__list_get__\", \"", "replacen(\"__dict_fetch__\", \""] {
             for (at, _) in src.match_indices(pat) {
                 let rest = &src[at + pat.len()..];
                 let name = &rest[..rest.find('"').unwrap()];

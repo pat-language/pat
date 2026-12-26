@@ -295,8 +295,10 @@ Compile errors (each with a span and a suggested fix):
   `def reset(xs: var list[int]): xs = []` the caller's list is replaced;
   in `def fail(r: var Result[int, str]): r = Err("broken")` the caller's
   result becomes the error. This holds whatever the place (a binding, a
-  field, a list's element, the caller's own `var` parameter) and however
-  the function is called (by name, as a function value, as a method);
+  field, a list's or a dict's element, the caller's own `var` parameter)
+  and however the function is called (by name, as a function value, as a
+  method). A dict's element is read as `d[k]` is: a missing key panics,
+  and nothing is inserted.
   `var self` is the receiver's place the same way (`self = P(0, 0)`
   replaces it). The value an assignment replaces is dropped then. The
   value assigned is stored: an owned binding moves into the place, a

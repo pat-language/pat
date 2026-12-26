@@ -9868,6 +9868,45 @@ fn a_ptr_element_is_the_place_of_a_var_parameter_in_every_mode() {
     same_as_its_out("borrowing/ptr_var_new_value");
 }
 
+/// A dict's element is a place too: of every value and key type
+/// (tests/data/borrowing/dict_var_new_value.pat), nested, in a field, the
+/// callee a name, a function value, a method, raising or not
+/// (dict_var_places.pat; fixed bug: the compiled modes lost the new value).
+#[test]
+fn a_dict_element_is_the_place_of_a_var_parameter_in_every_mode() {
+    same_as_its_out("borrowing/dict_var_new_value");
+    same_as_its_out("borrowing/dict_var_places");
+}
+
+/// A dict's element given to a call that panics
+/// (tests/data/borrowing/dict_var_panic.pat): the plain read's error for a
+/// missing key; the new value and the one the dict holds each go once.
+#[test]
+fn a_dict_element_given_to_a_call_that_panics_goes_once_in_every_mode() {
+    let dir = std::env::temp_dir().join(format!("pat_cli_dict_var_panic_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::copy(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/borrowing/dict_var_panic.pat"), dir.join("t.pat")).unwrap();
+    let cases = [
+        ("missing", "drop 1\n", "panic: KeyError: key not found: b\n"),
+        ("function", "drop 9\ndrop 1\n", "panic: stop\n"),
+        ("field", "drop 9\ndrop 1\n", "panic: stop\n"),
+        ("method", "drop 5\ndrop 1\n", "panic: bad\n"),
+        ("option", "drop 8\ndrop 1\n", "panic: option\n"),
+    ];
+    for (mode, mut cmd) in every_mode_commands(&dir, "t.pat") {
+        // (the case is the last argument)
+        let base: Vec<std::ffi::OsString> = cmd.get_args().map(|a| a.to_owned()).collect();
+        let program = cmd.get_program().to_owned();
+        for (case, out, err) in cases {
+            cmd = Command::new(&program);
+            let run = cmd.args(&base).arg(case).current_dir(&dir).output().unwrap();
+            assert_eq!((run.status.success(), String::from_utf8_lossy(&run.stdout).as_ref(), String::from_utf8_lossy(&run.stderr).as_ref()), (false, out, err), "{} {}", mode, case);
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// `same_in_every_mode` of tests/data/`stem`.pat, printing its `.out`.
 fn same_as_its_out(stem: &str) {
     let want = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("tests/data/{}.out", stem))).unwrap();

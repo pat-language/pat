@@ -1,0 +1,38 @@
+list in dict {k: [9, 2]}
+dict in list [{k: 9}]
+dict in dict {x: {y: 9}}
+field {k: 9}
+drop 20
+self's field {k: 9} 21
+field of an element {k: 9}
+global {g: 9}
+parameter {p: 9}
+two {a: 2} {p: 19}
+drop 30
+drop 21
+values {k1: 9, k2: 9, k3: 9}
+option Some(99)
+left alone {k1: 9, k2: 9, k3: 9}
+key renamed {k1: 5, k2: 9, k3: 9} otherk1
+drop 1
+set 2
+drop 2
+renewed 3
+drop 3
+13
+drop 13
+caught ValueError("bad")
+after 23
+drop 23
+same
+drop 1
+five
+caught ValueError("boom")
+caught ValueError("boom")
+caught ValueError("boom")
+caught ValueError("boom")
+options end
+drop 40
+drop 5
+raised ValueError("no") {k: 77} {1: raised}
+end

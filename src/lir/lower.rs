@@ -153,6 +153,13 @@ struct WriteBack {
     release: Vec<Value>,
     /// `slot` is in the panic frame: NULLed before its value is let go
     framed: bool,
+    /// a dict's element's: what `slot` held before the call, in a slot
+    /// holding references of its own, and whether that one is in the panic
+    /// frame. The store (a probe of the dict) runs when the two differ.
+    was: Option<(StackSlot, bool)>,
+    /// the boxes the slots out of the panic frame hold, released by
+    /// `emit_drops_all` when a later argument raises
+    pending: Vec<Value>,
 }
 
 /// The panic frame's slots for a function's owned temporaries (a call's
@@ -190,6 +197,8 @@ struct TempSlot {
     held: bool,
     /// a word of an argument's own aggregate or box: not taken again
     own: bool,
+    /// an aggregate's slot, by layout: its boxes go together
+    agg: Option<u32>,
 }
 
 /// A trampoline's `var` parameter to give back after the call.
@@ -206,7 +215,7 @@ enum TrampBackKind {
 }
 
 /// Where a written-back argument goes: a field path assigned, or a
-/// list's element set by the runtime library's setter.
+/// list's or a dict's element set by the runtime library's setter.
 enum WriteTarget {
     Nothing,
     Place(crate::mir::MirExpr),
@@ -2333,8 +2342,9 @@ impl<M: Module> Codegen<M> {
         let owned = self.owned_operands(e);
         operands.iter().enumerate().any(|(i, x)| {
             // a borrowed box is held too when a later operand calls
-            // something
-            let later = operands[i + 1..].iter().any(|y| !Self::calls_nothing(y));
+            // something, a dict's element's key for the call its element
+            // is given to (`stable_place`)
+            let later = operands[i + 1..].iter().any(|y| !Self::calls_nothing(y)) || (i == 1 && Self::dict_elem_key(e).is_some());
             let held = !(taken || owned.get(i).copied().unwrap_or(false)) || operands[i + 1..].iter().any(|y| !Self::inert(y));
             (held && self.temp_held(x, later, names)) || self.holds_temps_in(x, names)
         })
@@ -2419,7 +2429,7 @@ impl<M: Module> Codegen<M> {
                 (self.frame_n - 1, slot)
             }
         };
-        self.temps.live.push(TempSlot { index, slot, held: true, own: false });
+        self.temps.live.push(TempSlot { index, slot, held: true, own: false, agg: None });
         slot
     }
 
@@ -2533,9 +2543,11 @@ impl<M: Module> Codegen<M> {
             }
             _ => vec![0],
         };
-        for off in offsets {
+        for (k, off) in offsets.into_iter().enumerate() {
             self.temps.regs.push((slot, off, self.frame_n));
-            self.temps.live.push(TempSlot { index: self.frame_n, slot, held: repr == Repr::Boxed, own: true });
+            // (an aggregate's first entry stands for its slot)
+            let agg = if let Repr::Enum(id) = repr { Some(id) } else { None };
+            self.temps.live.push(TempSlot { index: self.frame_n, slot, held: k == 0, own: true, agg });
             self.frame_n += 1;
         }
         Ok(true)
@@ -4757,23 +4769,42 @@ impl<M: Module> Codegen<M> {
     }
 
     /// Is this argument a place held in a box: a field, a list's element
-    /// (the runtime library's getter), a pointer's element?
+    /// or a dict's (the runtime library's getters), a pointer's element?
     fn boxed_place(a: &crate::mir::MirExpr) -> bool {
         match &a.kind {
             MirExprKind::Attr { .. } => true,
             MirExprKind::Index { value, .. } => crate::codegen::ptr_elem_of(value).is_some(),
-            _ => Self::list_getter(a).is_some(),
+            _ => Self::elem_getter(a).is_some(),
         }
     }
 
-    /// A list's element read (the runtime library's getter): the getter's
-    /// name and its arguments, the list and the index.
-    fn list_getter(a: &crate::mir::MirExpr) -> Option<(&str, &[crate::mir::MirExpr])> {
+    /// A list's or a dict's element read (the runtime library's getter):
+    /// the setter of the same instance and the getter's arguments, the
+    /// container and the index or the key.
+    fn elem_getter(a: &crate::mir::MirExpr) -> Option<(String, &[crate::mir::MirExpr])> {
+        let MirExprKind::Call { func, args, .. } = &a.kind else { return None };
+        let MirExprKind::Name(g) = &func.kind else { return None };
+        if args.len() != 2 {
+            return None;
+        }
+        if g.starts_with("__list_get__") {
+            Some((g.replacen("__list_get__", "__list_set__", 1), args))
+        } else if g.starts_with("__dict_fetch__") {
+            Some((g.replacen("__dict_fetch__", "__dict_put__", 1), args))
+        } else {
+            None
+        }
+    }
+
+    /// The key type of a dict's element read (`elem_getter`'s).
+    fn dict_elem_key(a: &crate::mir::MirExpr) -> Option<&crate::check::Type> {
         match &a.kind {
-            MirExprKind::Call { func, args, .. } if args.len() == 2 => match &func.kind {
-                MirExprKind::Name(g) if g.starts_with("__list_get__") => Some((g, args)),
-                _ => None,
-            },
+            MirExprKind::Call { func, args, .. } if args.len() == 2 && matches!(&func.kind, MirExprKind::Name(g) if g.starts_with("__dict_fetch__")) => {
+                match args[0].ty.as_ref().map(crate::codegen::strip_qual) {
+                    Some(crate::check::Type::Dict(k, _)) => Some(k),
+                    _ => None,
+                }
+            }
             _ => None,
         }
     }
@@ -4786,15 +4817,16 @@ impl<M: Module> Codegen<M> {
             MirExprKind::Index { value, .. } if crate::codegen::ptr_elem_of(value).is_some() => Some(WriteTarget::Elem(a.clone())),
             MirExprKind::Index { .. } => Some(WriteTarget::Place(a.clone())),
             _ => {
-                let (g, args) = Self::list_getter(a)?;
-                let set = g.replacen("__list_get__", "__list_set__", 1);
+                let (set, args) = Self::elem_getter(a)?;
                 self.funcs.contains_key(&set).then(|| WriteTarget::Call(set, args.to_vec()))
             }
         }
     }
 
     /// A place read and then written, its parts evaluated once: a list's
-    /// element's list and index, a pointer's element's pointer and index,
+    /// element's list and index, a dict's element's dict and key (held for
+    /// the call, which may give their places new values), a pointer's
+    /// element's pointer and index,
     /// the object of a field no name path reaches, each held by a
     /// temporary (`extra`, bound for both uses) the place then names; any
     /// other expression as it is.
@@ -4813,13 +4845,21 @@ impl<M: Module> Codegen<M> {
                 _ => false,
             }
         }
+        let dict_key = Self::dict_elem_key(a);
         // (the part's value, its representation) of each part to hold
         let part = |e: &crate::mir::MirExpr, r: Repr| (e.clone(), r);
         let parts = match &a.kind {
             MirExprKind::Attr { value, .. } if !path(value) => vec![part(value, Repr::Boxed)],
             MirExprKind::Index { value, index } if crate::codegen::ptr_elem_of(value).is_some() => vec![part(value, Repr::Ptr), part(index, Repr::Int)],
-            _ => match Self::list_getter(a) {
-                Some((_, args)) => vec![part(&args[0], Repr::Boxed), part(&args[1], Repr::Int)],
+            _ => match Self::elem_getter(a) {
+                Some((_, args)) => {
+                    // (a key held by layout: its box)
+                    let key = match dict_key {
+                        Some(k) => crate::codegen::value_repr_of_type(k),
+                        None => Repr::Int,
+                    };
+                    vec![part(&args[0], Repr::Boxed), part(&args[1], if key.is_raw() { key } else { Repr::Boxed })]
+                }
                 None => return Ok(a.clone()),
             },
         };
@@ -4828,10 +4868,21 @@ impl<M: Module> Codegen<M> {
         for (k, (e, r)) in parts.into_iter().enumerate() {
             let v = if r == Repr::Boxed {
                 let (v, rel) = self.lower_boxed(builder, &e, vars)?;
-                if rel {
-                    release.push(v);
+                if dict_key.is_some() {
+                    // a local's dict stays its own for the call; any other
+                    // dict, and a key, may be replaced during it
+                    let local = k == 0 && !self.in_top && matches!(&e.kind, MirExprKind::Name(n) if vars.contains_key(n) && !self.indirect.contains_key(n));
+                    let v = if rel || local { v } else { self.retain(builder, v)? };
+                    if rel || !local {
+                        self.push_temp(builder, release, v, &e)?;
+                    }
+                    v
+                } else {
+                    if rel {
+                        release.push(v);
+                    }
+                    v
                 }
-                v
             } else {
                 self.lower_as(builder, &e, r, vars)?
             };
@@ -4839,7 +4890,12 @@ impl<M: Module> Codegen<M> {
             self.slot_store(builder, vs, v);
             let n = format!("__wbp{}_{}", self.wb_counter, k);
             extra.push((n.clone(), vs));
-            names.push(crate::mir::MirExpr { kind: MirExprKind::Name(n), ty: if r == Repr::Int { Some(crate::check::Type::Int) } else { e.ty.clone() }, span: a.span });
+            let ty = match (k, dict_key) {
+                (1, Some(key)) => Some(key.clone()),
+                _ if r == Repr::Int => Some(crate::check::Type::Int),
+                _ => e.ty.clone(),
+            };
+            names.push(crate::mir::MirExpr { kind: MirExprKind::Name(n), ty, span: a.span });
         }
         let mut names = names.into_iter();
         let mut next = || Box::new(names.next().expect("a name per part"));
@@ -4863,8 +4919,8 @@ impl<M: Module> Codegen<M> {
             MirExprKind::Name(_) => WriteTarget::Place(read.clone()),
             _ => match self.held_target(&read) {
                 Some(t) => t,
-                None if Self::list_getter(&read).is_some() => {
-                    return Err("Cranelift backend: no `__list_set__` for a `var` argument's write-back".to_string());
+                None if Self::elem_getter(&read).is_some() => {
+                    return Err("Cranelift backend: no library setter for a `var` argument's write-back".to_string());
                 }
                 // a value, not a place: nothing to write back
                 // (a guard's value, `__guard_get`, is the box the guard holds:
@@ -4876,6 +4932,7 @@ impl<M: Module> Codegen<M> {
         let n = self.wb_counter;
         let mut vars2 = vars.clone();
         vars2.extend(extra.iter().cloned());
+        let mut pending = Vec::new();
         let framed;
         let slot = match repr {
             Repr::Enum(id) => {
@@ -4887,6 +4944,9 @@ impl<M: Module> Codegen<M> {
                     self.agg_retain(builder, id, dst)?;
                 }
                 framed = self.cover_slot(slot, repr, a)?;
+                if !framed {
+                    pending.extend(self.agg_box_words(builder, id, dst).into_iter().map(|(_, w)| w));
+                }
                 slot
             }
             r => {
@@ -4895,10 +4955,117 @@ impl<M: Module> Codegen<M> {
                 let slot = new_slot(builder);
                 builder.ins().stack_store(self.pointer_type, v, slot, 0);
                 framed = self.cover_slot(slot, r, a)?;
+                if r == Repr::Boxed && !framed {
+                    pending.push(v);
+                }
                 slot
             }
         };
-        Ok(WriteBack { repr, in_place: false, slot, value: format!("__wbv{}", n), ty: a.ty.clone(), extra, target, release, framed })
+        let was = match Self::dict_elem_key(a) {
+            Some(_) => {
+                let (twin, framed) = self.slot_twin(builder, slot, repr, a)?;
+                if !framed {
+                    // (the same boxes, a second reference)
+                    pending.extend_from_within(..);
+                }
+                Some((twin, framed))
+            }
+            None => None,
+        };
+        self.pending_temps.extend(pending.iter().copied());
+        Ok(WriteBack { repr, in_place: false, slot, value: format!("__wbv{}", n), ty: a.ty.clone(), extra, target, release, framed, was, pending })
+    }
+
+    /// A copy of the slot of a place's value, with references of its own
+    /// (what they hold stays, so an equal word after the call is the same
+    /// value), and whether it is in the panic frame.
+    fn slot_twin(&mut self, builder: &mut FunctionBuilder, slot: StackSlot, repr: Repr, a: &crate::mir::MirExpr) -> Result<(StackSlot, bool), String> {
+        let from = builder.ins().stack_addr(self.pointer_type, slot, 0);
+        let twin = if let Repr::Enum(id) = repr {
+            let twin = self.agg_slot(builder, id);
+            let to = builder.ins().stack_addr(self.pointer_type, twin, 0);
+            self.agg_copy(builder, id, from, to);
+            self.agg_retain(builder, id, to)?;
+            twin
+        } else {
+            let mut v = builder.ins().load(repr.lir_type(), MemFlagsData::new(), from, 0);
+            if repr == Repr::Boxed {
+                v = self.retain(builder, v)?;
+            }
+            let twin = new_slot(builder);
+            builder.ins().stack_store(self.pointer_type, v, twin, 0);
+            twin
+        };
+        let framed = self.cover_slot(twin, repr, a)?;
+        Ok((twin, framed))
+    }
+
+    /// Do two slots of a place's value (`slot_twin`) hold different ones:
+    /// other bits, other boxes?
+    fn slots_differ(&mut self, builder: &mut FunctionBuilder, a: StackSlot, b: StackSlot, repr: Repr) -> Value {
+        let a = builder.ins().stack_addr(self.pointer_type, a, 0);
+        let b = builder.ins().stack_addr(self.pointer_type, b, 0);
+        let Repr::Enum(id) = repr else {
+            // (a float by its bits)
+            let t = if repr.lir_type() == types::F64 { types::I64 } else { repr.lir_type() };
+            let x = builder.ins().load(t, MemFlagsData::new(), a, 0);
+            let y = builder.ins().load(t, MemFlagsData::new(), b, 0);
+            return builder.ins().icmp(IntCC::NotEqual, x, y);
+        };
+        // a simd's lanes: stored whatever they are
+        if self.agg_simd_shape(id).is_some() {
+            return builder.ins().iconst(types::I8, 1);
+        }
+        let l = self.layout(id);
+        let mut differ = None;
+        let tag = l.tagged().then(|| self.agg_tag(builder, id, a));
+        if let Some(t) = tag {
+            let u = self.agg_tag(builder, id, b);
+            differ = Some(builder.ins().icmp(IntCC::NotEqual, t, u));
+        }
+        for i in 0..l.words {
+            let (mut x, mut y) = (self.agg_word(builder, id, a, i), self.agg_word(builder, id, b, i));
+            // a word the variant leaves unset counts for nothing
+            if let (Some(t), false) = (tag, l.variants.iter().all(|(_, f)| f.len() > i)) {
+                let zero = builder.ins().iconst(types::I64, 0);
+                let mut set = builder.ins().iconst(types::I8, 0);
+                for (k, _) in l.variants.iter().enumerate().filter(|(_, (_, f))| f.len() > i) {
+                    let is = builder.ins().icmp_imm(IntCC::Equal, t, k as i64);
+                    set = builder.ins().bor(set, is);
+                }
+                x = builder.ins().select(set, x, zero);
+                y = builder.ins().select(set, y, zero);
+            }
+            let d = builder.ins().icmp(IntCC::NotEqual, x, y);
+            differ = Some(match differ {
+                Some(c) => builder.ins().bor(c, d),
+                None => d,
+            });
+        }
+        differ.unwrap_or_else(|| builder.ins().iconst(types::I8, 0))
+    }
+
+    /// Let a slot's value go.
+    fn slot_let_go(&mut self, builder: &mut FunctionBuilder, slot: StackSlot, repr: Repr, framed: bool) -> Result<(), String> {
+        match repr {
+            Repr::Enum(id) => {
+                let addr = builder.ins().stack_addr(self.pointer_type, slot, 0);
+                self.agg_release(builder, id, addr)?;
+                if framed {
+                    self.agg_zero(builder, id, addr);
+                }
+            }
+            Repr::Boxed => {
+                let b = builder.ins().stack_load(self.pointer_type, types::I64, slot, 0);
+                if framed {
+                    let zero = builder.ins().iconst(types::I64, 0);
+                    builder.ins().stack_store(self.pointer_type, zero, slot, 0);
+                }
+                self.release(builder, b)?;
+            }
+            _ => {}
+        }
+        Ok(())
     }
 
     /// A `var` argument for a parameter passed as the address of a place
@@ -4915,12 +5082,12 @@ impl<M: Module> Codegen<M> {
                     builder.ins().stack_store(self.pointer_type, v, vs.slot, 0);
                 }
                 let addr = builder.ins().stack_addr(self.pointer_type, vs.slot, 0);
-                let wb = WriteBack { repr: pointee, in_place: true, slot: vs.slot, value: n.clone(), ty: None, extra: vec![], target: WriteTarget::Nothing, release: vec![], framed: false };
+                let wb = WriteBack { repr: pointee, in_place: true, slot: vs.slot, value: n.clone(), ty: None, extra: vec![], target: WriteTarget::Nothing, release: vec![], framed: false, was: None, pending: vec![] };
                 return Ok((addr, wb));
             }
             if let (false, Some((addr, r))) = (vars.contains_key(n), self.indirect.get(n).copied()) {
                 if r == pointee {
-                    let wb = WriteBack { repr: pointee, in_place: true, slot: new_slot(builder), value: String::new(), ty: None, extra: vec![], target: WriteTarget::Nothing, release: vec![], framed: false };
+                    let wb = WriteBack { repr: pointee, in_place: true, slot: new_slot(builder), value: String::new(), ty: None, extra: vec![], target: WriteTarget::Nothing, release: vec![], framed: false, was: None, pending: vec![] };
                     return Ok((addr, wb));
                 }
             }
@@ -4941,10 +5108,23 @@ impl<M: Module> Codegen<M> {
             }
             return Ok(());
         }
+        // (the slots' own references go below, whatever they now hold)
+        self.pending_temps.retain(|p| !wb.pending.contains(p));
         let mut vars2 = vars.clone();
         vars2.extend(wb.extra.iter().cloned());
         vars2.insert(wb.value.clone(), VarSlot { slot: wb.slot, repr: wb.repr, var: None });
         let value = crate::mir::MirExpr { kind: MirExprKind::Name(wb.value.clone()), ty: wb.ty.clone(), span: crate::lexer::Span::default() };
+        let unless_same = match wb.was {
+            Some((was, _)) => {
+                let differ = self.slots_differ(builder, wb.slot, was, wb.repr);
+                let (yes_b, end_b) = (builder.create_block(), builder.create_block());
+                builder.ins().brif(differ, yes_b, &[], end_b, &[]);
+                builder.switch_to_block(yes_b);
+                builder.seal_block(yes_b);
+                Some(end_b)
+            }
+            None => None,
+        };
         match wb.target {
             WriteTarget::Nothing => {}
             WriteTarget::Place(target) => {
@@ -4975,23 +5155,14 @@ impl<M: Module> Codegen<M> {
                 self.call_typed(builder, fid, &abi, &[], &args, &vars2)?;
             }
         }
-        match wb.repr {
-            Repr::Enum(id) => {
-                let addr = builder.ins().stack_addr(self.pointer_type, wb.slot, 0);
-                self.agg_release(builder, id, addr)?;
-                if wb.framed {
-                    self.agg_zero(builder, id, addr);
-                }
-            }
-            Repr::Boxed => {
-                let b = builder.ins().stack_load(self.pointer_type, types::I64, wb.slot, 0);
-                if wb.framed {
-                    let zero = builder.ins().iconst(types::I64, 0);
-                    builder.ins().stack_store(self.pointer_type, zero, wb.slot, 0);
-                }
-                self.release(builder, b)?;
-            }
-            _ => {}
+        if let Some(end_b) = unless_same {
+            builder.ins().jump(end_b, &[]);
+            builder.switch_to_block(end_b);
+            builder.seal_block(end_b);
+        }
+        self.slot_let_go(builder, wb.slot, wb.repr, wb.framed)?;
+        if let Some((was, framed)) = wb.was {
+            self.slot_let_go(builder, was, wb.repr, framed)?;
         }
         self.release_all(builder, &wb.release)
     }
@@ -5442,6 +5613,8 @@ impl<M: Module> Codegen<M> {
                 target,
                 release: vec![],
                 framed: false,
+                was: None,
+                pending: vec![],
             };
             self.finish_write_back(builder, wb, vars)?;
             builder.ins().jump(end_b, &[]);
@@ -5691,8 +5864,17 @@ impl<M: Module> Codegen<M> {
     fn emit_drops_all_as(&mut self, builder: &mut FunctionBuilder, unwinding: bool) -> Result<(), String> {
         // the statement's temporaries still in the panic frame, the last
         // first (one already let go left its slot NULL)
-        let held: Vec<StackSlot> = self.temps.live.iter().rev().filter(|t| t.held && unwinding).map(|t| t.slot).collect();
-        for slot in held {
+        let held: Vec<(StackSlot, Option<u32>)> = self.temps.live.iter().rev().filter(|t| t.held && unwinding).map(|t| (t.slot, t.agg)).collect();
+        for (slot, agg) in held {
+            if let Some(id) = agg {
+                let addr = builder.ins().stack_addr(self.pointer_type, slot, 0);
+                let words = self.agg_box_words(builder, id, addr);
+                self.agg_zero(builder, id, addr);
+                for (_, w) in words.into_iter().rev() {
+                    self.call_rt(builder, self.rt.unwind_drop, &[w])?;
+                }
+                continue;
+            }
             let v = builder.ins().stack_load(self.pointer_type, types::I64, slot, 0);
             let zero = builder.ins().iconst(types::I64, 0);
             builder.ins().stack_store(self.pointer_type, zero, slot, 0);
@@ -11371,6 +11553,8 @@ impl<M: Module> Codegen<M> {
                             target,
                             release: vec![],
                             framed: false,
+                            was: None,
+                            pending: vec![],
                         };
                         self.finish_write_back(builder, wb, &rvars)?;
                     } else {
