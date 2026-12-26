@@ -741,6 +741,14 @@ static void pool_wait_end(void) {
 static __thread int t_pool_thread = 0;
 #endif
 
+/* A library's thread that runs its initialization, or a task the
+ * initialization started: an exported function it calls (through C)
+ * goes on with what is initialized so far, as a program's top-level
+ * statement does, rather than wait for the end of the initialization. */
+#if defined(PAT_LIB) && !defined(PAT_JIT)
+static __thread int t_in_init = 0;
+#endif
+
 /* g_pool_mu held: switch the counts back to plain when the pool is idle
  * and this thread is the one outside it (see above) */
 static void pool_quiet_check(void) {
@@ -770,6 +778,10 @@ static void *pool_worker(void *arg) {
     int temporary = arg != NULL;
 #if !defined(PAT_WASM_CORO) && !(defined(PAT_LIB) && !defined(PAT_JIT))
     t_pool_thread = 1;
+#endif
+#if defined(PAT_LIB) && !defined(PAT_JIT)
+    /* (a pool thread started after the initialization never asks) */
+    t_in_init = 1;
 #endif
     pthread_mutex_lock(&g_pool_mu);
     for (;;) {
@@ -3348,7 +3360,9 @@ void *pat_local_utc_offset(void *t) {
  * and trait operators, makes its string literals' boxes;
  * pat_ensure_init runs it once — the C main calls it, so does every
  * exported C-ABI wrapper, for a library whose first entry is an
- * exported function). A program compiled in memory by `pat run`
+ * exported function). A library's `pat_main` is its modules' top-level
+ * statements without `main` (src/lir/lower.rs): pat_ensure_init runs it
+ * after `pat_init`. A program compiled in memory by `pat run`
  * (PAT_JIT) hands them to pat_jit_run instead of linking them. */
 #ifdef PAT_JIT
 static void (*g_jit_init)(void) = NULL;
@@ -4045,7 +4059,8 @@ int pat_ptr_debug = 0;
 /* pat_ptr_debug_flag(): the flag for a program's pat_init (PAT_DEBUG_PTR) */
 int pat_ptr_debug_flag(void) { return pat_ptr_debug; }
 
-/* (under g_init_mu: nothing it runs calls pat_ensure_init) */
+/* (under g_init_mu: nothing it runs calls pat_ensure_init, but through C a
+ * library's top-level statements: t_in_init) */
 static void pat_init_once(void) {
     pat_ptr_debug = getenv("PAT_DEBUG_PTR") != NULL;
 #if defined(__linux__) && defined(__GLIBC__)
@@ -4067,16 +4082,27 @@ static void pat_init_once(void) {
     pat_register_method("Result", "map_err", pat_result_map_err_w);
     pat_register_method("Result", "and_then", pat_result_and_then_w);
     PAT_CALL_INIT();
+#if defined(PAT_LIB) && !defined(PAT_JIT)
+    pat_release(p_of(pat_main()));
+#endif
 }
 
-void pat_ensure_init(void) {
-    if (__atomic_load_n(&g_inited, __ATOMIC_ACQUIRE)) return;
+/* the first call's part, apart: every exported call tests g_inited */
+__attribute__((noinline)) static void pat_init_first(void) {
+#if defined(PAT_LIB) && !defined(PAT_JIT)
+    if (t_in_init) return;
+    t_in_init = 1;
+#endif
     pthread_mutex_lock(&g_init_mu);
     if (!g_inited) {
         pat_init_once();
         __atomic_store_n(&g_inited, 1, __ATOMIC_RELEASE);
     }
     pthread_mutex_unlock(&g_init_mu);
+}
+
+void pat_ensure_init(void) {
+    if (!__atomic_load_n(&g_inited, __ATOMIC_ACQUIRE)) pat_init_first();
 }
 
 /* an exported function's return to its caller (the C-ABI wrapper calls

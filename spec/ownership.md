@@ -516,8 +516,20 @@ with var f = open("data.txt", "r"):   # f: File; an IoError raises here
   `throws` (C has no error channel). `patc --lib -o libx.a` (static) or
   `-o libx.so` / `.dylib` (shared) builds a library a C program links
   (a static library leaves the runtime's own libraries to that link:
-  `-lm -lz`); the first exported call runs the program's registrations. `patc --link
-  name` adds `-lname` to the link of an executable.
+  `-lm -lz`). `patc --link name` adds `-lname` to the link of an
+  executable.
+- **A library initializes itself at the first exported call**, whichever
+  function it is: the top-level statements of its modules run, all of
+  them, in a program's order (spec/modules.md: std's, an imported
+  module's before its importer's, the file's own last), each exactly once
+  for the process; then the call's own work starts. Several threads
+  making the first calls together all wait for the end of the
+  initialization. An exported function that a top-level statement
+  reaches through C runs at once, with the bindings made so far. `main`
+  is the entry of a program: a library leaves it out. A panic in a
+  top-level statement ends the process, as one in an exported function
+  does. The same holds for a Python module: its import runs nothing, the
+  first call of one of its functions initializes it.
 - `patc --pymodule -o name.so` builds a CPython extension module `name`
   whose functions are the `export def`s: a generated C shim parses the
   Python arguments (`int` ↔ Python int, `float` ↔ float, `bool` ↔ bool,

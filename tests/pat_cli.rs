@@ -8612,6 +8612,91 @@ def main() throws ValueError:
     print(block_on(h))
 "#;
 
+/// A library or a Python module from tests/data/library: its sources in a
+/// fresh directory, built with `args`.
+fn library_dir(tag: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("pat_cli_lib_{}_{}", tag, std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    for f in std::fs::read_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/library")).unwrap() {
+        let f = f.unwrap();
+        std::fs::copy(f.path(), dir.join(f.file_name())).unwrap();
+    }
+    dir
+}
+
+/// Build `args` in `dir` with patc, link `c` (when given) against the
+/// library `lib` and run it: its stdout.
+fn library_run(dir: &Path, args: &[&str], c: &str, lib: &str) -> String {
+    let st = Command::new(env!("CARGO_BIN_EXE_patc")).args(args).current_dir(dir).output().unwrap();
+    assert!(st.status.success(), "{:?}: {}", args, String::from_utf8_lossy(&st.stderr));
+    let rpath = format!("-Wl,-rpath,{}", dir.display());
+    let st = Command::new("cc").args(["-pthread", c, lib, "-lm", "-lz", &rpath, "-o", "use"]).current_dir(dir).output().unwrap();
+    assert!(st.status.success(), "{}", String::from_utf8_lossy(&st.stderr));
+    let run = Command::new(dir.join("use")).current_dir(dir).output().unwrap();
+    assert!(run.status.success(), "{:?}: {}{}", args, String::from_utf8_lossy(&run.stdout), String::from_utf8_lossy(&run.stderr));
+    String::from_utf8_lossy(&run.stdout).to_string()
+}
+
+/// The first exported call of a library runs its top-level statements, in
+/// a program's order (an imported module's first), once — two threads
+/// making it together wait for them — and never `main`: static and shared,
+/// dev and release, linked from C (fixed bug: an exported function reading
+/// a module-level binding panicked, "undefined global").
+#[test]
+fn a_library_initialises_its_modules_at_the_first_exported_call() {
+    let dir = library_dir("init");
+    let shared = if cfg!(target_os = "macos") { "libcounts.dylib" } else { "libcounts.so" };
+    let want = "shelf\ncounts\nthreads 306 306\nbump 1 3 4\nrate 1.50 2.50\ntable 25\nhistory shelf counts\n";
+    for lib in ["libcounts.a", shared] {
+        for flags in [&[][..], &["--release"][..]] {
+            let mut args = vec!["counts.pat", "--lib", "-o", lib];
+            args.extend(flags);
+            assert_eq!(library_run(&dir, &args, "use.c", lib), want, "{:?}", args);
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A library's top-level statement that calls C code which calls an
+/// exported function back: the call runs, with the bindings made so far
+/// (tests/data/library/callback.pat).
+#[test]
+fn a_library_called_back_while_it_initialises() {
+    let dir = library_dir("callback");
+    for flags in [&[][..], &["--release"][..]] {
+        let mut args = vec!["callback.pat", "--lib", "-o", "libcallback.a"];
+        args.extend(flags);
+        assert_eq!(library_run(&dir, &args, "callback.c", "libcallback.a"), "host 21\nready\nfirst 12\nthen 23\n", "{:?}", args);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A Python module's top-level statements run at the first call of one of
+/// its functions, once. Skipped without python3-config.
+#[test]
+fn a_python_module_initialises_its_modules_at_the_first_call() {
+    if Command::new("python3-config").arg("--includes").output().map(|o| !o.status.success()).unwrap_or(true) {
+        eprintln!("skipped: python3-config not available");
+        return;
+    }
+    let dir = library_dir("pymodule");
+    for flags in [&[][..], &["--release"][..]] {
+        let st = Command::new(env!("CARGO_BIN_EXE_patc")).args(["counts.pat", "--pymodule", "-o", "counts.so"]).args(flags).current_dir(&dir).output().unwrap();
+        assert!(st.status.success(), "{}", String::from_utf8_lossy(&st.stderr));
+        let code = "import counts\nprint('imported', flush=True)\nr = [counts.bump(), counts.bump_twice(), counts.word_len(1), counts.total(), counts.history()]\nprint(r)";
+        let run = Command::new("python3").args(["-c", code]).current_dir(&dir).output().unwrap();
+        assert!(run.status.success(), "{}{}", String::from_utf8_lossy(&run.stdout), String::from_utf8_lossy(&run.stderr));
+        // the module's own prints and Python's go through two buffers
+        let out = String::from_utf8_lossy(&run.stdout).to_string();
+        assert!(out.starts_with("imported\n"), "{}", out);
+        let mut lines: Vec<&str> = out.lines().skip(1).collect();
+        lines.sort();
+        assert_eq!(lines, ["[1, 3, 2, 6, 'shelf counts']", "counts", "shelf"], "{:?}", flags);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// `patc --pymodule`: an export named like a std function (`column`,
 /// std.dataframe's) links qualified inside the program and keeps its
 /// name for Python, in both backends. Skipped without python3-config.

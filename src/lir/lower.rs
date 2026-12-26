@@ -553,7 +553,10 @@ fn build_program<M: Module>(
         })
         .cloned()
         .collect();
-    let has_top = !top_stmts.is_empty();
+    // a library's entry point is its top-level statements, without `main`
+    // (the runtime runs it at the first exported call): always a wrapper
+    let library = !repl && crate::codegen::build_ctx().library;
+    let has_top = library || !top_stmts.is_empty();
     for g in repl_globals.unwrap_or(&[]) {
         cg.globals.insert(g.clone());
     }
@@ -710,7 +713,7 @@ fn build_program<M: Module>(
     }
     if has_top {
         // the entry point: registration + top-level statements + main
-        cg.lower_main_wrapper(&top_stmts, main_func.is_some())?;
+        cg.lower_main_wrapper(&top_stmts, main_func.is_some() && !library)?;
         if let Some(f) = main_func {
             let returns_result = !f.throws.is_empty();
             let fid = *cg.funcs.get("main").ok_or("undeclared main")?;
@@ -736,7 +739,7 @@ fn build_program<M: Module>(
     cg.lower_pat_init()?;
     // pat_main_throws: 1 if `main` declares `throws` (its return value is
     // then the Result error channel; the runtime reports an escaping Err)
-    let main_throws = main_func.map(|f| !f.throws.is_empty()).unwrap_or(false);
+    let main_throws = !library && main_func.map(|f| !f.throws.is_empty()).unwrap_or(false);
     let mut dd = DataDescription::new();
     dd.define((if main_throws { 1i64 } else { 0i64 }).to_le_bytes().to_vec().into_boxed_slice());
     dd.set_align(8);

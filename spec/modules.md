@@ -64,7 +64,9 @@ from modules.shapes.circle import Circle, area as circle_area
   (`main()` at the top level, `R = chacha8(uint64(7))`) finds std's
   module-level bindings bound. Only the entry's `main` runs: a `main` in
   an imported module is a plain function of that module (`m.main()`
-  calls it).
+  calls it). A library (`--lib`, `--pymodule`) runs the same top-level
+  statements in the same order at its first exported call, and no `main`
+  (spec/ownership.md §9).
 - An import cycle is a compile error (`import cycle: a.pat -> b.pat ->
   a.pat`); a missing file, or a name the module does not define, is a
   compile error at the import.

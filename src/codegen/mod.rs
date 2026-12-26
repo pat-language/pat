@@ -2319,11 +2319,15 @@ pub(crate) struct BuildCtx {
     overflow_checks: bool,
     /// BuildOptions::cflags (pat.toml `[build] cflags`)
     cflags: Vec<String>,
+    /// a library is built (BuildOptions::lib, BuildOptions::pymodule):
+    /// `pat_main` is the top-level statements alone, which the runtime
+    /// runs at the first exported call
+    pub(crate) library: bool,
 }
 
 impl BuildCtx {
     /// A build for the host with the default options.
-    const HOST: BuildCtx = BuildCtx { target: None, cc: None, overflow_checks: true, cflags: Vec::new() };
+    const HOST: BuildCtx = BuildCtx { target: None, cc: None, overflow_checks: true, cflags: Vec::new(), library: false };
 }
 
 thread_local! {
@@ -2342,7 +2346,7 @@ pub(crate) fn install_build_ctx(ctx: BuildCtx) {
 
 /// A build starts on this thread with `opts`' settings.
 fn enter_build(opts: &BuildOptions) {
-    install_build_ctx(BuildCtx { target: opts.target.clone(), cc: None, overflow_checks: !opts.no_overflow_checks, cflags: opts.cflags.clone() });
+    install_build_ctx(BuildCtx { target: opts.target.clone(), cc: None, overflow_checks: !opts.no_overflow_checks, cflags: opts.cflags.clone(), library: opts.lib || opts.pymodule });
 }
 
 /// The release build's host compiler (`ir_cc`'s choice).
