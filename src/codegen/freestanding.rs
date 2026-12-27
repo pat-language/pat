@@ -225,6 +225,9 @@ fn build_in(mir: &crate::mir::MirModule, out: &Path, target: &Freestanding, arch
     keep.extend(exports);
     check(&lm, &keep, &there, target)?;
     lm.internalize(&keep);
+    // every value of the program and the runtime is at a multiple of its
+    // width (std.table's scanners, the exception, are refused)
+    lm.natural = true;
 
     let attrs = format!("{} {}", super::clang_fn_attrs_of(Command::new(cc).args(&flags)), target.attrs);
     // the object names its source: not the output's path, so that the same
@@ -296,8 +299,11 @@ fn write_archive(members: &[(String, Vec<u8>)], index: &[Vec<String>]) -> Vec<u8
 }
 
 /// The stdlib files whose values need the platform's part of the runtime
-/// without calling it where they are made: an Arc's release, a guard's.
-const REFUSED_MODULES: &[&str] = &["runtime/std/sync.pat"];
+/// without calling it where they are made (sync: an Arc's release, a
+/// guard's; table: its readers' files), and table's scanners, which read
+/// eight bytes wherever a field starts: an access this target does not make
+/// (`lir::Module::natural`).
+const REFUSED_MODULES: &[&str] = &["runtime/std/sync.pat", "runtime/std/table.pat"];
 
 /// The program reaches nothing the target does not have, or an error for
 /// each use, at its place: a call in the program's own functions of a

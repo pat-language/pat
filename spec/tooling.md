@@ -907,14 +907,39 @@ called before `pat_start` prepares the runtime, and has the same needs. A
 panic can come at any point: `pat_exit_now` and `pat_panic_end` answer
 from the first call on.
 
-On aarch64 the runtime's and the program's accesses are aligned, so they
-are valid before the MMU is on, when all memory is of the device kind. An
-access through a `ptr[T]` whose address is not a constant is made byte by
-byte there, whatever `T`: a device register that takes one access of its
-width is read and written by an `extern "C"` function of the kernel's. The
-generated code uses the floating-point registers: an interrupt handler
+The generated code uses the floating-point registers: an interrupt handler
 saves those too. One core runs pat code at a time, and an interrupt
 handler that calls pat runs while no other pat code is halfway.
+
+### Memory and device registers
+
+`p[i]`, `p[i] = v` and `p.take(i)` of a `ptr[T]` are one load or one store
+of T's width (spec/stdlib.md, std.ptr: 1, 2 or 4 bytes for the
+fixed-width types of that size, 8 for the others), and `p[i] += v` one
+load then one store, also at an address known only when the program runs.
+The access is whole when the program uses a part of the value (`p[0] &
+255` of a `ptr[uint32]` reads 4 bytes) and is not joined with its
+neighbour's. A device's register of 1, 2, 4 or 8 bytes is read and written
+at its width. Elsewhere the compiler chooses the accesses: a
+`ptr[simd[T, N]]`'s element, `p.meta(i)`, `p.data(i)`, `p.set_data(i, x)`,
+the methods that copy a run of values.
+
+**The address is a multiple of T's width** (of the lane's, for a `simd`):
+the program sees to it, for the pointers it makes with `ptr_at` or gets
+from C; `alloc` gives such addresses. Any other is undefined behaviour:
+on aarch64 it faults before the MMU is on. A hosted build takes any
+address.
+
+What is promised is the width, not that each access happens. The compiler
+may leave out an access whose value it knows or nobody uses, make one of
+two equal ones, and move one past accesses of other addresses: `ptr[T]` is
+not C's `volatile`. A register whose reads or writes have an effect of
+their own, or whose order counts, goes through an `extern "C"` function of
+the kernel's, with the barriers the device asks for.
+
+The accesses of the runtime and of the program's own values are aligned
+too, so the program runs before the MMU is on, when all memory is of the
+device kind.
 
 ### What is refused
 
@@ -927,11 +952,11 @@ prog.pat:8:13: error: the aarch64-none target does not support std.fs (`read_fil
 
 That is: files and standard input, sockets, processes and the
 environment, program arguments, clocks, tasks and async, generators,
-std.sync (channels, locks, `Arc`), std.gzip, std.re, std.dataframe,
-std.python, random seeds from the system. Code the program does not reach
-is not looked at. The language, the prelude's collections, f-strings,
-errors, std.math, std.json and std.array's elementwise functions are
-there. `--lib`, `--pymodule`, `--link` and a package's native library do
+std.sync (channels, locks, `Arc`), std.gzip, std.re, std.table,
+std.dataframe, std.python, random seeds from the system. Code the program
+does not reach is not looked at. The language, the prelude's collections,
+f-strings, errors, std.math, std.json and std.array's elementwise
+functions are there. `--lib`, `--pymodule`, `--link` and a package's native library do
 not apply.
 
 `tests/freestanding_target.rs` compares the library's undefined symbols

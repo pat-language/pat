@@ -293,6 +293,8 @@ fn what_needs_an_operating_system_is_refused_at_its_place() {
         ("zlib", "from std.gzip import gunzip", "print(gunzip([1, 2]))", &[(1, "std.gzip (`gunzip`)")]),
         ("regex", "from std.re import regex", "var r = regex(\"a+\")", &[(1, "std.re (`regex`)")]),
         ("random", "from std.random import os_seed", "print(os_seed())", &[(1, "std.random (`os_seed`)")]),
+        // its scanners read eight bytes at any address
+        ("scanners", "from std.ptr import alloc\nfrom std.table import scan_floats", "unsafe:\n    var t: ptr[uint8] = alloc(9)\n    var x: ptr[float] = alloc(9)\n    print(scan_floats(t, 1, 9, uint8(9), x, 9, 0.0))", &[(4, "std.table (`scan_floats`)")]),
         ("python", "from std.python import py_eval", "print(py_eval(\"1\"))", &[(1, "std.python")]),
     ];
     let dir = Dir::new("refused");
@@ -534,4 +536,88 @@ fn the_kernels_definitions_replace_the_librarys() {
             }
         }
     }
+}
+
+/// The accesses of memory outside the stack in a function of an AArch64
+/// object: (is a load, its width in bytes), an `ldp`'s two as (_, 0).
+fn accesses(object: &[u8], function: &str) -> Vec<(bool, u32)> {
+    let f = object::File::parse(object).unwrap();
+    let s = f.symbols().find(|s| s.name() == Ok(function) && s.is_definition()).unwrap_or_else(|| panic!("no {}", function));
+    let code = f.section_by_index(s.section_index().unwrap()).unwrap().data().unwrap();
+    let code = &code[s.address() as usize..(s.address() + s.size()) as usize];
+    let mut out = Vec::new();
+    for w in code.chunks_exact(4).map(|c| u32::from_le_bytes(c.try_into().unwrap())) {
+        if (w >> 5) & 31 == 31 {
+            continue; // the stack's
+        }
+        let load = (w >> 22) & 3 != 0;
+        if matches!(w & 0x3b00_0000, 0x3900_0000 | 0x3800_0000) {
+            out.push((load, 1 << (w >> 30)));
+        } else if w & 0x3a00_0000 == 0x2800_0000 {
+            out.push((load, 0)); // a pair of registers
+        }
+    }
+    out
+}
+
+/// `p[i]` and `p[i] = v` of a `ptr[T]` are one instruction of T's width at
+/// an address known only at run time: whole when a part of the value is
+/// used, apart from the neighbour's.
+#[test]
+fn an_access_through_a_pointer_is_one_of_its_width() {
+    let dir = Dir::new("width");
+    let types = [("uint8", 1), ("int8", 1), ("uint16", 2), ("int16", 2), ("uint32", 4), ("int32", 4), ("uint64", 8), ("int", 8), ("float32", 4), ("float", 8)];
+    let mut src = String::from("\"\"\"One access each.\"\"\"\n\nfrom std.ptr import ptr_at\n\n@copy\nclass Pair:\n    \"\"\"Two.\n\n    a: one.\n    b: other.\n    \"\"\"\n    a: int\n    b: float\n");
+    for (t, _) in types {
+        let float = t.starts_with("float");
+        let doc = |what: &str, v: &str, r: &str| format!("    \"\"\"{}.\n\n    at: the address.\n    i: the index.\n{}{}    \"\"\"\n    unsafe:\n        var p: ptr[{}] = ptr_at(at)\n", what, v, r, t);
+        let (result, value) = if float { ("float", "float(p[i])") } else { ("int", "int(p[i]) & 1") };
+        src += &format!("\nexport def get_{t}(at: int, i: int) -> {result}:\n{}        return {value}\n", doc("Read", "", "    returns: a part of it.\n"));
+        src += &format!("\nexport def put_{t}(at: int, i: int, v: {result}) -> none:\n{}        p[i] = {t}(v)\n", doc("Write", "    v: the value.\n", ""));
+        src += &format!("\nexport def two_{t}(at: int, i: int) -> none:\n{}        p[i] = {t}(0)\n        p[i + 1] = {t}(0)\n", doc("Write two", "", ""));
+    }
+    src += "\nexport def field(at: int, i: int) -> int:\n    \"\"\"A field of a value a pointer leads to.\n\n    at: the address.\n    i: the index.\n    returns: the field.\n    \"\"\"\n    unsafe:\n        var p: ptr[Pair] = ptr_at(at)\n        return p[i].a\n\ndef main():\n    \"\"\"Run.\"\"\"\n    print(1)\n";
+    let file = dir.0.join("p.pat");
+    std::fs::write(&file, &src).unwrap();
+    let obj = dir.0.join("p.o");
+    patc("aarch64-none", &file, &obj, &[]).unwrap();
+    let bytes = std::fs::read(&obj).unwrap();
+    for (t, w) in types {
+        // the flag of PAT_DEBUG_PTR, a word of 4 bytes, is read before each
+        let flag = |a: &Vec<(bool, u32)>| a.iter().filter(|x| **x == (true, 4)).count();
+        let (get, put, two) = (accesses(&bytes, &format!("get_{}", t)), accesses(&bytes, &format!("put_{}", t)), accesses(&bytes, &format!("two_{}", t)));
+        let of = |a: &Vec<(bool, u32)>, load: bool| -> Vec<u32> { a.iter().filter(|x| x.0 == load && !(load && x.1 == 4)).map(|x| x.1).collect() };
+        if w == 4 {
+            assert_eq!((of(&get, true), flag(&get)), (vec![], 2), "get_{}: {:?}", t, get);
+        } else {
+            assert_eq!((of(&get, true), flag(&get)), (vec![w], 1), "get_{}: {:?}", t, get);
+        }
+        assert_eq!(of(&get, false), vec![], "get_{}: {:?}", t, get);
+        assert_eq!((of(&put, false), of(&put, true)), (vec![w], vec![]), "put_{}: {:?}", t, put);
+        assert_eq!((of(&two, false), of(&two, true)), (vec![w, w], vec![]), "two_{}: {:?}", t, two);
+    }
+    // the object's reference, then its field: a word each
+    let field = accesses(&bytes, "field");
+    assert!(field.iter().all(|x| [(true, 4), (true, 8)].contains(x)) && field.iter().filter(|x| x.1 == 8).count() == 2, "field: {:?}", field);
+
+    // the same in the IR for both processors: no access of unknown
+    // alignment wider than a byte, and the pointers' are whole
+    let accesses_of = |ll: &Path| -> Vec<String> {
+        let text = std::fs::read_to_string(ll).unwrap();
+        text.lines().map(str::trim).filter(|l| (l.contains(" = load ") || l.starts_with("store ")) && l.contains(", align ")).map(String::from).collect()
+    };
+    for target in ["aarch64-none", "x86_64-none"] {
+        patc(target, &file, &obj, &[]).unwrap();
+        let lines = accesses_of(&dir.0.join("p.o.ll"));
+        assert_eq!(lines.iter().filter(|l| l.contains(" monotonic, align ")).count(), 4 * types.len() + 1, "{}", target);
+        for l in &lines {
+            assert!(!l.contains("align 1") || l.contains(" i8"), "{}: {}", target, l);
+        }
+    }
+    // a hosted build says nothing of alignment
+    let host = dir.0.join("host");
+    let o = Command::new(env!("CARGO_BIN_EXE_patc")).arg("--release").arg(&file).arg("-o").arg(&host).output().unwrap();
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let lines = accesses_of(&dir.0.join("host.ll"));
+    assert!(lines.len() > 50 && lines.iter().all(|l| l.contains(", align 1") && !l.contains("atomic")));
 }

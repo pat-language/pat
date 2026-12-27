@@ -197,13 +197,31 @@ struct FnText<'a> {
 impl FnText<'_> {
     /// The `!tbaa` suffix of an access of a memory class ("" for any).
     fn tbaa(&mut self, region: u8) -> String {
-        if region == 0 {
+        if region == 0 || region == crate::lir::PTR_ELEMENT {
             return String::new();
         }
         for n in TBAA_NODES {
             self.intrinsics.insert(n.to_string());
         }
         format!(", !tbaa !{}", if region == crate::lir::ALIAS_META { 9003 } else { 9004 })
+    }
+
+    /// How an access of type `t` is written: (the word after `load` or
+    /// `store`, what follows the address).
+    ///
+    /// In a module of natural alignment a program's own `ptr[T]` access is
+    /// also `atomic ... monotonic`: the processor's plain load or store,
+    /// which LLVM neither narrows (`p[0] & 255` to a byte's load), nor
+    /// joins with its neighbour, nor splits. A plain access it may.
+    fn access(&self, t: Ty, region: u8) -> (&'static str, String) {
+        if !self.m.natural {
+            return ("", ", align 1".to_string());
+        }
+        let align = format!(", align {}", t.natural_align());
+        if region == crate::lir::PTR_ELEMENT && !matches!(t, Ty::Vec(..)) {
+            return (" atomic", format!(" monotonic{}", align));
+        }
+        ("", align)
     }
 
     fn v(&self, v: Value) -> String {
@@ -580,12 +598,14 @@ impl FnText<'_> {
             Inst::Load { addr, offset, region } => {
                 let p = self.ptr(*addr, *offset);
                 let tag = self.tbaa(*region);
-                self.line(format!("{} = load {}, ptr {}, align 1{}", self.v(r(0)), self.t(r(0)), p, tag));
+                let (atomic, align) = self.access(self.f.ty(r(0)), *region);
+                self.line(format!("{} = load{} {}, ptr {}{}{}", self.v(r(0)), atomic, self.t(r(0)), p, align, tag));
             }
             Inst::Store { value, addr, offset, region } => {
                 let p = self.ptr(*addr, *offset);
                 let tag = self.tbaa(*region);
-                self.line(format!("store {}, ptr {}, align 1{}", self.tv(*value), p, tag));
+                let (atomic, align) = self.access(self.f.ty(*value), *region);
+                self.line(format!("store{} {}, ptr {}{}{}", atomic, self.tv(*value), p, align, tag));
             }
             Inst::StackAddr(s, offset) => {
                 let a = self.tmp();

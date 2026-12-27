@@ -34,6 +34,12 @@ call sites are followed from the entry points, and each call that leads
 to a function neither the library nor an `extern` block has is reported
 at its place in the source.
 
+The LIR module of this target is `natural`: LLVM is told that each access is
+at a multiple of its width (hosted IR says `align 1`), and a program's own
+`ptr[T]` access is a relaxed atomic (`monotonic`), the same instruction as
+a plain one, which LLVM neither narrows, splits nor joins. Library code
+that reads words at any byte address (std.table's scanners) is refused.
+
 `tests/freestanding_target.rs` compares the archive's undefined symbols
 with `program.txt`, both ways, `support.c`'s functions with the host's C
 library, and the float functions compiled with `freestanding`'s headers

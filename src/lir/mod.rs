@@ -53,6 +53,16 @@ impl Lane {
 }
 
 impl Ty {
+    /// The alignment of an access of this type, in bytes: its width, a
+    /// vector's its lane's (std reads vectors over memory aligned for
+    /// their elements).
+    pub fn natural_align(self) -> u32 {
+        match self {
+            Ty::Vec(l, _) => l.ty().bits() / 8,
+            t => t.bits() / 8,
+        }
+    }
+
     /// The width in bits (a vector's whole width).
     pub fn bits(self) -> u32 {
         match self {
@@ -263,6 +273,12 @@ pub enum Callee {
 pub const ALIAS_META: u8 = 1;
 pub const ALIAS_DATA: u8 = 2;
 
+/// Not an alias hint: a program's own access of a `ptr[T]`'s element
+/// (`p[i]`, `p[i] = v`), any memory as class 0. A module of natural
+/// alignment (`Module::natural`) makes each one access of T's width, as a
+/// device's register needs; any other treats it as class 0.
+pub const PTR_ELEMENT: u8 = 3;
+
 /// An instruction (its results are the `InstData`'s).
 #[derive(Clone, Debug, PartialEq)]
 pub enum Inst {
@@ -394,6 +410,11 @@ pub struct Module {
     pub funcs: Vec<Func>,
     pub externs: Vec<(String, Sig)>,
     pub data: Vec<Data>,
+    /// Each access is at a multiple of its width (a vector's, of its
+    /// lane's), and the translator says so to the compiler; false: no
+    /// alignment is claimed. For the targets without an operating system,
+    /// where an access of unknown alignment is made byte by byte.
+    pub natural: bool,
 }
 
 impl Module {
@@ -436,6 +457,7 @@ impl Module {
             .map(|i| Module {
                 funcs: Vec::new(),
                 externs: self.externs.clone(),
+                natural: self.natural,
                 data: self
                     .data
                     .iter()

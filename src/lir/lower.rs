@@ -5137,7 +5137,7 @@ impl<M: Module> Codegen<M> {
                 let (r, w) = crate::codegen::ptr_elem_of(p).ok_or("not a pointer's element")??;
                 let old = if r == Repr::Boxed && crate::codegen::ptr_simd_of(p).is_none() {
                     let at = self.ptr_slot(builder, p, index, w, &vars2)?;
-                    Some(self.ptr_load(builder, at, r, false)?.v)
+                    Some(self.ptr_load_in(builder, at, r, false, Self::element_region(p))?.v)
                 } else {
                     None
                 };
@@ -7969,7 +7969,7 @@ impl<M: Module> Codegen<M> {
                         let v = self.ptr_value(builder, value, tv, r, vars)?;
                         let at = self.ptr_slot(builder, recv, index, w, vars)?;
                         self.uncover_all(builder, &[v.v]);
-                        Self::ptr_store(builder, at, v);
+                        Self::ptr_store_in(builder, at, v, Self::element_region(recv));
                     }
                     MirExprKind::Index { value: recv, index } => {
                         // index assignment: l[i] = ... / d[k] = ... (the
@@ -8057,7 +8057,7 @@ impl<M: Module> Codegen<M> {
                             self.release(builder, b)?;
                         }
                     } else {
-                        let cur = self.ptr_load(builder, at, r, true)?;
+                        let cur = self.ptr_load_in(builder, at, r, true, Self::element_region(recv))?;
                         let tv = self.lower_expr(builder, value, vars)?;
                         let v_owned = self.owns(value, tv, vars);
                         let v_static = self.expr_repr(value);
@@ -8068,7 +8068,7 @@ impl<M: Module> Codegen<M> {
                         } else {
                             TV { v: self.tv_to_raw(builder, result, owned, r)?, repr: r }
                         };
-                        Self::ptr_store(builder, at, v);
+                        Self::ptr_store_in(builder, at, v, Self::element_region(recv));
                     }
                 }
                 MirExprKind::Index { value: recv, index } => {
@@ -9524,7 +9524,15 @@ impl<M: Module> Codegen<M> {
         self.ptr_load_in(builder, addr, r, retain, 0)
     }
 
-    /// ptr_load of a memory class (lir::ALIAS_META, ALIAS_DATA; 0: any).
+    /// The memory class of an access through the pointer `p`: the program's
+    /// own is `PTR_ELEMENT`, the runtime library's (its structures' words)
+    /// any memory.
+    fn element_region(p: &crate::mir::MirExpr) -> u8 {
+        if crate::codegen::library_index_of_file(p.span.file).is_some() { 0 } else { crate::lir::PTR_ELEMENT }
+    }
+
+    /// ptr_load of a memory class (lir::ALIAS_META, ALIAS_DATA, PTR_ELEMENT;
+    /// 0: any).
     fn ptr_load_in(&mut self, builder: &mut FunctionBuilder, addr: Value, r: Repr, retain: bool, region: u8) -> Result<TV, String> {
         use crate::num::Num;
         let f = MemFlagsData::new().with_region(region);
@@ -9561,12 +9569,8 @@ impl<M: Module> Codegen<M> {
         Ok(TV { v, repr: r })
     }
 
-    /// Store a value of a `ptr[T]`'s element representation at `addr`.
-    fn ptr_store(builder: &mut FunctionBuilder, addr: Value, tv: TV) {
-        Self::ptr_store_in(builder, addr, tv, 0)
-    }
-
-    /// ptr_store of a memory class.
+    /// Store a value of a `ptr[T]`'s element representation at `addr`, an
+    /// access of a memory class.
     fn ptr_store_in(builder: &mut FunctionBuilder, addr: Value, tv: TV, region: u8) {
         use crate::num::Num;
         let f = MemFlagsData::new().with_region(region);
@@ -10314,7 +10318,7 @@ impl<M: Module> Codegen<M> {
                 let at = self.ptr_slot(builder, value, i, w, vars)?;
                 match crate::codegen::ptr_simd_of(value) {
                     Some(shape) => self.simd_load(builder, at, shape)?,
-                    None => self.ptr_load(builder, at, r, false)?,
+                    None => self.ptr_load_in(builder, at, r, false, Self::element_region(value))?,
                 }
             }
             // a pointer held in a box (an `own ptr`'s) is freed or moved
@@ -11644,7 +11648,7 @@ impl<M: Module> Codegen<M> {
                 if let Some(shape) = crate::codegen::ptr_simd_of(value) {
                     return self.simd_load(builder, at, shape);
                 }
-                self.ptr_load(builder, at, r, true)
+                self.ptr_load_in(builder, at, r, true, Self::element_region(value))
             }
             // a field of a tuple aggregate, at a constant index: its word
             MirExprKind::Index { value, index }
