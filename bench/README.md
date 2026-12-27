@@ -67,9 +67,9 @@ quarter of the reads.
 
 ## The runtime's size
 
-runtime.c is to shrink (ROADMAP, Phase 9: an optimization is local to
+core.c is to shrink (ROADMAP, Phase 9: an optimization is local to
 an existing helper, or waits for typed MIR). Every report gives, next
-to the timings, the line count of `runtime/c` (runtime.c, dataframe.c
+to the timings, the line count of `runtime/c` (core.c, dataframe.c
 and platform.c) and the number of its exported `pat_*` functions
 (non-`static` definitions in the source, all build configurations
 together).

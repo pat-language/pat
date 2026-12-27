@@ -1,44 +1,23 @@
-/* pat runtime, shared internals: the value model (runtime.c),
+/* pat runtime, shared internals: the value model (core.c),
  * std.dataframe's kernels (dataframe.c) and the platform layer
  * (platform.c) include this. The types, the tag enum, the pure helpers
  * and the prototypes of everything that crosses the file boundary; the
- * shared globals (the allocator's free lists, the memory statistics, the
- * panic capture) are defined in runtime.c.
+ * shared globals (the allocator's free lists, the memory statistics) are
+ * defined in core.c.
+ *
+ * core.c compiles for a target without an operating system, so this
+ * header takes the five standard headers below and no other
+ * (runtime/c/freestanding has them for such a target); what needs the
+ * system's is in platform.h.
  */
 #ifndef PAT_RUNTIME_INTERNAL_H
 #define PAT_RUNTIME_INTERNAL_H
 
+#include <math.h>
 #include <stddef.h>
-#include <stdio.h>
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
-#include <stdint.h>
-#include <math.h>
-#include <pthread.h>
-#ifndef __wasi__
-#include <setjmp.h>
-#endif
-#include <unistd.h>
-#include <errno.h>
-#include <fcntl.h>
-#include <time.h>
-#include <regex.h>
-#include <locale.h>
-#ifndef __wasi__
-#include <zlib.h>
-#include <dlfcn.h>
-#include <netdb.h>
-#include <poll.h>
-#include <sys/mman.h>
-#if defined(__linux__) && defined(__GLIBC__)
-#include <malloc.h>
-#endif
-#include <sys/socket.h>
-#include <sys/un.h>
-#include <netinet/in.h>
-#include <netinet/tcp.h>
-#include <arpa/inet.h>
-#endif
 #include "text.h"
 
 /* A variable each thread has its own of. PAT_FREESTANDING is defined by
@@ -49,58 +28,6 @@
 #define PAT_TLS
 #else
 #define PAT_TLS __thread
-#endif
-
-/* wasm with tasks, channels, async and generators (PAT_WASM_CORO,
- * src/codegen/wasm.rs): one thread, its contexts switched by Binaryen's
- * asyncify (platform.c, the coroutines section). The pool's threads are
- * green threads there, so the pthread calls below are the green ones:
- * a mutex or a condition waited on lets the other green threads run. */
-#if defined(__wasi__) && defined(PAT_WASM_CORO)
-#include <poll.h>
-int gt_create(pthread_t *th, const pthread_attr_t *attr, void *(*fn)(void *), void *arg);
-int gt_detach(pthread_t th);
-int gt_attr_init(pthread_attr_t *a);
-int gt_attr_destroy(pthread_attr_t *a);
-int gt_attr_setstacksize(pthread_attr_t *a, size_t n);
-int gt_mutex_init(pthread_mutex_t *m, const pthread_mutexattr_t *a);
-int gt_mutex_destroy(pthread_mutex_t *m);
-int gt_mutex_lock(pthread_mutex_t *m);
-int gt_mutex_unlock(pthread_mutex_t *m);
-int gt_cond_init(pthread_cond_t *c, const pthread_condattr_t *a);
-int gt_cond_destroy(pthread_cond_t *c);
-int gt_cond_wait(pthread_cond_t *c, pthread_mutex_t *m);
-int gt_cond_timedwait(pthread_cond_t *c, pthread_mutex_t *m, const struct timespec *until);
-int gt_cond_signal(pthread_cond_t *c);
-int gt_cond_broadcast(pthread_cond_t *c);
-int gt_rwlock_init(pthread_rwlock_t *l, const pthread_rwlockattr_t *a);
-int gt_rwlock_rdlock(pthread_rwlock_t *l);
-int gt_rwlock_wrlock(pthread_rwlock_t *l);
-int gt_rwlock_unlock(pthread_rwlock_t *l);
-#define pthread_create gt_create
-#define pthread_detach gt_detach
-#define pthread_attr_init gt_attr_init
-#define pthread_attr_destroy gt_attr_destroy
-#define pthread_attr_setstacksize gt_attr_setstacksize
-#define pthread_mutex_init gt_mutex_init
-#define pthread_mutex_destroy gt_mutex_destroy
-#define pthread_mutex_lock gt_mutex_lock
-#define pthread_mutex_unlock gt_mutex_unlock
-#define pthread_cond_init gt_cond_init
-#define pthread_cond_destroy gt_cond_destroy
-#define pthread_cond_wait gt_cond_wait
-#define pthread_cond_timedwait gt_cond_timedwait
-#define pthread_cond_signal gt_cond_signal
-#define pthread_cond_broadcast gt_cond_broadcast
-#define pthread_rwlock_init gt_rwlock_init
-#define pthread_rwlock_rdlock gt_rwlock_rdlock
-#define pthread_rwlock_wrlock gt_rwlock_wrlock
-#define pthread_rwlock_unlock gt_rwlock_unlock
-/* a panic boundary (the native code's jmp_buf): a panic under it gives
- * it the message and switches to the context it names (platform.c) */
-typedef struct PatCatch PatCatch;
-extern PatCatch *t_catch;
-_Noreturn void pat_catch_panic(const char *msg);
 #endif
 
 /* A slot of an element or argument array: a counted reference or the
@@ -270,7 +197,7 @@ typedef struct {
 /* what every instance of a class shares: its name,
  * fields and storage kinds, interned once, and its `drop` method, found
  * when the descriptor is made and replaced when `drop` is registered
- * again (runtime.c, class_desc_slow and pat_register_method) */
+ * again (core.c, class_desc_slow and pat_register_method) */
 typedef struct {
     const char *name;
     const char *field_names;
@@ -445,30 +372,6 @@ typedef struct {
     void *p;
     int owned;
 } PtrData;
-
-/* std.sync (runtime/std/sync.pat has the rest): an Arc, an Rc, a Mutex, an
- * RwLock and a guard are boxes whose words after the box's three are
- * written by the library: the value and its storage kind (98: a box),
- * then a Mutex's or RwLock's LockData; a guard's lock box (retained) and
- * its GuardData. The C layer keeps the pthread locks, the holds a panic
- * releases (poisoning the lock), and the boxes' destruction. */
-typedef struct {
-    pthread_mutex_t m;
-    pthread_rwlock_t rw;
-    /* a task panicked while holding it (a mutex, or an rwlock for
-     * writing): the value may be half-updated; set and read under the
-     * lock */
-    int poisoned;
-} LockData;
-
-typedef struct {
-    LockData *lock;
-    int kind;     /* 0 mutex, 1 read, 2 write */
-    int released;
-} GuardData;
-
-/* a sync box's words */
-#define SYNC_W(o) ((int64_t *)(o))
 
 void *pat_box_char(int64_t cp);
 double pat_unbox_float(void *v);
@@ -715,76 +618,6 @@ const char *tag_name(uint64_t tag);
 typedef Word (*PatMethodFn)(Word self, Slot *args, int64_t nargs);
 typedef Word (*PatOperatorFn)(Word a, Word b);
 
-/* the task, future and channel boxes (defined in platform.c's sections;
- * the value model reads them: join/await, drops) */
-typedef struct TaskData {
-    void *tramp;
-    Slot *caps;
-    Slot *args;
-    int64_t nargs;
-    int state;   /* 0 queued, 1 running, 2 done */
-    int joined;
-    void *outcome; /* the Result when the work returned */
-    char *panic;   /* the message when the work panicked */
-    int unboxed;   /* the Task value is gone: reap the task when done */
-    int registered; /* in the registry (submitted to the pool) */
-    pthread_cond_t *waiter; /* the joiner's own condition, while it waits */
-    struct TaskData *next;     /* queue links (doubly linked) */
-    struct TaskData *prev;
-    struct TaskData *all_next; /* registry links (spawn order) */
-    struct TaskData *all_prev;
-    const char *site; /* the spawn's place, `file:line` (static) */
-    int detached;     /* detach() ended the handle: the task runs on */
-} TaskData;
-
-typedef struct {
-    void *tramp;
-    Slot *args;
-    int64_t nargs;
-} FutureData;
-
-typedef struct {
-    pthread_mutex_t m;
-    pthread_cond_t can_recv; /* an item queued, or the close */
-    pthread_cond_t can_send; /* room made, or the close */
-    int64_t *ring;
-    int64_t size; /* the ring's slots */
-    int64_t head, len;
-    int64_t bound;
-    int closed;
-    char kind;
-} ChanData;
-
-struct PatFrame;
-
-typedef struct Coro {
-    void *sp;              /* the saved stack pointer while switched out */
-    struct PatFrame *frames; /* the panic frames of its stack, while switched out */
-    void *stack;           /* the mapping (guard page first) */
-    size_t stack_size;
-    void *fut;             /* the future it runs (retained) */
-    void *result;          /* its Result when done */
-    int done;
-    int pending;           /* gather: children still running */
-    struct Coro *parent;   /* gather, a spawn_local handle's await: the
-                              coroutine waiting for this one */
-    int local;             /* started by spawn_local */
-    int handle_alive;      /* spawn_local: its handle is still held */
-    int awaited;           /* spawn_local: its handle was awaited */
-    int detached;          /* spawn_local: its handle was detached */
-    const char *site;      /* spawn_local: its call's place, `file:line` */
-    struct Coro *next;     /* ready queue link */
-#if defined(__SANITIZE_ADDRESS__)
-    void *fake_stack;
-#endif
-} Coro;
-
-/* the panic capture inside a pool task (platform.c sets t_panic_jmp, and
- * pat_panic_end longjmps back to the pool loop) */
-#ifndef __wasi__
-extern PAT_TLS jmp_buf *t_panic_jmp;
-#endif
-extern PAT_TLS char *t_panic_msg;
 
 /* panic unwinding (spec/types.md): a panic runs `drop` for every owned
  * value in scope. The compiled modes keep a shadow stack: each function
@@ -868,8 +701,6 @@ int64_t pat_char_raw(void *v);
 void *pat_class_new(const char *class_name, const char *field_names, int64_t nfields, const char *kinds);
 void *pat_closure_new(void *tramp, void *direct, int64_t sig, Slot *caps, int64_t ncaps, int64_t nargs, const char *kinds);
 void *pat_contains(void *v, void *x);
-void pat_coro_main(Coro *c);
-void pat_coro_switch(void **save, void *to);
 void *pat_display(void *v);
 void *pat_div(void *a, void *b);
 int64_t pat_div_int(int64_t a, int64_t b);
@@ -1124,10 +955,10 @@ _Noreturn void pat_exit_now(int64_t code) __attribute__((cold));
  * panic's own) goes to the boundary around the call, or else to standard
  * error, and the process ends */
 _Noreturn void pat_panic_end(char *text) __attribute__((cold));
-/* what the value model needs before the first box, once (runtime.c); the
+/* what the value model needs before the first box, once (core.c); the
  * program's pat_init and pat_main come after */
 void pat_core_init(void);
-/* the one lock over the class and variant tables (runtime.c), taken to
+/* the one lock over the class and variant tables (core.c), taken to
  * add to them; a lookup that finds what it looks for reads them without
  * it. Not reentrant: what runs under it is the tables' own code, and a
  * panic there lets go of it first (its walk runs the program's drops,
@@ -1207,11 +1038,11 @@ static inline void list_grow(ListData *ld) {
     }
 }
 
-/* ----- what runtime.c and dataframe.c share, inline in both -----
+/* ----- what core.c and dataframe.c share, inline in both -----
  *
  * The JIT's library and dev builds compile each source on its own, and the
  * dataframe kernels call these once a row. pat_retain and pat_mod_int are
- * C99 inline functions: runtime.c, which declares them without `inline`,
+ * C99 inline functions: core.c, which declares them without `inline`,
  * holds the exported ones. */
 
 /* a count this high is pinned (an immortal value: none, true, false, a

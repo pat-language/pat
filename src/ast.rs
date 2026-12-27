@@ -363,7 +363,7 @@ pub fn ffi_kind_of(ty: &Option<TypeExpr>) -> Option<FfiKind> {
 
 /// An exported function's `ndarray[T, N]` parameter or result (a
 /// CPython extension module exchanges it with NumPy): the elements'
-/// storage kind (runtime.c's: `i`, `f`, `1`, `2`, `4`, `B`, `H`, `I`,
+/// storage kind (core.c's: `i`, `f`, `1`, `2`, `4`, `B`, `H`, `I`,
 /// `Q`, `e`, `F`) and the rank. None for any other type, and for an
 /// element type NumPy has no dtype for (bfloat16) or that an array holds
 /// at a width NumPy does not (bool, char).

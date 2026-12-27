@@ -9157,7 +9157,7 @@ fn kernel_named_like_a_std_function() {
     }
     let _ = std::fs::remove_file(&bin);
     let _ = std::fs::remove_file(format!("{}.prog.o", bin.display()));
-    let _ = std::fs::remove_file(format!("{}.runtime.o", bin.display()));
+    let _ = std::fs::remove_file(format!("{}.core.o", bin.display()));
 }
 
 /// The interpreter loads and checks a program that names std.gpu, and

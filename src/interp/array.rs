@@ -1,7 +1,7 @@
 //! ndarray[T, N] in the interpreter: the elements as scalar values of
 //! one kind, row-major, with the extents. Every element operation is the
 //! interpreter's scalar operation (eval_binop), so the rules are the
-//! scalar ones, as in the runtime (runtime/c/runtime.c, `ndarray`).
+//! scalar ones, as in the runtime (runtime/c/core.c, `ndarray`).
 
 use super::*;
 use crate::ast::BinOp;

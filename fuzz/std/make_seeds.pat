@@ -194,7 +194,7 @@ def codec_text(s: str) -> list[uint8]:
     return out
 
 def values(root: str) throws IoError:
-    """The value codec's seeds (runtime.c's `value_enc` layout: a tag
+    """The value codec's seeds (core.c's `value_enc` layout: a tag
     word, then the value's words).
 
     root: the seeds' directory.

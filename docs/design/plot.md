@@ -335,7 +335,7 @@ no new core types. It is a standard-library module, exactly like
 
 ```
 runtime/std/plot.pat      the safe shell: Figure/Axes/layers, savefig
-runtime/c/runtime.c       the hot kernels: binning/decimation, path
+runtime/c/                the hot kernels: binning/decimation, path
                           building, rasterizing, SVG/PNG/PDF writers
 runtime/plot-shim/        OPTIONAL Rust staticlib over the `plotters`
                           crate (the parquet-shim pattern), linked by

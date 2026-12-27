@@ -1,7 +1,7 @@
 //! A float prints as Python's repr: the shortest text that reads back as
 //! it at its type's width, rounded once (the nearest of that length), in
 //! every mode. The compiled runtime takes the digits of a float and a
-//! float32 from Ryu (runtime/c/runtime.c, pat_fmt_float), the interpreter
+//! float32 from Ryu (runtime/c/core.c, pat_fmt_float), the interpreter
 //! from Rust's shortest (src/num.rs, display_float and shortest_f64), a
 //! float16's and a bfloat16's from a search in both. Each mode prints
 //! floats of every kind (random, the powers of two, the edges) as the

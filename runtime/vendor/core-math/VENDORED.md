@@ -22,7 +22,7 @@ runtime/std/array.pat and src/interp/array.rs both call).
 They need `__builtin_fma` (a call to the C library's `fma` where the CPU
 has no FMA instruction: correct, slower) and a 128-bit integer type; on
 wasm32 the compiler calls compiler-rt's `__multi3`, `__ashlti3` and
-`__lshrti3`, which WASI's libc lacks: runtime/c/runtime.c defines them
+`__lshrti3`, which WASI's libc lacks: runtime/c/core.c defines them
 there. WASI's fenv.h names no floating-point exception and no rounding
 mode but round-to-nearest: on wasm32 they are compiled with the exceptions
 defined as 0 and the other modes as values fegetround never returns

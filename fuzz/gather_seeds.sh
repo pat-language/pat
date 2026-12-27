@@ -145,7 +145,7 @@ LOCK
 echo "$(ls "$FILES/manifest" | wc -l | tr -d ' ') manifests, $(ls "$FILES/lock" | wc -l | tr -d ' ') locks"
 # a state file: the magic, the metadata's length (8 bytes, little
 # endian), the metadata (JSON), the values' bytes (an int 5, a str, a
-# list of ints: runtime/c/runtime.c's value codec)
+# list of ints: runtime/c/core.c's value codec)
 python3 -I - "$FILES/notebook" <<'PY'
 import json, struct, sys
 

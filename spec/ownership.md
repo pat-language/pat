@@ -634,7 +634,7 @@ with var f = open("data.txt", "r"):   # f: File; an IoError raises here
 ## 11. Memory at run time
 
 The rules above are the language. This is how the compiled programs
-keep them (`runtime/c/runtime.c`):
+keep them (`runtime/c/core.c`):
 
 - Every value carries a count of its holders: the binding that owns it,
   every container slot that stores it (list items, fields, payloads,

@@ -1,6 +1,6 @@
 """Sets in Pat (typed MIR, milestone 4): the operations the compiled
 modes call on a `set[T]`, compiled with the program once per element
-type, over std.ptr and the runtime's set layout: a list's (runtime.c,
+type, over std.ptr and the runtime's set layout: a list's (core.c,
 ListData) and its hash index, words 4 and 5 (positions or -1, a power
 of two above twice the length, probed linearly; the hashes are the
 dicts', runtime/core/dict.pat). A literal, `add` and `set(it)` keep

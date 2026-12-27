@@ -2,7 +2,7 @@
 # calls: sync
 """std.future's Event (Python's `asyncio.Event`), in every mode: a flag
 futures wait on. The state lives in the mode's executor: the compiled
-modes' runtime (runtime.c's `pat_future_event_*`, through std.sync's
+modes' runtime (platform.c's `pat_future_event_*`, through std.sync's
 `__event_*`), the interpreter's own builtins of those names
 (src/interp/aio.rs). Its handle is a pointer, so an Event is neither
 Send nor Sync: it stays on its event loop's thread."""

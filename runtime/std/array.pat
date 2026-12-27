@@ -2,7 +2,7 @@
 # calls: fs fmt
 """Native arrays in Pat (typed MIR, milestone 16): the operations the
 compiled modes call on an `ndarray[T, N]`, compiled with the program once
-per element type, over std.ptr and the runtime's array layout (runtime.c,
+per element type, over std.ptr and the runtime's array layout (core.c,
 ArrayData, twelve words: the storage kind, the rank, the size, the
 extents, the strides, the offset of the first element, the elements, the
 owner of a view's elements, a mapped file and its length, contiguous,

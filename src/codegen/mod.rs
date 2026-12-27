@@ -2,7 +2,7 @@
 //!
 //! - `patc <file.pat> -o <out>` — Cranelift backend (dev builds): full
 //!   pipeline (lex → parse → HIR → check → MIR), MIR → Cranelift IR,
-//!   object file, linked with the C runtime (`runtime/c/runtime.c`) via `cc`.
+//!   object file, linked with the C runtime (`runtime/c/core.c`) via `cc`.
 //! - `patc <file.pat> -o <out> --release` — LLVM backend (release builds):
 //!   MIR → LLVM IR text, compiled by `clang -O3`, linked with the same
 //!   C runtime.
@@ -854,7 +854,7 @@ pub fn pat_home() -> PathBuf {
             .and_then(|e| Some(e.parent()?.parent()?.join("lib/pat")))
             .unwrap_or_else(|| PathBuf::from("lib/pat"));
         let source = env!("PAT_SOURCE_DIR");
-        if beside.join("runtime/c/runtime.c").is_file() || source.is_empty() {
+        if beside.join("runtime/c/core.c").is_file() || source.is_empty() {
             return beside;
         }
         PathBuf::from(source)
@@ -1541,7 +1541,7 @@ pub(crate) fn extern_symbol(name: &str) -> &str {
 }
 
 /// The storage kind byte of a raw representation in a class field
-/// (runtime.c, the kinds string: `i`, `f`, `o`, `c`).
+/// (core.c, the kinds string: `i`, `f`, `o`, `c`).
 pub(crate) fn kind_char(r: Repr) -> Option<u8> {
     match r {
         Repr::Int => Some(b'i'),
@@ -1553,7 +1553,7 @@ pub(crate) fn kind_char(r: Repr) -> Option<u8> {
     }
 }
 
-/// The representation of a class field of storage kind `k` (runtime.c's
+/// The representation of a class field of storage kind `k` (core.c's
 /// kinds): a raw scalar, else a box.
 pub(crate) fn kind_repr(k: u8) -> Repr {
     match k {
@@ -3058,7 +3058,7 @@ fn host_triple() -> Option<String> {
     T.get_or_init(|| clang_triple(&ir_cc().ok()?, &[])).clone()
 }
 
-/// The C runtime's sources: the dynamic value model (runtime.c),
+/// The C runtime's sources: the dynamic value model (core.c),
 /// std.dataframe's kernels (dataframe.c) and the platform layer
 /// (platform.c), sharing internal.h, std.math of a float32
 /// (math.c), std.math's inverse error functions and normal distribution
@@ -3066,7 +3066,7 @@ fn host_triple() -> Option<String> {
 /// functions (core_math_sources).
 pub(crate) fn runtime_sources() -> Vec<PathBuf> {
     let dir = pat_home().join("runtime/c");
-    let mut v = vec![dir.join("runtime.c"), dir.join("dataframe.c"), dir.join("platform.c"), dir.join("math.c"), dir.join("erfinv.c")];
+    let mut v = vec![dir.join("core.c"), dir.join("dataframe.c"), dir.join("platform.c"), dir.join("math.c"), dir.join("erfinv.c")];
     v.extend(core_math_sources());
     v
 }
@@ -3092,7 +3092,7 @@ pub(crate) fn core_math_sources() -> Vec<PathBuf> {
 }
 
 /// A build's objects of the runtime's sources, beside its output
-/// (`out.runtime.o`, `out.dataframe.o`, `out.platform.o`, `out.log.o`,
+/// (`out.core.o`, `out.dataframe.o`, `out.platform.o`, `out.log.o`,
 /// ...), in runtime_sources' order.
 fn runtime_objects(out: &Path) -> Vec<PathBuf> {
     runtime_sources().iter().map(|s| PathBuf::from(format!("{}.{}.o", out.display(), s.file_stem().unwrap_or_default().to_string_lossy()))).collect()
@@ -3420,7 +3420,7 @@ impl Repr {
     }
 }
 
-/// The runtime tag of a scalar representation's box (runtime.c's TAG_*).
+/// The runtime tag of a scalar representation's box (core.c's TAG_*).
 pub(crate) fn repr_tag(r: Repr) -> i64 {
     match r {
         Repr::Int => 0,
@@ -4073,7 +4073,7 @@ impl TableScan<'_> {
 /// element reads at any index (`__list_cget`).
 const TABLE_READS: &[&str] = &["__list_get__", "__list_len__", "__list_get_opt__", "__list_rawk__", "__list_items__", "__list_cget__"];
 
-/// The storage kind char (runtime.c) of a collection's element, key or
+/// The storage kind char (core.c) of a collection's element, key or
 /// value type: a fixed-width type's packed kind, a raw scalar's, or
 /// boxed.
 pub(crate) fn storage_kind(t: &crate::check::Type) -> i64 {
@@ -4280,7 +4280,7 @@ pub(crate) enum FastRet {
 /// A builtin method on a receiver whose static type is known: the
 /// runtime helper to call directly, skipping the dynamic dispatch and
 /// its Result shell. The table mirrors `builtin_method_dispatch` in
-/// runtime.c (same helpers, same semantics).
+/// core.c (same helpers, same semantics).
 pub(crate) struct FastCall {
     pub sym: &'static str,
     pub args: &'static [FastArg],
@@ -4797,7 +4797,7 @@ mod tests {
         let code = output.status.code().unwrap_or(-1);
         let _ = std::fs::remove_file(&out);
         let _ = std::fs::remove_file(format!("{}.prog.o", out.display()));
-        let _ = std::fs::remove_file(format!("{}.runtime.o", out.display()));
+        let _ = std::fs::remove_file(format!("{}.core.o", out.display()));
         (stdout, stderr, code)
     }
 
@@ -6390,7 +6390,7 @@ def main():
         let code = output.status.code().unwrap_or(-1);
         let _ = std::fs::remove_file(&out);
         let _ = std::fs::remove_file(format!("{}.prog.o", out.display()));
-        let _ = std::fs::remove_file(format!("{}.runtime.o", out.display()));
+        let _ = std::fs::remove_file(format!("{}.core.o", out.display()));
         let _ = std::fs::remove_file(format!("{}.ll", out.display()));
         (stdout, stderr, code)
     }
@@ -10767,7 +10767,7 @@ def main():
             let _ = std::fs::remove_file(f);
         }
         let _ = std::fs::remove_file(format!("{}.prog.o", lib.display()));
-        let _ = std::fs::remove_file(format!("{}.runtime.o", lib.display()));
+        let _ = std::fs::remove_file(format!("{}.core.o", lib.display()));
     }
 
     /// `patc --pymodule`: a CPython extension module whose functions are

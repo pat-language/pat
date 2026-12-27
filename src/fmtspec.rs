@@ -2,7 +2,7 @@
 //! f-string's `{x:spec}`): `[[fill]align][sign][#][0][width][,|_][.precision][type]`.
 //!
 //! The interpreter formats with this module; the compiled modes with the
-//! runtime's `pat_format` (runtime.c), which follows the same steps: the
+//! runtime's `pat_format` (core.c), which follows the same steps: the
 //! digits of a float come from a correctly rounded conversion of its exact
 //! value in both (Rust's formatter, C's `snprintf`), so the two agree, and
 //! agree with Python. The checker parses an f-string's spec at compile

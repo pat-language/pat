@@ -1,4 +1,4 @@
-/* The runtime's text of a float (runtime/c/runtime.c, pat_fmt_float:
+/* The runtime's text of a float (runtime/c/core.c, pat_fmt_float:
  * Ryu's shortest digits for a float and a float32) against a search kept
  * here (ref_fmt_float: the precisions 1 to 17 tried in turn, an snprintf
  * and a read back each, the value read back rounded once to its type, and

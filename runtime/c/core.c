@@ -1,7 +1,8 @@
 /* pat runtime for compiled programs (the Cranelift and LLVM backends):
  * the dynamic value model. The platform layer (threads, executor, locks,
  * sockets, files, zlib, regex, the entry point) is platform.c,
- * std.dataframe's kernels are dataframe.c; the three share internal.h.
+ * std.dataframe's kernels are dataframe.c; the three share internal.h, and
+ * those two platform.h, the system's headers with it.
  *
  * Every pat value is a pointer to a tagged, reference-counted heap
  * object:
@@ -40,6 +41,7 @@
  */
 
 #include "internal.h"
+#include <stdio.h> /* snprintf: the digits of a float at a given precision */
 
 /* ----- shared machinery (declared in internal.h, defined here) ----- */
 

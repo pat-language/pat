@@ -7,10 +7,10 @@
 //! call's signature matches its callee exactly. So the runtime
 //! functions the program calls get a shim in the IR — the declared
 //! `i64` signature outside, the C prototype inside (`inttoptr` in,
-//! `ptrtoint` out) — built from the prototypes in runtime.c. The
+//! `ptrtoint` out) — built from the prototypes in runtime/c. The
 //! callbacks go the other way already matched: the runtime calls
 //! compiled methods, operators and trampolines through word-typed
-//! function pointers (runtime.c, `Word`).
+//! function pointers (core.c, `Word`).
 //!
 //! WASI preview 1 has one thread and no stack switching: a program with
 //! generators, tasks, channels or async is linked again with the
@@ -347,7 +347,7 @@ pub(crate) fn shim_runtime_calls(ir: &str, protos: &HashMap<String, Sig>, unread
 }
 
 /// `all`: every declaration, called or not (the test of the backend's
-/// declaration table against runtime.c).
+/// declaration table against runtime/c's prototypes).
 fn shim_calls(ir: &str, protos: &HashMap<String, Sig>, unreadable: &HashSet<String>, all: bool) -> Result<String, String> {
     // a shimmed function's declaration is rewritten whole: every
     // declaration's attributes (to_llvm's PURE_RUNTIME and READ_RUNTIME
@@ -440,7 +440,7 @@ fn shim_calls(ir: &str, protos: &HashMap<String, Sig>, unreadable: &HashSet<Stri
         ));
     }
     if !bad.is_empty() {
-        return Err(format!("the IR's declaration of a runtime function disagrees with runtime.c: {}", bad.join("; ")));
+        return Err(format!("the IR's declaration of a runtime function disagrees with the C runtime: {}", bad.join("; ")));
     }
     if !unread.is_empty() {
         return Err(format!(
@@ -638,7 +638,7 @@ fn runtime_sources() -> Vec<std::path::PathBuf> {
 /// them: no shim.
 fn runtime_proto_sources() -> Vec<std::path::PathBuf> {
     let dir = super::pat_home().join("runtime/c");
-    ["runtime.c", "dataframe.c", "platform.c", "internal.h", "math.c", "erfinv.c"].iter().map(|f| dir.join(f)).collect()
+    ["core.c", "dataframe.c", "platform.c", "internal.h", "math.c", "erfinv.c"].iter().map(|f| dir.join(f)).collect()
 }
 
 /// Compile the IR and the runtime for wasm32-wasip1 and link them.
@@ -887,7 +887,7 @@ mod tests {
     fn runtime_src() -> String {
         format!(
             "{}\n{}\n{}\n{}\n{}\n{}",
-            include_str!("../../runtime/c/runtime.c"),
+            include_str!("../../runtime/c/core.c"),
             include_str!("../../runtime/c/dataframe.c"),
             include_str!("../../runtime/c/platform.c"),
             include_str!("../../runtime/c/internal.h"),
@@ -918,7 +918,7 @@ mod tests {
             .map(|(n, _)| n)
             .filter(|n| n.starts_with("pat_") && !protos.contains_key(n))
             .collect();
-        assert!(missing.is_empty(), "no prototype in runtime.c: {:?}", missing);
+        assert!(missing.is_empty(), "no prototype in runtime/c: {:?}", missing);
     }
 
     #[test]

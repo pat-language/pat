@@ -1,12 +1,12 @@
 /* pat runtime for compiled programs: std.dataframe's kernels (called from
  * runtime/std/dataframe.pat and runtime/std/parquet.pat), over the value
- * model of runtime.c; both share internal.h.
+ * model of core.c; both share internal.h.
  */
 
-#include "internal.h"
+#include "platform.h"
 #include <stdatomic.h>
 
-/* a panic never returns (runtime.c, pat_panic_take): said here, so that the
+/* a panic never returns (core.c, pat_panic_take): said here, so that the
  * kernels' loops keep no path after one when this file is compiled alone */
 _Noreturn void pat_panic_msg(const char *msg);
 _Noreturn void pat_int_overflow(void);

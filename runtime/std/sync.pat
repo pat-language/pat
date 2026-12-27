@@ -13,7 +13,7 @@ Atomic (39) its value. The C platform layer keeps the locks:
 holding them) and `pat_lock_acquire` (block, register the hold for a
 panic to release and poison); the channels: `pat_chan_*` (a ring of the
 items' words behind a mutex, the waits helping the pool); the atomics:
-`pat_atomic_*`. runtime.c destroys the boxes (a guard's drop unlocks, a
+`pat_atomic_*`. platform.c destroys the boxes (a guard's drop unlocks, a
 channel's releases the items queued). The MIR rewrite (src/
 mir_lib.rs) calls these where a program constructs, locks, reads or
 writes, and where an Arc or a guard is seen through (`g[i]`, `g.len()`,

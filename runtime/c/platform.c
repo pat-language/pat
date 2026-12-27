@@ -3,9 +3,9 @@
  * executor, the pthread locks and channels, sockets, files, zlib,
  * regex, libpython, argv, time, the C entry point, BLAS and the .npy
  * format. The dynamic value model (boxes, reference counts, the
- * collections, dispatch, printing) is runtime.c; both share internal.h.
+ * collections, dispatch, printing) is core.c; both share internal.h.
  */
-#include "internal.h"
+#include "platform.h"
 
 #if !defined(__wasi__) && !defined(RTLD_DEFAULT)
 /* glibc before 2.34 declares it only under _GNU_SOURCE (its value there) */
@@ -166,7 +166,7 @@ size_t pat_usable_size(void *p) {
 #endif
 }
 
-/* the lock over runtime.c's class and variant tables */
+/* the lock over core.c's class and variant tables */
 static pthread_mutex_t g_core_mu = PTHREAD_MUTEX_INITIALIZER;
 void pat_core_lock(void) { pthread_mutex_lock(&g_core_mu); }
 void pat_core_unlock(void) { pthread_mutex_unlock(&g_core_mu); }
@@ -2876,7 +2876,7 @@ void *pat_call_closure_catching(void *f, Slot *args, int64_t nargs, char **msg) 
 #define EXT_CORO 1
 #endif
 
-/* what a box holds, let go on the thread that released it last (runtime.c,
+/* what a box holds, let go on the thread that released it last (core.c,
  * destroy: the count is pinned meanwhile, and the box freed after).
  * task_unbox and future_local_drop are calls: their panic text's buffer
  * stays out of a guard's drop */

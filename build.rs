@@ -2,13 +2,13 @@
 //! `pat run` (PAT_JIT: the program's entry points come by address) and
 //! linked into the `pat` binary only, whole and with its symbols
 //! exported, so the code the JIT emits resolves them. `patc` keeps
-//! compiling runtime.c per program (it links native executables).
+//! compiling the same sources per program (it links native executables).
 
 use std::path::PathBuf;
 use std::process::Command;
 
 fn main() {
-    let srcs = [PathBuf::from("runtime/c/runtime.c"), PathBuf::from("runtime/c/dataframe.c"), PathBuf::from("runtime/c/platform.c")];
+    let srcs = [PathBuf::from("runtime/c/core.c"), PathBuf::from("runtime/c/dataframe.c"), PathBuf::from("runtime/c/platform.c")];
     for s in &srcs {
         println!("cargo:rerun-if-changed={}", s.display());
     }
@@ -18,8 +18,9 @@ fn main() {
     let extra = std::env::var("PAT_CFLAGS").unwrap_or_default();
     let extra: Vec<&str> = extra.split_whitespace().collect();
     println!("cargo:rerun-if-changed=runtime/c/internal.h");
+    println!("cargo:rerun-if-changed=runtime/c/platform.h");
     println!("cargo:rerun-if-changed=runtime/c/text.h");
-    // Ryu's sources, which runtime.c includes (runtime/vendor/ryu)
+    // Ryu's sources, which core.c includes (runtime/vendor/ryu)
     println!("cargo:rerun-if-changed=runtime/vendor/ryu");
     println!("cargo:rerun-if-changed=build.rs");
     // the source tree, where a build in the repository finds the

@@ -1,6 +1,6 @@
 """Lists in Pat (typed MIR, milestone 4): the operations the compiled
 modes call on a `list[T]`, compiled with the program once per element
-type, over std.ptr and the runtime's list layout (runtime.c, ListData:
+type, over std.ptr and the runtime's list layout (core.c, ListData:
 the items, the length, the capacity, the storage kind).
 
 A list of a scalar type stores its elements at the type's width (its

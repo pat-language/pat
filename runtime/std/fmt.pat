@@ -140,7 +140,7 @@ def __fmt_int(b: ptr[int], i: int):
 def __fmt_float(b: ptr[int], f: float):
     """A float: an integral one below 1e16 with `.0`, any other in the
     shortest form that reads back the same (`1e+16` from 1e16), `inf`, `-inf` and `nan` (of either sign)
-    (runtime.c, `pat_fmt_float`).
+    (core.c, `pat_fmt_float`).
 
     b: the buffer.
     f: the float.
@@ -148,7 +148,7 @@ def __fmt_float(b: ptr[int], f: float):
     __fmt_float_at(b, f, 1)
 
 def __fmt_float_at(b: ptr[int], f: float, tag: int):
-    """A float of a width (runtime.c's box tag: 1 a float, 34 a float32,
+    """A float of a width (core.c's box tag: 1 a float, 34 a float32,
     32 a float16, 33 a bfloat16): the shortest form that reads back the
     same at that width.
 
@@ -196,7 +196,7 @@ def __fmt_uint64(b: ptr[int], x: uint64):
     __buf_byte(b, 48 + int(x - high * uint64(10)))
 
 def __fmt_error[E](b: ptr[int], e: E):
-    """A builtin error: `ValueError("bad")` (runtime.c's ExceptionData:
+    """A builtin error: `ValueError("bad")` (core.c's ExceptionData:
     the type's name, then the message, C strings).
 
     b: the buffer.

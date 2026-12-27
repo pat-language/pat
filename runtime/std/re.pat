@@ -3,7 +3,7 @@
 """std.re in Pat (typed MIR, milestone 6) for the compiled modes (the
 interpreter keeps its own, the reference): POSIX extended regular
 expressions. The C platform layer compiles a pattern and runs one match
-(runtime.c, `pat_re_compile`, `pat_re_exec`: `regex_t` and `regmatch_t`
+(platform.c, `pat_re_compile`, `pat_re_exec`: `regex_t` and `regmatch_t`
 differ between C libraries); the searching, the groups, the
 replacement and the splitting are here. `Regex` replaces the checker's
 opaque type of the name when the library is compiled with the

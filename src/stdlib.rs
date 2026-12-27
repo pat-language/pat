@@ -5,7 +5,7 @@
 //! modes run the runtime library's Pat for std.csv, std.re, std.gzip and
 //! ndarray's constructors and `matmul` (runtime/std/csv.pat, re.pat, gz.pat,
 //! array.pat: its `Regex` and `GzFile` classes replace the native types
-//! there), runtime.c's C functions for the rest (the `.npy` files); the
+//! there), platform.c's C functions for the rest (the `.npy` files); the
 //! interpreter has a builtin for each (src/interp/sci.rs).
 
 use crate::ast::TypeExpr;

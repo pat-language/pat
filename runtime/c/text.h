@@ -1,4 +1,4 @@
-/* pat runtime: the text the value model writes (runtime.c includes this;
+/* pat runtime: the text the value model writes (core.c includes this;
  * the C library's memory and string functions are all it calls): a
  * growable buffer, which display and the messages of errors fill, and a
  * formatter of the conversions they use. Every function is static: each
@@ -95,7 +95,7 @@ static inline void out_int(Out *o, int64_t v) {
 
 /* C's printf for %s %.*s %c %d %lld %llu %llx %llX %llo %%, without flags
  * or widths (tests/text_format.rs compares each with snprintf, and reads
- * that runtime.c uses no other) */
+ * that core.c uses no other) */
 static void out_vfmt(Out *o, const char *f, va_list ap) {
     for (;;) {
         const char *q = f;

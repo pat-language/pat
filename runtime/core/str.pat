@@ -1,6 +1,6 @@
 """Strings in Pat (typed MIR, milestone 5): the operations the compiled
 modes call on a `str`, over std.ptr and the runtime's string layout
-(runtime.c: the box's word 2 is the text, NUL-terminated UTF-8; after
+(core.c: the box's word 2 is the text, NUL-terminated UTF-8; after
 the box, its length in bytes and in code points, words 3 and 4). The
 names start with `__`: the backends call them, a program does not."""
 
@@ -27,7 +27,7 @@ def __str_box(bytes: int) -> ptr[int]:
     """
     unsafe:
         # the text after the box's words and its length and code points
-        # (runtime.c: Obj, StrMeta, then the text; str_inline)
+        # (core.c: Obj, StrMeta, then the text; str_inline)
         var o: ptr[int] = ptr_at(__box_new(3, 17 + bytes))
         var text: ptr[uint8] = ptr_at(o.addr() + 40)
         text[bytes] = uint8(0)
@@ -323,7 +323,7 @@ def __char_str(c: char) -> str:
     return f"{c}"
 
 def __str_hash(s: str) -> int:
-    """A string key's hash, as the runtime's (runtime.c, hash_bytes:
+    """A string key's hash, as the runtime's (core.c, hash_bytes:
     FNV-1a over the bytes up to a NUL, then mixed).
 
     s: the string.
@@ -560,7 +560,7 @@ def __str_parse_float(s: str) -> Option[float]:
 
 def __ptr_parse_float(p: ptr[uint8], i: int, j: int) -> Option[float]:
     """`p.parse_float(i, j)`: the float the bytes i to j spell, the whole
-    range (runtime.c, pat_parse_float_span), or None.
+    range (dataframe.c, pat_parse_float_span), or None.
 
     p: the bytes.
     i: the first.

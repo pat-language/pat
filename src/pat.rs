@@ -39,7 +39,7 @@ use std::process::ExitCode;
 const USAGE: &str = "usage: pat run [--interp] <file.pat> [args] | pat run [--interp] [args] | pat new <name> | pat build [--release] [--web] | pat check | pat fmt | pat test [--interp] [files] | pat fetch | pat update [name] | pat audit [--json] [--deny caps] [--diff OLD_LOCK] | pat [repl] | pat kernel (--offline: no fetching)";
 
 extern "C" {
-    /// The runtime's entry for a program compiled in memory (runtime.c,
+    /// The runtime's entry for a program compiled in memory (platform.c,
     /// PAT_JIT): the registrations, `main`, an escaping error reported,
     /// every task drained.
     fn pat_jit_run(

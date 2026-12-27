@@ -14,7 +14,7 @@ use std::collections::HashMap;
 /// or a box pointer (an enum field is stored boxed). `nullable`: an
 /// `Option` of a box — one word, NULL for `None`, no tag. `class`: a
 /// small `@copy` class (`enum_name` its name) — its fields' words and no
-/// tag, word `i` at offset `8 * i` as in its box's field slots (runtime.c,
+/// tag, word `i` at offset `8 * i` as in its box's field slots (core.c,
 /// ClassData.values), so a box's slots read as the aggregate in place.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Layout {

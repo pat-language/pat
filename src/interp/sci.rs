@@ -1,5 +1,5 @@
 //! std.csv, std.re and std.gzip in the interpreter: the same algorithms
-//! as the runtime's (runtime/c/runtime.c), over the same system libraries
+//! as the runtime's (runtime/c/platform.c), over the same system libraries
 //! (the C library's POSIX regex, zlib).
 
 use super::builtins::{bi_read_file, bi_write_file};

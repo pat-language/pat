@@ -3,7 +3,7 @@
 //! `float` are `int64` and `float64` and keep their own types; this
 //! module holds the others' bounds, checked arithmetic, rounding and
 //! display, which the checker, the interpreter and the backends share
-//! (runtime.c mirrors it).
+//! (core.c mirrors it).
 //!
 //! A value of an integer kind is carried in an `i64`: a signed kind
 //! sign-extended, an unsigned kind zero-extended, `uint64` as its bit
@@ -48,7 +48,7 @@ impl Num {
         ALL.iter().copied().find(|k| k.name() == s)
     }
 
-    /// The one-character storage kind of a raw slot (runtime.c: list
+    /// The one-character storage kind of a raw slot (core.c: list
     /// elements, class fields, dict keys and values hold the payload at
     /// the kind's width).
     pub fn storage(self) -> char {
@@ -66,7 +66,7 @@ impl Num {
         }
     }
 
-    /// The runtime's box tag of the kind (runtime.c, TAG_I8 ..).
+    /// The runtime's box tag of the kind (core.c, TAG_I8 ..).
     pub fn tag(self) -> i64 {
         25 + ALL.iter().position(|k| *k == self).unwrap() as i64
     }
@@ -252,7 +252,7 @@ impl Num {
     /// of that length; halfway, the even one), in the exponent form from
     /// 1e16 (`1e+16`) and below 1e-4. A float32's digits are zmij's; a
     /// float16's and a bfloat16's from shortest_search (the runtime's:
-    /// runtime/c/runtime.c, pat_fmt_float).
+    /// runtime/c/core.c, pat_fmt_float).
     pub fn display_float(self, v: f64) -> String {
         if v.is_finite() && v.fract() == 0.0 && v.abs() < 1e16 {
             return format!("{:.1}", v);

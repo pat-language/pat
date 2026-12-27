@@ -81,7 +81,7 @@ double cr_pow(double, double);
 float cr_powf(float, float);
 
 /* A float power `x ** y`, every mode's (src/num.rs's float_pow calls it in
- * the interpreter; runtime.c's pat_pow_float, pat_pow and num_binop in
+ * the interpreter; core.c's pat_pow_float, pat_pow and num_binop in
  * compiled code): CORE-MATH's pow, correctly rounded, but for the
  * exponents whose correctly rounded power is one IEEE operation, which
  * libm and LLVM also special-case: y == 2 is x * x (the exact square

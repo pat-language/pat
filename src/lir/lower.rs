@@ -4,7 +4,7 @@
 //!
 //! The first slice compiles the interpreter's dynamic semantics to native
 //! code: every pat value is a pointer to a tagged heap object (see
-//! `runtime/c/runtime.c`), and every operation is a runtime helper call that
+//! `runtime/c/core.c`), and every operation is a runtime helper call that
 //! switches on tags. This needs no static types in the MIR — correctness
 //! first, speed later (Cranelift is the dev backend; LLVM comes for
 //! release). Variables are stack slots (allocas); control flow is
@@ -29,7 +29,7 @@ use std::collections::{HashMap, HashSet};
 /// loop nesting at which the scope was opened (break/continue release
 /// the scopes inside the loop they exit).
 ///
-/// Ownership at run time (runtime.c, "reference counts"): every slot
+/// Ownership at run time (core.c, "reference counts"): every slot
 /// holds one counted reference to its value — an owned binding, a
 /// borrow (`x = y` retains: the checker's borrow rules make the retain
 /// unobservable, and a slot that always counts needs no per-slot
@@ -67,7 +67,7 @@ impl Repr {
 /// Is this function the runtime library's (runtime/*.pat: its names
 /// start with `__`)? A lifted lambda or nested function is the program's.
 /// The runtime's fixed variant id of an Option's or a Result's variant
-/// (runtime.c, VID_NONE .. VID_ERR).
+/// (core.c, VID_NONE .. VID_ERR).
 pub(crate) fn fixed_vid(variant: &str) -> i64 {
     match variant {
         "None" => 0,
@@ -428,7 +428,7 @@ fn build_program<M: Module>(
             MirStmtKind::ClassDef(c) => {
                 let fields = c.def.fields.iter().map(|f| f.name.clone()).collect();
                 cg.classes.insert(c.def.name.clone(), fields);
-                // a scalar-typed field is stored raw (runtime.c, ClassData)
+                // a scalar-typed field is stored raw (core.c, ClassData)
                 let kinds: String = c
                     .def
                     .fields
@@ -3671,7 +3671,7 @@ impl<M: Module> Codegen<M> {
 
     /// An integer in a register (an `int`, or a fixed-width integer
     /// `from`) at the fixed-width integer kind `k`, checked as the
-    /// runtime's conversion is (runtime.c, `pat_num_convert`): outside
+    /// runtime's conversion is (core.c, `pat_num_convert`): outside
     /// k's range is an overflow, as is a `uint64` above `int`'s.
     fn fix_int_from(&mut self, builder: &mut FunctionBuilder, v: Value, from: Repr, k: crate::num::Num) -> Result<Value, String> {
         use crate::num::Num;
@@ -4481,7 +4481,7 @@ impl<M: Module> Codegen<M> {
             return Ok(addr);
         }
         let end_b = builder.create_block();
-        // an Option's or a Result's box: its variant id (runtime.c, the
+        // an Option's or a Result's box: its variant id (core.c, the
         // fixed VID_*) and payload slots read directly
         let fixed = matches!(l.enum_name.as_str(), "Option" | "Result");
         let (vid, slots) = if fixed {
@@ -9045,7 +9045,7 @@ impl<M: Module> Codegen<M> {
 
 
     /// The kind byte of a parameter's representation, for the dynamic-call
-    /// guard (runtime.c's pat_call_closure): 'b' boxed (unchecked), the
+    /// guard (core.c's pat_call_closure): 'b' boxed (unchecked), the
     /// scalar kind letters, or a fixed-width numeric's box tag.
     fn repr_kind(r: &Repr) -> char {
         match r {
@@ -9495,7 +9495,7 @@ impl<M: Module> Codegen<M> {
         }
     }
 
-    /// The storage-kind char of a raw representation (runtime.c).
+    /// The storage-kind char of a raw representation (core.c).
     fn kind_char(repr: Repr) -> i64 {
         match repr {
             Repr::Int => 'i' as i64,
@@ -10531,7 +10531,7 @@ impl<M: Module> Codegen<M> {
     }
 
     /// A lowered value handed to a runtime helper that takes either kind
-    /// (runtime.c, pat_dict_put): (tag, payload) — a raw scalar as its
+    /// (core.c, pat_dict_put): (tag, payload) — a raw scalar as its
     /// box tag and payload bits, a box as -1 and its pointer — and the
     /// box to release after the call, if the statement owns one.
     fn handed(&mut self, builder: &mut FunctionBuilder, tv: TV, owned: bool) -> (Value, Value, Option<Value>) {
@@ -10550,7 +10550,7 @@ impl<M: Module> Codegen<M> {
         Ok(self.handed(builder, tv, owned))
     }
 
-    /// The storage kind char of a representation (runtime.c).
+    /// The storage kind char of a representation (core.c).
     fn kind_of(repr: Repr) -> i64 {
         Self::kind_char(repr)
     }

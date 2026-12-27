@@ -1,6 +1,6 @@
 """Dicts in Pat (typed MIR, milestone 4): the operations the compiled
 modes call on a `dict[K, V]`, compiled with the program once per key and
-value types, over std.ptr and the runtime's dict layout (runtime.c,
+value types, over std.ptr and the runtime's dict layout (core.c,
 DictData). Its words: the keys' address, the values' address, the
 length, the capacity, the index's address and size, two words kept
 free, then the storage kinds of the keys and of the values (bytes 64 and
@@ -9,7 +9,7 @@ free, then the storage kinds of the keys and of the values (bytes 64 and
 The pairs are stored in insertion order, keys and values each at their
 type's width (a removal moves the later pairs down one place); the index is open addressing over (hash, position) pairs,
 a power of two above twice the length, probed linearly. A raw key's hash
-is the runtime's (runtime.c, raw_hash: the C code probes the same
+is the runtime's (core.c, raw_hash: the C code probes the same
 index); a box key's is the runtime's too (`__hash`). An update probes
 once: `d[k] = d.get(k)... + 1`, `d[k] op= v` and `if k in d: d[k] = ...`
 take the pair's position (`__dict_pos`) and read and store at it
@@ -28,7 +28,7 @@ def __dict_data[K: Hash + Eq, V](d: dict[K, V]) -> ptr[int]:
         return ptr_at(o[2])
 
 def __mix64(x: int) -> int:
-    """The runtime's 64-bit mixer (runtime.c, mix64; splitmix64's).
+    """The runtime's 64-bit mixer (core.c, mix64; splitmix64's).
 
     x: the bits.
     returns: them mixed.
@@ -41,7 +41,7 @@ def __mix64(x: int) -> int:
     return h ^ ((h >> 31) & 8589934591)
 
 def __key_hash[K](k: K, kind: int) -> int:
-    """A key's hash, as the runtime's (runtime.c, its raw and box
+    """A key's hash, as the runtime's (core.c, its raw and box
     hashes, under which an int and the float of the same value hash
     alike).
 
@@ -129,7 +129,7 @@ def __dict_find[K](dd: ptr[int], k: K) -> int:
         var hv = __key_hash(k, kind)
         # a raw key of an integer kind (an int, a bool, a char, a fixed
         # width): its hash is a bijection (mix64), an equal hash an equal
-        # key, the key itself not read (runtime.c, dict_find_bits)
+        # key, the key itself not read (core.c, dict_find_bits)
         var exact = kind != 98 and kind != 102 and kind != 70 and kind != 101 and kind != 103
         # the index's words in pairs (hash, position): p is twice the
         # slot, probed with wrapping steps (no overflow: p < 2 * size)
@@ -440,7 +440,7 @@ def __dict_items[K: Hash + Eq, V](d: dict[K, V]) -> list[(K, V)]:
 
 def __pair_packed[K, V](k: own K, v: own V, kind: int) -> (K, V):
     """A tuple of two raw values of one storage kind, stored like a list
-    of that kind (runtime.c: a tuple is a list box tagged as one).
+    of that kind (core.c: a tuple is a list box tagged as one).
 
     k: the first.
     v: the second.

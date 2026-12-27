@@ -34,6 +34,9 @@ regex, gzip, ndarray, printing and the dynamic dispatch in Pat (after
 milestone 5). Every milestone reports both figures (`bench/run.py`
 prints them), against this target.
 
+`runtime.c` in this plan and its measurements is the C runtime of their
+dates: today core.c (the value model), dataframe.c and platform.c.
+
 ## What exists today
 
 - The checker computes a type for every expression and returns them as

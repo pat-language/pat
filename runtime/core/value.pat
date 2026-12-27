@@ -270,7 +270,7 @@ def __error_message[E](e: E) -> str:
     returns: its message.
     """
     unsafe:
-        # the box's word 2 is runtime.c's ExceptionData: the type's name,
+        # the box's word 2 is core.c's ExceptionData: the type's name,
         # then the message (C strings)
         var o: ptr[int] = ptr_at(__addr(e))
         var x: ptr[int] = ptr_at(o[2])
@@ -278,7 +278,7 @@ def __error_message[E](e: E) -> str:
         return __str_make(m, __c_strlen(m))
 
 def __range_len(r: range) -> int:
-    """The number of values of a range (runtime.c, range_len: the span
+    """The number of values of a range (core.c, range_len: the span
     and the step's size in unsigned 64 bits), saturated at the largest
     int.
 
@@ -373,7 +373,7 @@ def __tuple_alloc(n: int) -> int:
 
 def __tuple_field[T](t: int, i: int) -> T:
     """A scalar field of a tuple box: stored at T's own kind (a packed
-    tuple, runtime.c) or as a box of T.
+    tuple, core.c) or as a box of T.
 
     t: the box's address.
     i: the field.
