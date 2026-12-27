@@ -779,7 +779,7 @@ impl Checker {
     }
 
     pub(crate) fn err(&self, message: impl Into<String>, span: Span) -> TypeError {
-        TypeError { message: message.into(), span }
+        TypeError { message: crate::discard::shown(message.into()), span }
     }
 
     // ----- prelude -----

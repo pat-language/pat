@@ -105,7 +105,7 @@ struct Ck<'a> {
 }
 
 fn err(message: String, span: Span) -> TypeError {
-    TypeError { message, span }
+    TypeError { message: crate::discard::shown(message), span }
 }
 
 /// A field path rooted at a name (`b.t`, `self.a.t`).

@@ -947,6 +947,25 @@ fn module_variables_are_initialised_data() {
     }
 }
 
+/// The top level's discards: each constant one is data of its own, a
+/// computed one runs, and the program starts.
+#[test]
+fn each_discard_of_the_top_level_is_its_own_data() {
+    let dir = Dir::new("discards");
+    let file = dir.0.join("d.pat");
+    std::fs::write(&file, "\"\"\"Discards.\"\"\"\n\ndef two() -> int:\n    \"\"\"Two.\n\n    returns: 2.\n    \"\"\"\n    print(\"two\")\n    return 2\n\n_ = 5\n_ = 2.5\n_ = two()\n_ = uint8(7)\n\nexport def last() -> uint8:\n    \"\"\"A function's own.\n\n    returns: a number.\n    \"\"\"\n    _ = uint8(9)\n    return _\n\ndef main():\n    \"\"\"Run.\"\"\"\n    print(1)\n").unwrap();
+    for target in ["aarch64-none", "x86_64-none"] {
+        patc(target, &file, &dir.0.join("d.o"), &[]).unwrap();
+        let text = std::fs::read_to_string(dir.0.join("d.o.ll")).unwrap();
+        let data: Vec<&str> = text.lines().filter(|l| l.starts_with("@pat_g__") && l.contains(" global [8 x i8] c\"")).collect();
+        for bits in [5i64, 2.5f64.to_bits() as i64, 7] {
+            let want: String = bits.to_le_bytes().iter().map(|b| format!("\\{:02X}", b)).collect();
+            assert_eq!(data.iter().filter(|l| l.contains(&want)).count(), 1, "{} for {}: {:?}", bits, target, data);
+        }
+        assert!(ir(&text, "pat_top").contains("@two"), "{}", target);
+    }
+}
+
 /// Which declarations are the data: the name's first binding, a statement
 /// of the module's own, constant. A later one is an assignment; one under
 /// an `if` or in a loop, and one of a value that changes, run as written

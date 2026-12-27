@@ -12850,6 +12850,86 @@ fn ptr_to_bytes_in_every_mode() {
     }
 }
 
+/// `_` is a discard, bound any number of times (spec/ownership.md §2;
+/// tests/data/borrowing/discard.pat): in a block, in the blocks within, in
+/// a loop, in a tuple's targets, at the module's top level, in a method,
+/// an async function and a generator, of another type each time. Each value
+/// is dropped once, at the end of its block, the latest first. The same in
+/// every mode and on wasm.
+#[test]
+fn a_discard_is_bound_any_number_of_times() {
+    let src = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/borrowing/discard.pat")).unwrap();
+    let want = "make 1\nmake 4\nmake 5\nmake 7\ninner\ndrop 7\ndrop 5\nmake 8\nblock\ndrop 8\ndrop 4\ndrop 1\ntuples 11 12 1 2.5\ndrop 12\ndrop 13\ndrop 10\ndrop 11\nmake 20\ndrop 20\nmake 20\ndrop 20\nmake 30\ndrop 30\nmake 31\ndrop 31\n[1, 1, 1]\nmake 40\nmake 41\ndrop 41\nmake 42\ndrop 42\ndrop 40\n43\ntwo\n3.5\ntwo\ntwo!\nmake 50\nmake 51\ndrop 50\nreads 51\n53\ndrop 51\nmake 60\nmake 61\nmoves 60\ndrop 61\ndrop 60\nmake 70\n1\nmake 71\n2\ndrop 71\ndrop 70\nmake 80\ndrop 80\nmake 90\ndrop 90\n80 90\nend\n";
+    runs_in_every_mode("discard", &src, want);
+    if Command::new("wasmtime").arg("--version").output().is_ok_and(|o| o.status.success()) {
+        let dir = std::env::temp_dir().join(format!("pat_cli_discard_wasm_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("a.pat"), &src).unwrap();
+        let st = Command::new(env!("CARGO_BIN_EXE_patc")).args(["a.pat", "-o", "a.wasm", "--target", "wasm"]).current_dir(&dir).output().unwrap();
+        let err = String::from_utf8_lossy(&st.stderr).to_string();
+        assert!(!err.contains("warning"), "{}", err);
+        if st.status.success() {
+            let run = Command::new("wasmtime").args(["run", "a.wasm"]).current_dir(&dir).output().unwrap();
+            assert_eq!(String::from_utf8_lossy(&run.stdout), want, "wasm");
+        } else {
+            assert!(err.contains("needs a WASI sysroot") || err.contains("needs wasm-ld"), "{}", err);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+/// The discards of a program's modules are apart, a function's from
+/// another module's top level too; an error names `_` as it is written.
+#[test]
+fn discards_of_several_modules_and_their_errors() {
+    let dir = std::env::temp_dir().join(format!("pat_cli_discard_modules_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("one.pat"), "\"\"\"One.\"\"\"\n\n_ = \"one\"\n_ = 1\n\ndef one() -> int:\n    \"\"\"One.\n\n    returns: 1.\n    \"\"\"\n    _ = 1.5\n    _ = [2]\n    return 1\n").unwrap();
+    std::fs::write(dir.join("two.pat"), "\"\"\"Two.\"\"\"\n\ndef two() -> int:\n    \"\"\"Two.\n\n    returns: 2.\n    \"\"\"\n    _ = \"x\"\n    _ = 2\n    return 2\n").unwrap();
+    std::fs::write(dir.join("t.pat"), "\"\"\"Main.\"\"\"\n\nfrom one import one\nfrom two import two\n\n_ = 3\n_ = [4]\n\ndef main():\n    \"\"\"Run.\"\"\"\n    _ = one()\n    _ = \"a\"\n    print(one(), two())\n").unwrap();
+    for (mode, mut c) in every_mode_commands(&dir, "t.pat") {
+        let o = c.output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&o.stdout), "1 2\n", "{}: {}", mode, String::from_utf8_lossy(&o.stderr));
+    }
+    for (body, text) in [
+        ("    _ = 1\n    _ = 2\n    _ += 1\n", "e.pat:7:5: error: cannot mutate immutable binding `_` (bound at line 6)"),
+        ("    _ = 1\n    _ = \"a\"\n    print(_ + 1)\n", "e.pat:7:"),
+        ("    var _ = 1\n    _ = \"a\"\n", "e.pat:6:9: error: type mismatch: expected int, found str"),
+    ] {
+        std::fs::write(dir.join("e.pat"), format!("\"\"\"E.\"\"\"\n\ndef main():\n    \"\"\"Run.\"\"\"\n{}", body)).unwrap();
+        let o = Command::new(env!("CARGO_BIN_EXE_patc")).args(["--check", "e.pat"]).current_dir(&dir).output().unwrap();
+        let err = String::from_utf8_lossy(&o.stderr);
+        assert!(!o.status.success() && err.contains(text) && !err.contains("discard"), "{}: {}", body, err);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The REPL's `_` is its last value: an echoed one binds it, `_ = v`
+/// binds it again, of any type, and a function's discards are its own.
+/// The same compiled and interpreted.
+#[test]
+fn the_repl_binds_its_last_value_and_discards() {
+    let session = "1 + 2\n_ + 1\n_ = \"b\"\n_\n_ = [5]\n_\ndef g() -> int:\n    _ = 7\n    _ = \"z\"\n    return 6\n\nx = g()\n_\n_ * 2\n";
+    for args in [&["repl"][..], &["repl", "--interp"]] {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_pat"))
+            .args(args)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .expect("cannot run pat");
+        use std::io::Write;
+        child.stdin.take().unwrap().write_all(session.as_bytes()).unwrap();
+        let out = child.wait_with_output().unwrap();
+        let text = String::from_utf8_lossy(&out.stdout).to_string();
+        let mut lines: Vec<String> = text.lines().skip(1).map(|l| l.replace(">>> ", "").replace("... ", "")).collect();
+        lines.retain(|l| !l.trim().is_empty());
+        assert_eq!(lines, ["3", "4", "b", "[5]", "[5]", "[5, 5]"], "{:?}: {}", args, String::from_utf8_lossy(&out.stderr));
+    }
+}
+
 /// `p.read_volatile(i)` and `p.write_volatile(i, v)`
 /// (tests/data/ptr/volatile.pat): every element type at its edges and at
 /// its own width, negative indices, the operands once each in order, from

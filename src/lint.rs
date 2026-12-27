@@ -130,6 +130,10 @@ struct ShadowWalk<'a> {
 
 impl ShadowWalk<'_> {
     fn local(&mut self, what: &str, name: &str, line: usize, col: usize) {
+        // (`_` is a discard, each a binding of its own)
+        if name == "_" {
+            return;
+        }
         let Some((kind, at)) = self.defs.get(name) else { return };
         if !self.seen.insert(name.to_string()) {
             return;

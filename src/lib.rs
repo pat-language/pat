@@ -13,6 +13,7 @@ pub mod deps;
 pub mod docstr;
 pub mod fmt;
 pub mod fmtspec;
+pub mod discard;
 pub mod hir;
 pub mod interp;
 pub mod lexer;

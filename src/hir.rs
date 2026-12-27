@@ -632,6 +632,22 @@ pub fn lower_standalone_expr(e: &crate::ast::Expr) -> Result<HirExpr, HirError> 
 }
 
 pub fn lower(module: &Module) -> Result<HirModule, HirError> {
+    lower_alone(module, &std::collections::HashSet::new())
+}
+
+/// An input of the REPL: its `_` is the REPL's last value, which each
+/// `_ = v` declares again; a function's is its own.
+pub fn lower_snippet(module: &Module) -> Result<HirModule, HirError> {
+    let mut m = lower_alone(module, &["_".to_string()].into_iter().collect())?;
+    for s in &mut m.stmts {
+        if let HirStmtKind::Binding { mutable, name, .. } = &mut s.kind {
+            *mutable |= name == "_" || name.starts_with(crate::discard::DISCARD);
+        }
+    }
+    Ok(m)
+}
+
+fn lower_alone(module: &Module, globals: &std::collections::HashSet<String>) -> Result<HirModule, HirError> {
     let exports = std::collections::HashMap::new();
     let privates = std::collections::HashMap::new();
     let linked = std::collections::HashMap::new();
@@ -645,7 +661,7 @@ pub fn lower(module: &Module) -> Result<HirModule, HirError> {
             module_key: String::new(),
             imports: &std::collections::HashMap::new(),
             linked: &linked,
-            globals: &none,
+            globals,
             variants: &none,
             aliases: &std::collections::HashMap::new(),
         },
@@ -753,6 +769,7 @@ pub fn lower_with_imports_shadowed(
             }
         }
     }
+    crate::discard::name_discards(&mut stmts, &ctx.module_key, ctx.globals.contains("_"));
     let hidden = hidden_names(module, ctx);
     let mut shadowed = std::collections::HashSet::new();
     if !l.names.is_empty() || !l.dotted.is_empty() || !l.module_aliases.is_empty() || !imported_aliases.is_empty() || !hidden.is_empty() {

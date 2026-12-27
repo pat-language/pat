@@ -62,7 +62,10 @@ block or of an enclosing one) is a compile error naming the earlier
 binding; the new value takes another name. A block that has ended
 leaves its names free: two `if` branches, or two loops one after the
 other, each bind their own `x`. `_` is a discard, bound any number of
-times.
+times: each `_ = v` (a tuple's target too) is a binding of its own, of
+v's type, dropped as any other at the end of its block. A read of `_`
+gives the latest one in reach; a `_` declared with `var` is assigned, as
+any `var` is.
 
 ```
 sh.pat:6:5: error: `n` is already bound in this function (the parameter `n`)

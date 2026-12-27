@@ -139,7 +139,7 @@ struct Borrow {
 }
 
 fn err(message: String, span: Span) -> TypeError {
-    TypeError { message, span }
+    TypeError { message: crate::discard::shown(message), span }
 }
 
 /// How a function value takes its arguments, from its type's modes

@@ -1346,7 +1346,7 @@ impl Interp {
             .map_err(|e| Signal::Raise(exception("ParseError", &e.message)))?;
         let module = crate::parser::parse(tokens)
             .map_err(|e| Signal::Raise(exception("ParseError", &e.message)))?;
-        let mut hir = crate::hir::lower(&module)
+        let mut hir = crate::hir::lower_snippet(&module)
             .map_err(|e| Signal::Raise(exception("ParseError", &e.message)))?;
         // check the snippet in the persistent checker (commits only on
         // success: a failed snippet leaves no partial state)
