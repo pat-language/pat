@@ -203,7 +203,8 @@ op; see `bench/RESULTS.md` and `docs/design/dataframe.md`).
 
 ```
 ├── src/        the compiler: lexer, parser, HIR, checker, MIR, LIR, backends
-├── runtime/    the C runtime and the pat standard library (runtime/std, runtime/core)
+├── runtime/    the C runtime (runtime/c: docs/design/runtime-layers.md) and the pat standard
+│               library (runtime/std, runtime/core)
 ├── spec/       the language specification (grammar, types, ownership, stdlib, style, tooling)
 ├── examples/   runnable example programs
 ├── tests/      the compiler's test suite (Rust) and CLI tests

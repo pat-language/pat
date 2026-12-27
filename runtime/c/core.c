@@ -3119,11 +3119,11 @@ static void *add_int_int(int64_t a, int64_t b) {
 static void *add_float_float(double a, double b) { return pat_box_float(a + b); }
 
 static void *str_concat(const char *a, const char *b) {
-    size_t n = strlen(a) + strlen(b) + 1;
-    char *s = (char *)malloc(n);
+    size_t na = strlen(a), nb = strlen(b);
+    char *s = (char *)malloc(na + nb + 1);
     if (!s) pat_panic_msg("out of memory");
-    strcpy(s, a);
-    strcat(s, b);
+    memcpy(s, a, na);
+    memcpy(s + na, b, nb + 1);
     return box_str_take(s);
 }
 
@@ -3637,6 +3637,18 @@ static int64_t fmt_float_digits(int neg, uint64_t m, int32_t e, int expo, char *
     return p - out;
 }
 
+/* the exponent of a number written by "%e": what follows its `e`, 0
+ * without one */
+static int32_t exponent_of(const char *s) {
+    while (*s && *s != 'e') s++;
+    if (!*s) return 0;
+    int neg = *++s == '-';
+    if (*s == '-' || *s == '+') s++;
+    int32_t n = 0;
+    for (; *s >= '0' && *s <= '9'; s++) n = n * 10 + (*s - '0');
+    return neg ? -n : n;
+}
+
 /* The shortest digits m * 10^e that read back as v at its type's width
  * (`tag`: a float16's or a bfloat16's; the value read as a double, then
  * rounded to the type, which for these two is the value rounded once:
@@ -3664,7 +3676,7 @@ static int64_t fmt_float_search(double v, int64_t tag, char *out) {
         char *p = t;
         for (; *p && *p != 'e'; p++)
             if (*p >= '0' && *p <= '9') m = m * 10 + (uint64_t)(*p - '0');
-        int32_t e = (int32_t)strtol(p + 1, NULL, 10) - (prec - 1);
+        int32_t e = exponent_of(p) - (prec - 1);
         double back = strtod(t, NULL);
         if (num_round(tag, back) == a) return fmt_float_digits(signbit(v) != 0, m, e, a >= 1e16, out);
         if (pow2 && back < a) {
@@ -3742,7 +3754,7 @@ static int utf8_len1(unsigned char c) { return c < 0x80 ? 1 : c < 0xE0 ? 2 : c <
 static FmtSpec fmt_parse(const char *s) {
     FmtSpec sp;
     memset(&sp, 0, sizeof sp);
-    strcpy(sp.fill, " ");
+    sp.fill[0] = ' ';
     sp.sign = '-';
     sp.precision = -1;
     int64_t i = 0, n = (int64_t)strlen(s);
@@ -3767,7 +3779,7 @@ static FmtSpec fmt_parse(const char *s) {
     if (i < n && s[i] == '0') {
         /* Python's: zeros fill unless a fill is given; with no alignment,
          * they go after the sign (a string's stay on its right) */
-        if (!fill_given) strcpy(sp.fill, "0");
+        if (!fill_given) sp.fill[0] = '0';
         if (!sp.align) { sp.align = '='; sp.zero_align = 1; }
         i++;
     }
@@ -3834,8 +3846,7 @@ static FBuf fb_printf(const char *f, int prec, double x) {
 static FBuf fmt_general(double a, int64_t p, int alt, int upper) {
     if (p < 1) p = 1;
     FBuf e = fb_printf("%.*e", (int)(p - 1), a);
-    char *ep = strchr(e.p, 'e');
-    int ex = ep ? atoi(ep + 1) : 0;
+    int ex = exponent_of(e.p);
     free(e.p);
     FBuf s;
     if (-4 <= ex && ex < p) s = fb_printf("%.*f", (int)(p - 1 - ex < 0 ? 0 : p - 1 - ex), a);

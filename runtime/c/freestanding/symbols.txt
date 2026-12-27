@@ -1,0 +1,69 @@
+# What the runtime's core (runtime/c/core.c) needs of the target it is
+# linked for: every symbol core.o leaves undefined, one a line, and no
+# other. tests/freestanding_core.rs compiles core.c for targets without an
+# operating system and compares the two sets both ways.
+#
+# A new line is a decision: every target without an operating system then
+# has to provide the function. runtime/c/internal.h says what each pat_*
+# function does; the others are the C library's, declared in the headers
+# beside this file.
+
+# Memory. pat_usable_size: the room of a malloc'd block, 0 when not known.
+malloc
+calloc
+realloc
+free
+pat_usable_size
+
+# Console: bytes to standard output or standard error.
+pat_console_write
+
+# End: the program's exit, and a panic's once its drops have run.
+pat_exit_now
+pat_panic_end
+
+# Lock: the one over the class and variant tables. Nothing to do on one
+# core without threads.
+pat_core_lock
+pat_core_unlock
+
+# Extension hooks: the boxes of tasks, futures, generators, channels and
+# locks. A target without them makes no such box, and its hooks do nothing.
+pat_ext_drop
+pat_ext_display
+pat_ext_method
+pat_ext_is_iterator
+pat_ext_next
+
+# The C library's functions on bytes and text; strtoll reads int("12").
+memchr
+memcpy
+memmove
+memset
+strchr
+strcmp
+strcspn
+strdup
+strlen
+strncmp
+strpbrk
+strstr
+strtoll
+
+# A float's text: snprintf writes the digits of a given precision ("%.*e",
+# "%.*E", "%.*f", "%.17g"), strtod reads them back and reads float("1.5").
+snprintf
+strtod
+
+# Float functions. fmod, floor, trunc and nearbyint are exact; pat_powd and
+# pat_powf32 are float ** and float32 ** (runtime/c/math.c).
+copysign
+fabs
+floor
+fmod
+frexp
+ldexp
+nearbyint
+trunc
+pat_powd
+pat_powf32
