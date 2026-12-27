@@ -164,6 +164,9 @@ static void bytes_and_text(void) {
     int base = bases[rnd() % 6];
     snprintf(t, sizeof t, rnd() & 1 ? "%s%llu%s" : "%s%llx%s", before[rnd() % 9], (unsigned long long)(rnd() >> rnd() % 64), after[rnd() % 4]);
     if (rnd() % 8 == 0) strcat(t, "99999999999999");
+    /* `0b101` in base 0 or 2 is C23's, which a recent host reads and
+     * support.c, C17's as the runtime's own calls, does not */
+    if ((base == 0 || base == 2) && strstr(t, "0b")) base = 10;
     long long a = strtoll(t, &p, base), b = my_strtoll(t, &q, base);
     CHECK(a == b && p == q, "strtoll `%s` in base %d: %lld, not %lld", t, base, b, a);
 
