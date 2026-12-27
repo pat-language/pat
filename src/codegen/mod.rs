@@ -3772,9 +3772,6 @@ fn fold<'a>(e: &crate::mir::MirExpr, known: &dyn Fn(&str) -> Option<&'a crate::m
                 (K::Int(a), K::NumLit(j, b), Type::Int) if shift && j.is_int() => int(num::i64_op(*op, *a as i64, i64::try_from(j.value(*b)).ok()?).ok()?),
                 (K::NumLit(k, a), K::Int(n), Type::Num(t)) if shift && k == t && k.is_int() => made(K::NumLit(*k, num::shift(*k, *op == BinOp::Shl, *a, *n).ok()?)),
                 (K::NumLit(k, a), K::NumLit(j, b), Type::Num(t)) if shift && k == t && k.is_int() && j.is_int() => made(K::NumLit(*k, num::shift(*k, *op == BinOp::Shl, *a, j.value(*b)).ok()?)),
-                // the runtime's and the interpreter's differ on uint64(0) ** n:
-                // computed when the program runs
-                (K::NumLit(num::Num::U64, 0), K::NumLit(..), _) if *op == BinOp::Pow => None,
                 (K::NumLit(k, a), K::NumLit(j, b), Type::Num(t)) if k == j && k == t && k.is_int() => made(K::NumLit(*k, num::int_op(*k, *op, *a, *b).ok()?)),
                 (K::NumLit(k, a), K::NumLit(j, b), Type::Num(t)) if k == j && k == t => num_float(*k, num::float_op(*k, *op, f64::from_bits(*a as u64), f64::from_bits(*b as u64))?),
                 (K::Float(a), K::Float(b), Type::Float) => float(match op {

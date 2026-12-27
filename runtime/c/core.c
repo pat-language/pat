@@ -2660,10 +2660,11 @@ static void *num_binop(Obj *x, Obj *y, char op) {
             case '/': case 'd': r = ua / ub; break;
             case '%': r = ua % ub; break;
             case 'p':
-                r = 1;
-                for (uint64_t i = 0; i < ub && !(r == 0 || (r == 1 && ua <= 1)); i++)
-                    if (__builtin_mul_overflow(r, ua, &r)) pat_int_overflow();
-                if (ub == 0) r = 1;
+                /* 0 and 1 stay put; any other base overflows within 64 steps */
+                r = ua == 0 ? ub == 0 : 1;
+                if (ua > 1)
+                    for (uint64_t i = 0; i < ub; i++)
+                        if (__builtin_mul_overflow(r, ua, &r)) pat_int_overflow();
                 break;
         }
         return box_num_int(tag, (int64_t)r);

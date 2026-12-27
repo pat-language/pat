@@ -12930,6 +12930,100 @@ fn the_repl_binds_its_last_value_and_discards() {
     }
 }
 
+/// `a ** b` of every integer type, for the bases 0, 1, 2, the type's
+/// greatest (and -1, -2, its least) and the exponents 0, 1, 2, 63, 64 and
+/// the greatest: the exact value, or the overflow's panic; the operands
+/// read when the program runs, literals, and a module's constants. The
+/// same in every mode and on wasm.
+#[test]
+fn integer_powers_in_every_mode() {
+    let types: [(&str, i128, i128); 8] = [
+        ("int", i64::MIN as i128, i64::MAX as i128),
+        ("int8", -128, 127),
+        ("int16", -32768, 32767),
+        ("int32", i32::MIN as i128, i32::MAX as i128),
+        ("uint8", 0, 255),
+        ("uint16", 0, 65535),
+        ("uint32", 0, u32::MAX as i128),
+        ("uint64", 0, u64::MAX as i128),
+    ];
+    let power = |a: i128, b: i128, lo: i128, hi: i128| -> Option<i128> {
+        let r = match a {
+            0 => (b == 0) as i128,
+            1 => 1,
+            -1 => 1 - 2 * (b % 2),
+            _ if b > 64 => return None,
+            _ => (0..b).try_fold(1i128, |r, _| r.checked_mul(a))?,
+        };
+        (lo..=hi).contains(&r).then_some(r)
+    };
+    let (mut fns, mut tables, mut main, mut last) = (String::new(), String::new(), String::new(), String::new());
+    let (mut want, mut overflows) = (String::new(), 0);
+    for (i, (t, lo, hi)) in types.iter().enumerate() {
+        fns += &format!("def p{i}(a: {t}, b: {t}) -> {t}:\n    \"\"\"The power.\n\n    a: the base.\n    b: the exponent.\n    returns: it.\n    \"\"\"\n    return a ** b\n\n");
+        let mut bases = vec![0, 1, 2, *hi];
+        if *lo < 0 {
+            bases.extend([-1, -2, *lo]);
+        }
+        let mut constants = Vec::new();
+        let mut row = Vec::new();
+        for a in bases {
+            for b in [0, 1, 2, 63, 64, *hi] {
+                match power(a, b, *lo, *hi) {
+                    Some(r) => {
+                        main += &format!("    print(p{i}({t}({a}), {t}({b})), {t}({a}) ** {t}({b}))\n");
+                        want += &format!("{r} {r}\n");
+                        constants.push(format!("{t}({a}) ** {t}({b})"));
+                        row.push(r.to_string());
+                    }
+                    None => {
+                        last += &format!("        if k == {overflows}:\n            print(p{i}({t}({a}), {t}({b})))\n");
+                        overflows += 1;
+                    }
+                }
+            }
+        }
+        tables += &format!("T{i} = [{}]\n", constants.join(", "));
+        main += &format!("    print(T{i})\n");
+        want += &format!("[{}]\n", row.join(", "));
+    }
+    let src = format!(
+        "\"\"\"Powers.\"\"\"\n\n{fns}{tables}\ndef main():\n    \"\"\"The values; with a number, that overflow.\"\"\"\n    if len(argv()) > 0:\n        k = argv()[0].parse_int().unwrap()\n{last}        return\n{main}"
+    );
+    runs_in_every_mode("powers", &src, &want);
+
+    let dir = std::env::temp_dir().join(format!("pat_cli_powers_overflow_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("t.pat"), &src).unwrap();
+    for (flags, bin) in [(&[][..], "dev"), (&["--release"][..], "rel"), (&["--target", "wasm"][..], "wasm")] {
+        let o = Command::new(env!("CARGO_BIN_EXE_patc")).args(["t.pat", "-o", bin]).args(flags).current_dir(&dir).output().unwrap();
+        if bin == "wasm" {
+            if !o.status.success() || !Command::new("wasmtime").arg("--version").output().is_ok_and(|o| o.status.success()) {
+                continue;
+            }
+            let run = Command::new("wasmtime").args(["run", bin]).current_dir(&dir).output().unwrap();
+            assert_eq!(String::from_utf8_lossy(&run.stdout), want, "wasm");
+            continue;
+        }
+        assert!(o.status.success(), "{}: {}", bin, String::from_utf8_lossy(&o.stderr));
+        // (a process each: one in five)
+        for k in (0..overflows).step_by(5) {
+            let o = Command::new(dir.join(bin)).arg(k.to_string()).output().unwrap();
+            let err = String::from_utf8_lossy(&o.stderr);
+            assert!(!o.status.success() && o.stdout.is_empty() && err.contains("integer overflow"), "{} {}: {} {}", bin, k, String::from_utf8_lossy(&o.stdout), err);
+        }
+    }
+    for k in (0..overflows).step_by(23) {
+        for args in [&["run", "t.pat"][..], &["run", "--interp", "t.pat"]] {
+            let o = Command::new(env!("CARGO_BIN_EXE_pat")).args(args).arg(k.to_string()).current_dir(&dir).output().unwrap();
+            let err = String::from_utf8_lossy(&o.stderr);
+            assert!(!o.status.success() && o.stdout.is_empty() && err.contains("integer overflow"), "{:?} {}: {} {}", args, k, String::from_utf8_lossy(&o.stdout), err);
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// `p.read_volatile(i)` and `p.write_volatile(i, v)`
 /// (tests/data/ptr/volatile.pat): every element type at its edges and at
 /// its own width, negative indices, the operands once each in order, from
