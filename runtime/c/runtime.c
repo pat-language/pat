@@ -6314,23 +6314,13 @@ void *array_alloc(char kind, int64_t rank, const int64_t *shape) {
     return o;
 }
 
-/* the elements of an array over another library's memory (map_len -1):
- * the function that gives them back and its context */
-typedef struct {
-    void (*release)(void *);
-    void *ctx;
-} ArrayExtern;
-
 void array_free(ArrayData *ad) {
     if (ad->base) pat_release(ad->base);
-    else if (ad->map && ad->map_len == -1) {
+    else if (ad->map) {
         ArrayExtern *x = (ArrayExtern *)ad->map;
         if (x->release) x->release(x->ctx);
         free(x);
     }
-#ifndef __wasi__
-    else if (ad->map) munmap(ad->map, (size_t)ad->map_len);
-#endif
     else free(ad->data);
     free(ad->shape);
     free(ad->strides);

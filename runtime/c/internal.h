@@ -166,8 +166,8 @@ typedef struct {
 /* ndarray[T, N]: the storage kind of the elements, the rank, the
  * element count, the extents and the strides (in elements), the first
  * element's position in the packed elements. An array owns its
- * elements (malloc'd, or a mapped file: `map`, `map_len`); a view
- * reads its base's, which it keeps alive. Twelve words, which
+ * elements (malloc'd, or lent, a mapped file among them: `map` gives
+ * them back); a view reads its base's, which it keeps alive. Twelve words, which
  * runtime/std/array.pat reads and writes by number. */
 typedef struct {
     int64_t kind;
@@ -182,12 +182,21 @@ typedef struct {
     PTR_PAD(2)
     void *base;         /* a view: the owning array (retained); else NULL */
     PTR_PAD(3)
-    void *map;          /* a mapped .npy: the mapping; else NULL */
+    void *map;          /* lent elements: their ArrayExtern; else NULL */
     PTR_PAD(4)
-    int64_t map_len;
+    int64_t map_len;    /* a mapped file's length, -1 for other lent elements */
     int64_t contiguous; /* row-major without gaps: element i is at offset + i */
     int64_t readonly;   /* a mapped file or a broadcast view */
 } ArrayData;
+
+/* the elements of an array that are not its own (another library's, a
+ * mapped file's): the function that gives them back, run once, when the
+ * array is freed, and its context. malloc'd, freed after the call (a
+ * context may be the rest of the same allocation). */
+typedef struct {
+    void (*release)(void *);
+    void *ctx;
+} ArrayExtern;
 
 enum { TAG_INT = 0, TAG_FLOAT = 1, TAG_BOOL = 2, TAG_STR = 3, TAG_NONE = 4, TAG_LIST = 5, TAG_CLASS = 6, TAG_DICT = 7, TAG_CHAR = 8, TAG_SET = 9, TAG_ENUM = 10, TAG_EXCEPTION = 11, TAG_FUNCTION = 12, TAG_TASK = 14, TAG_FUTURE = 15, TAG_TUPLE = 16, TAG_TYPE = 17, TAG_ARC = 18, TAG_MUTEX = 19, TAG_RWLOCK = 20, TAG_GUARD = 21, TAG_PTR = 22, TAG_RANGE = 23,
        /* the fixed-width numerics (src/num.rs, Num::tag): an integer

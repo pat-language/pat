@@ -4019,6 +4019,20 @@ void *pat_load_npy(void *path, void *kind_box, void *rank_box) {
     return pat_result_ok(out);
 }
 
+#ifndef __wasi__
+/* a mapped file's elements, given back by unmapping it */
+typedef struct {
+    ArrayExtern ext;
+    void *at;
+    size_t len;
+} NpyMap;
+
+static void npy_unmap(void *ctx) {
+    NpyMap *nm = (NpyMap *)ctx;
+    munmap(nm->at, nm->len);
+}
+#endif
+
 /* map_npy(path) (__map_npy(path, kind, rank)): the file mapped
  * read-only, not read (a read-only copy where there is no mmap) */
 void *pat_map_npy(void *path, void *kind_box, void *rank_box) {
@@ -4046,14 +4060,26 @@ void *pat_map_npy(void *path, void *kind_box, void *rank_box) {
     }
     void *out = array_alloc(kind, rank, shape);
     ArrayData *ad = array_of(out);
+    /* what unmaps it, before the map: nothing can fail after it */
+    NpyMap *nm = (NpyMap *)malloc(sizeof(NpyMap));
+    if (!nm) {
+        pat_fclose(f);
+        pat_release(out);
+        pat_panic_msg("out of memory");
+    }
     void *m = mmap(NULL, (size_t)end, PROT_READ, MAP_PRIVATE, fileno(f), 0);
     pat_fclose(f);
     if (m == MAP_FAILED) {
+        free(nm);
         pat_release(out);
         return npy_err(p, "cannot map");
     }
     free(ad->data);
-    ad->map = m;
+    nm->ext.release = npy_unmap;
+    nm->ext.ctx = nm;
+    nm->at = m;
+    nm->len = (size_t)end;
+    ad->map = nm;
     ad->map_len = (int64_t)end;
     ad->data = (Slot *)((char *)m + start);
     ad->readonly = 1;
