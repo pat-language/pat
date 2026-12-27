@@ -12850,6 +12850,77 @@ fn ptr_to_bytes_in_every_mode() {
     }
 }
 
+/// `p.read_volatile(i)` and `p.write_volatile(i, v)`
+/// (tests/data/ptr/volatile.pat): every element type at its edges and at
+/// its own width, negative indices, the operands once each in order, from
+/// generic functions and methods; a class's own methods of these names are
+/// its own. The same in every mode and on wasm.
+#[test]
+fn volatile_accesses_in_every_mode() {
+    let src = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/ptr/volatile.pat")).unwrap();
+    let want = r#"-9223372036854775808 9223372036854775807 -1 0 true
+1.7976931348623157e+308 -0.0 5e-324 3.0
+3.4e+38 0.1 1e-45
+[170, 128, 170, 170, 170, 170, 170, 170] -128 -86
+[170, 128, 0, 128, 170, 170, 170, 170] -32768 -32598
+[170, 128, 0, 128, 255, 255, 170, 170] 65535 43690
+[170, 128, 0, 128, 0, 0, 0, 128] -2147483648 -2147450710
+[255, 255, 255, 255, 0, 0, 0, 128] 4294967295 2147483648
+18446744073709551615 255 255
+9223372036854775807 true true true
+true -1
+9223372036854775807 true
+41 41 42 255 9 1e-45 2.5
+eval p 0
+eval i 0
+eval q 0
+eval j 0
+eval v 0
+44
+10
+105
+a c
+"#;
+    runs_in_every_mode("volatile", &src, want);
+    if Command::new("wasmtime").arg("--version").output().is_ok_and(|o| o.status.success()) {
+        let dir = std::env::temp_dir().join(format!("pat_cli_volatile_wasm_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("a.pat"), &src).unwrap();
+        let st = Command::new(env!("CARGO_BIN_EXE_patc")).args(["a.pat", "-o", "a.wasm", "--target", "wasm"]).current_dir(&dir).output().unwrap();
+        let err = String::from_utf8_lossy(&st.stderr).to_string();
+        if st.status.success() {
+            let run = Command::new("wasmtime").args(["run", "a.wasm"]).current_dir(&dir).output().unwrap();
+            assert_eq!(String::from_utf8_lossy(&run.stdout), want, "wasm");
+        } else {
+            assert!(err.contains("needs a WASI sysroot") || err.contains("needs wasm-ld"), "{}", err);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+/// An element with no volatile access, given by a generic function's
+/// instance: the error is at the access, whatever the mode.
+#[test]
+fn a_volatile_access_of_another_element_is_refused_in_an_instance() {
+    let dir = std::env::temp_dir().join(format!("pat_cli_volatile_instance_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    for (t, help) in [("bool", true), ("char", true), ("str", false), ("float16", false), ("simd[int, 2]", false)] {
+        let src = format!("def first[T](p: ptr[T]) -> T:\n    \"\"\"One.\n\n    p: where.\n    returns: it.\n    \"\"\"\n    unsafe:\n        return p.read_volatile(0)\n\ndef main():\n    \"\"\"Run.\"\"\"\n    unsafe:\n        var p: ptr[{}] = alloc(2)\n        first(p)\n", t);
+        std::fs::write(dir.join("t.pat"), "\"\"\"Accesses.\"\"\"\nfrom std.ptr import alloc\n\n".to_string() + &src).unwrap();
+        let (pat, patc) = (env!("CARGO_BIN_EXE_pat"), env!("CARGO_BIN_EXE_patc"));
+        for (bin, mode) in [(pat, &["run", "t.pat"][..]), (pat, &["run", "--interp", "t.pat"]), (patc, &["t.pat", "-o", "t"]), (patc, &["--release", "t.pat", "-o", "t"])] {
+            let o = Command::new(bin).args(mode).current_dir(&dir).output().unwrap();
+            assert!(!o.status.success(), "{} {:?}", t, mode);
+            let err = String::from_utf8_lossy(&o.stderr).to_string();
+            let text = format!("t.pat:11:16: error: `read_volatile` is one access of 1, 2, 4 or 8 bytes, which a `ptr[{}]` does not have", t);
+            assert!(err.contains(&text) && err.contains("help: a `") == help, "{} {:?}: {}", t, mode, err);
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// `p.free()` and `p.resize(n)` (tests/data/ptr/free_resize.pat): an
 /// `own ptr` freed by hand is null for every holder and not freed again
 /// at its drop; one resized owns the new room and frees it once; alloc's

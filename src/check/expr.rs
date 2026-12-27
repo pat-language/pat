@@ -2476,8 +2476,23 @@ impl Checker {
         // builtin methods
         if let Some(sig) = crate::check::sigs::builtin_method_n(&vt, name, self.method_arity) {
             // std.ptr's memory operations: only inside `unsafe`
-            if matches!(vt, Type::Ptr(_)) && matches!(name, "resize" | "free" | "offset" | "prefetch" | "addr" | "take" | "to_str" | "to_bytes" | "parse_float" | "meta" | "data" | "set_data") && self.in_unsafe == 0 {
+            if matches!(vt, Type::Ptr(_)) && matches!(name, "resize" | "free" | "offset" | "prefetch" | "addr" | "take" | "to_str" | "to_bytes" | "parse_float" | "meta" | "data" | "set_data" | "read_volatile" | "write_volatile") && self.in_unsafe == 0 {
                 return Err(self.err(format!("`{}` works on raw memory: call it inside an `unsafe` block", name), span));
+            }
+            // (a type parameter's element: at each instance, src/mir.rs)
+            if let (Type::Ptr(t), "read_volatile" | "write_volatile") = (&vt, name) {
+                let (form, takes) = if name == "read_volatile" { ("p.read_volatile(i)", 1) } else { ("p.write_volatile(i, v)", 2) };
+                match self.method_arity {
+                    None => return Err(self.err(format!("`{}` is a method, not a value: call it, `{}`", name, form), span)),
+                    Some(n) if n != takes => return Err(self.err(format!("`{}` takes {} argument{}, got {}: `{}`", name, takes, if takes == 1 { "" } else { "s" }, n, form), span)),
+                    _ => {}
+                }
+                let t = self.resolve_deep(t);
+                if !matches!(t, Type::TypeParam(_) | Type::Var(_) | Type::Any) {
+                    if let Some(why) = crate::check::volatile_refusal(name, &t) {
+                        return Err(self.err(why, span));
+                    }
+                }
             }
             let sig = sig.clone();
             return Ok(self.instantiate_method_sig(&sig));

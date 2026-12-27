@@ -1935,6 +1935,23 @@ resize and SIGINT when ^C is typed.
     is not released: the program manages what it stores);
     `p.take(i) -> T` moves the value out (a box type's reference is the
     caller's: the slot no longer counts as holding it)
+  - `p.read_volatile(i: int) -> T`, `p.write_volatile(i: int, v: T)` —
+    the value at index `i` read or written by an access of memory that is
+    part of what the program does: a device's register, a word another
+    agent changes. Each is made exactly once where it is written, as one
+    access of T's width, whether or not its value is used, known or the
+    same as before: a loop that waits on a word reads it at each turn.
+    Volatile accesses keep their order among themselves and with the
+    calls of `extern "C"` functions; the other accesses (`p[i]`, a
+    variable's) may be moved past them. The order is the one of the
+    processor's instructions: a barrier (`dmb`, `mfence`) is a C
+    function's, and a volatile access is no atomic operation between
+    threads (std.sync has those).
+    `T` is `int`, `float`, `float32`, an integer of a fixed width or a
+    `ptr`; any other is a compile error (a `bool` or a `char` takes 8
+    bytes here: the integer of the word's width takes its place). The
+    address is a multiple of T's width, on every target; any other is
+    undefined behaviour, a `RuntimeError` in the interpreter
   - `p.resize(n: int) -> ptr[T]` — the values moved to room for `n`
     values, at least one (C `realloc`; the room past the old values is
     not zeroed); a size whose bytes overflow, or no memory, panics

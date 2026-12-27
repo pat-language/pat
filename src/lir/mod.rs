@@ -279,6 +279,14 @@ pub const ALIAS_DATA: u8 = 2;
 /// device's register needs; any other treats it as class 0.
 pub const PTR_ELEMENT: u8 = 3;
 
+/// Not an alias hint: a volatile access (`p.read_volatile(i)`,
+/// `p.write_volatile(i, v)`), any memory as class 0. Each translator makes
+/// it exactly once where it is, as one access of its type's width at a
+/// multiple of it, in order with the other volatile accesses and the calls.
+/// No pass over the LIR removes, repeats or moves a load or a store of a
+/// computed address (`promote_globals` works on the globals' own).
+pub const VOLATILE: u8 = 4;
+
 /// An instruction (its results are the `InstData`'s).
 #[derive(Clone, Debug, PartialEq)]
 pub enum Inst {

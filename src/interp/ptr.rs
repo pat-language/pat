@@ -24,6 +24,9 @@ pub enum PtrElem {
     Char,
     Num(Num),
     Boxed,
+    /// a `ptr[U]` (U's elements): an entry of the table as a box type's,
+    /// and its address in memory, which a volatile access reads and writes
+    Ptr(&'static PtrElem),
     /// a `simd[T, N]`: N lanes of T packed (T's scalar element, N)
     Simd(SimdLane, u32),
 }
@@ -62,11 +65,25 @@ impl PtrElem {
                     (Type::Num(k), Type::Const(n)) => PtrElem::Simd(SimdLane::Num(*k), *n as u32),
                     _ => PtrElem::Boxed,
                 },
+                t @ Type::Ptr(_) => PtrElem::of(t).map_or(PtrElem::Boxed, PtrElem::pointer),
                 _ => PtrElem::Boxed,
             }),
             Type::Ref(x) | Type::MutRef(x) | Type::Own(x) => PtrElem::of(x),
             _ => None,
         }
+    }
+
+    /// The elements of a pointer to pointers to `self` (one of each kept
+    /// for the process: a program has a few).
+    pub fn pointer(self) -> PtrElem {
+        static KINDS: std::sync::Mutex<Vec<&'static PtrElem>> = std::sync::Mutex::new(Vec::new());
+        let mut kinds = KINDS.lock().unwrap_or_else(|e| e.into_inner());
+        let known = kinds.iter().find(|k| ***k == self).copied();
+        PtrElem::Ptr(known.unwrap_or_else(|| {
+            let k: &'static PtrElem = Box::leak(Box::new(self));
+            kinds.push(k);
+            k
+        }))
     }
 
     pub fn width(self) -> usize {
@@ -184,7 +201,7 @@ impl Interp {
         Ok(unsafe {
             match elem {
                 PtrElem::Simd(..) => unreachable!("read lane by lane above"),
-                PtrElem::Boxed => {
+                PtrElem::Boxed | PtrElem::Ptr(_) => {
                     let v = if take { self.ptr_boxes.remove(&at) } else { self.ptr_boxes.get(&at).cloned() };
                     v.unwrap_or(Value::None)
                 }
@@ -228,6 +245,12 @@ impl Interp {
                 (PtrElem::Boxed, v) => {
                     self.ptr_boxes.insert(at, v);
                 }
+                (PtrElem::Ptr(_), v) => {
+                    if let Value::Ptr(q) = &v {
+                        (a as *mut usize).write_unaligned(q.addr());
+                    }
+                    self.ptr_boxes.insert(at, v);
+                }
                 (PtrElem::Int, Value::Int(x)) => (a as *mut i64).write_unaligned(x),
                 (PtrElem::Float, Value::Float(x)) => (a as *mut f64).write_unaligned(x),
                 (PtrElem::Float, Value::Int(x)) => (a as *mut f64).write_unaligned(x as f64),
@@ -245,6 +268,73 @@ impl Interp {
                     _ => (a as *mut i64).write_unaligned(bits),
                 },
                 _ => return Err(bad()),
+            }
+        }
+        Ok(())
+    }
+
+    /// The address of a volatile access: a multiple of the element's width.
+    fn volatile_slot(p: &PtrVal, i: i64) -> InterpResult<(usize, PtrElem)> {
+        let (at, elem) = Self::slot(p, i)?;
+        if at % elem.width() != 0 {
+            return Err(Signal::Panic(exception("RuntimeError", "volatile access at an address that is not a multiple of the value's width")));
+        }
+        Ok((at, elem))
+    }
+
+    /// `p.read_volatile(i)`: one load of the element's width.
+    fn ptr_read_volatile(&mut self, p: &PtrVal, i: i64) -> InterpResult<Value> {
+        let (at, elem) = Self::volatile_slot(p, i)?;
+        // SAFETY: the program promises that the address is its to read, as
+        // for `p[i]`; it is not null and it is aligned
+        Ok(unsafe {
+            match elem {
+                PtrElem::Int => Value::Int((at as *const i64).read_volatile()),
+                PtrElem::Float => Value::Float((at as *const f64).read_volatile()),
+                PtrElem::Num(Num::F32) => Value::FloatN(Num::F32, (at as *const f32).read_volatile() as f64),
+                PtrElem::Num(k) if k.is_int() => {
+                    let raw = match k.bytes() {
+                        1 => (at as *const u8).read_volatile() as i64,
+                        2 => (at as *const u16).read_volatile() as i64,
+                        4 => (at as *const u32).read_volatile() as i64,
+                        _ => (at as *const i64).read_volatile(),
+                    };
+                    Value::IntN(k, k.wrap(raw as i128))
+                }
+                PtrElem::Ptr(of) => {
+                    let to = (at as *const usize).read_volatile();
+                    // the pointer stored there, when it is the one read
+                    match self.ptr_boxes.get(&at) {
+                        Some(Value::Ptr(q)) if q.addr() == to => Value::Ptr(q.clone()),
+                        _ => Value::Ptr(PtrVal::new(to, false, Some(*of))),
+                    }
+                }
+                _ => return Err(type_error("ptr.read_volatile: not a value of one access".to_string())),
+            }
+        })
+    }
+
+    /// `p.write_volatile(i, v)`: one store of the element's width.
+    fn ptr_write_volatile(&mut self, p: &PtrVal, i: i64, v: Value) -> InterpResult<()> {
+        let (at, elem) = Self::volatile_slot(p, i)?;
+        // SAFETY: as ptr_read_volatile's
+        unsafe {
+            match (elem, v) {
+                (PtrElem::Int, Value::Int(x)) => (at as *mut i64).write_volatile(x),
+                (PtrElem::Float, Value::Float(x)) => (at as *mut f64).write_volatile(x),
+                (PtrElem::Float, Value::Int(x)) => (at as *mut f64).write_volatile(x as f64),
+                (PtrElem::Num(Num::F32), Value::FloatN(_, x)) => (at as *mut f32).write_volatile(x as f32),
+                (PtrElem::Num(k), Value::IntN(_, bits)) if k.is_int() => match k.bytes() {
+                    1 => (at as *mut u8).write_volatile(bits as u8),
+                    2 => (at as *mut u16).write_volatile(bits as u16),
+                    4 => (at as *mut u32).write_volatile(bits as u32),
+                    _ => (at as *mut i64).write_volatile(bits),
+                },
+                (PtrElem::Ptr(_), Value::Ptr(q)) => {
+                    (at as *mut usize).write_volatile(q.addr());
+                    self.ptr_boxes.insert(at, Value::Ptr(q));
+                }
+                _ => return Err(type_error("ptr.write_volatile: a value of another type".to_string())),
             }
         }
         Ok(())
@@ -280,7 +370,7 @@ impl Interp {
         // the box elements' table entries follow their values; those
         // past the new end go, and the new room holds none
         let old = self.ptr_blocks.remove(&addr).unwrap_or(if addr == 0 { 0 } else { bytes });
-        if elem == PtrElem::Boxed && addr != 0 {
+        if matches!(elem, PtrElem::Boxed | PtrElem::Ptr(_)) && addr != 0 {
             let moved: Vec<(usize, Value)> = {
                 let keys: Vec<usize> = self.ptr_boxes.range(addr..addr.saturating_add(old)).map(|(k, _)| *k).collect();
                 keys.into_iter().filter_map(|k| self.ptr_boxes.remove(&k).map(|v| (k - addr, v))).collect()
@@ -300,7 +390,7 @@ impl Interp {
     }
 
     /// The pointer methods (`resize`, `free`, `offset`, `addr`, `take`,
-    /// `meta`, `data`, `set_data`).
+    /// `meta`, `data`, `set_data`, `read_volatile`, `write_volatile`).
     pub(crate) fn ptr_method(&mut self, p: &PtrVal, name: &str, args: &[Value]) -> InterpResult<Value> {
         let int_arg = || match args.first() {
             Some(Value::Int(n)) => Ok(*n),
@@ -322,6 +412,12 @@ impl Interp {
             "set_data" => {
                 let v = args.get(1).cloned().ok_or_else(|| type_error("ptr.set_data: expected an index and a value".to_string()))?;
                 self.ptr_write(p, int_arg()?, v)?;
+                Ok(Value::None)
+            }
+            "read_volatile" => self.ptr_read_volatile(p, int_arg()?),
+            "write_volatile" => {
+                let v = args.get(1).cloned().ok_or_else(|| type_error("ptr.write_volatile: expected an index and a value".to_string()))?;
+                self.ptr_write_volatile(p, int_arg()?, v)?;
                 Ok(Value::None)
             }
             // the float a byte range spells, the whole range

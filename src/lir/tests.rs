@@ -199,3 +199,133 @@ fn llvm_runs_the_cases() {
         assert_eq!(g, *v, "{} (LLVM)", name);
     }
 }
+
+/// The accesses of memory outside the stack of an AArch64 function, and
+/// its calls, in the code's order: `r4` a load of 4 bytes, `w1` a store of
+/// one, `call` (whose address, loaded after an `adrp`, is left out).
+fn aarch64_trace(object: &[u8], function: &str) -> Vec<String> {
+    use cranelift_object::object::{self, Object, ObjectSection, ObjectSymbol};
+    let f = object::File::parse(object).unwrap();
+    let s = f.symbols().find(|s| s.name() == Ok(function)).unwrap_or_else(|| panic!("no {}", function));
+    let code = f.section_by_index(s.section_index().unwrap()).unwrap().data().unwrap();
+    let code = &code[s.address() as usize..(s.address() + s.size()) as usize];
+    let (mut out, mut before) = (Vec::new(), 0);
+    for w in code.chunks_exact(4).map(|c| u32::from_le_bytes(c.try_into().unwrap())) {
+        let page = before & 0x9f00_0000 == 0x9000_0000 && before & 31 == (w >> 5) & 31;
+        let of_stack = page || matches!((w >> 5) & 31, 29 | 31);
+        before = w;
+        if w & 0xfc00_0000 == 0x9400_0000 || w & 0xffff_fc1f == 0xd63f_0000 {
+            out.push("call".to_string());
+        } else if matches!(w & 0x3b00_0000, 0x3900_0000 | 0x3800_0000) && !of_stack {
+            out.push(format!("{}{}", if (w >> 22) & 3 != 0 { "r" } else { "w" }, 1 << (w >> 30)));
+        } else if w & 0x3a00_0000 == 0x2800_0000 && !of_stack {
+            out.push("pair".to_string());
+        }
+    }
+    out
+}
+
+/// The accesses of region `VOLATILE` in the machine code Cranelift makes:
+/// each once, in order, at its width, where it leaves out or merges some
+/// of the same accesses of another region.
+#[test]
+fn cranelift_makes_each_volatile_access_once() {
+    let module = |region: u8| {
+        let mut m = Module::default();
+        let sig = |n: usize| Sig::new(&vec![Ty::I64; n], Some(Ty::I64));
+        let sync = Sig::new(&[], None);
+        m.declare("lir_sync", sync.clone());
+        let mut want: Vec<(String, &'static str)> = Vec::new();
+        let mut f = |name: &str, accesses: &'static str, build: &dyn Fn(&mut FuncBuilder, Value) -> Value| {
+            let mut b = FuncBuilder::new(name, sig(1), Linkage::Export);
+            let p = b.block_params(b.entry_block())[0];
+            let r = build(&mut b, p);
+            b.ret(Some(r));
+            m.funcs.push(b.finish());
+            want.push((name.to_string(), accesses));
+        };
+        for (t, name, accesses) in [(Ty::I8, "copy1", "r1 w1"), (Ty::I16, "copy2", "r2 w2"), (Ty::I32, "copy4", "r4 w4"), (Ty::I64, "copy8", "r8 w8"), (Ty::F32, "copyf4", "r4 w4"), (Ty::F64, "copyf8", "r8 w8")] {
+            f(name, accesses, &|b, p| {
+                let v = b.load_in(t, p, 0, region);
+                b.store_in(v, p, 8, region);
+                p
+            });
+        }
+        f("unused", "r4", &|b, p| {
+            b.load_in(Ty::I32, p, 0, region);
+            p
+        });
+        f("twice", "r8 r8", &|b, p| {
+            let (x, y) = (b.load_in(Ty::I64, p, 0, region), b.load_in(Ty::I64, p, 0, region));
+            b.iadd(x, y)
+        });
+        f("known", "w8 r8", &|b, p| {
+            b.store_in(p, p, 0, region);
+            b.load_in(Ty::I64, p, 0, region)
+        });
+        f("back", "r8 w8", &|b, p| {
+            let v = b.load_in(Ty::I64, p, 0, region);
+            b.store_in(v, p, 0, region);
+            p
+        });
+        f("same", "w8 w8 w8", &|b, p| {
+            let one = b.iconst(Ty::I64, 1);
+            b.store_in(one, p, 0, region);
+            b.store_in(one, p, 0, region);
+            b.store_in(p, p, 0, region);
+            p
+        });
+        f("neighbours", "w4 w4 r4 r4", &|b, p| {
+            let one = b.iconst(Ty::I32, 1);
+            b.store_in(one, p, 0, region);
+            b.store_in(one, p, 4, region);
+            let (x, y) = (b.load_in(Ty::I32, p, 0, region), b.load_in(Ty::I32, p, 4, region));
+            let s = b.iadd(y, x);
+            b.conv(Conv::Uextend, Ty::I64, s)
+        });
+        f("order", "w8 call r8 call w8", &|b, p| {
+            b.store_in(p, p, 0, region);
+            b.call("lir_sync", &sync, &[]);
+            let v = b.load_in(Ty::I64, p, 8, region);
+            b.call("lir_sync", &sync, &[]);
+            b.store_in(v, p, 16, region);
+            v
+        });
+        // a loop that waits, after a first read of the same register
+        f("wait", "r8 r8", &|b, p| {
+            b.load_in(Ty::I64, p, 0, region);
+            let (head, done) = (b.create_block(), b.create_block());
+            b.jump(head, &[]);
+            b.switch_to_block(head);
+            let v = b.load_in(Ty::I64, p, 0, region);
+            b.brif(v, done, &[], head, &[]);
+            b.switch_to_block(done);
+            p
+        });
+        (m, want)
+    };
+    let differ = |region: u8| -> Vec<String> {
+        let (m, want) = module(region);
+        let mut out = Vec::new();
+        for triple in ["aarch64-unknown-linux-gnu", "x86_64-unknown-linux-gnu"] {
+            let mut flags = cranelift_codegen::settings::builder();
+            cranelift_codegen::settings::Configurable::set(&mut flags, "opt_level", "speed").unwrap();
+            cranelift_codegen::settings::Configurable::set(&mut flags, "is_pic", "true").unwrap();
+            let isa = cranelift_codegen::isa::lookup(triple.parse().unwrap()).unwrap().finish(cranelift_codegen::settings::Flags::new(flags)).unwrap();
+            let builder = cranelift_object::ObjectBuilder::new(isa, "t", cranelift_module::default_libcall_names()).unwrap();
+            let mut om = cranelift_object::ObjectModule::new(builder);
+            to_clif::translate(&mut om, &m).unwrap_or_else(|e| panic!("{}: {}", triple, e));
+            let object = om.finish().emit().unwrap();
+            if let Ok(dir) = std::env::var("PAT_LIR_OBJECTS") {
+                std::fs::write(format!("{}/{}-{}.o", dir, triple, region), &object).unwrap();
+            }
+            if triple.starts_with("aarch64") {
+                out.extend(want.iter().filter(|(f, accesses)| aarch64_trace(&object, f).join(" ") != *accesses).map(|(f, _)| f.clone()));
+            }
+        }
+        out
+    };
+    assert_eq!(differ(VOLATILE), Vec::<String>::new());
+    // the test sees an access left out: of another region some are
+    assert!(["twice", "known"].iter().all(|f| differ(PTR_ELEMENT).contains(&f.to_string())));
+}

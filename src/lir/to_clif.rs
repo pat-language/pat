@@ -924,6 +924,23 @@ impl<M: ClifModule> FnClif<'_, M> {
                     Conv::Bitcast => i.bitcast(t, MemFlagsData::new(), x),
                 }
             }
+            // a volatile access between two sequence points, which are no
+            // machine code: the alias analysis takes them for fences (it
+            // forwards, merges and removes no access across one) and the
+            // lowering folds no load into an instruction past one. A load
+            // without `notrap` is made though its value is unused
+            Inst::Load { addr, offset, region: crate::lir::VOLATILE } => {
+                b.ins().sequence_point();
+                let v = b.ins().load(rt(0), MemFlagsData::new(), self.v(*addr), *offset);
+                b.ins().sequence_point();
+                v
+            }
+            Inst::Store { value, addr, offset, region: crate::lir::VOLATILE } => {
+                b.ins().sequence_point();
+                b.ins().store(MemFlagsData::new(), self.v(*value), self.v(*addr), *offset);
+                b.ins().sequence_point();
+                return Ok(());
+            }
             Inst::Load { addr, offset, .. } => b.ins().load(rt(0), MemFlagsData::new(), self.v(*addr), *offset),
             Inst::Store { value, addr, offset, .. } => {
                 b.ins().store(MemFlagsData::new(), self.v(*value), self.v(*addr), *offset);

@@ -198,7 +198,7 @@ struct FnText<'a> {
 impl FnText<'_> {
     /// The `!tbaa` suffix of an access of a memory class ("" for any).
     fn tbaa(&mut self, region: u8) -> String {
-        if region == 0 || region == crate::lir::PTR_ELEMENT {
+        if region == 0 || region == crate::lir::PTR_ELEMENT || region == crate::lir::VOLATILE {
             return String::new();
         }
         for n in TBAA_NODES {
@@ -214,7 +214,13 @@ impl FnText<'_> {
     /// also `atomic ... monotonic`: the processor's plain load or store,
     /// which LLVM neither narrows (`p[0] & 255` to a byte's load), nor
     /// joins with its neighbour, nor splits. A plain access it may.
+    ///
+    /// A volatile access is LLVM's: neither removed, repeated, split nor
+    /// joined, and in order with the others and the calls.
     fn access(&self, t: Ty, region: u8) -> (&'static str, String) {
+        if region == crate::lir::VOLATILE {
+            return (" volatile", format!(", align {}", t.natural_align()));
+        }
         if !self.m.natural {
             return ("", ", align 1".to_string());
         }

@@ -193,6 +193,7 @@ fn ptr_elem_of_type_expr(t: &Option<crate::ast::TypeExpr>) -> Option<super::PtrE
                 n => Some(crate::num::Num::from_name(n).map_or(PtrElem::Boxed, PtrElem::Num)),
             },
             TypeExpr::Generic { name, .. } if name == "simd" => None,
+            inner @ TypeExpr::Generic { name, .. } if name == "ptr" => Some(ptr_elem_of_type_expr(&Some(inner.clone())).map_or(PtrElem::Boxed, PtrElem::pointer)),
             _ => Some(PtrElem::Boxed),
         },
         _ => None,

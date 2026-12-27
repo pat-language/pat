@@ -80,6 +80,30 @@ pub enum Type {
     Never,
 }
 
+/// Why `ptr[elem]` has no volatile access (`p.read_volatile(i)`,
+/// `p.write_volatile(i, v)`), or None when it has: an element that one
+/// access of the machine carries at the element's own width. The types that
+/// are not known yet (a type parameter's) are the caller's to tell apart.
+pub(crate) fn volatile_refusal(method: &str, elem: &Type) -> Option<String> {
+    use crate::num::Num;
+    match elem {
+        Type::Int | Type::Float | Type::Ptr(_) => return None,
+        Type::Num(k) if !matches!(k, Num::F16 | Num::BF16) => return None,
+        Type::Var(_) | Type::Any => return Some(format!("`{}`: the element type of this pointer is not known: annotate it (`var p: ptr[uint32] = ...`)", method)),
+        _ => {}
+    }
+    let help = match elem {
+        Type::Bool | Type::Char => format!("\n  help: a `{0}` takes 8 bytes behind a `ptr[{0}]`: read and write the integer of the register's width (`ptr[uint8]`, `ptr[uint32]`)", fmt_type(elem)),
+        _ => String::new(),
+    };
+    Some(format!(
+        "`{}` is one access of 1, 2, 4 or 8 bytes, which a `ptr[{}]` does not have: T is int, float, float32, an integer of a fixed width or a ptr{}",
+        method,
+        fmt_type(elem),
+        help
+    ))
+}
+
 #[derive(Debug)]
 pub struct TypeError {
     pub message: String,

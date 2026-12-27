@@ -8132,6 +8132,16 @@ impl<M: Module> Codegen<M> {
                     )
                 }
             },
+            // `p.write_volatile(i, x)`: the access alone, no result made
+            MirStmtKind::Expr { expr: crate::mir::MirExpr { kind: MirExprKind::Call { func, args, keywords }, .. } }
+                if args.len() == 2
+                    && keywords.is_empty()
+                    && matches!(&func.kind, MirExprKind::Attr { value, name } if name == "write_volatile" && crate::codegen::ptr_elem_of(value).is_some()) =>
+            {
+                let MirExprKind::Attr { value, .. } = &func.kind else { unreachable!() };
+                let elem = crate::codegen::ptr_elem_of(value).unwrap()?;
+                self.volatile_store(builder, value, elem, &args[0], &args[1], vars)?;
+            }
             MirStmtKind::Expr { expr } => {
                 let tv = self.lower_expr(builder, expr, vars)?;
                 // none is immortal: a none-typed value needs no release
@@ -9653,6 +9663,24 @@ impl<M: Module> Codegen<M> {
             let off = builder.ins().imul_imm(i, w);
             return Ok(builder.ins().iadd(base, off));
         }
+        self.ptr_null_check(builder, base)?;
+        let i = self.lower_as(builder, i, Repr::Int, vars)?;
+        let off = builder.ins().imul_imm(i, w);
+        Ok(builder.ins().iadd(base, off))
+    }
+
+    /// The address of the element at index `i` of the pointer `p`, whose
+    /// address is `base` (both lowered already).
+    fn ptr_element(&mut self, builder: &mut FunctionBuilder, p: &crate::mir::MirExpr, base: Value, i: Value, w: i64) -> Result<Value, String> {
+        if crate::codegen::library_index_of_file(p.span.file).is_none() {
+            self.ptr_null_check(builder, base)?;
+        }
+        let off = builder.ins().imul_imm(i, w);
+        Ok(builder.ins().iadd(base, off))
+    }
+
+    /// PAT_DEBUG_PTR's check of a pointer about to be read or written.
+    fn ptr_null_check(&mut self, builder: &mut FunctionBuilder, base: Value) -> Result<(), String> {
         // PAT_DEBUG_PTR=1: panic on a null pointer instead of faulting
         // (the interpreter always checks; runtime/c's pat_ptr_debug)
         let did = self.ptr_debug.expect("pat_ptr_dbg declared in lower_module");
@@ -9677,9 +9705,7 @@ impl<M: Module> Codegen<M> {
         builder.seal_block(panic_b);
         builder.seal_block(ok_b);
         builder.seal_block(cont_b);
-        let i = self.lower_as(builder, i, Repr::Int, vars)?;
-        let off = builder.ins().imul_imm(i, w);
-        Ok(builder.ins().iadd(base, off))
+        Ok(())
     }
 
     /// A box field of a variable's object (`ctx.index`) as a borrowed
@@ -10310,6 +10336,25 @@ impl<M: Module> Codegen<M> {
         Ok(PtrRecv::Raw(self.tv_to_raw(builder, tv, false, Repr::Ptr)?))
     }
 
+    /// `p.write_volatile(i, x)`'s access.
+    fn volatile_store(
+        &mut self,
+        builder: &mut FunctionBuilder,
+        p: &crate::mir::MirExpr,
+        (r, w): (Repr, i64),
+        i: &crate::mir::MirExpr,
+        x: &crate::mir::MirExpr,
+        vars: &Vars,
+    ) -> Result<(), String> {
+        let base = self.lower_as(builder, p, Repr::Ptr, vars)?;
+        let i = self.lower_as(builder, i, Repr::Int, vars)?;
+        let tv = self.lower_expr(builder, x, vars)?;
+        let v = self.ptr_value(builder, x, tv, r, vars)?;
+        let at = self.ptr_element(builder, p, base, i, w)?;
+        Self::ptr_store_in(builder, at, v, crate::lir::VOLATILE);
+        Ok(())
+    }
+
     /// The methods of a `ptr[T]` (std.ptr).
     fn lower_ptr_method(
         &mut self,
@@ -10356,6 +10401,17 @@ impl<M: Module> Codegen<M> {
                     Some(shape) => self.simd_load(builder, at, shape)?,
                     None => self.ptr_load_in(builder, at, r, false, Self::element_region(value))?,
                 }
+            }
+            // one access where it is written; the arguments in order first
+            ("read_volatile", [i]) => {
+                let base = self.lower_as(builder, value, Repr::Ptr, vars)?;
+                let i = self.lower_as(builder, i, Repr::Int, vars)?;
+                let at = self.ptr_element(builder, value, base, i, w)?;
+                self.ptr_load_in(builder, at, r, false, crate::lir::VOLATILE)?
+            }
+            ("write_volatile", [i, x]) => {
+                self.volatile_store(builder, value, (r, w), i, x, vars)?;
+                Self::boxed(self.call_rt1(builder, self.rt.box_none, &[])?)
             }
             // a pointer held in a box (an `own ptr`'s) is freed or moved
             // through the box: every holder sees the change, and an

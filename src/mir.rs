@@ -369,6 +369,7 @@ pub fn lower_typed_with_globals(module: &HirModule, types: Option<&crate::check:
     let t0 = std::time::Instant::now();
     let mut out = typed(MirModule { doc: module.doc.clone(), stmts, kernels: Default::default() }, types, &l.type_instances, &l.temp_types);
     crate::phase_time("mir: types", t0);
+    volatile_elements(&out)?;
     let t0 = std::time::Instant::now();
     // each generator: its body, and the function that makes it
     crate::mir_gen::split(&mut out);
@@ -792,6 +793,24 @@ pub const SET_OPS: &[&str] = &["__set_new", "__set_push", "__set_add", "__set_ha
 /// at each dict's key and value types.
 pub const DICT_OPS: &[&str] =
     &["__dict_new", "__dict_put", "__dict_fetch", "__dict_get", "__dict_has", "__dict_keys", "__dict_values", "__dict_items", "__dict_len", "__dict_key_at", "__dict_value_at", "__dict_remove", "__dict_clear", "__dict_pos", "__dict_get_at", "__dict_fetch_at", "__dict_put_at"];
+
+/// Every volatile access is of an element that has one: the checker says so
+/// where it knows the type, this where a generic's instance gives it.
+fn volatile_elements(m: &MirModule) -> Result<(), Unsupported> {
+    let mut bad = None;
+    crate::mir_expr::each_expr(m, &mut |e| {
+        let crate::mir::MirExprKind::Attr { value, name } = &e.kind else { return };
+        if !matches!(name.as_str(), "read_volatile" | "write_volatile") {
+            return;
+        }
+        if let Some(crate::check::Type::Ptr(t)) = value.ty.as_ref().map(crate::codegen::strip_qual) {
+            if let (None, Some(message)) = (&bad, crate::check::volatile_refusal(name, t)) {
+                bad = Some(Unsupported { message, at: Some(e.span) });
+            }
+        }
+    });
+    bad.map_or(Ok(()), Err)
+}
 
 /// The MIR with its expressions typed (typed MIR): each HIR expression
 /// becomes a `MirExpr` with its type (src/mir_typer.rs).

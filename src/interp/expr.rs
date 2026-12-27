@@ -241,6 +241,8 @@ impl Interp {
                 "meta" => native(m_ptr_meta),
                 "data" => native(m_ptr_data),
                 "set_data" => native(m_ptr_set_data),
+                "read_volatile" => native(m_ptr_read_volatile),
+                "write_volatile" => native(m_ptr_write_volatile),
                 "to_str" => native(m_ptr_to_str),
                 "to_bytes" => native(m_ptr_to_bytes),
                 "parse_float" => native(m_ptr_parse_float),

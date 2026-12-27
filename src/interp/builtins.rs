@@ -990,7 +990,7 @@ macro_rules! ptr_methods {
         }
     )*};
 }
-ptr_methods!(m_ptr_resize => "resize", m_ptr_free => "free", m_ptr_offset => "offset", m_ptr_prefetch => "prefetch", m_ptr_addr => "addr", m_ptr_take => "take", m_ptr_to_str => "to_str", m_ptr_to_bytes => "to_bytes", m_ptr_parse_float => "parse_float", m_ptr_meta => "meta", m_ptr_data => "data", m_ptr_set_data => "set_data");
+ptr_methods!(m_ptr_resize => "resize", m_ptr_free => "free", m_ptr_offset => "offset", m_ptr_prefetch => "prefetch", m_ptr_addr => "addr", m_ptr_take => "take", m_ptr_to_str => "to_str", m_ptr_to_bytes => "to_bytes", m_ptr_parse_float => "parse_float", m_ptr_meta => "meta", m_ptr_data => "data", m_ptr_set_data => "set_data", m_ptr_read_volatile => "read_volatile", m_ptr_write_volatile => "write_volatile");
 
 // ---------- builtin methods: int and the integer kinds ----------
 

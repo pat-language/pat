@@ -2635,3 +2635,35 @@ fn a_literal_in_the_other_quotes_shows_the_right_one() {
     let err = check_src(&format!("{}def main():\n    print(g(\"ab\"))\n", f)).unwrap_err();
     assert!(err.contains("help: a char is one character in single quotes: `','`"), "{}", err);
 }
+
+/// `p.read_volatile(i)` and `p.write_volatile(i, v)`: in an `unsafe`
+/// block, called with an int index and a value of the element's type, on
+/// an element of 1, 2, 4 or 8 bytes.
+#[test]
+fn volatile_accesses_are_checked() {
+    let src = |t: &str, block: &str, body: &str| format!("def main():\n    var p: ptr[{}] = null()\n    {}:\n        {}\n", t, block, body);
+    for t in ["int", "float", "float32", "int8", "uint8", "int16", "uint16", "int32", "uint32", "int64", "uint64", "ptr[uint8]", "ptr[str]"] {
+        check_src(&src(t, "unsafe", "p.write_volatile(-1, p.read_volatile(1))")).unwrap_or_else(|e| panic!("{}: {}", t, e));
+    }
+    let bad = [
+        ("uint32", "if true", "p.read_volatile(0)", "call it inside an `unsafe` block"),
+        ("uint32", "if true", "p.write_volatile(0, 1)", "call it inside an `unsafe` block"),
+        ("str", "unsafe", "p.read_volatile(0)", "which a `ptr[str]` does not have"),
+        ("list[int]", "unsafe", "p.read_volatile(0)", "which a `ptr[list[int]]` does not have"),
+        ("float16", "unsafe", "p.read_volatile(0)", "which a `ptr[float16]` does not have"),
+        ("bfloat16", "unsafe", "p.read_volatile(0)", "which a `ptr[bfloat16]` does not have"),
+        ("bool", "unsafe", "p.write_volatile(0, true)", "a `bool` takes 8 bytes behind a `ptr[bool]`"),
+        ("char", "unsafe", "p.read_volatile(0)", "a `char` takes 8 bytes behind a `ptr[char]`"),
+        ("simd[int, 2]", "unsafe", "p.read_volatile(0)", "does not have"),
+        ("uint32", "unsafe", "p.write_volatile(0, 1.5)", "expected uint32, found float"),
+        ("uint8", "unsafe", "p.write_volatile(0, 256)", "does not fit uint8"),
+        ("uint32", "unsafe", "p.read_volatile(\"a\")", "expected int, found str"),
+        ("uint32", "unsafe", "p.read_volatile()", "`read_volatile` takes 1 argument, got 0"),
+        ("uint32", "unsafe", "p.write_volatile(1)", "`write_volatile` takes 2 arguments, got 1"),
+        ("uint32", "unsafe", "f = p.read_volatile", "is a method, not a value"),
+    ];
+    for (t, block, body, text) in bad {
+        let err = check_src(&src(t, block, body)).err().unwrap_or_default();
+        assert!(err.contains(text), "{} {}: {}", t, body, err);
+    }
+}

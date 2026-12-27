@@ -406,6 +406,14 @@ fn cc() -> String {
     std::env::var("CC").ok().filter(|c| !c.is_empty()).unwrap_or("cc".into())
 }
 
+/// A compiler that reads LLVM IR: `cc`, else `clang`.
+fn clang() -> String {
+    [cc(), "clang".to_string()]
+        .into_iter()
+        .find(|c| Command::new(c).arg("--version").output().is_ok_and(|o| String::from_utf8_lossy(&o.stdout).contains("clang")))
+        .expect("no clang here")
+}
+
 /// math.c (`**` among them), erfinv.c and CORE-MATH compiled with this
 /// target's headers give the bits the host's build of them gives.
 #[test]
@@ -620,6 +628,205 @@ fn an_access_through_a_pointer_is_one_of_its_width() {
     assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
     let lines = accesses_of(&dir.0.join("host.ll"));
     assert!(lines.len() > 50 && lines.iter().all(|l| l.contains(", align 1") && !l.contains("atomic")));
+}
+
+/// What an AArch64 function does with memory and calls, in its code's
+/// order: `r4` a load of 4 bytes, `w1` a store of one, `call`; the stack's
+/// and the module's own data (at an `adrp`'s address) left out. And whether
+/// a branch goes back over the first load.
+fn trace(object: &[u8], function: &str) -> (Vec<String>, bool) {
+    let f = object::File::parse(object).unwrap();
+    let s = f.symbols().find(|s| s.name() == Ok(function) && s.is_definition()).unwrap_or_else(|| panic!("no {}", function));
+    let code = f.section_by_index(s.section_index().unwrap()).unwrap().data().unwrap();
+    let code = &code[s.address() as usize..(s.address() + s.size()) as usize];
+    let (mut out, mut pages, mut first, mut again) = (Vec::new(), BTreeSet::new(), None, false);
+    for (at, w) in code.chunks_exact(4).map(|c| u32::from_le_bytes(c.try_into().unwrap())).enumerate() {
+        let (rd, rn) = (w & 31, (w >> 5) & 31);
+        if w & 0x9f00_0000 == 0x9000_0000 {
+            pages.insert(rd);
+            continue;
+        }
+        if w & 0xfc00_0000 == 0x9400_0000 {
+            out.push("call".to_string());
+        } else if matches!(w & 0x3b00_0000, 0x3900_0000 | 0x3800_0000) {
+            let load = (w >> 22) & 3 != 0;
+            if rn != 31 && !pages.contains(&rn) {
+                out.push(format!("{}{}", if load { "r" } else { "w" }, 1 << (w >> 30)));
+                first = first.or(Some(at as i64));
+            }
+            if load {
+                pages.remove(&rd);
+            }
+        } else if w & 0x3a00_0000 == 0x2800_0000 && rn != 31 {
+            out.push("pair".to_string());
+        } else if w & 0x1c00_0000 != 0x1400_0000 && !(w & 0xff80_0000 == 0x9100_0000 && pages.contains(&rn)) {
+            // another value in the register (no branch; not the address's
+            // low part added)
+            pages.remove(&rd);
+        }
+        // a branch's distance: b, b.cond and cbz, tbz
+        let far = |bits: u32, low: u32| ((w >> low) as i64) << (64 - bits) >> (64 - bits);
+        let to = match w {
+            w if w & 0xfc00_0000 == 0x1400_0000 => Some(far(26, 0)),
+            w if w & 0xff00_0000 == 0x5400_0000 || w & 0x7e00_0000 == 0x3400_0000 => Some(far(19, 5)),
+            w if w & 0x7e00_0000 == 0x3600_0000 => Some(far(14, 5)),
+            _ => None,
+        };
+        again |= matches!((to, first), (Some(d), Some(l)) if at as i64 + d <= l);
+    }
+    (out, again)
+}
+
+/// The same of an x86-64 function in an assembly text; an access through a
+/// register other than the stack's and `rip`.
+fn trace_x86(asm: &str, function: &str) -> Vec<String> {
+    let body = asm.split(&format!("\n{}:", function)).nth(1).unwrap_or_else(|| panic!("no {}", function));
+    let mut out = Vec::new();
+    for l in body.lines().map(str::trim).take_while(|l| !l.starts_with(".size") && !l.starts_with(".Lfunc_end")) {
+        let (op, args) = l.split_once(char::is_whitespace).unwrap_or((l, ""));
+        let args = args.split('#').next().unwrap().trim();
+        if op.starts_with("call") {
+            out.push("call".to_string());
+        }
+        if !args.contains("(%r") || args.contains("(%rip)") || args.contains("(%rsp)") || op.starts_with("lea") {
+            continue;
+        }
+        let width = match op {
+            _ if op.starts_with("movzb") || op.starts_with("movsb") => 1,
+            _ if op.starts_with("movzw") || op.starts_with("movsw") => 2,
+            "movslq" | "movss" | "cvtss2sd" => 4,
+            "movsd" => 8,
+            _ => match op.chars().last() {
+                Some('b') => 1,
+                Some('w') => 2,
+                Some('l') => 4,
+                Some('q') => 8,
+                _ => panic!("{}: {}", function, l),
+            },
+        };
+        let store = args.ends_with(')') && op.starts_with("mov");
+        out.push(format!("{}{}", if store { "w" } else { "r" }, width));
+    }
+    out
+}
+
+/// `p.read_volatile(i)` and `p.write_volatile(i, v)` are one access each, of
+/// T's width, where they are written: none is removed, merged, moved out of
+/// a loop or past a C function's call. On both bare targets, in the code,
+/// and in a hosted release build, in the IR after LLVM's passes.
+#[test]
+fn a_volatile_access_is_made_once_where_it_is_written() {
+    let dir = Dir::new("volatile");
+    let types = [("uint8", 1), ("int8", 1), ("uint16", 2), ("int16", 2), ("uint32", 4), ("int32", 4), ("uint64", 8), ("int", 8), ("float32", 4), ("float", 8), ("ptr[uint8]", 8)];
+    let mut src = String::from(
+        r#""""Volatile accesses."""
+
+extern "C":
+    fn sync() -> none
+
+def old[T](p: ptr[T], v: T) -> T:
+    """Exchange.
+
+    p: where.
+    v: the new value.
+    returns: the old one.
+    """
+    unsafe:
+        x = p.read_volatile(0)
+        p.write_volatile(0, v)
+        return x
+
+class Port:
+    """A device.
+
+    regs: its registers.
+    """
+    regs: ptr[uint32]
+
+    def put(self, v: uint32):
+        """Wait, then write.
+
+        v: what.
+        """
+        unsafe:
+            while self.regs.read_volatile(6) & uint32(32) != uint32(0):
+                pass
+            self.regs.write_volatile(0, v)
+"#,
+    );
+    let mut want: Vec<(String, Vec<String>)> = Vec::new();
+    for (i, (t, w)) in types.iter().enumerate() {
+        src += &format!("\nexport def get{i}(p: ptr[{t}], i: int) -> {t}:\n    \"\"\"Read.\n\n    p: where.\n    i: the index.\n    returns: it.\n    \"\"\"\n    unsafe:\n        return p.read_volatile(i)\n");
+        src += &format!("\nexport def put{i}(p: ptr[{t}], i: int, v: {t}) -> int:\n    \"\"\"Write.\n\n    p: where.\n    i: the index.\n    v: what.\n    returns: 0.\n    \"\"\"\n    unsafe:\n        p.write_volatile(i, v)\n    return 0\n");
+        want.push((format!("get{}", i), vec![format!("r{}", w)]));
+        want.push((format!("put{}", i), vec![format!("w{}", w)]));
+    }
+    // (the function, its statements, the accesses)
+    let uses = [
+        ("unused", "p.read_volatile(0)\n        return 0", "r4"),
+        ("twice", "return int(p.read_volatile(0)) + int(p.read_volatile(0))", "r4 r4"),
+        ("same", "p.write_volatile(0, 1)\n        p.write_volatile(0, 1)\n        p.write_volatile(0, 2)\n        return 0", "w4 w4 w4"),
+        ("known", "p.write_volatile(0, 7)\n        return int(p.read_volatile(0))", "w4 r4"),
+        ("part", "return int(p.read_volatile(1)) & 255", "r4"),
+        ("neighbours", "p.write_volatile(0, 0)\n        p.write_volatile(1, 0)\n        return int(p.read_volatile(0)) + int(p.read_volatile(1))", "w4 w4 r4 r4"),
+        ("order", "p.write_volatile(0, 1)\n        sync()\n        x = p.read_volatile(1)\n        sync()\n        p.write_volatile(2, x)\n        return 0", "w4 call r4 call w4"),
+        ("wait", "while p.read_volatile(0) & uint32(1) == uint32(0):\n            pass\n        return 0", "r4"),
+        ("generic", "return int(old(p, uint32(5))) + int(old(p, uint32(6)))", "r4 w4 r4 w4"),
+        ("method", "Port(p).put(uint32(65))\n        return 0", "r4 w4"),
+        ("copy", "var q: ptr[uint32] = p.offset(8)\n        q.write_volatile(-1, p.read_volatile(-1))\n        return 0", "r4 w4"),
+    ];
+    for (name, body, accesses) in uses {
+        src += &format!("\nexport def {name}(p: ptr[uint32]) -> int:\n    \"\"\"A use.\n\n    p: the registers.\n    returns: a number.\n    \"\"\"\n    unsafe:\n        {body}\n");
+        want.push((name.to_string(), accesses.split(' ').map(String::from).collect()));
+    }
+    src += "\ndef main():\n    \"\"\"Run.\"\"\"\n    print(1)\n";
+    let file = dir.0.join("v.pat");
+    std::fs::write(&file, &src).unwrap();
+    // (`method` makes an object: its own words are read and written too)
+    let whole = |name: &str| name != "method";
+
+    let obj = dir.0.join("v.o");
+    patc("aarch64-none", &file, &obj, &[]).unwrap();
+    let bytes = std::fs::read(&obj).unwrap();
+    for (name, accesses) in want.iter().filter(|w| whole(&w.0)) {
+        let (did, again) = trace(&bytes, name);
+        // (a panic's call, in a block apart, is after the last access)
+        let calls = accesses.iter().filter(|a| *a == "call").count();
+        let mut seen = 0;
+        let did: Vec<String> = did.into_iter().filter(|a| a != "call" || { seen += 1; seen <= calls }).collect();
+        assert_eq!(&did, accesses, "{}", name);
+        assert_eq!(again, name == "wait", "{}", name);
+    }
+
+    patc("x86_64-none", &file, &obj, &[]).unwrap();
+    let asm = Command::new(clang()).args(["--target=x86_64-none-elf", "-O3", "-S", "-w", "-o", "-"]).arg(dir.0.join("v.o.ll")).output().unwrap();
+    if asm.status.success() {
+        let asm = String::from_utf8(asm.stdout).unwrap();
+        for (name, accesses) in want.iter().filter(|w| whole(&w.0)) {
+            let calls = accesses.iter().filter(|a| *a == "call").count();
+            let mut seen = 0;
+            let did: Vec<String> = trace_x86(&asm, name).into_iter().filter(|a| a != "call" || { seen += 1; seen <= calls }).collect();
+            assert_eq!(&did, accesses, "{} for x86-64", name);
+        }
+    }
+
+    let host = dir.0.join("host");
+    let o = Command::new(env!("CARGO_BIN_EXE_patc")).arg("--release").arg(&file).arg("-o").arg(&host).output().unwrap();
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let ll = Command::new(clang()).args(["-O3", "-S", "-emit-llvm", "-w", "-o", "-"]).arg(dir.0.join("host.ll")).output().unwrap();
+    assert!(ll.status.success(), "{}", String::from_utf8_lossy(&ll.stderr));
+    let text = String::from_utf8(ll.stdout).unwrap();
+    for (name, accesses) in &want {
+        let mut did = Vec::new();
+        for l in ir(&text, name).lines() {
+            let kind = if l.contains(" load volatile ") { "r" } else if l.contains("store volatile ") { "w" } else if l.contains("@sync(") { "call" } else { continue };
+            let ty = l.split(" volatile ").nth(1).map_or("", |t| t.split([' ', ',']).next().unwrap());
+            let width = match ty { "" => "", "i8" => "1", "i16" => "2", "i32" | "float" => "4", _ => "8" };
+            did.push(format!("{}{}", kind, width));
+            assert!(ty.is_empty() || l.contains(&format!("align {}", width)), "{}", l);
+        }
+        assert_eq!(&did, accesses, "{} in a hosted build", name);
+    }
 }
 
 /// The functions and data a function of an object refers to.

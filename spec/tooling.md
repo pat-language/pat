@@ -1023,13 +1023,32 @@ from C; `alloc` gives such addresses. Any other is undefined behaviour:
 on aarch64 it faults before the MMU is on. A hosted build takes any
 address.
 
-What is promised is the width, not that each access happens. The compiler
-may leave out an access whose value it knows or nobody uses, make one of
-two equal ones, and move one past accesses of other addresses: `ptr[T]` is
-not C's `volatile`, nor is a module's variable. A register whose reads or
-writes have an effect of their own, or whose order counts, goes through an
-`extern "C"` function of the kernel's, with the barriers the device asks
-for.
+What is promised of `p[i]` is the width, not that each access happens: the
+compiler may leave out an access whose value it knows or nobody uses, make
+one of two equal ones, and move one past accesses of other addresses.
+
+**A device's register is read and written with `p.read_volatile(i)` and
+`p.write_volatile(i, v)`** (spec/stdlib.md, std.ptr): each is one
+instruction of T's width, made exactly once where it is written, in order
+with the other volatile accesses and the calls of `extern "C"` functions.
+
+```
+unsafe:
+    var uart: ptr[uint32] = ptr_at(0x09000000)
+    while uart.read_volatile(6) & uint32(32) != uint32(0):
+        pass
+    uart.write_volatile(0, uint32(65))
+```
+
+They order the compiler's instructions, not the processor's: a barrier the
+device asks for (`dsb`, `dmb`, `isb`) is an `extern "C"` function of the
+kernel's, called between the accesses.
+
+A word shared with an interrupt handler is in memory a `ptr[T]` leads to
+(from `alloc`, or an address of the kernel's), read and written with these
+two methods on the program's side and as `volatile` on a C handler's. A
+module's variable is the compiler's to keep in a register, and has no
+address a program can take: the variable holds the pointer.
 
 The accesses of the runtime and of the program's own values are aligned
 too, so the program runs before the MMU is on, when all memory is of the

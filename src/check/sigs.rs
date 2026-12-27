@@ -100,6 +100,7 @@ pub(crate) fn method_names() -> Vec<(&'static str, Vec<&'static str>)> {
         ("Option", vec!["is_some", "is_none", "unwrap", "expect", "unwrap_or", "map", "and_then", "or_else", "take"]),
         ("Result", vec!["is_ok", "is_err", "unwrap", "expect", "unwrap_or", "map", "map_err", "and_then"]),
         ("Channel", vec!["send", "recv", "try_recv", "close", "len", "clone"]),
+        ("ptr", vec!["is_null", "addr", "offset", "read_volatile", "write_volatile", "take", "resize", "free", "prefetch"]),
         ("Atomic", vec!["load", "store", "add", "compare_exchange", "clone"]),
     ]
 }
@@ -384,11 +385,11 @@ pub(crate) fn builtin_method_n(vt: &Type, name: &str, arity: Option<usize>) -> O
             "parse_float" if matches!(vt, Type::Ptr(t) if **t == Type::Num(crate::num::Num::U8)) => {
                 Some(sig(vec![Type::Int, Type::Int], Type::Option(Box::new(Type::Float))))
             }
-            "take" | "meta" | "data" => Some(sig(vec![Type::Int], match vt {
+            "take" | "meta" | "data" | "read_volatile" => Some(sig(vec![Type::Int], match vt {
                 Type::Ptr(t) => (**t).clone(),
                 _ => unreachable!(),
             })),
-            "set_data" => Some(sig(vec![Type::Int, match vt {
+            "set_data" | "write_volatile" => Some(sig(vec![Type::Int, match vt {
                 Type::Ptr(t) => (**t).clone(),
                 _ => unreachable!(),
             }], Type::None)),
@@ -581,6 +582,7 @@ mod tests {
                 "set" => Type::Set(int()),
                 "str" => Type::Str,
                 "char" => Type::Char,
+                "ptr" => Type::Ptr(int()),
                 "Option" => Type::Option(int()),
                 "Channel" => Type::Class("Channel".into(), vec![Type::Int]),
                 "Atomic" => Type::Class("Atomic".into(), vec![]),

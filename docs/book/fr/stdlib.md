@@ -255,7 +255,7 @@ Modes compilés, macOS et Linux : `start_pty(argv, cols = 80, rows = 24, cwd = "
 
 ### `std.ptr` — pointeurs bruts et FFI
 
-`ptr[T]` est brut et non possédé (`null()`, `is_null`, comparaison d'adresses) ; `own ptr[T]` est possédé, libéré à la chute, et transmis au paramètre `own ptr` d'une fonction C sans double libération. Indexation `p[i]` / `p[i] = v` ; `p.to_bytes(n)` copie les `n` premiers octets d'un `ptr[uint8]` dans une nouvelle `list[uint8]` d'un coup ; avec `PAT_DEBUG_PTR=1`, les programmes compilés vérifient d'abord null et bornes. Voir le chapitre propriété.
+`ptr[T]` est brut et non possédé (`null()`, `is_null`, comparaison d'adresses) ; `own ptr[T]` est possédé, libéré à la chute, et transmis au paramètre `own ptr` d'une fonction C sans double libération. Indexation `p[i]` / `p[i] = v` ; `p.read_volatile(i)` / `p.write_volatile(i, v)` font exactement un accès de la largeur de l'élément, pour les registres d'un périphérique ; `p.to_bytes(n)` copie les `n` premiers octets d'un `ptr[uint8]` dans une nouvelle `list[uint8]` d'un coup ; avec `PAT_DEBUG_PTR=1`, les programmes compilés vérifient d'abord null et bornes. Voir le chapitre propriété.
 
 ### `std.dataframe`, `std.table` et `std.parquet`
 
