@@ -52,8 +52,8 @@ int64_t pat_atomic_cas(int64_t a, int64_t expected, int64_t v) {
 /* the guards this thread holds, innermost last: a task's panic
  * releases them (run_task), poisoning the locks it could have left
  * half-updated */
-static __thread GuardData **t_held = NULL;
-static __thread int64_t t_nheld = 0, t_capheld = 0;
+static PAT_TLS GuardData **t_held = NULL;
+static PAT_TLS int64_t t_nheld = 0, t_capheld = 0;
 
 static void lock_unlock(LockData *ld, int kind) {
     if (kind == 0) pthread_mutex_unlock(&ld->m);
@@ -146,6 +146,26 @@ void pat_console_write(int64_t which, const char *p, int64_t n) {
 
 void pat_exit_now(int64_t code) { exit((int)code); }
 
+#if defined(__APPLE__)
+#include <malloc/malloc.h>
+#elif defined(__wasi__)
+#include <malloc.h>
+#elif defined(__FreeBSD__)
+#include <malloc_np.h>
+#endif
+
+/* the usable size of a malloc'd block (0: not known on this system) */
+size_t pat_usable_size(void *p) {
+#if defined(__APPLE__)
+    return malloc_size(p);
+#elif defined(__GLIBC__) || defined(__wasi__) || defined(__FreeBSD__)
+    return malloc_usable_size(p);
+#else
+    (void)p;
+    return 0;
+#endif
+}
+
 /* the lock over runtime.c's class and variant tables */
 static pthread_mutex_t g_core_mu = PTHREAD_MUTEX_INITIALIZER;
 void pat_core_lock(void) { pthread_mutex_lock(&g_core_mu); }
@@ -155,9 +175,9 @@ void pat_core_unlock(void) { pthread_mutex_unlock(&g_core_mu); }
  * worker's pat_panic_end longjmps back to the pool loop with the
  * message; `join` re-panics on the joining thread */
 #ifndef __wasi__
-__thread jmp_buf *t_panic_jmp = NULL;
+PAT_TLS jmp_buf *t_panic_jmp = NULL;
 #endif
-__thread char *t_panic_msg = NULL;
+PAT_TLS char *t_panic_msg = NULL;
 
 void pat_panic_end(char *text) {
 #ifndef __wasi__
@@ -445,7 +465,7 @@ static int pat_catch_call(void (*fn)(void *), void *arg, char **msg) {
 
 /* the async executor of this thread (see the executor section) */
 typedef struct Exec Exec;
-static __thread Exec *t_exec = NULL;
+static PAT_TLS Exec *t_exec = NULL;
 
 /* a Future: an async function's trampoline + its arguments */
 
@@ -776,7 +796,7 @@ static void pool_wait_end(void) {
  *    thread's lock acquisition that observes g_pool_busy 0, hence
  *    before its plain count operations. */
 #if !defined(PAT_WASM_CORO) && !(defined(PAT_LIB) && !defined(PAT_JIT))
-static __thread int t_pool_thread = 0;
+static PAT_TLS int t_pool_thread = 0;
 #endif
 
 /* A library's thread that runs its initialization, or a task the
@@ -784,7 +804,7 @@ static __thread int t_pool_thread = 0;
  * goes on with what is initialized so far, as a program's top-level
  * statement does, rather than wait for the end of the initialization. */
 #if defined(PAT_LIB) && !defined(PAT_JIT)
-static __thread int t_in_init = 0;
+static PAT_TLS int t_in_init = 0;
 #endif
 
 /* g_pool_mu held: switch the counts back to plain when the pool is idle
@@ -950,8 +970,8 @@ static TaskData *task_submit(void *tramp, Slot *caps, Slot *args, int64_t nargs)
 #define t_join_cv (gt_cur->join_cv)
 #define t_join_cv_ready (gt_cur->join_cv_ready)
 #else
-static __thread pthread_cond_t t_join_cv;
-static __thread int t_join_cv_ready = 0;
+static PAT_TLS pthread_cond_t t_join_cv;
+static PAT_TLS int t_join_cv_ready = 0;
 #endif
 
 static void task_wait(TaskData *t) {
@@ -1285,8 +1305,8 @@ static double mono_now(void) {
  * mapping, its guard page and its first faults cost more than a short
  * coroutine's run) */
 #define CORO_STACK_CACHE 16
-static __thread void *t_stacks[CORO_STACK_CACHE];
-static __thread int t_nstacks = 0;
+static PAT_TLS void *t_stacks[CORO_STACK_CACHE];
+static PAT_TLS int t_nstacks = 0;
 
 /* a coroutine stack (CORO_STACK_SIZE, a guard page below): a cached
  * one, else a new mapping */
@@ -1725,7 +1745,7 @@ typedef struct GenData {
 } GenData;
 
 /* the running generator of the thread */
-static __thread GenData *t_gen;
+static PAT_TLS GenData *t_gen;
 
 void pat_gen_main(GenData *g);
 

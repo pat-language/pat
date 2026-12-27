@@ -55,7 +55,7 @@ int g_atomic_rc = 1;
 int g_atomic_rc = 0;
 #endif
 
-__thread FreeLists t_fls;
+PAT_TLS FreeLists t_fls;
 FreeLists g_fls;
 
 /* the free lists of the calling thread: the globals while the flag is 0
@@ -488,8 +488,8 @@ static int64_t bits_convert(int64_t bits, char from, char to) {
 }
 
 /* the shadow stack of frames with drops (internal.h) */
-__thread PatFrame *t_frames = NULL;
-__thread PatFrame *t_frames_floor = NULL;
+PAT_TLS PatFrame *t_frames = NULL;
+PAT_TLS PatFrame *t_frames_floor = NULL;
 
 void pat_frame_push(PatFrame *f) {
     f->prev = t_frames;
@@ -577,8 +577,8 @@ static Out *text_open(Text *t) {
 /* the text is the caller's to free */
 static void text_close(void) { pat_frame_pop(); }
 
-__thread int t_in_panic_walk = 0;
-__thread int t_unwinding = 0;
+PAT_TLS int t_in_panic_walk = 0;
+PAT_TLS int t_unwinding = 0;
 
 /* the releases of an error leaving a function (a raise, an error
  * propagated): a task handle not ended is detached there, not a panic */
@@ -1665,7 +1665,7 @@ static ClassDesc *class_desc_slow(const char *name, const char *field_names, int
 /* a per-thread cache from the compiled code's constant strings to the
  * descriptor */
 #define CCACHE 128
-static __thread struct { const char *name, *fields, *kinds; ClassDesc *d; } t_ccache[CCACHE];
+static PAT_TLS struct { const char *name, *fields, *kinds; ClassDesc *d; } t_ccache[CCACHE];
 
 static ClassDesc *class_desc(const char *name, const char *field_names, int64_t nfields, const char *kinds) {
     size_t h = mix64((uintptr_t)name ^ mix64((uintptr_t)field_names ^ ((uintptr_t)kinds << 1))) & (CCACHE - 1);
@@ -1845,7 +1845,7 @@ static int64_t g_methods_gen = 0;
  * descriptor's interned name or a constant, a method name the compiled
  * code's constant (a JIT REPL snippet's module stays alive). */
 #define MCACHE 256
-static __thread struct { const char *tn, *name; int64_t gen; PatMethodFn fn; } t_mcache[MCACHE];
+static PAT_TLS struct { const char *tn, *name; int64_t gen; PatMethodFn fn; } t_mcache[MCACHE];
 
 static PatMethodFn method_lookup(const char *tn, const char *name) {
     size_t h = mix64((uintptr_t)tn ^ ((uintptr_t)name << 1)) & (MCACHE - 1);
@@ -2000,7 +2000,7 @@ static int64_t g_operators_cap = 0;
 /* bumped by every operator registration (see the method cache) */
 static int64_t g_operators_gen = 0;
 #define OCACHE 128
-static __thread struct { const char *tn, *trait, *symbol; int64_t gen; PatOperatorFn fn; } t_ocache[OCACHE];
+static PAT_TLS struct { const char *tn, *trait, *symbol; int64_t gen; PatOperatorFn fn; } t_ocache[OCACHE];
 
 static PatOperatorFn operator_lookup(const char *tn, const char *trait_name, const char *symbol) {
     size_t h = mix64((uintptr_t)tn ^ mix64((uintptr_t)trait_name ^ ((uintptr_t)symbol << 1))) & (OCACHE - 1);
@@ -3126,26 +3126,6 @@ static void *str_concat(const char *a, const char *b) {
     return box_str_take(s);
 }
 
-#if defined(__APPLE__)
-#include <malloc/malloc.h>
-#elif defined(__wasi__)
-#include <malloc.h>
-#elif defined(__FreeBSD__)
-#include <malloc_np.h>
-#endif
-
-/* the usable size of a malloc'd block (0: not known on this system) */
-static size_t usable_size(void *p) {
-#if defined(__APPLE__)
-    return malloc_size(p);
-#elif defined(__GLIBC__) || defined(__wasi__) || defined(__FreeBSD__)
-    return malloc_usable_size(p);
-#else
-    (void)p;
-    return 0;
-#endif
-}
-
 /* `s = s + t` and `s += t` of strings, s a local variable (the lowering
  * calls this for them, src/mir_lib.rs): when s's box has one holder,
  * that variable, and its text is a buffer of its own, t goes on the end
@@ -3162,7 +3142,7 @@ void *pat_str_append(void *a, void *b) {
     if (x != y && __atomic_load_n(&x->rc, __ATOMIC_RELAXED) == 1 && !str_inline(x)) {
         char *buf = x->u.s;
         size_t need = (size_t)n + 1;
-        if (usable_size(buf) < need) {
+        if (pat_usable_size(buf) < need) {
             buf = (char *)realloc(buf, need + need / 2);
             if (!buf) pat_panic_msg("out of memory");
             x->u.s = buf;
@@ -4881,7 +4861,7 @@ static int64_t variant_intern_slow(const char *enum_name, const char *variant) {
  * compiled code passes (constants: the same on every call) to the
  * variant's index — no string compare after the first time */
 #define VCACHE 256
-static __thread struct { const char *e, *v; int64_t vid; } t_vcache[VCACHE];
+static PAT_TLS struct { const char *e, *v; int64_t vid; } t_vcache[VCACHE];
 
 static int64_t variant_id(const char *enum_name, const char *variant) {
     size_t h = mix64((uintptr_t)enum_name ^ ((uintptr_t)variant << 1)) & (VCACHE - 1);

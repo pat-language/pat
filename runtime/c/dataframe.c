@@ -2154,10 +2154,10 @@ static inline int topk_before(char k, ListData *K, uint64_t ka, int64_t ia, uint
 
 /* qsort's comparator reads the keys here: per thread (two tasks may sort
  * at once) */
-static __thread uint64_t *g_topk_bits;
-static __thread ListData *g_topk_keys;
-static __thread char g_topk_kind;
-static __thread int g_topk_desc;
+static PAT_TLS uint64_t *g_topk_bits;
+static PAT_TLS ListData *g_topk_keys;
+static PAT_TLS char g_topk_kind;
+static PAT_TLS int g_topk_desc;
 static int topk_cmp(const void *pa, const void *pb) {
     int64_t a = *(const int64_t *)pa, b = *(const int64_t *)pb;
     return topk_before(g_topk_kind, g_topk_keys, g_topk_bits[a], a, g_topk_bits[b], b, g_topk_desc) ? -1 : 1;

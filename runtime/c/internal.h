@@ -41,6 +41,16 @@
 #endif
 #include "text.h"
 
+/* A variable each thread has its own of. PAT_FREESTANDING is defined by
+ * the build of a target without an operating system whose one core runs
+ * everything the program does: there a plain variable does. Every other
+ * build, wasm's included, leaves it undefined. */
+#ifdef PAT_FREESTANDING
+#define PAT_TLS
+#else
+#define PAT_TLS __thread
+#endif
+
 /* wasm with tasks, channels, async and generators (PAT_WASM_CORO,
  * src/codegen/wasm.rs): one thread, its contexts switched by Binaryen's
  * asyncify (platform.c, the coroutines section). The pool's threads are
@@ -670,7 +680,7 @@ typedef struct {
     void *fl[FL_CLASSES + 1];
     int n[FL_CLASSES + 1];
 } FreeLists;
-extern __thread FreeLists t_fls;
+extern PAT_TLS FreeLists t_fls;
 /* the free lists while the program's thread is the only one touching
  * boxes (what they hold when the pool is busy stays there, as the
  * thread's t_fls does meanwhile: at most FL_MAX boxes a class each) */
@@ -772,9 +782,9 @@ typedef struct Coro {
 /* the panic capture inside a pool task (platform.c sets t_panic_jmp, and
  * pat_panic_end longjmps back to the pool loop) */
 #ifndef __wasi__
-extern __thread jmp_buf *t_panic_jmp;
+extern PAT_TLS jmp_buf *t_panic_jmp;
 #endif
-extern __thread char *t_panic_msg;
+extern PAT_TLS char *t_panic_msg;
 
 /* panic unwinding (spec/types.md): a panic runs `drop` for every owned
  * value in scope. The compiled modes keep a shadow stack: each function
@@ -791,16 +801,16 @@ typedef struct PatFrame {
     int64_t nslots;
     int64_t cap;
 } PatFrame;
-extern __thread PatFrame *t_frames;
+extern PAT_TLS PatFrame *t_frames;
 /* the frames below a panic boundary that resumes its caller (a
  * framework's catching call, a pool task, a REPL snippet): the walk stops
  * there, those frames' functions go on with their values */
-extern __thread PatFrame *t_frames_floor;
-extern __thread int t_in_panic_walk;
+extern PAT_TLS PatFrame *t_frames_floor;
+extern PAT_TLS int t_in_panic_walk;
 /* above 0 while an error leaving a function releases its values (a
  * raise propagating, pat_unwind_drop): a task handle let go then is
  * detached, as one a panic's walk lets go (spec/stdlib.md, std.task) */
-extern __thread int t_unwinding;
+extern PAT_TLS int t_unwinding;
 void pat_unwind_drop(void *v);
 void pat_unwind_enter(void);
 void pat_unwind_leave(void);
@@ -1121,6 +1131,9 @@ _Noreturn void pat_panic_end(char *text) __attribute__((cold));
  * which may add a variant). */
 void pat_core_lock(void);
 void pat_core_unlock(void);
+/* the bytes a malloc'd block has room for, 0 where the C library does not
+ * tell */
+size_t pat_usable_size(void *p);
 /* What the value model asks of a box of a kind platform.c owns
  * (tag_is_ext). pat_ext_drop releases what it holds, the box itself left
  * to the caller; pat_ext_method gives a method's Result, or NULL for a
