@@ -371,6 +371,8 @@ pub struct Checker {
     pub(crate) call_arity: Option<usize>,
     /// the argument count `check_attr` resolves a builtin method with
     pub(crate) method_arity: Option<usize>,
+    /// that call has keyword arguments (which `method_arity` leaves out)
+    pub(crate) call_keywords: bool,
     /// the `@kernel` entry points by name
     pub(crate) kernels: std::collections::HashSet<String>,
     /// the kernel functions (a `@kernel def` with a result) by name:
@@ -765,6 +767,7 @@ impl Checker {
             in_kernel: 0,
             call_arity: None,
             method_arity: None,
+            call_keywords: false,
             kernels: std::collections::HashSet::new(),
             kernel_fns: std::collections::HashSet::new(),
         };

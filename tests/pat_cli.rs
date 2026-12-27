@@ -13024,6 +13024,53 @@ fn integer_powers_in_every_mode() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Every method of a `ptr[T]` called as its signature says works in every
+/// mode; with an argument more or less it is a compile error that names
+/// the method, what it takes and what it got, and so is a method taken as
+/// a value: `pat check` says it.
+#[test]
+fn the_methods_of_a_pointer_are_called_with_their_arguments() {
+    let program = |body: &str| format!("\"\"\"Pointers.\"\"\"\n\nfrom std.ptr import alloc\n\ndef main():\n    \"\"\"Run.\"\"\"\n    unsafe:\n        var p: ptr[uint8] = alloc(8)\n{}", body);
+    let calls = "        p.set_data(0, 49)\n        p.set_data(1, 50)\n        p.write_volatile(2, 51)\n        print(p.is_null(), p.addr() != 0, p.offset(1)[0], p.meta(0), p.data(1), p.read_volatile(2))\n        p.prefetch(1)\n        print(p.to_str(2), p.to_bytes(3), p.parse_float(0, 3), p.take(1))\n        p = p.resize(16)\n        print(p[2], (p.take)(0))\n        p.free()\n";
+    runs_in_every_mode("ptr_calls", &program(calls), "false true 50 49 50 51\n12 [49, 50, 51] Some(123.0) 50\n51 49\n");
+
+    let dir = std::env::temp_dir().join(format!("pat_cli_ptr_arguments_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let refused = |line: &str, text: &str| {
+        std::fs::write(dir.join("t.pat"), program(&format!("        {}\n", line))).unwrap();
+        let o = Command::new(env!("CARGO_BIN_EXE_patc")).args(["--check", "t.pat"]).current_dir(&dir).output().unwrap();
+        let err = String::from_utf8_lossy(&o.stderr);
+        assert!(!o.status.success() && err.contains("t.pat:9:") && err.contains(text), "{}: {}", line, err);
+    };
+    let methods = [
+        ("is_null", ""),
+        ("addr", ""),
+        ("free", ""),
+        ("offset", "n"),
+        ("resize", "n"),
+        ("to_str", "n"),
+        ("to_bytes", "n"),
+        ("take", "i"),
+        ("prefetch", "i"),
+        ("meta", "i"),
+        ("data", "i"),
+        ("read_volatile", "i"),
+        ("parse_float", "i, j"),
+        ("set_data", "i, v"),
+        ("write_volatile", "i, v"),
+    ];
+    for (name, form) in methods {
+        let takes = form.split(", ").filter(|a| !a.is_empty()).count();
+        for got in (0..4).filter(|g| *g != takes) {
+            let s = if takes == 1 { "" } else { "s" };
+            refused(&format!("p.{}({})", name, vec!["0"; got].join(", ")), &format!("error: `{name}` takes {takes} argument{s}, got {got}: `p.{name}({form})`"));
+        }
+        refused(&format!("var g = p.{}", name), &format!("error: `{name}` is a method, not a value: call it, `p.{name}({form})`"));
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// `p.read_volatile(i)` and `p.write_volatile(i, v)`
 /// (tests/data/ptr/volatile.pat): every element type at its edges and at
 /// its own width, negative indices, the operands once each in order, from

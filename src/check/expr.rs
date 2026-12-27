@@ -773,6 +773,7 @@ impl Checker {
                 self.last_method_type_args = None;
                 if matches!(func.kind, HirExprKind::Attr { .. }) {
                     self.call_arity = Some(args.len());
+                    self.call_keywords = !keywords.is_empty();
                 }
                 // the callee is called here, not given to a builtin
                 let saved_builtin = std::mem::replace(&mut self.args_to_builtin, false);
@@ -820,10 +821,13 @@ impl Checker {
                 // the argument count of the call this attribute is the
                 // callee of (a builtin method's overload by arity)
                 let arity = self.call_arity.take();
+                let call_keywords = std::mem::take(&mut self.call_keywords);
                 let vt = self.check_expr(value)?;
                 self.method_arity = arity;
+                self.call_keywords = call_keywords;
                 let r = self.check_attr(&vt, name, expr.span);
                 self.method_arity = None;
+                self.call_keywords = false;
                 r
             }
             HirExprKind::Index { value, index } => {
@@ -2479,14 +2483,29 @@ impl Checker {
             if matches!(vt, Type::Ptr(_)) && matches!(name, "resize" | "free" | "offset" | "prefetch" | "addr" | "take" | "to_str" | "to_bytes" | "parse_float" | "meta" | "data" | "set_data" | "read_volatile" | "write_volatile") && self.in_unsafe == 0 {
                 return Err(self.err(format!("`{}` works on raw memory: call it inside an `unsafe` block", name), span));
             }
-            // (a type parameter's element: at each instance, src/mir.rs)
-            if let (Type::Ptr(t), "read_volatile" | "write_volatile") = (&vt, name) {
-                let (form, takes) = if name == "read_volatile" { ("p.read_volatile(i)", 1) } else { ("p.write_volatile(i, v)", 2) };
+            // a pointer's method is called where it is written, with each of
+            // its arguments (none is optional); a keyword argument is the
+            // call's to refuse
+            if matches!(vt, Type::Ptr(_)) {
+                let takes = sig.params.len();
+                let form = match (name, takes) {
+                    ("offset" | "resize" | "to_str" | "to_bytes", _) => "n",
+                    ("parse_float", _) => "i, j",
+                    (_, 0) => "",
+                    (_, 1) => "i",
+                    _ => "i, v",
+                };
+                let volatile = matches!(name, "read_volatile" | "write_volatile");
                 match self.method_arity {
-                    None => return Err(self.err(format!("`{}` is a method, not a value: call it, `{}`", name, form), span)),
-                    Some(n) if n != takes => return Err(self.err(format!("`{}` takes {} argument{}, got {}: `{}`", name, takes, if takes == 1 { "" } else { "s" }, n, form), span)),
+                    None => return Err(self.err(format!("`{0}` is a method, not a value: call it, `p.{0}({1})`", name, form), span)),
+                    Some(n) if n != takes && (volatile || !self.call_keywords) => {
+                        return Err(self.err(format!("`{0}` takes {1} argument{2}, got {3}: `p.{0}({4})`", name, takes, if takes == 1 { "" } else { "s" }, n, form), span))
+                    }
                     _ => {}
                 }
+            }
+            // (a type parameter's element: at each instance, src/mir.rs)
+            if let (Type::Ptr(t), "read_volatile" | "write_volatile") = (&vt, name) {
                 let t = self.resolve_deep(t);
                 if !matches!(t, Type::TypeParam(_) | Type::Var(_) | Type::Any) {
                     if let Some(why) = crate::check::volatile_refusal(name, &t) {
