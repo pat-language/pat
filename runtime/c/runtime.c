@@ -719,15 +719,6 @@ static void *pat_list_new_k(int64_t kind) {
 
 void *pat_list_new(void) { return pat_list_new_k('b'); }
 
-
-static void list_grow(ListData *ld) {
-    if (ld->len == ld->cap) {
-        ld->cap = ld->cap == 0 ? 4 : ld->cap * 2;
-        ld->items = (Slot *)realloc(ld->items, (size_t)ld->cap * kind_width(ld->kind));
-        if (!ld->items) pat_panic_msg("out of memory");
-    }
-}
-
 /* is the list's storage raw? */
 static int list_raw(ListData *ld) { return kind_tag(ld->kind) >= 0; }
 
@@ -918,26 +909,6 @@ void pat_list_append(void *list, void *elem) {
     }
     ld->items[ld->len++] = slot_ptr(pat_retain(elem));
 }
-
-#if !defined(__wasi__) || defined(PAT_WASM_CORO)
-/* list(g) of a generator: Ok(its items until its end, in a list of its
- * items' storage kind), or Err(the error it ended with) */
-void *pat_gen_list(void *gen) {
-    void *l = pat_list_new_k(pat_gen_kind(gen));
-    ListData *ld = (ListData *)((Obj *)l)->u.l;
-    for (;;) {
-        int64_t st = pat_gen_resume(gen);
-        if (st == 0) return pat_result_ok(l);
-        if (st == 2) {
-            pat_release(l);
-            return pat_result_err(pat_gen_take_error(gen));
-        }
-        int64_t w = pat_gen_value(gen);
-        list_grow(ld);
-        ld->items[ld->len++] = list_raw(ld) ? slot_bits(w) : slot_ptr((void *)(intptr_t)w);
-    }
-}
-#endif
 
 static int64_t list_index(ListData *ld, int64_t i) {
     if (i < 0) i = ld->len + i;
@@ -4271,9 +4242,6 @@ void display_to_stream(void *a, Out *f) {
             break;
         }
         case TAG_ARRAY: array_display((ArrayData *)x->u.ar, f); break;
-        case TAG_TASK: out_str(f, "<task>"); break;
-        case TAG_FUTURE: out_str(f, "<future>"); break;
-        case TAG_GEN: out_str(f, "<generator>"); break;
         case TAG_TUPLE: {
             ListData *ld = (ListData *)x->u.l;
             out_str(f, "(");
@@ -4289,24 +4257,9 @@ void display_to_stream(void *a, Out *f) {
         }
         case TAG_TYPE: out_str(f, x->u.s); break;
         case TAG_PTR: out_str(f, ((PtrData *)x->u.pt)->p ? "<ptr>" : "<null>"); break;
-#if !defined(__wasi__) || defined(PAT_WASM_CORO)
-        case TAG_CHAN: out_fmt(f, "Channel(%lld)", (long long)pat_chan_len(x->u.i)); break;
-#endif
-        case TAG_ATOMIC: out_fmt(f, "Atomic(%lld)", (long long)pat_atomic_load((int64_t)(intptr_t)&x->u.i)); break;
-        case TAG_GUARD:
-        case TAG_ARC:
-        case TAG_MUTEX:
-        case TAG_RWLOCK: {
-            /* a guard: its lock's value */
-            void *holder = x->tag == TAG_GUARD ? (void *)(intptr_t)SYNC_W(x)[3] : (void *)x;
-            int fresh;
-            void *v = sync_value_box(holder, &fresh);
-            if (x->tag == TAG_MUTEX || x->tag == TAG_RWLOCK) out_str(f, x->tag == TAG_MUTEX ? "Mutex(" : "RwLock(");
-            display_to_stream(v, f);
-            if (x->tag == TAG_MUTEX || x->tag == TAG_RWLOCK) out_str(f, ")");
-            if (fresh) pat_release(v);
+        default:
+            if (tag_is_ext(x->tag)) pat_ext_display(x, f);
             break;
-        }
     }
 }
 
@@ -5377,9 +5330,7 @@ void pat_index_set(void *v, void *key, void *value) {
 
 /* a class or enum value with a `next` method: an iterator */
 static int is_iterator(Obj *o) {
-#if !defined(__wasi__) || defined(PAT_WASM_CORO)
-    if (o->tag == TAG_GEN) return 1;
-#endif
+    if (tag_is_ext(o->tag)) return pat_ext_is_iterator(o);
     const char *tn = (o->tag == TAG_CLASS || o->tag == TAG_ENUM) ? dispatch_type_name(o) : NULL;
     return tn && method_lookup(tn, "next") != NULL;
 }
@@ -5402,18 +5353,16 @@ void *pat_iter_get(void *v, int64_t i);
 /* an `Iterable[T]`'s next item, as an Option box: an iterator's
  * `next()`, else the i-th item while i is below its length */
 void *pat_iter_next(void *v, int64_t i) {
-#if !defined(__wasi__) || defined(PAT_WASM_CORO)
     /* a generator: the error it fails with leaves the program here, as
      * an error the compiled code cannot propagate does (pat_raise_obj:
      * the runtime's dynamic iteration has no error channel) */
-    if (((Obj *)v)->tag == TAG_GEN) {
-        void *r = pat_gen_next_result(v);
+    if (tag_is_ext(((Obj *)v)->tag) && pat_ext_is_iterator(v)) {
+        void *r = pat_ext_next(v);
         if (pat_result_is_err(r)) pat_raise_obj(pat_enum_payload(r, 0));
         void *opt = pat_unwrap(r);
         pat_release(r);
         return opt;
     }
-#endif
     if (is_iterator((Obj *)v)) {
         void *r = pat_call_method(v, "next", NULL, 0);
         void *opt = pat_unwrap(r);
@@ -5884,9 +5833,7 @@ void *builtin_method_dispatch(void *recv, const char *name, Slot *args, int64_t 
     /* every Clone value: a deep copy (a user `clone` method is found
      * before this dispatch) */
     if (strcmp(name, "clone") == 0 && o->tag != TAG_ARC) return pat_result_ok(pat_clone(recv));
-#if !defined(__wasi__) || defined(PAT_WASM_CORO)
-    if (o->tag == TAG_GEN) return gen_method(recv, name, args);
-#endif
+    if (tag_is_ext(o->tag)) return pat_ext_method(recv, name, args);
     switch (o->tag) {
     case TAG_LIST:
         if (strcmp(name, "append") == 0) { pat_list_append(recv, args[0].p); return pat_result_ok(pat_box_none()); }
@@ -5961,21 +5908,6 @@ void *builtin_method_dispatch(void *recv, const char *name, Slot *args, int64_t 
         }
         if (strcmp(name, "slice") == 0) return pat_result_ok(pat_str_slice(recv, pat_unbox_int(args[0].p), pat_unbox_int(args[1].p)));
         break;
-#if !defined(__wasi__) || defined(PAT_WASM_CORO)
-    case TAG_TASK:
-        if (strcmp(name, "join") == 0) return pat_task_join(recv);
-        if (strcmp(name, "detach") == 0) {
-            pat_task_detach(recv);
-            return pat_result_ok(pat_box_none());
-        }
-        break;
-    case TAG_FUTURE:
-        if (strcmp(name, "detach") == 0) {
-            pat_future_detach(recv);
-            return pat_result_ok(pat_box_none());
-        }
-        break;
-#endif
     case TAG_PTR:
         if (strcmp(name, "is_null") == 0) return pat_result_ok(pat_box_bool(((PtrData *)o->u.pt)->p == NULL));
         break;
@@ -6160,48 +6092,16 @@ static void destroy(Obj *o) {
     case TAG_ARRAY:
         array_free((ArrayData *)o->u.ar);
         break;
-#if !defined(__wasi__) || defined(PAT_WASM_CORO)
     case TAG_TASK:
-        task_unbox((TaskData *)o->u.t);
-        break;
-    case TAG_FUTURE: {
-        FutureData *fd = (FutureData *)o->u.fu;
-        pat_future_local_drop(fd);
-        for (int64_t i = 0; i < fd->nargs; i++) pat_release(fd->args[i].p);
-        free(fd->args);
-        free(fd);
-        break;
-    }
+    case TAG_FUTURE:
     case TAG_GEN:
-        gen_free(o->u.gen);
-        break;
-#endif
+    case TAG_CHAN:
     case TAG_ARC:
     case TAG_MUTEX:
-    case TAG_RWLOCK: {
-        int64_t *w = SYNC_W(o);
-        if (w[4] == 'b') pat_release((void *)(intptr_t)w[3]);
-        if (o->tag != TAG_ARC) {
-            LockData *ld = (LockData *)(intptr_t)w[5];
-            if (o->tag == TAG_MUTEX) pthread_mutex_destroy(&ld->m);
-            else pthread_rwlock_destroy(&ld->rw);
-            free(ld);
-        }
+    case TAG_RWLOCK:
+    case TAG_GUARD:
+        pat_ext_drop(o);
         break;
-    }
-#if !defined(__wasi__) || defined(PAT_WASM_CORO)
-    case TAG_CHAN:
-        if (o->u.i) chan_free((ChanData *)(intptr_t)o->u.i);
-        break;
-#endif
-    case TAG_GUARD: {
-        int64_t *w = SYNC_W(o);
-        GuardData *gd = (GuardData *)(intptr_t)w[4];
-        guard_release(gd);
-        free(gd);
-        pat_release((void *)(intptr_t)w[3]);
-        break;
-    }
     case TAG_PTR: {
         PtrData *pd = (PtrData *)o->u.pt;
         if (pd->owned && pd->p) free(pd->p);

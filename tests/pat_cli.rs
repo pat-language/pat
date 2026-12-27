@@ -4730,6 +4730,119 @@ fn comparison_chains_in_every_mode() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Values let go by whichever task holds them last, in every mode, on one
+/// thread and on eight, the compiled programs four times on each: tests/data/pool/last_holder.pat
+/// (class values in tasks that return, raise or panic, in channels let go
+/// with items queued, behind locks, some poisoned), generators.pat
+/// (generators let go at a yield, a lock's guard inside them, one whose
+/// close raises, futures of event loops in tasks) and mapped.pat (views
+/// and clones of mapped .npy files). Each prints what it computed, then
+/// the count of values left, zero, and its reports, once each.
+#[test]
+fn the_last_holder_lets_go_once_in_every_mode() {
+    let dir = std::env::temp_dir().join(format!("pat_cli_last_holder_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let failed = "detached task failed: panic: IndexError: list index out of bounds\n";
+    let closed = "generator closed with an error: ValueError: sour close\n";
+    for (name, out, err) in [
+        ("last_holder", "70844 400 882\n70844 400 882\n70844 400 882\nlive 0\n", failed.repeat(18)),
+        ("generators", "4896\n4896\n4896\n4896\nlive 0\n", failed.repeat(4) + &closed.repeat(4)),
+        ("mapped", "4999014600.0 100\n", failed.repeat(4)),
+    ] {
+        let file = format!("{}.pat", name);
+        std::fs::copy(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/pool").join(&file), dir.join(&file)).unwrap();
+        for (mode, mut c) in every_mode_commands(&dir, &file) {
+            // `pat run` compiles at every run: once on each thread count
+            let runs = if mode.starts_with("run") { 1 } else { 4 };
+            for threads in ["1", "8"] {
+                for _ in 0..runs {
+                    let run = c.env("PAT_THREADS", threads).output().unwrap();
+                    let stderr = String::from_utf8_lossy(&run.stderr);
+                    let mut lines: Vec<&str> = stderr.split_inclusive('\n').collect();
+                    lines.sort();
+                    assert!(run.status.success(), "{} {} {}: {}", name, mode, threads, stderr);
+                    assert_eq!(String::from_utf8_lossy(&run.stdout), out, "{} {} {}: {}", name, mode, threads, stderr);
+                    assert_eq!(lines.concat(), err, "{} {} {}", name, mode, threads);
+                }
+            }
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Sixteen tasks meet twenty classes and forty enum variants
+/// for the first time together, each from another one on: a class or a
+/// variant one task adds to the runtime's tables is read by the others
+/// while they add theirs.
+#[test]
+fn tasks_meet_classes_and_variants_together_in_every_mode() {
+    let n = 20;
+    let mut src = String::from("\"\"\"Classes and variants new to many tasks at once.\"\"\"\n");
+    for i in 0..n {
+        src += &format!(
+            r#"
+class C{i}:
+    """A class.
+
+    a{i}: a number.
+    s: a string.
+    """
+    a{i}: int
+    s: str
+
+enum E{i}:
+    """An enum.
+
+    A{i}: a number.
+    B{i}: nothing.
+    """
+    A{i}(int)
+    B{i}
+
+def f{i}(k: int) -> int:
+    """Make each.
+
+    k: a number.
+    returns: a sum.
+    """
+    var c = C{i}(k, "x")
+    var l: list[E{i}] = [A{i}(k), B{i}]
+    return c.a{i} + len(str(c)) + len(str(l))
+"#
+        );
+    }
+    src += "\ndef any_of(i: int, k: int) -> int:\n    \"\"\"The i-th.\n\n    i: which.\n    k: a number.\n    returns: its sum.\n    \"\"\"\n";
+    for i in 0..n {
+        src += &format!("    if i == {i}:\n        return f{i}(k)\n");
+    }
+    src += &format!(
+        r#"    return 0
+
+def work(first: int) -> int:
+    """All of them, three times.
+
+    first: where to start.
+    returns: the sum.
+    """
+    var t = 0
+    for i in range({}):
+        t += any_of((first * 7 + i) % {n}, 5)
+    return t
+
+def main():
+    """Sixteen tasks."""
+    var ts: list[Task[int]] = []
+    for i in range(16):
+        ts.append(spawn work(i))
+    for t in move ts:
+        print(t.join())
+"#,
+        3 * n
+    );
+    runs_in_every_mode("tables", &src, &"2100\n".repeat(16));
+}
+
 /// Parallel and serial phases in turn (tests/data/pool/phases.pat): the
 /// counts go back to plain whenever the pool is idle and to atomic at
 /// each submission; par_map over strings and objects, spawn and join, a

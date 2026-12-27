@@ -85,7 +85,7 @@ int64_t pat_lock_acquire(int64_t lock, int64_t kind) {
 }
 
 /* a guard's drop: unlock (once) */
-void guard_release(GuardData *gd) {
+static void guard_release(GuardData *gd) {
     if (gd->released) return;
     gd->released = 1;
     /* released by the panic walk (pat_panic_msg runs the frames' drops
@@ -116,7 +116,7 @@ static void guards_release_on_panic(int64_t mark) {
 
 /* the value of an Arc, an Rc, a Mutex or an RwLock as a box (*fresh:
  * the caller's to release) */
-void *sync_value_box(void *b, int *fresh) {
+static void *sync_value_box(void *b, int *fresh) {
     int64_t *w = SYNC_W(b);
     if (w[4] == 'b') {
         *fresh = 0;
@@ -995,7 +995,7 @@ static void *task_outcome(TaskData *t) {
 /* the Task value's destruction: a finished task is reclaimed (joined,
  * or detached and successful); a running or failed detached one stays
  * registered until the end-of-program drain */
-void task_unbox(TaskData *t) {
+__attribute__((noinline)) static void task_unbox(TaskData *t) {
     /* a handle neither joined nor detached, let go on a normal path, is
      * a bug the checker could not see (a handle in a container): the
      * task is detached, then the program panics, naming its spawn. An
@@ -1144,7 +1144,7 @@ int64_t pat_chan_len(int64_t c) {
 }
 
 /* the channel box's destruction: the items still queued are released */
-void chan_free(ChanData *ch) {
+static void chan_free(ChanData *ch) {
     if (ch->kind == 'b') {
         for (int64_t i = 0; i < ch->len; i++) pat_release((void *)(intptr_t)ch->ring[(ch->head + i) % ch->size]);
     }
@@ -1883,6 +1883,25 @@ int64_t pat_gen_value(void *gen) {
 /* the storage kind of its items */
 int64_t pat_gen_kind(void *gen) { return gen_of(gen)->kind; }
 
+/* list(g) of a generator: Ok(its items until its end, in a list of its
+ * items' storage kind), or Err(the error it ended with) */
+void *pat_gen_list(void *gen) {
+    void *l = pat_list_new();
+    ListData *ld = (ListData *)((Obj *)l)->u.l;
+    ld->kind = (char)pat_gen_kind(gen);
+    for (;;) {
+        int64_t st = pat_gen_resume(gen);
+        if (st == 0) return pat_result_ok(l);
+        if (st == 2) {
+            pat_release(l);
+            return pat_result_err(pat_gen_take_error(gen));
+        }
+        int64_t w = pat_gen_value(gen);
+        list_grow(ld);
+        ld->items[ld->len++] = ld->kind != 'b' ? slot_bits(w) : slot_ptr((void *)(intptr_t)w);
+    }
+}
+
 /* the item as an owned box */
 static void *gen_item_box(GenData *g) {
     g->has_item = 0;
@@ -1903,7 +1922,7 @@ static void *gen_outcome(GenData *g, int st) {
     return pat_result_err(e);
 }
 
-void *pat_gen_next_result(void *gen) {
+static void *gen_next_result(void *gen) {
     GenData *g = gen_of(gen);
     return gen_outcome(g, gen_run(g));
 }
@@ -1927,7 +1946,7 @@ static void *gen_close(GenData *g) {
 }
 
 /* the generator's methods (pat_call_method): a Result each */
-void *gen_method(void *recv, const char *name, Slot *args) {
+static void *gen_method(void *recv, const char *name, Slot *args) {
     GenData *g = gen_of(recv);
     if (strcmp(name, "next") == 0) return gen_outcome(g, gen_run(g));
     if (strcmp(name, "throw") == 0) {
@@ -1950,7 +1969,7 @@ void *gen_method(void *recv, const char *name, Slot *args) {
 
 /* the box's destruction: a generator waiting at a yield is closed first
  * (an error its close raises is reported, never swallowed) */
-void gen_free(void *gd) {
+static void gen_free(void *gd) {
     GenData *g = (GenData *)gd;
     if (g->state == GEN_SUSPENDED) {
         void *e = gen_close(g);
@@ -2182,7 +2201,7 @@ void *pat_spawn_local(void *fut, const char *site) {
 /* a future's drop: a spawn_local handle lets go of its coroutine (freed
  * now when it ended, else by the scheduler when it ends). Whether it was
  * one. */
-int pat_future_local_drop(FutureData *fd) {
+__attribute__((noinline)) static int future_local_drop(FutureData *fd) {
     if (fd->tramp != (void *)local_tramp) return 0;
     Coro *c = (Coro *)(intptr_t)((Obj *)fd->args[0].p)->u.i;
     /* a handle neither awaited nor detached, let go on a normal path:
@@ -2828,6 +2847,129 @@ void *pat_call_closure_catching(void *f, Slot *args, int64_t nargs, char **msg) 
 }
 
 #endif /* __wasi__ */
+
+/* ----- what the value model asks of the kinds above (internal.h) ----- */
+
+/* On WASI without green threads there is no task, future, generator or
+ * channel. */
+#if !defined(__wasi__) || defined(PAT_WASM_CORO)
+#define EXT_CORO 1
+#endif
+
+/* what a box holds, let go on the thread that released it last (runtime.c,
+ * destroy: the count is pinned meanwhile, and the box freed after).
+ * task_unbox and future_local_drop are calls: their panic text's buffer
+ * stays out of a guard's drop */
+void pat_ext_drop(void *box) {
+    Obj *o = (Obj *)box;
+    switch (o->tag) {
+#ifdef EXT_CORO
+    case TAG_TASK:
+        task_unbox((TaskData *)o->u.t);
+        break;
+    case TAG_FUTURE: {
+        FutureData *fd = (FutureData *)o->u.fu;
+        future_local_drop(fd);
+        for (int64_t i = 0; i < fd->nargs; i++) pat_release(fd->args[i].p);
+        free(fd->args);
+        free(fd);
+        break;
+    }
+    case TAG_GEN:
+        gen_free(o->u.gen);
+        break;
+    case TAG_CHAN:
+        if (o->u.i) chan_free((ChanData *)(intptr_t)o->u.i);
+        break;
+#endif
+    case TAG_ARC:
+    case TAG_MUTEX:
+    case TAG_RWLOCK: {
+        int64_t *w = SYNC_W(o);
+        if (w[4] == 'b') pat_release((void *)(intptr_t)w[3]);
+        if (o->tag != TAG_ARC) {
+            LockData *ld = (LockData *)(intptr_t)w[5];
+            if (o->tag == TAG_MUTEX) pthread_mutex_destroy(&ld->m);
+            else pthread_rwlock_destroy(&ld->rw);
+            free(ld);
+        }
+        break;
+    }
+    case TAG_GUARD: {
+        int64_t *w = SYNC_W(o);
+        GuardData *gd = (GuardData *)(intptr_t)w[4];
+        guard_release(gd);
+        free(gd);
+        pat_release((void *)(intptr_t)w[3]);
+        break;
+    }
+    }
+}
+
+void pat_ext_display(void *box, Out *to) {
+    Obj *x = (Obj *)box;
+    switch (x->tag) {
+#ifdef EXT_CORO
+    case TAG_CHAN: out_fmt(to, "Channel(%lld)", (long long)pat_chan_len(x->u.i)); break;
+#endif
+    case TAG_TASK: out_str(to, "<task>"); break;
+    case TAG_FUTURE: out_str(to, "<future>"); break;
+    case TAG_GEN: out_str(to, "<generator>"); break;
+    case TAG_ATOMIC: out_fmt(to, "Atomic(%lld)", (long long)pat_atomic_load((int64_t)(intptr_t)&x->u.i)); break;
+    case TAG_GUARD:
+    case TAG_ARC:
+    case TAG_MUTEX:
+    case TAG_RWLOCK: {
+        /* a guard: its lock's value */
+        void *holder = x->tag == TAG_GUARD ? (void *)(intptr_t)SYNC_W(x)[3] : (void *)x;
+        int fresh;
+        void *v = sync_value_box(holder, &fresh);
+        if (x->tag == TAG_MUTEX || x->tag == TAG_RWLOCK) out_str(to, x->tag == TAG_MUTEX ? "Mutex(" : "RwLock(");
+        display_to_stream(v, to);
+        if (x->tag == TAG_MUTEX || x->tag == TAG_RWLOCK) out_str(to, ")");
+        if (fresh) pat_release(v);
+        break;
+    }
+    }
+}
+
+void *pat_ext_method(void *box, const char *name, Slot *args) {
+#ifdef EXT_CORO
+    switch (((Obj *)box)->tag) {
+    case TAG_GEN: return gen_method(box, name, args);
+    case TAG_TASK:
+        if (strcmp(name, "join") == 0) return pat_task_join(box);
+        if (strcmp(name, "detach") == 0) {
+            pat_task_detach(box);
+            return pat_result_ok(pat_box_none());
+        }
+        break;
+    case TAG_FUTURE:
+        if (strcmp(name, "detach") == 0) {
+            pat_future_detach(box);
+            return pat_result_ok(pat_box_none());
+        }
+        break;
+    }
+#endif
+    return NULL;
+}
+
+int pat_ext_is_iterator(void *box) {
+#ifdef EXT_CORO
+    return ((Obj *)box)->tag == TAG_GEN;
+#else
+    return 0;
+#endif
+}
+
+void *pat_ext_next(void *box) {
+#ifdef EXT_CORO
+    return gen_next_result(box);
+#else
+    return NULL;
+#endif
+}
 
 /* ----- the stdlib's C helpers (std.fs is runtime/std/fs.pat) ----- */
 

@@ -213,6 +213,12 @@ enum { TAG_INT = 0, TAG_FLOAT = 1, TAG_BOOL = 2, TAG_STR = 3, TAG_NONE = 4, TAG_
        TAG_CHAN = 38, TAG_ATOMIC = 39,
        /* a generator (u.gen: its GenData, platform.c) */
        TAG_GEN = 40 };
+/* the kinds platform.c owns (tasks, futures, generators, channels, locks,
+ * guards, atomics): the value model reaches them by the pat_ext_*
+ * functions below alone */
+static inline int tag_is_ext(uint64_t t) {
+    return t == TAG_TASK || t == TAG_FUTURE || (t >= TAG_ARC && t <= TAG_GUARD) || (t >= TAG_CHAN && t <= TAG_GEN);
+}
 #define IS_NUM_TAG(t) ((t) >= TAG_I8 && (t) <= TAG_F32)
 #define IS_NUM_INT_TAG(t) ((t) >= TAG_I8 && (t) <= TAG_U64)
 #define IS_NUM_FLOAT_TAG(t) ((t) >= TAG_F16 && (t) <= TAG_F32)
@@ -879,19 +885,15 @@ int64_t pat_fmt_float(double v, int64_t tag, char *out);
 void *pat_format(void *v, void *spec);
 void *pat_fn_new(void *tramp, void *direct, int64_t sig, const char *name, int64_t nargs, const char *kinds);
 void *pat_future_new(void *tramp, Slot *args, int64_t nargs);
-void gen_free(void *gd);
-void *gen_method(void *recv, const char *name, Slot *args);
 int64_t pat_gen_kind(void *gen);
 void *pat_gen_list(void *gen);
 void *pat_gen_new(void *tramp, Slot *args, int64_t nargs, int64_t kind);
-void *pat_gen_next_result(void *gen);
 int64_t pat_gen_resume(void *gen);
 void *pat_gen_take_error(void *gen);
 int64_t pat_gen_value(void *gen);
 void *pat_gen_yield(int64_t item);
 void *pat_gather(void *futures);
 void *pat_spawn_local(void *fut, const char *site);
-int pat_future_local_drop(FutureData *fd);
 void *pat_ge(void *a, void *b);
 int64_t pat_gemm(int64_t kind, int64_t ta, int64_t tb, int64_t m, int64_t n, int64_t k, int64_t xa, int64_t lda, int64_t ya,
                  int64_t ldb, int64_t outa);
@@ -1119,6 +1121,16 @@ _Noreturn void pat_panic_end(char *text) __attribute__((cold));
  * which may add a variant). */
 void pat_core_lock(void);
 void pat_core_unlock(void);
+/* What the value model asks of a box of a kind platform.c owns
+ * (tag_is_ext). pat_ext_drop releases what it holds, the box itself left
+ * to the caller; pat_ext_method gives a method's Result, or NULL for a
+ * name it has not; pat_ext_next, of a box pat_ext_is_iterator says is
+ * one, the next item as Ok(Some(item)), Ok(None) or Err(e). */
+void pat_ext_drop(void *box);
+void pat_ext_display(void *box, Out *to);
+void *pat_ext_method(void *box, const char *name, Slot *args);
+int pat_ext_is_iterator(void *box);
+void *pat_ext_next(void *box);
 const char *pat_str_cstr(void *v);
 void *pat_str_from_cstr(const char *s);
 void *pat_str_lit(const char *s, int64_t n);
@@ -1146,16 +1158,12 @@ void pat_yield_now(void);
 /* added by the cross-file fixup */
 void *box(uint64_t tag);
 void *box_of_bits(char kind, int64_t bits);
-void chan_free(ChanData *ch);
 void *exception_text(const char *type_name, const char *text);
-void guard_release(GuardData *gd);
 void *list_item_box(ListData *ld, int64_t i, int *fresh);
 void list_take(void *list, void *elem);
 void pat_list_append(void *list, void *elem);
 void *pat_list_new(void);
 Slot slot_at(const Slot *items, char kind, int64_t i);
-void *sync_value_box(void *b, int *fresh);
-void task_unbox(TaskData *t);
 
 /* added by the cross-file fixup */
 void *arr_first(ArrayData *ad);
@@ -1184,6 +1192,15 @@ void *pat_result_map_err(void *self, Slot *args, int64_t nargs);
 void pat_mem_report(void);
 
 size_t kind_width(char k);
+
+/* room for one more element in a list */
+static inline void list_grow(ListData *ld) {
+    if (ld->len == ld->cap) {
+        ld->cap = ld->cap == 0 ? 4 : ld->cap * 2;
+        ld->items = (Slot *)realloc(ld->items, (size_t)ld->cap * kind_width(ld->kind));
+        if (!ld->items) pat_panic_msg("out of memory");
+    }
+}
 
 /* ----- what runtime.c and dataframe.c share, inline in both -----
  *
