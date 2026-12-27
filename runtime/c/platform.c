@@ -3008,104 +3008,6 @@ static void files_settle(void) { pat_files_settle(); }
 
 /* ----- std.io ----- */
 
-/* Are n bytes well-formed UTF-8 (no overlong form, no surrogate, nothing
- * past U+10FFFF: Rust's str::from_utf8, the interpreter's test)? 1 or 0. */
-int64_t pat_utf8_valid(const uint8_t *p, int64_t n) {
-    int64_t i = 0;
-    while (i < n) {
-        /* eight ASCII bytes at a time */
-        if (i + 8 <= n) {
-            uint64_t w;
-            memcpy(&w, p + i, 8);
-            if ((w & 0x8080808080808080ULL) == 0) { i += 8; continue; }
-        }
-        uint8_t c = p[i];
-        if (c < 0x80) { i++; continue; }
-        int k;
-        uint32_t cp;
-        if (c >= 0xC2 && c <= 0xDF) { k = 1; cp = c & 0x1F; }
-        else if (c >= 0xE0 && c <= 0xEF) { k = 2; cp = c & 0x0F; }
-        else if (c >= 0xF0 && c <= 0xF4) { k = 3; cp = c & 0x07; }
-        else return 0;
-        for (int j = 1; j <= k; j++) {
-            if (i + j >= n || (p[i + j] & 0xC0) != 0x80) return 0;
-            cp = (cp << 6) | (p[i + j] & 0x3F);
-        }
-        if ((k == 2 && (cp < 0x800 || (cp >= 0xD800 && cp <= 0xDFFF))) || (k == 3 && (cp < 0x10000 || cp > 0x10FFFF)))
-            return 0;
-        i += k + 1;
-    }
-    return 1;
-}
-
-/* The code points of n bytes when they are well-formed UTF-8, else -1:
- * pat_utf8_valid's walk, counting as it goes, so a string made from
- * outside bytes is checked and counted in one pass. */
-int64_t pat_utf8_count_valid(const uint8_t *p, int64_t n) {
-    int64_t i = 0, cps = 0;
-    while (i < n) {
-        /* eight ASCII bytes at a time */
-        if (i + 8 <= n) {
-            uint64_t w;
-            memcpy(&w, p + i, 8);
-            if ((w & 0x8080808080808080ULL) == 0) { i += 8; cps += 8; continue; }
-        }
-        uint8_t c = p[i];
-        cps++;
-        if (c < 0x80) { i++; continue; }
-        int k;
-        uint32_t cp;
-        if (c >= 0xC2 && c <= 0xDF) { k = 1; cp = c & 0x1F; }
-        else if (c >= 0xE0 && c <= 0xEF) { k = 2; cp = c & 0x0F; }
-        else if (c >= 0xF0 && c <= 0xF4) { k = 3; cp = c & 0x07; }
-        else return -1;
-        for (int j = 1; j <= k; j++) {
-            if (i + j >= n || (p[i + j] & 0xC0) != 0x80) return -1;
-            cp = (cp << 6) | (p[i + j] & 0x3F);
-        }
-        if ((k == 2 && (cp < 0x800 || (cp >= 0xD800 && cp <= 0xDFFF))) || (k == 3 && (cp < 0x10000 || cp > 0x10FFFF)))
-            return -1;
-        i += k + 1;
-    }
-    return cps;
-}
-
-/* The bytes from outside the program (a file, a stream, a socket, a
- * terminal, a process) as UTF-8: each ill-formed sequence replaced by
- * U+FFFD, one for each maximal subpart of a well-formed sequence (the
- * Unicode practice Python's errors="replace" and Rust's from_utf8_lossy
- * follow). Writes to dst when it is not NULL; returns the length. */
-int64_t pat_utf8_lossy(const uint8_t *p, int64_t n, uint8_t *dst) {
-    int64_t i = 0, o = 0;
-    while (i < n) {
-        uint8_t c = p[i];
-        int k = 0;
-        uint8_t lo = 0x80, hi = 0xBF;
-        if (c < 0x80) { if (dst) dst[o] = c; o++; i++; continue; }
-        if (c >= 0xC2 && c <= 0xDF) k = 1;
-        else if (c >= 0xE0 && c <= 0xEF) { k = 2; if (c == 0xE0) lo = 0xA0; if (c == 0xED) hi = 0x9F; }
-        else if (c >= 0xF0 && c <= 0xF4) { k = 3; if (c == 0xF0) lo = 0x90; if (c == 0xF4) hi = 0x8F; }
-        int j = 1;
-        if (k > 0) {
-            while (j <= k && i + j < n) {
-                uint8_t b = p[i + j];
-                if (j == 1 ? (b < lo || b > hi) : (b & 0xC0) != 0x80) break;
-                j++;
-            }
-        }
-        if (k > 0 && j == k + 1) {
-            if (dst) memcpy(dst + o, p + i, (size_t)j);
-            o += j;
-            i += j;
-        } else {
-            if (dst) { dst[o] = 0xEF; dst[o + 1] = 0xBF; dst[o + 2] = 0xBD; }
-            o += 3;
-            i += j;
-        }
-    }
-    return o;
-}
-
 /* the word runtime/std/fs.pat keeps standard input's reader in */
 int64_t *pat_stdin_cell(void) {
     static int64_t cell;
@@ -3978,19 +3880,6 @@ void pat_eigh(int64_t n, double *a, double *w) {
 }
 
 #pragma STDC FP_CONTRACT ON
-
-/* An element of packed storage of any kind as a box (a box element: a
- * new reference), and one stored from a box: runtime/std/array.pat's
- * instance at a box type (float16, bfloat16) and its reads of a list. */
-void *pat_array_box(void *items, int64_t kind, int64_t pos) {
-    Slot e = slot_at((Slot *)items, (char)kind, pos);
-    if (kind == 'b') return pat_retain(e.p);
-    return box_of_bits((char)kind, e.i);
-}
-
-void pat_array_put(void *items, int64_t kind, int64_t pos, void *v) {
-    slot_put((Slot *)items, (char)kind, pos, slot_bits(bits_of_box(v, (char)kind)));
-}
 
 /* ----- .npy files (NumPy's format, version 1.0) ----- */
 

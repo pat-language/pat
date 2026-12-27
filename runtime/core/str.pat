@@ -560,7 +560,7 @@ def __str_parse_float(s: str) -> Option[float]:
 
 def __ptr_parse_float(p: ptr[uint8], i: int, j: int) -> Option[float]:
     """`p.parse_float(i, j)`: the float the bytes i to j spell, the whole
-    range (dataframe.c, pat_parse_float_span), or None.
+    range (core.c, pat_parse_float_span), or None.
 
     p: the bytes.
     i: the first.

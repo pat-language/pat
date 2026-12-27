@@ -929,6 +929,10 @@ int64_t *pat_stdin_cell(void);
 int64_t pat_utf8_valid(const uint8_t *p, int64_t n);
 int64_t pat_utf8_count_valid(const uint8_t *p, int64_t n);
 int64_t pat_utf8_lossy(const uint8_t *p, int64_t n, uint8_t *dst);
+/* what pat_parse_float_span (core.c) gives for a text that is no float: a
+ * signaling NaN no text gives */
+#define PARSE_NONE ((int64_t)0x7ff0000000000001LL)
+int64_t pat_parse_float_span(const uint8_t *t, int64_t n);
 int64_t pat_pread_full(int64_t fd, uint8_t *buf, int64_t n, int64_t at);
 int64_t pat_open_read(const char *path);
 void pat_files_settle(void);
