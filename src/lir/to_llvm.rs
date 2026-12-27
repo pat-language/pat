@@ -46,12 +46,13 @@ fn int_pred(cc: IntCC) -> &'static str {
     }
 }
 
-/// A global's name: `@name`, quoted unless a plain identifier.
+/// A global's name: `@name`, quoted unless a plain identifier; a
+/// character of LLVM's own (the \u{1} of `codegen::own_symbol`) as its code.
 fn sym(name: &str) -> String {
     if name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.' || c == '$') && !name.starts_with(|c: char| c.is_ascii_digit()) {
         format!("@{}", name)
     } else {
-        format!("@\"{}\"", name.replace('\\', "\\5C").replace('"', "\\22"))
+        format!("@\"{}\"", name.replace('\\', "\\5C").replace('"', "\\22").replace('\u{1}', "\\01"))
     }
 }
 

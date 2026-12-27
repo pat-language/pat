@@ -669,3 +669,111 @@ fn an_export_runs_its_body_alone() {
         assert!(!text.lines().any(|l| l.contains("call ") && (l.contains("@pat_ensure_init(") || l.contains("@pat_export_leave("))));
     }
 }
+
+/// A program that exports its allocator, memcpy, memset and console: the
+/// library needs what is left of program.txt, and the program's functions
+/// are the strong ones.
+#[test]
+fn an_export_takes_the_place_of_a_runtime_function() {
+    let dir = Dir::new("own");
+    let src = root().join("tests/data/freestanding_allocator.pat");
+    let own = ["malloc", "calloc", "realloc", "free", "memcpy", "memset", "pat_console_write"];
+    for (target, machine) in [("aarch64-none", object::Architecture::Aarch64), ("x86_64-none", object::Architecture::X86_64)] {
+        let lib = dir.0.join("own.a");
+        patc(target, &src, &lib, &[]).unwrap();
+        let bytes = std::fs::read(&lib).unwrap();
+        let (mut defined, mut undefined) = (BTreeSet::new(), BTreeSet::new());
+        for (name, o) in &read_archive(&bytes).0 {
+            let (d, u) = read_object(name, o, machine);
+            if name == "prog.o" {
+                let f = object::File::parse(*o).unwrap();
+                for n in own {
+                    assert!(f.symbols().any(|s| s.name() == Ok(n) && s.is_definition() && s.is_global() && !s.is_weak()), "{} for {}", n, target);
+                }
+            }
+            defined.extend(d);
+            undefined.extend(u);
+        }
+        let needed: BTreeSet<String> = undefined.difference(&defined).cloned().collect();
+        assert_eq!(needed, ["pat_exit_now", "pat_panic_end"].map(String::from).into(), "{}", target);
+    }
+}
+
+/// An export of a name the runtime calls has the C signature; a name of
+/// the runtime's own is refused.
+#[test]
+fn an_export_the_runtime_calls_has_the_c_signature() {
+    let dir = Dir::new("signatures");
+    let compile = |def: &str, body: &str| {
+        let src = dir.0.join("s.pat");
+        std::fs::write(&src, format!("\"\"\"One.\"\"\"\n\nexport def {}:\n    \"\"\"An export.\"\"\"\n    {}\n\ndef main():\n    \"\"\"Run.\"\"\"\n    print([1])\n", def, body)).unwrap();
+        let _ = std::fs::remove_file(dir.0.join("s.a"));
+        patc("aarch64-none", &src, &dir.0.join("s.a"), &[])
+    };
+    for (def, body) in [
+        ("malloc(n: int) -> ptr[uint8]", "return null()"),
+        ("malloc(n: uint64) -> ptr[int]", "return null()"),
+        ("memset(p: ptr[uint8], c: int32, n: uint64) -> ptr[uint8]", "return p"),
+        ("memcmp(a: ptr[uint8], b: ptr[uint8], n: int) -> int32", "return int32(0)"),
+        ("floor(x: float) -> float", "return x"),
+        ("pat_exit_now(code: int) -> none", "pass"),
+        ("read_file(p: ptr[uint8]) -> int", "return 1"),
+    ] {
+        compile(def, body).unwrap_or_else(|e| panic!("{}: {}", def, e));
+    }
+    for (def, body, says) in [
+        ("malloc(n: int32) -> ptr[uint8]", "return null()", "whose signature is (int or uint64) -> ptr[T]"),
+        ("malloc(n: int) -> int", "return n", "whose signature is (int or uint64) -> ptr[T]"),
+        ("malloc() -> ptr[uint8]", "return null()", "whose signature is (int or uint64) -> ptr[T]"),
+        ("memset(p: ptr[uint8], c: int, n: int) -> ptr[uint8]", "return p", "whose signature is (ptr[T], int32, int or uint64) -> ptr[T]"),
+        ("pat_panic_end(text: str) -> none", "pass", "whose signature is (ptr[T]) -> none"),
+        ("floorf(x: float) -> float", "return x", "whose signature is (float32) -> float32"),
+        ("pat_retain(p: int) -> int", "return p", "which a program does not replace"),
+        ("pat_main() -> int", "return 1", "which a program does not replace"),
+        ("snprintf(p: ptr[uint8]) -> int32", "return int32(1)", "which a program does not replace"),
+    ] {
+        let e = compile(def, body).expect_err(def);
+        assert!(e.contains("s.pat:3:1: error: export `") && e.contains(says), "{}: {}", def, e);
+    }
+
+    // C's callers of a _Noreturn function have nothing after the call: it
+    // ends in a trap
+    compile("pat_exit_now(code: int) -> none", "pass").unwrap();
+    let text = std::fs::read_to_string(dir.0.join("s.a.ll")).unwrap();
+    let body = text.split("\ndefine ").find(|d| d.lines().next().unwrap().contains("01pat_exit_now\"")).unwrap();
+    let body = &body[..body.find("\n}").unwrap()];
+    assert!(body.contains("@llvm.trap()") && !body.contains("ret "), "{}", body);
+}
+
+/// A loop that fills or copies memory stays one: LLVM calls no memset or
+/// memcpy for it, which may be the function it is in. The program's
+/// functions say so themselves: a compile without `-fno-builtin` agrees.
+#[test]
+fn a_loop_over_memory_calls_no_function_on_memory() {
+    let dir = Dir::new("loops");
+    let mut src = String::from("\"\"\"Loops.\"\"\"\n");
+    let mut names = Vec::new();
+    for (k, t, zero) in [("byte", "uint8", "uint8(0)"), ("word", "int", "0"), ("vector", "simd[uint8, 16]", "simd(uint8(0))"), ("wide", "simd[uint64, 4]", "simd(uint64(0))")] {
+        let doc = "    \"\"\"A loop.\n\n    p: where.\n    q: from.\n    n: how many.\n    \"\"\"\n    unsafe:\n";
+        src += &format!("\nexport def fill_{k}(p: ptr[{t}], q: ptr[{t}], n: int) -> none:\n{doc}        var z: {t} = {zero}\n        for i in range(n):\n            p[i] = z\n");
+        src += &format!("\nexport def copy_{k}(p: ptr[{t}], q: ptr[{t}], n: int) -> none:\n{doc}        for i in range(n):\n            p[i] = q[i]\n");
+        src += &format!("\nexport def few_{k}(p: ptr[{t}], q: ptr[{t}], n: int) -> none:\n{doc}        var z: {t} = {zero}\n        for i in range(64):\n            p[i] = z\n");
+        names.extend([format!("fill_{k}"), format!("copy_{k}"), format!("few_{k}")]);
+    }
+    src += "\nexport def fill_data(p: ptr[int], n: int) -> none:\n    \"\"\"A loop.\n\n    p: where.\n    n: how many.\n    \"\"\"\n    unsafe:\n        for i in range(n):\n            p.set_data(i, 0)\n\ndef main():\n    \"\"\"Run.\"\"\"\n    print(1)\n";
+    names.push("fill_data".into());
+    let file = dir.0.join("l.pat");
+    std::fs::write(&file, &src).unwrap();
+    for target in ["aarch64-none", "x86_64-none"] {
+        let obj = dir.0.join("l.o");
+        patc(target, &file, &obj, &[]).unwrap();
+        let bytes = std::fs::read(&obj).unwrap();
+        for n in &names {
+            let refs = references(&bytes, n);
+            assert!(!refs.iter().any(|s| s.starts_with("mem") || s == "bzero"), "{} for {}: {:?}", n, target, refs);
+        }
+        let ll = std::fs::read_to_string(dir.0.join("l.o.ll")).unwrap();
+        assert!(ll.lines().any(|l| l.starts_with("attributes #0 = {") && l.contains("\"no-builtins\"")), "{}", target);
+        assert!(ll.lines().filter(|l| l.starts_with("define ")).all(|l| l.contains(" #0 {")), "{}", target);
+    }
+}

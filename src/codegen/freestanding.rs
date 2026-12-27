@@ -94,6 +94,133 @@ const FLAGS: &[&str] = &[
 /// The functions the program's boot code gives.
 const PROGRAM_SYMBOLS: &str = include_str!("../../runtime/c/freestanding/program.txt");
 
+/// The C signatures of the functions the runtime or the compiled program
+/// calls by name and a kernel may define, program.txt's and support.c's: an
+/// `export def` of one takes its place. The result, then the parameters: p a
+/// pointer, n a `size_t`, l an `int64_t`, i an `int`, d a `double`, f a
+/// `float`, v nothing, V `_Noreturn void`.
+const SIGNATURES: &[(&str, &str)] = &[
+    ("malloc", "pn"),
+    ("calloc", "pnn"),
+    ("realloc", "ppn"),
+    ("free", "vp"),
+    ("pat_console_write", "vlpl"),
+    ("pat_exit_now", "Vl"),
+    ("pat_panic_end", "Vp"),
+    ("memcpy", "pppn"),
+    ("memmove", "pppn"),
+    ("memset", "ppin"),
+    ("memcmp", "ippn"),
+    ("bcmp", "ippn"),
+    ("memchr", "ppin"),
+    ("strlen", "np"),
+    ("strcmp", "ipp"),
+    ("strncmp", "ippn"),
+    ("strchr", "ppi"),
+    ("strcspn", "npp"),
+    ("strpbrk", "ppp"),
+    ("strstr", "ppp"),
+    ("strdup", "pp"),
+    ("strtoll", "lppi"),
+    ("strtod", "dpp"),
+    ("fabs", "dd"),
+    ("copysign", "ddd"),
+    ("sqrt", "dd"),
+    ("sqrtf", "ff"),
+    ("trunc", "dd"),
+    ("floor", "dd"),
+    ("ceil", "dd"),
+    ("nearbyint", "dd"),
+    ("rint", "dd"),
+    ("round", "dd"),
+    ("roundeven", "dd"),
+    ("truncf", "ff"),
+    ("floorf", "ff"),
+    ("ceilf", "ff"),
+    ("nearbyintf", "ff"),
+    ("rintf", "ff"),
+    ("roundf", "ff"),
+    ("roundevenf", "ff"),
+    ("fmax", "ddd"),
+    ("fmin", "ddd"),
+    ("fma", "dddd"),
+    ("fmaf", "ffff"),
+    ("nanf", "fp"),
+    ("frexp", "ddp"),
+    ("ldexp", "ddi"),
+    ("fmod", "ddd"),
+    ("pat_usable_size", "np"),
+    ("pat_core_lock", "v"),
+    ("pat_core_unlock", "v"),
+    ("pat_ext_drop", "vp"),
+    ("pat_ext_display", "vpp"),
+    ("pat_ext_method", "pppp"),
+    ("pat_ext_is_iterator", "ip"),
+    ("pat_ext_next", "pp"),
+    ("pat_ptr_debug_flag", "i"),
+    ("pat_exit", "vl"),
+    ("pat_ensure_init", "v"),
+    ("pat_start", "l"),
+];
+
+/// Whether C calls an exported function of that name as `_Noreturn`.
+pub(crate) fn noreturn(symbol: &str) -> bool {
+    SIGNATURES.iter().any(|(n, s)| *n == symbol && s.starts_with('V'))
+}
+
+/// An exported function whose name the runtime or the compiler calls has
+/// the C function's signature, or the error, at the function's place:
+/// `runtime` tells the names of the runtime that no program defines.
+fn check_exports(exports: &[(&crate::mir::MirFunc, Span)], runtime: &dyn Fn(&str) -> bool, target: &Freestanding) -> Result<(), String> {
+    use crate::ast::{ffi_kind_of, FfiKind, ParamKind, TypeExpr};
+    let mut errors = Vec::new();
+    for (f, span) in exports {
+        let name = export_symbol(&f.name);
+        let what = match SIGNATURES.iter().find(|(n, _)| *n == name) {
+            None if runtime(name) => format!("export `{}`: the runtime has a function of that name, which a program does not replace; give this one another", name),
+            None => continue,
+            Some((_, sig)) => {
+                let fits = |c: char, t: &Option<TypeExpr>| match (c, ffi_kind_of(t)) {
+                    ('p', Some(FfiKind::Ptr { owned: false })) | ('d', Some(FfiKind::Float)) | ('f', Some(FfiKind::Float32)) | ('v' | 'V', Some(FfiKind::None)) => true,
+                    // `int` or `uint64`; `int32` or `uint32`
+                    ('n' | 'l', Some(FfiKind::Int)) => true,
+                    ('i', Some(FfiKind::IntN { bits: 32, .. })) => true,
+                    _ => false,
+                };
+                let params: Vec<&Option<TypeExpr>> = f
+                    .params
+                    .iter()
+                    .filter_map(|p| match &p.kind {
+                        ParamKind::Normal { ty, .. } => Some(ty),
+                        _ => None,
+                    })
+                    .collect();
+                let mut c = sig.chars();
+                let ret = c.next().unwrap();
+                let c: Vec<char> = c.collect();
+                if fits(ret, &f.ret) && params.len() == f.params.len() && params.len() == c.len() && c.iter().zip(&params).all(|(c, t)| fits(*c, t)) {
+                    continue;
+                }
+                let word = |c: &char| match c {
+                    'p' => "ptr[T]",
+                    'n' => "int or uint64",
+                    'l' => "int",
+                    'i' => "int32",
+                    'd' => "float",
+                    'f' => "float32",
+                    _ => "none",
+                };
+                format!("export `{}`: the runtime calls the C function of that name, whose signature is ({}) -> {}", name, c.iter().map(word).collect::<Vec<_>>().join(", "), word(&ret))
+            }
+        };
+        errors.push(match crate::modules::file_name(span.file) {
+            Some(file) => format!("{}:{}:{}: error: {}", file, span.line, span.col, what),
+            None => format!("{}:{}: the {} target: {}", span.line, span.col, target.name, what),
+        });
+    }
+    if errors.is_empty() { Ok(()) } else { Err(errors.join("\n")) }
+}
+
 fn program_symbols() -> impl Iterator<Item = &'static str> {
     PROGRAM_SYMBOLS.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#'))
 }
@@ -208,28 +335,52 @@ fn build_in(mir: &crate::mir::MirModule, out: &Path, target: &Freestanding, arch
         there.extend(defined.iter().cloned());
         index.push(defined);
     }
-    let mut exports: Vec<&str> = Vec::new();
+    let mut exports: Vec<(&crate::mir::MirFunc, Span)> = Vec::new();
+    // the runtime's own names
+    let runtime_defines = there.clone();
     for s in &mir.stmts {
         match &s.kind {
             MirStmtKind::Extern { fns, .. } => there.extend(fns.iter().filter(|f| !f.name.starts_with("__c_")).map(|f| extern_symbol(&f.name).to_string())),
-            MirStmtKind::FuncDef(f) if f.is_export => exports.push(export_symbol(&f.name)),
+            MirStmtKind::FuncDef(f) if f.is_export => exports.push((f, s.span)),
             _ => {}
         }
     }
+
+    let own_externs: HashSet<&str> = mir
+        .stmts
+        .iter()
+        .filter_map(|s| match &s.kind {
+            MirStmtKind::Extern { fns, .. } => Some(fns),
+            _ => None,
+        })
+        .flatten()
+        .filter(|f| !f.name.starts_with("__c_"))
+        .map(|f| extern_symbol(&f.name))
+        .collect();
+    let symbols_of: Vec<String> = exports.iter().map(|(f, _)| super::own_symbol(&f.name)).collect();
 
     lir::record_sites(true);
     let lowered = super::llvmir::lower_module_ll(mir);
     lir::record_sites(false);
     let mut lm = lowered?;
-    let mut keep = vec!["pat_main", "pat_init", "pat_top"];
-    keep.extend(exports);
+    let entries = ["pat_main", "pat_init", "pat_top"];
+    // a function of the runtime's: its C sources define it, or the
+    // compiled program calls it
+    let runtime = |n: &str| entries.contains(&n) || n == "pat_main_throws" || runtime_defines.contains(n) || (!own_externs.contains(n) && lm.externs.iter().any(|(e, _)| e == n));
+    check_exports(&exports, &runtime, target)?;
+    there.extend(exports.iter().map(|(f, _)| export_symbol(&f.name).to_string()));
+    let mut keep = entries.to_vec();
+    keep.extend(symbols_of.iter().map(String::as_str));
     check(&lm, &keep, &there, target)?;
     lm.internalize(&keep);
     // every value of the program and the runtime is at a multiple of its
     // width (std.table's scanners, the exception, are refused)
     lm.natural = true;
 
-    let attrs = format!("{} {}", super::clang_fn_attrs_of(Command::new(cc).args(&flags)), target.attrs);
+    // "no-builtins": a loop that fills or copies stays a loop, where LLVM
+    // else calls memset or memcpy, which may be the function it is in
+    // (`-fno-builtin` is not read for LLVM IR)
+    let attrs = format!("{} {} \"no-builtins\"", super::clang_fn_attrs_of(Command::new(cc).args(&flags)), target.attrs);
     // the object names its source: not the output's path, so that the same
     // program gives the same bytes
     let ir = format!("source_filename = \"prog\"\ntarget triple = \"{}\"\n{}", target.triple, lir::to_llvm::module_text_for(&lm, attrs.trim())?);
@@ -437,6 +588,45 @@ fn feature(symbol: &str, module: Option<Option<String>>, called: Option<String>)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// SIGNATURES has every function a kernel may define: program.txt's,
+    /// and support.c's weak ones with the types of their C definitions.
+    #[test]
+    fn the_signatures_are_support_cs() {
+        // variadic, or of 128-bit integers: C's alone
+        let not_pats = ["snprintf", "__lshrti3", "__ashlti3"];
+        let letter = |t: &str| {
+            let has = |w: &str| t.split_whitespace().any(|x| x == w);
+            match () {
+                _ if t.contains('*') => 'p',
+                _ if has("size_t") => 'n',
+                _ if has("int64_t") || has("long") => 'l',
+                _ if has("int") => 'i',
+                _ if has("double") => 'd',
+                _ if has("float") => 'f',
+                _ if has("void") => 'v',
+                _ => panic!("the C type of `{}`", t),
+            }
+        };
+        let mut seen: HashSet<String> = program_symbols().map(String::from).collect();
+        for line in include_str!("../../runtime/c/freestanding/support.c").lines().filter_map(|l| l.strip_prefix("WEAK ")) {
+            let (head, rest) = line.split_once('(').unwrap();
+            let at = head.rfind(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).unwrap() + 1;
+            let name = &head[at..];
+            if not_pats.contains(&name) {
+                continue;
+            }
+            let mut sig = String::from(letter(&head[..at]));
+            let params = rest.split(')').next().unwrap();
+            if params != "void" {
+                sig.extend(params.split(',').map(letter));
+            }
+            assert_eq!(SIGNATURES.iter().find(|(n, _)| *n == name).map(|(_, s)| *s), Some(sig.as_str()), "{}", name);
+            seen.insert(name.to_string());
+        }
+        let ours: HashSet<String> = SIGNATURES.iter().map(|(n, _)| n.to_string()).collect();
+        assert_eq!(ours, seen);
+    }
 
     /// The index gives the place of each symbol's member, the members
     /// start at even places.

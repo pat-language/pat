@@ -40,6 +40,14 @@ which `pat_ensure_init` calls last; `pat_main` is `main` alone (the
 hosted library's split, `BuildCtx::boot_code` beside
 `BuildCtx::library`).
 
+An export of a name of `program.txt` or of `support.c`'s weak functions
+takes that function's place; `SIGNATURES` (`src/codegen/freestanding.rs`)
+holds each C signature, compared with `support.c`'s text. In the LIR an
+export's symbol is apart from the C function of its name
+(`codegen::own_symbol`): the calls keep C's signature, and the object has
+one symbol. Every function carries `"no-builtins"`, so LLVM's loop idioms
+make no call of `memset` in the function that defines it.
+
 The LIR module of this target is `natural`: LLVM is told that each access is
 at a multiple of its width (hosted IR says `align 1`), and a program's own
 `ptr[T]` access is a relaxed atomic (`monotonic`), the same instruction as

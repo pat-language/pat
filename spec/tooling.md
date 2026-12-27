@@ -864,7 +864,8 @@ The library leaves these functions undefined, and no other
 | `_Noreturn void pat_panic_end(char *text)` | ends the program after a panic, `text` its message; the drops of the values in use have run |
 
 A function the program declares in an `extern "C"` block is the kernel's
-too.
+too, one of the C library's that the library does not bring (`labs`)
+among them.
 
 Every other function the library brings from outside pat is a default, a
 weak definition: one of the same name in the kernel takes its place
@@ -887,6 +888,52 @@ called by the program itself, functions of
 `runtime/c/freestanding/object.txt`. A float's `sqrt` is an instruction on
 both processors; `floor`, `fma` and the other roundings are on aarch64,
 and calls on x86-64.
+
+### A runtime function written in pat
+
+An `export def` of one of these names, the kernel's or a default, is the
+function the runtime and the compiled program call: the boot code gives the
+others.
+
+```pat
+export def memset(p: ptr[uint8], c: int32, n: uint64) -> ptr[uint8]:
+    """Fill."""
+    unsafe:
+        for i in range(int(n)):
+            p[i] = uint8(int(c) & 255)
+        return p
+```
+
+Its signature is C's, or patc refuses the program: a `ptr[T]` of any `T`
+for a pointer, `int` or `uint64` for `size_t` and `int64_t`, `int32` or
+`uint32` for `int`, `float` for `double`, `float32` for `float`, `-> none`
+for `void`. A variadic function (`snprintf`) and those of 128-bit integers
+are C's to define, and every other function of the runtime (`pat_retain`,
+`pat_main`) keeps its name to itself: an export that takes it is refused.
+
+- **The body of `malloc`, `calloc`, `realloc` or `free` allocates
+  nothing**, or it calls itself without end. patc does not check it. The
+  code that is safe is that of a function called before the initialization
+  ("Start and end"), and `malloc` is one: `pat_ensure_init` calls it before
+  the module's variables are set. The allocator's state is therefore in
+  memory it reaches by address (`ptr_at`, a pointer that an `extern "C"`
+  function gives); a constant of the module that is a literal (`HEAP =
+  0x46000000`), above the first top-level statement that calls a
+  function, is readable throughout.
+- **The body of `memcpy`, `memset` and the others on bytes** copies and
+  fills with loops over `p[i]`, of scalars or of `simd` values: the
+  compiler makes no call of `memset` or `memcpy` out of a loop on this
+  target. A string or a list used there calls them.
+- **`pat_exit_now` and `pat_panic_end` do not return.** One written in pat
+  that reaches its end stops the processor on a trap (`brk`, `ud2`), an
+  exception for the kernel's handler. `pat_panic_end` gets the text as a
+  `ptr[uint8]`, NUL-terminated, and may be called when memory is out: it
+  allocates nothing.
+- `pat_console_write` is called while a value is being printed: a `print`
+  in it starts the same call again.
+
+Another target gives these names no such meaning: there the function takes
+the C library's place in the whole process, or the link fails.
 
 ### Start and end
 

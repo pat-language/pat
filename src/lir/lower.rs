@@ -7382,7 +7382,7 @@ impl<M: Module> Codegen<M> {
         }
         let func_id = self
             .module
-            .declare_function(crate::codegen::export_symbol(&f.name), Linkage::Export, &sig)
+            .declare_function(&crate::codegen::own_symbol(&f.name), Linkage::Export, &sig)
             .map_err(|e| e.to_string())?;
         let mut ctx: Context = self.module.make_context();
         ctx.func.signature = sig;
@@ -7452,7 +7452,12 @@ impl<M: Module> Codegen<M> {
             if rtv.repr == Repr::Boxed {
                 self.release(&mut builder, r)?;
             }
-            builder.ins().return_(&[]);
+            if boot_code && crate::codegen::freestanding_noreturn(crate::codegen::export_symbol(&f.name)) {
+                // C's callers have nothing after the call
+                builder.ins().trap(crate::lir::compat::TrapCode::unwrap_user(1));
+            } else {
+                builder.ins().return_(&[]);
+            }
         } else if let Some(n) = crate::codegen::num_of_type_expr(&f.ret) {
             let v = self.tv_to_raw(&mut builder, rtv, true, Repr::Fix(n))?;
             let c = Self::num_to_ffi(&mut builder, v, ret);

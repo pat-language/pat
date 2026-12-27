@@ -9,6 +9,7 @@
 
 mod clif;
 mod freestanding;
+pub(crate) use freestanding::noreturn as freestanding_noreturn;
 pub use freestanding::{freestanding_target, Freestanding, FREESTANDING};
 pub use clif::JitProgram;
 pub(crate) mod layout;
@@ -2746,6 +2747,17 @@ fn gen_pymodule_c(mir: &crate::mir::MirModule, module_name: &str) -> Result<Stri
 /// `__entry__.name` in the entry module).
 pub(crate) fn export_symbol(name: &str) -> &str {
     name.rsplit('.').next().unwrap_or(name)
+}
+
+/// An exported function's name in the LIR. For a target without an
+/// operating system it is apart from the C function of the same name that
+/// the runtime and the compiled program call (`malloc`, `memset`): the two
+/// meet as one symbol in the object, and a call keeps the C signature it is
+/// written with, whatever fitting types the program chose. LLVM writes a
+/// name after \u{1} as it is.
+pub(crate) fn own_symbol(name: &str) -> String {
+    let symbol = export_symbol(name);
+    if build_ctx().boot_code { format!("\u{1}{}", symbol) } else { symbol.to_string() }
 }
 
 /// `ndarray[T, N]` as written, from an export's storage kind and rank.
