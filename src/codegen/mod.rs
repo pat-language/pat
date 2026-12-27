@@ -3622,6 +3622,7 @@ pub(crate) fn global_consts(stmts: &[crate::mir::MirStmt], top: &[crate::mir::Mi
             _ => None,
         })
         .collect();
+    let texts = TextFuncs::new(stmts);
     let mut early_reads: HashSet<String> = HashSet::new();
     let mut pending: Vec<String> = Vec::new();
     let mut runs = false;
@@ -3637,7 +3638,7 @@ pub(crate) fn global_consts(stmts: &[crate::mir::MirStmt], top: &[crate::mir::Mi
         }
         names(s, &mut pending);
         if !runs {
-            crate::mir_expr::each_stmt_expr(s, &mut |e| runs |= !runs_no_code(e));
+            crate::mir_expr::each_stmt_expr(s, &mut |e| runs |= !runs_no_code(e, &texts));
             if !runs {
                 continue;
             }
@@ -3876,8 +3877,8 @@ pub(crate) fn converted_literal(e: &crate::mir::MirExpr) -> Option<crate::mir::M
     Some(crate::mir::MirExpr { kind, ty: e.ty.clone(), span: e.span })
 }
 
-/// A top-level table: a binding to a list literal of scalar constants
-/// that nothing changes (global_tables). `NAME[i]` is a load from its
+/// A top-level table: a binding to a list literal of scalar constants, or
+/// to a constant text's characters or bytes, that nothing changes (global_tables). `NAME[i]` is a load from its
 /// elements as module data and `len(NAME)` its length; the list value
 /// is still made by the binding's statement, for every other use.
 #[derive(Clone, Debug)]
@@ -3936,7 +3937,8 @@ fn table_elem_bits(e: &crate::mir::MirExpr, t: &crate::check::Type) -> Option<i6
 /// The top-level tables (GlobalTable): a binding without `var` to a
 /// list literal of 1 to TABLE_MAX_BYTES / width constant expressions
 /// (`fold`) of one scalar type (int, float, bool, char, a fixed-width type
-/// but float16 and bfloat16), or to one repeated (`[7] * 64`), bound once, whose name the whole program uses only to
+/// but float16 and bfloat16), or to one repeated (`[7] * 64`), or to the
+/// characters or bytes of a constant text (TextFuncs::table), bound once, whose name the whole program uses only to
 /// read: as the list of an element read (`__list_get__T`, `__list_len__T`
 /// and the reads a versioned loop hoists), or passed to a function's
 /// shared parameter that its body uses the same way (followed through
@@ -3957,14 +3959,27 @@ pub(crate) fn global_tables(stmts: &[crate::mir::MirStmt], top: &[crate::mir::Mi
         top_bindings(s, &mut |n| *bound.entry(n.to_string()).or_default() += 1);
     }
     let known = constants(top);
+    let texts = TextFuncs::new(stmts);
+    let mut strs: HashMap<&str, &str> = HashMap::new();
     let mut cands: HashMap<String, (usize, GlobalTable)> = HashMap::new();
     for (at, s) in top.iter().enumerate() {
-        if let MirStmtKind::Let { mutable: false, name, value } = &s.kind {
-            if bound.get(name) == Some(&1) {
-                if let Some(t) = table_of(value, &|n| known.get(n).filter(|(i, _)| *i < at).map(|(_, e)| e)) {
+        match &s.kind {
+            MirStmtKind::Let { mutable: false, name, value } if bound.get(name) == Some(&1) => {
+                if let crate::mir::MirExprKind::Str(text) = &value.kind {
+                    strs.insert(name, text);
+                }
+                let table = table_of(value, &|n| known.get(n).filter(|(i, _)| *i < at).map(|(_, e)| e));
+                if let Some(t) = table.or_else(|| texts.table(value, &strs)) {
                     cands.insert(name.clone(), (at, t));
                 }
             }
+            // a text's constant by another name (`TITLE = NAME`)
+            MirStmtKind::BorrowRef { mutable: false, from, to } | MirStmtKind::Move { mutable: false, from, to } if bound.get(to) == Some(&1) => {
+                if let Some(text) = strs.get(from.as_str()).copied() {
+                    strs.insert(to, text);
+                }
+            }
+            _ => {}
         }
     }
     if cands.is_empty() {
@@ -4034,7 +4049,7 @@ pub(crate) fn global_tables(stmts: &[crate::mir::MirStmt], top: &[crate::mir::Mi
                 return false;
             }
             let mut runs = false;
-            crate::mir_expr::each_stmt_expr(s, &mut |e| runs |= !runs_no_code(e));
+            crate::mir_expr::each_stmt_expr(s, &mut |e| runs |= !runs_no_code(e, &texts));
             runs
         });
         out.insert(n, t);
@@ -4117,10 +4132,65 @@ fn table_of<'a>(value: &crate::mir::MirExpr, known: &dyn Fn(&str) -> Option<&'a 
     Some(GlobalTable { bytes: bytes.repeat(times), width, len: len as i64, repr, early: false })
 }
 
+/// The library's functions that give a text's elements as a list, among
+/// those a program has: `list("…")` (`__list_from__str_char`),
+/// `encode_utf8("…")` of std.crypto and `embed_bytes("path")` as lowered
+/// (`__embed_bytes` of the bytes in hexadecimal). A program's own function
+/// of such a name is not one.
+struct TextFuncs(Vec<&'static str>);
+
+impl TextFuncs {
+    fn new(stmts: &[crate::mir::MirStmt]) -> TextFuncs {
+        let mut own = vec!["__list_from__str_char", "encode_utf8", "__embed_bytes"];
+        own.retain(|n| {
+            stmts.iter().any(|s| matches!(&s.kind, crate::mir::MirStmtKind::FuncDef(f)
+                if f.name == *n && f.body.stmts.first().is_some_and(|b| library_index_of_file(b.span.file).is_some())))
+        });
+        TextFuncs(own)
+    }
+
+    /// The function a call names and its argument, when it is one of them.
+    fn of<'a>(&self, e: &'a crate::mir::MirExpr) -> Option<(&'static str, &'a crate::mir::MirExpr)> {
+        use crate::mir::MirExprKind as K;
+        let K::Call { func, args, keywords } = &e.kind else { return None };
+        let (K::Name(f), [text], []) = (&func.kind, args.as_slice(), keywords.as_slice()) else { return None };
+        Some((self.0.iter().find(|n| *n == f)?, text))
+    }
+
+    /// The table of a text's elements (global_tables): the call's argument
+    /// is a string literal, or a constant bound to one (`strs`).
+    fn table(&self, value: &crate::mir::MirExpr, strs: &std::collections::HashMap<&str, &str>) -> Option<GlobalTable> {
+        use crate::check::Type;
+        use crate::mir::MirExprKind as K;
+        let (func, arg) = self.of(value)?;
+        let text = match &arg.kind {
+            K::Str(s) => s.as_str(),
+            K::Name(n) => strs.get(n.as_str()).copied()?,
+            _ => return None,
+        };
+        let (elem, bytes) = match func {
+            "encode_utf8" => (Type::Num(crate::num::Num::U8), text.as_bytes().to_vec()),
+            "__embed_bytes" => {
+                let digit = |b: u8| (b as char).to_digit(16);
+                let byte = |p: &[u8]| Some((digit(p[0])? * 16 + digit(p[1])?) as u8);
+                (Type::Num(crate::num::Num::U8), text.as_bytes().chunks_exact(2).map(byte).collect::<Option<Vec<u8>>>()?)
+            }
+            _ => (Type::Char, text.chars().flat_map(|c| (c as i64).to_le_bytes()).collect()),
+        };
+        let (repr, width) = ptr_elem(&elem).ok()?;
+        if bytes.len() > TABLE_MAX_BYTES {
+            return None;
+        }
+        let len = bytes.len() as i64 / width;
+        Some(GlobalTable { bytes, width, len, repr, early: false })
+    }
+}
+
 /// Does evaluating an expression's node run none of the program's code
 /// (a literal, a name, an operator on scalars or strings, a list or a
-/// tuple)? A call, a method, a class's operator may.
-fn runs_no_code(e: &crate::mir::MirExpr) -> bool {
+/// tuple, a text's elements as a list: TextFuncs)? A call, a method, a
+/// class's operator may.
+fn runs_no_code(e: &crate::mir::MirExpr, texts: &TextFuncs) -> bool {
     use crate::check::Type;
     use crate::mir::MirExprKind as K;
     let plain = |x: &crate::mir::MirExpr| matches!(x.ty.as_ref().map(strip_qual), Some(Type::Int | Type::Float | Type::Bool | Type::Char | Type::Str | Type::Num(_)));
@@ -4131,7 +4201,7 @@ fn runs_no_code(e: &crate::mir::MirExpr) -> bool {
         K::Compare { operands, .. } => operands.iter().all(plain),
         K::BoolOp { values, .. } => values.iter().all(plain),
         K::Cond { .. } => true,
-        K::Call { .. } => converted_literal(e).is_some(),
+        K::Call { .. } => texts.of(e).is_some() || converted_literal(e).is_some(),
         _ => false,
     }
 }

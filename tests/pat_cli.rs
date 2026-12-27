@@ -13845,3 +13845,22 @@ fn a_nul_inside_a_text_in_every_mode() {
     let src = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/str/nul.pat")).unwrap();
     runs_in_every_mode("text_nul", &src, "4 0 z y\n[y, z, é] [z] yy\n0 233\n");
 }
+
+/// A module constant bound to a text's characters or bytes
+/// (tests/data/tables/texts.pat: `list("…")`, `encode_utf8("…")` of
+/// std.crypto, `embed_bytes("path")`) reads the same in every mode, and a
+/// function that reads one ahead of its statement is a NameError. A
+/// module's own function named `encode_utf8` keeps its result.
+#[test]
+fn constant_texts_in_every_mode() {
+    let src = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/tables/texts.pat")).unwrap();
+    let codes: String = "a\n\t\"\\é漢😀\0z".chars().map(|c| format!("{}\n", c as u32)).collect();
+    let want = "[a, \n, \t, \", \\, é, 漢, 😀, \0, z] 10 true z 0\n[195, 169, 230, 188, 162, 240, 159, 152, 128, 0, 122] 11 122 true\n[107, 101, 114, 110, 101, 108, 32, 195, 169] 1037 0 [] 0 []\n44 91 10 [112, 97, 99]\n".to_string() + &codes + "[a, b, c] b\nNone b true\n";
+    runs_in_every_mode("texts", &src, &want);
+    let own = "\"\"\"Its own.\"\"\"\n\ndef encode_utf8(s: str) -> list[uint8]:\n    \"\"\"Lengths.\n\n    s: a text.\n    returns: its length.\n    \"\"\"\n    return [uint8(s.byte_len())]\n\nB = encode_utf8(\"abc\")\n\ndef main():\n    \"\"\"Run.\"\"\"\n    print(B[0], len(B))\n";
+    runs_in_every_mode("texts_own", own, "3 1\n");
+    let early = "\"\"\"Early.\"\"\"\n\ndef first() -> char:\n    \"\"\"One.\n\n    returns: a character.\n    \"\"\"\n    return TABLE[0]\n\nprint(first())\nTABLE = list(\"ab\")\n\ndef main():\n    \"\"\"Run.\"\"\"\n    print(first())\n";
+    for (mode, ok, _, err) in in_every_mode("texts_early", early) {
+        assert!(mode == "check" || !ok && err.contains("NameError"), "{}: {}", mode, err);
+    }
+}

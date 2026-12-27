@@ -138,6 +138,21 @@ module, in dependency order, before the entry's `main`):
   a `var` or `own` argument, an alias `u = BITCNT`, a lambda that
   returns it) leaves it an ordinary list, read through the list's code.
   Declare it `private` when only its own module should see it.
+  A constant text gives a table too, of its characters or of its bytes:
+  a binding to `list("…")` (`list[char]`), to `encode_utf8("…")` of
+  std.crypto (`list[uint8]`), the text a string literal or a constant
+  bound to one, or to `embed_bytes("path")`. The characters take 8 bytes
+  each, the bytes one. A kernel's message, sent before anything is
+  initialized (spec/tooling.md):
+
+  ```pat
+  BANNER = encode_utf8("booting\n")
+
+  export def banner() -> none:
+      """Send the message."""
+      for c in BANNER:
+          send(c)
+  ```
 - **No top-level calls.** Initialization that computes (reading a config
   file, building a cache) belongs in `main()` or in a function `main()`
   calls — not in statements that run at import. A module should be

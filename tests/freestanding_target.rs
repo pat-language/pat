@@ -1136,3 +1136,80 @@ fn a_loop_over_memory_calls_no_function_on_memory() {
         assert!(ll.lines().filter(|l| l.starts_with("define ")).all(|l| l.contains(" #0 {")), "{}", target);
     }
 }
+
+/// A constant text's bytes (`encode_utf8("…")`, `embed_bytes("path")`) and
+/// characters (`list("…")`) are data that an exported function reads ahead
+/// of the initialization: no call of the runtime but a panic's, no global.
+#[test]
+fn constant_texts_are_tables() {
+    let dir = Dir::new("texts");
+    std::fs::write(dir.0.join("data.bin"), b"by\0\xff").unwrap();
+    let file = dir.0.join("t.pat");
+    let src = r#""""A kernel's texts."""
+
+from std.crypto import encode_utf8
+
+NAME = "é😀"
+BANNER = encode_utf8("boot\n\0")
+OF_NAME = encode_utf8(NAME)
+CHARS = list(NAME)
+NONE = list("")
+FILE = embed_bytes("data.bin")
+
+extern "C":
+    fn uart_put(c: uint8) -> int32
+
+export def banner() -> int:
+    """The message.
+
+    returns: its length.
+    """
+    for c in BANNER:
+        unsafe:
+            uart_put(c)
+    return len(BANNER)
+
+export def byte(i: int) -> uint8:
+    """One.
+
+    i: where.
+    returns: it.
+    """
+    return OF_NAME[i] if i < len(OF_NAME) else FILE[i - len(OF_NAME)]
+
+export def letter(i: int) -> int:
+    """One.
+
+    i: where.
+    returns: its code.
+    """
+    var n = len(NONE)
+    for c in NONE:
+        n += int(c)
+    for c in CHARS:
+        n += int(c)
+    return n if i == len(CHARS) else int(CHARS[i])
+
+def main():
+    """Run."""
+    print(banner(), CHARS)
+"#;
+    std::fs::write(&file, src).unwrap();
+    for target in ["aarch64-none", "x86_64-none"] {
+        let obj = dir.0.join("t.o");
+        patc(target, &file, &obj, &[]).unwrap();
+        let bytes = std::fs::read(&obj).unwrap();
+        let text = std::fs::read_to_string(dir.0.join("t.o.ll")).unwrap();
+        let data = |b: &[u8]| format!("constant [{} x i8] c\"{}\"", b.len(), b.iter().map(|b| format!("\\{:02X}", b)).collect::<String>());
+        let chars: Vec<u8> = "é😀".chars().flat_map(|c| (c as i64).to_le_bytes()).collect();
+        for want in [b"boot\n\0".as_slice(), "é😀".as_bytes(), b"by\0\xff", &chars, b""] {
+            assert!(text.contains(&data(want)), "{:?} for {}", want, target);
+        }
+        for f in ["banner", "byte", "letter"] {
+            for s in references(&bytes, f) {
+                let known = ["pat_panic_msg", "pat_int_overflow", "pat_range_check_step", "uart_put", ""].contains(&s.as_str());
+                assert!(known || [".rodata", ".text", f, "pat_table_", "pat_s"].iter().any(|p| s.starts_with(p)), "{} in {} for {}", s, f, target);
+            }
+        }
+    }
+}

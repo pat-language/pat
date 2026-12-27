@@ -980,8 +980,9 @@ the same, and the module's constants, variables and tables that are data:
   when the value is zero. The declaration is that data and stores nothing
   when `pat_top` reaches it: what an earlier call stored stays. Every other
   assignment runs as written, one that repeats the declaration included.
-- **A table** (a constant list of constant scalars, spec/style.md) gives
-  `TABLE[i]`, `len(TABLE)` and `for x in TABLE` from its data. Its value
+- **A table** (a constant list of constant scalars, or a constant text's
+  bytes or characters: `BANNER = encode_utf8("booting\n")`; spec/style.md)
+  gives `TABLE[i]`, `len(TABLE)` and `for x in TABLE` from its data. Its value
   as a list (an argument of a function, `sum(TABLE)`, `x in TABLE`,
   `print(TABLE)`) is made by its statement.
 
