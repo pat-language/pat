@@ -4510,7 +4510,7 @@ fn bool_ordering_panics_in_every_mode() {
 /// list reads; a table read by index and used as a value; names that
 /// shadow one; a module's table named like the program's; the shapes
 /// that stay lists. Every mode prints what the interpreter prints, up to
-/// the last read's IndexError; the release build holds the 16 tables
+/// the last read's IndexError; the release build holds the 17 tables
 /// as constants. early.pat: a table read before its binding ran (the
 /// runtime's NameError); overflow.pat: an index that overflows.
 #[test]
@@ -4568,7 +4568,84 @@ fn global_tables_in_every_mode() {
         }
     }
     let ll = std::fs::read_to_string(dir.join("tables_rel.ll")).unwrap();
-    assert_eq!(ll.lines().filter(|l| l.starts_with("@pat_table_") && l.contains(" = internal constant ")).count(), 16);
+    assert_eq!(ll.lines().filter(|l| l.starts_with("@pat_table_") && l.contains(" = internal constant ")).count(), 17);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A table's elements may be constant expressions (codegen::constants).
+/// tests/data/tables/folded.pat: every operator and conversion, on each
+/// element type, over constants of the program and of another module; the
+/// 13 tables are constant data, and hold the values of the interpreter and
+/// of the same operations computed at run time (floats by their bits). An
+/// operation that panics is left to the program: the same error, after what
+/// ran before it, in every mode. A constant expression read before its
+/// statement is the NameError.
+#[test]
+fn constant_expressions_fold_in_tables() {
+    let dir = std::env::temp_dir().join(format!("pat_cli_folded_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/tables");
+    for f in ["folded.pat", "foldmod.pat"] {
+        std::fs::write(dir.join(f), std::fs::read_to_string(data.join(f)).unwrap()).unwrap();
+    }
+    let every_mode = |file: &str| -> (bool, String, String) {
+        let want = pat(&dir, &["run", "--interp", file]);
+        assert_eq!(pat(&dir, &["run", file]), want, "{} jit", file);
+        for (bin, flags) in [("dev", &[][..]), ("rel", &["--release"][..])] {
+            let exe = format!("{}_{}", file.trim_end_matches(".pat"), bin);
+            let st = Command::new(env!("CARGO_BIN_EXE_patc")).args([file, "-o", &exe]).args(flags).current_dir(&dir).output().unwrap();
+            assert!(st.status.success(), "{}", String::from_utf8_lossy(&st.stderr));
+            let run = Command::new(dir.join(&exe)).output().unwrap();
+            let got = (run.status.success(), String::from_utf8_lossy(&run.stdout).to_string(), String::from_utf8_lossy(&run.stderr).to_string());
+            assert_eq!(got, want, "{}", exe);
+        }
+        want
+    };
+    let (ok, out, err) = every_mode("folded.pat");
+    assert!(ok, "{}", err);
+    assert!(out.starts_with("5 4096 11 3 3 3\n100\n200\n7\n401\n401\n99\n-4\n-3\n1\n-1\n4611686018427387904\n"), "{}", out);
+    assert!(out.ends_with("; b 5 0 8 [5, 0, 5, 0, 5, 0, 5, 0]\n"), "{}", out);
+    // folded and computed: the ints, the floats, the float32s
+    assert!(["33\ntrue\n", "5.0\ntrue\n", "16777216.0\ntrue\n"].iter().all(|l| out.contains(l)), "{}", out);
+    let tables = |f: &str| {
+        let ll = std::fs::read_to_string(dir.join(f)).unwrap();
+        ll.lines().filter(|l| l.starts_with("@pat_table_") && l.contains(" = internal constant ")).count()
+    };
+    assert_eq!(tables("folded_rel.ll"), 13);
+    let main = "\ndef main():\n    \"\"\"An element.\"\"\"\n    print(T[0])\n";
+    for (i, (table, want)) in [
+        ("T = [1, TOP + 1]", "RuntimeError: integer overflow"),
+        ("T = [1, -(-TOP - 1)]", "RuntimeError: integer overflow"),
+        ("T = [1, 1 // (TOP - TOP)]", "RuntimeError: division by zero"),
+        ("T = [1, 1 % (TOP - TOP)]", "RuntimeError: division by zero"),
+        ("T = [1, 1 << (N - 236)]", "RuntimeError: shift overflow"),
+        ("T = [1, 1 >> -N]", "RuntimeError: shift overflow"),
+        ("T = [uint8(1), uint8(N)]", "RuntimeError: integer overflow"),
+        ("T = [uint8(1), uint8(200) + uint8(100)]", "RuntimeError: integer overflow"),
+        ("T = [uint8(1), uint8(1) << 8]", "RuntimeError: shift overflow"),
+        ("T = [int8(1), -int8(-128)]", "RuntimeError: integer overflow"),
+        ("X = TOP * 2\nT = [1, X]", "RuntimeError: integer overflow"),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let file = format!("fail{}.pat", i);
+        let src = format!("\"\"\"An element that panics.\"\"\"\n\nTOP = 9223372036854775807\nN = 300\nprint(\"before\")\n{}\nprint(\"after\")\n{}", table, main);
+        std::fs::write(dir.join(&file), src).unwrap();
+        let (ok, out, err) = every_mode(&file);
+        assert!(!ok);
+        assert_eq!((out.as_str(), err), ("before\n", format!("panic: {}\n", want)), "{}", table);
+        assert_eq!(tables(&format!("fail{}_rel.ll", i)), 0, "{}", table);
+    }
+    for (file, bind, read) in [("early1.pat", "LATE = 2 + 3", "LATE"), ("early3.pat", "K = 2\nLATE = K", "LATE"), ("early2.pat", "K = 2\nLATE = [K, K + 1]", "LATE[1]")] {
+        let src = format!(
+            "\"\"\"A constant read too soon.\"\"\"\n\ndef read() -> int:\n    \"\"\"The constant.\n\n    returns: it.\n    \"\"\"\n    return {}\n\nN = read()\n{}\n\ndef main():\n    \"\"\"Print.\"\"\"\n    print(N)\n",
+            read, bind
+        );
+        std::fs::write(dir.join(file), src).unwrap();
+        assert_eq!(every_mode(file), (false, String::new(), "panic: NameError: undefined global `LATE`\n".to_string()), "{}", file);
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }
 

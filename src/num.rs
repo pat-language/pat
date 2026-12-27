@@ -441,6 +441,45 @@ pub fn float_floor_div(a: f64, b: f64) -> f64 {
     }
 }
 
+/// `a op b` on `int`: checked — `+ - * **` panic on overflow, `/`
+/// truncates, `//` and `%` floor, a shift drops the bits it moves out and
+/// its count is 0 to 63.
+pub fn i64_op(op: crate::ast::BinOp, a: i64, b: i64) -> Result<i64, NumErr> {
+    use crate::ast::BinOp::*;
+    let count = u32::try_from(b).ok();
+    match op {
+        Add => a.checked_add(b).ok_or(NumErr::Overflow),
+        Sub => a.checked_sub(b).ok_or(NumErr::Overflow),
+        Mul => a.checked_mul(b).ok_or(NumErr::Overflow),
+        Div | FloorDiv | Mod if b == 0 => Err(NumErr::DivZero),
+        Div | FloorDiv | Mod => {
+            let (x, y) = (a as i128, b as i128);
+            let r = match op {
+                Div => x / y,
+                FloorDiv => floor_div(x, y),
+                _ => floor_mod(x, y),
+            };
+            i64::try_from(r).map_err(|_| NumErr::Overflow)
+        }
+        Pow if b < 0 => Err(NumErr::NegExp),
+        // an exponent past u32 (taken whole: `as u32` made 2 ** 2**32
+        // one): only 0, 1 and -1 stay in range
+        Pow => match count {
+            Some(e) => a.checked_pow(e),
+            None if a == 0 || a == 1 => Some(a),
+            None if a == -1 => Some(if b % 2 == 0 { 1 } else { -1 }),
+            None => None,
+        }
+        .ok_or(NumErr::Overflow),
+        BitXor => Ok(a ^ b),
+        BitAnd => Ok(a & b),
+        BitOr => Ok(a | b),
+        // the count taken whole (`as u32` made 1 << 2**32 a shift by 0)
+        Shl => count.and_then(|s| a.checked_shl(s)).ok_or(NumErr::Shift),
+        Shr => count.and_then(|s| a.checked_shr(s)).ok_or(NumErr::Shift),
+    }
+}
+
 /// `a op b` for two values of one integer kind (carried bits): checked
 /// like `int` — `+ - * **` panic on overflow, `/` truncates, `//` and
 /// `%` floor, the bitwise operators keep the bits.

@@ -24,14 +24,14 @@ F32: list[float32] = [1.1, -0.0, 3.4e38, 1e-45, -2.5]
 BOTH = [3, 1, 2]
 SHADOWED = [100, 200, 300]
 BITS = [1, 2, 4, 8]
+SEVEN = 7
+MIXED = [1, SEVEN]
 
 # the shapes that stay lists
 var CHANGED = [1, 2, 3]
 var HELD = [5, 6]
 F16: list[float16] = [1.5, -0.0]
 WORDS = ["a", "b"]
-SEVEN = 7
-MIXED = [1, SEVEN]
 var GROWN = [1, 2]
 
 def at_int(xs: list[int], i: int) -> int:

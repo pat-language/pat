@@ -118,13 +118,21 @@ module, in dependency order, before the entry's `main`):
   else. A global of a scalar type (int, float, bool, char, a fixed-width
   type but float16 and bfloat16) is a word in the program's data: its
   read is a load and the test of its set flag.
-  A table — an immutable binding of a list literal of scalar literals
-  of one type (`BITCNT = [4, 1, 1, 2]`, `T: list[uint8] = [...]`), up
-  to 512 KB of elements — is constant data in the compiled modes:
-  `BITCNT[i]` is a bounds-checked load from it, `len(BITCNT)` a
-  constant, as fast as a local list. It stays so while the program only
-  reads it: indexes it, takes its length, or passes it to a parameter
-  that is not `var` or `own` of a function that does the same (the
+  A constant expression is one too: the arithmetic, bitwise and shift
+  operators, the comparisons, `-`, `+`, `~` and the conversions above,
+  on literals and on the constants bound above it, another module's
+  included (`PAGE = 1 << 12`, `LAST = mem.PAGE - 1`). Its value is the
+  one the program would compute; an operation that panics (an overflow,
+  a division by zero, a shift out of range) panics when its statement
+  runs.
+  A table — an immutable binding of a list literal of constant
+  expressions of one scalar type (`BITCNT = [4, 1, 1, 2]`,
+  `T: list[uint8] = [...]`, `EDGES = [0, PAGE, PAGE * 2]`), or of one
+  repeated (`[0] * 64`), up to 512 KB of elements — is constant data in
+  the compiled modes: `BITCNT[i]` is a bounds-checked load from it,
+  `len(BITCNT)` a constant, as fast as a local list. It stays so while
+  the program only reads it: indexes it, takes its length, or passes it
+  to a parameter that is not `var` or `own` of a function that does the same (the
   standard library's included: printing, comparing, slicing, `sum`,
   `sorted`, `in`, a `for` over it). Any other use (a mutating method,
   a `var` or `own` argument, an alias `u = BITCNT`, a lambda that

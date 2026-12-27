@@ -3588,17 +3588,17 @@ pub(crate) fn global_reprs(
     seen.into_iter().filter_map(|(n, r)| r.map(|r| (n, r))).collect()
 }
 
-/// The top-level bindings to a literal (a number, a negated one, a bool,
-/// a char) that are not `var` and bound once: a read of one is its
-/// literal, which the backends fold like any constant — no global's set
-/// flag tested at each use. The checker rejects rebinding a non-`var`
-/// global. A function that an earlier top-level statement may run reads
-/// the global instead (early_reads): its read before the binding's
-/// statement is the NameError of every mode (spec/modules.md).
+/// The top-level bindings to a constant expression (`constants`): a read
+/// of one is its literal, which the backends fold like any constant — no
+/// global's set flag tested at each use. A function that an earlier
+/// top-level statement may run reads the global instead (early_reads): its
+/// read before the binding's statement is the NameError of every mode
+/// (spec/modules.md).
 pub(crate) fn global_consts(stmts: &[crate::mir::MirStmt], top: &[crate::mir::MirStmt]) -> std::collections::HashMap<String, crate::mir::MirExpr> {
     use crate::mir::{MirExprKind as K, MirStmtKind};
     use std::collections::{HashMap, HashSet};
-    let mut consts = literal_globals(top);
+    let known = constants(top);
+    let mut consts: HashMap<String, crate::mir::MirExpr> = known.iter().map(|(n, (_, e))| (n.clone(), e.clone())).collect();
     if consts.is_empty() {
         return consts;
     }
@@ -3622,10 +3622,14 @@ pub(crate) fn global_consts(stmts: &[crate::mir::MirStmt], top: &[crate::mir::Mi
     let mut early_reads: HashSet<String> = HashSet::new();
     let mut pending: Vec<String> = Vec::new();
     let mut runs = false;
-    for s in top {
-        if let MirStmtKind::Let { name, .. } = &s.kind {
+    for (at, s) in top.iter().enumerate() {
+        if let MirStmtKind::Let { name, .. } | MirStmtKind::BorrowRef { to: name, .. } | MirStmtKind::Move { to: name, .. } = &s.kind {
             if early_reads.contains(name) {
                 consts.remove(name);
+            }
+            // a constant's statement runs no code
+            if known.get(name).is_some_and(|(i, _)| *i == at) {
+                continue;
             }
         }
         names(s, &mut pending);
@@ -3651,45 +3655,142 @@ pub(crate) fn global_consts(stmts: &[crate::mir::MirStmt], top: &[crate::mir::Mi
     consts
 }
 
-/// The top-level bindings to a literal, not `var`, bound once.
-fn literal_globals(top: &[crate::mir::MirStmt]) -> std::collections::HashMap<String, crate::mir::MirExpr> {
-    use crate::mir::{MirExprKind as K, MirStmtKind};
-    fn literal(e: &crate::mir::MirExpr) -> bool {
-        match &e.kind {
-            K::Int(_) | K::Float(_) | K::NumLit(..) | K::Bool(_) | K::Char(_) => true,
-            K::UnaryOp { op: crate::ast::UnOp::Neg, e: x } => matches!(x.kind, K::Int(_) | K::Float(_) | K::NumLit(..)),
-            _ => false,
-        }
-    }
-    let mut seen: std::collections::HashMap<String, Option<crate::mir::MirExpr>> = std::collections::HashMap::new();
-    let folded = |v: &crate::mir::MirExpr| if literal(v) { Some(v.clone()) } else { converted_literal(v) };
-    let mut bind = |name: &String, lit: Option<crate::mir::MirExpr>| {
-        if seen.contains_key(name) {
-            seen.insert(name.clone(), None);
-        } else {
-            seen.insert(name.clone(), lit);
-        }
-    };
+/// The top-level bindings without `var` to a constant expression (`fold`),
+/// each name bound once in the program's top level, its nested blocks
+/// included: the place of the statement in `top` and the value's literal.
+/// An expression may name the constants bound above it.
+fn constants(top: &[crate::mir::MirStmt]) -> std::collections::HashMap<String, (usize, crate::mir::MirExpr)> {
+    let mut bound: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
     for s in top {
-        match &s.kind {
-            MirStmtKind::Let { mutable, name, value } => bind(name, if *mutable || value.ty.is_none() { None } else { folded(value) }),
-            MirStmtKind::LetUnwrap { name, .. } => bind(name, None),
-            MirStmtKind::BorrowRef { to, .. } | MirStmtKind::Move { to, .. } => bind(to, None),
-            MirStmtKind::Assign { target, .. } | MirStmtKind::AugAssign { target, .. } => {
-                if let K::Name(n) = &target.kind {
-                    bind(n, None);
-                }
+        top_bindings(s, &mut |n| *bound.entry(n.to_string()).or_default() += 1);
+    }
+    let mut known: std::collections::HashMap<String, (usize, crate::mir::MirExpr)> = std::collections::HashMap::new();
+    for (at, s) in top.iter().enumerate() {
+        if let Some((name, false, e)) = constant_binding(s, &known) {
+            if bound.get(name) == Some(&1) {
+                known.insert(name.clone(), (at, e));
             }
-            _ => {}
         }
     }
-    seen.into_iter().filter_map(|(n, e)| e.map(|e| (n, e))).collect()
+    known
+}
+
+/// A statement that binds a name to a constant expression, or to a constant
+/// by its name (`LAST = K`, a borrow in the MIR): the name, whether it is a
+/// `var`, the value's literal.
+fn constant_binding<'a>(s: &'a crate::mir::MirStmt, known: &std::collections::HashMap<String, (usize, crate::mir::MirExpr)>) -> Option<(&'a String, bool, crate::mir::MirExpr)> {
+    use crate::mir::MirStmtKind;
+    let of = |n: &str| known.get(n).map(|(_, e)| e);
+    match &s.kind {
+        MirStmtKind::Let { mutable, name, value } => Some((name, *mutable, fold(value, &of)?)),
+        MirStmtKind::BorrowRef { mutable, from, to } | MirStmtKind::Move { mutable, from, to } => Some((to, *mutable, of(from)?.clone())),
+        _ => None,
+    }
+}
+
+/// A constant expression's value, as the literal of its type: a literal of
+/// a scalar type, a constant bound above (`known`), and on these the
+/// arithmetic, bitwise and shift operators, the comparisons, `-`, `+`, `~`
+/// and the numeric conversions `converted_literal` takes. The value is the
+/// one the running program computes (src/num.rs, the operators of every
+/// mode). None for the rest: a class's operator, and an operation that
+/// panics (an overflow, a division by zero, a shift out of range), which
+/// the program runs into at its place; and a NaN, whose sign is the
+/// processor's.
+fn fold<'a>(e: &crate::mir::MirExpr, known: &dyn Fn(&str) -> Option<&'a crate::mir::MirExpr>) -> Option<crate::mir::MirExpr> {
+    use crate::ast::{BinOp, CompOp, UnOp};
+    use crate::check::Type;
+    use crate::mir::MirExprKind as K;
+    use crate::num;
+    let ty = strip_qual(e.ty.as_ref()?);
+    let made = |kind: K| Some(crate::mir::MirExpr { kind, ty: e.ty.clone(), span: e.span });
+    let float = |f: f64| if f.is_nan() { None } else { made(K::Float(f)) };
+    let num_float = |k: num::Num, f: f64| if f.is_nan() { None } else { made(K::NumLit(k, f.to_bits() as i64)) };
+    let int = |i: i64| made(K::Int(i as i128));
+    // a literal, a negated one: at its type
+    if let Some(bits) = table_elem_bits(e, ty) {
+        return match ty {
+            Type::Int => int(bits),
+            Type::Float => float(f64::from_bits(bits as u64)),
+            Type::Num(k) if k.is_float() => num_float(*k, f64::from_bits(bits as u64)),
+            Type::Num(k) => made(K::NumLit(*k, bits)),
+            _ => Some(e.clone()),
+        };
+    }
+    match &e.kind {
+        K::Name(n) => known(n).filter(|v| v.ty.as_ref().map(strip_qual) == Some(ty)).and_then(|v| made(v.kind.clone())),
+        K::UnaryOp { op, e: x } => match (op, &fold(x, known)?.kind, ty) {
+            (UnOp::Pos, v, _) => made(v.clone()),
+            (UnOp::Neg, K::Int(i), Type::Int) => int((*i as i64).checked_neg()?),
+            (UnOp::Neg, K::Float(f), Type::Float) => float(-f),
+            (UnOp::Neg, K::NumLit(k, b), Type::Num(_)) if k.is_float() => num_float(*k, -f64::from_bits(*b as u64)),
+            (UnOp::Neg, K::NumLit(k, b), Type::Num(_)) => made(K::NumLit(*k, k.fit(-k.value(*b))?)),
+            (UnOp::BitNot, K::Int(i), Type::Int) => int(!(*i as i64)),
+            (UnOp::BitNot, K::NumLit(k, b), Type::Num(_)) if k.is_int() => made(K::NumLit(*k, k.wrap(!k.value(*b)))),
+            _ => None,
+        },
+        K::BinOp { op, l, r } => {
+            let shift = matches!(op, BinOp::Shl | BinOp::Shr);
+            match (&fold(l, known)?.kind, &fold(r, known)?.kind, ty) {
+                (K::Int(a), K::Int(b), Type::Int) => int(num::i64_op(*op, *a as i64, *b as i64).ok()?),
+                (K::Int(a), K::NumLit(j, b), Type::Int) if shift && j.is_int() => int(num::i64_op(*op, *a as i64, i64::try_from(j.value(*b)).ok()?).ok()?),
+                (K::NumLit(k, a), K::Int(n), Type::Num(t)) if shift && k == t && k.is_int() => made(K::NumLit(*k, num::shift(*k, *op == BinOp::Shl, *a, *n).ok()?)),
+                (K::NumLit(k, a), K::NumLit(j, b), Type::Num(t)) if shift && k == t && k.is_int() && j.is_int() => made(K::NumLit(*k, num::shift(*k, *op == BinOp::Shl, *a, j.value(*b)).ok()?)),
+                // the runtime's and the interpreter's differ on uint64(0) ** n:
+                // computed when the program runs
+                (K::NumLit(num::Num::U64, 0), K::NumLit(..), _) if *op == BinOp::Pow => None,
+                (K::NumLit(k, a), K::NumLit(j, b), Type::Num(t)) if k == j && k == t && k.is_int() => made(K::NumLit(*k, num::int_op(*k, *op, *a, *b).ok()?)),
+                (K::NumLit(k, a), K::NumLit(j, b), Type::Num(t)) if k == j && k == t => num_float(*k, num::float_op(*k, *op, f64::from_bits(*a as u64), f64::from_bits(*b as u64))?),
+                (K::Float(a), K::Float(b), Type::Float) => float(match op {
+                    BinOp::Add => a + b,
+                    BinOp::Sub => a - b,
+                    BinOp::Mul => a * b,
+                    BinOp::Div => a / b,
+                    BinOp::FloorDiv => num::float_floor_div(*a, *b),
+                    BinOp::Mod => num::float_mod(*a, *b),
+                    BinOp::Pow => num::float_pow(*a, *b),
+                    _ => return None,
+                }),
+                _ => None,
+            }
+        }
+        K::Compare { ops, operands } if *ty == Type::Bool => {
+            let xs = operands.iter().map(|x| fold(x, known)).collect::<Option<Vec<_>>>()?;
+            let mut all = true;
+            for (op, pair) in ops.iter().zip(xs.windows(2)) {
+                let order = match (&pair[0].kind, &pair[1].kind) {
+                    (K::Int(a), K::Int(b)) => a.cmp(b),
+                    (K::Char(a), K::Char(b)) => a.cmp(b),
+                    (K::Bool(a), K::Bool(b)) => a.cmp(b),
+                    (K::Float(a), K::Float(b)) => a.partial_cmp(b)?,
+                    (K::NumLit(k, a), K::NumLit(j, b)) if k == j && k.is_int() => k.value(*a).cmp(&k.value(*b)),
+                    (K::NumLit(k, a), K::NumLit(j, b)) if k == j => f64::from_bits(*a as u64).partial_cmp(&f64::from_bits(*b as u64))?,
+                    _ => return None,
+                };
+                all &= match op {
+                    CompOp::Eq => order.is_eq(),
+                    CompOp::NotEq => order.is_ne(),
+                    CompOp::Lt => order.is_lt(),
+                    CompOp::LtEq => order.is_le(),
+                    CompOp::Gt => order.is_gt(),
+                    CompOp::GtEq => order.is_ge(),
+                    _ => return None,
+                };
+            }
+            made(K::Bool(all))
+        }
+        K::Call { func, args, keywords } if args.len() == 1 && keywords.is_empty() => {
+            let kind = K::Call { func: func.clone(), args: vec![fold(&args[0], known)?], keywords: Vec::new() };
+            converted_literal(&crate::mir::MirExpr { kind, ty: e.ty.clone(), span: e.span })
+        }
+        _ => None,
+    }
 }
 
 /// A builtin numeric conversion of a literal (`uint64(0x8000000000000000)`,
 /// `int32(-1)`, `float32(1.5)`, `float(3)`), when its value is in the
 /// type's range: the literal of the conversion's type, which runs no code
-/// (runs_no_code) and folds as a constant (literal_globals). An integer
+/// (runs_no_code) and folds as a constant (fold). An integer
 /// to an integer type in its range, an integer or a float to a float
 /// type (rounded to it, as the literal of that type is); a float to an
 /// integer type, a value out of range and a program's own function of
@@ -3800,9 +3901,9 @@ fn table_elem_bits(e: &crate::mir::MirExpr, t: &crate::check::Type) -> Option<i6
 }
 
 /// The top-level tables (GlobalTable): a binding without `var` to a
-/// list literal of 1 to TABLE_MAX_BYTES / width literals of one scalar
-/// type (int, float, bool, char, a fixed-width type but float16 and
-/// bfloat16), bound once, whose name the whole program uses only to
+/// list literal of 1 to TABLE_MAX_BYTES / width constant expressions
+/// (`fold`) of one scalar type (int, float, bool, char, a fixed-width type
+/// but float16 and bfloat16), or to one repeated (`[7] * 64`), bound once, whose name the whole program uses only to
 /// read: as the list of an element read (`__list_get__T`, `__list_len__T`
 /// and the reads a versioned loop hoists), or passed to a function's
 /// shared parameter that its body uses the same way (followed through
@@ -3822,11 +3923,12 @@ pub(crate) fn global_tables(stmts: &[crate::mir::MirStmt], top: &[crate::mir::Mi
     for s in top {
         top_bindings(s, &mut |n| *bound.entry(n.to_string()).or_default() += 1);
     }
+    let known = constants(top);
     let mut cands: HashMap<String, (usize, GlobalTable)> = HashMap::new();
     for (at, s) in top.iter().enumerate() {
         if let MirStmtKind::Let { mutable: false, name, value } = &s.kind {
             if bound.get(name) == Some(&1) {
-                if let Some(t) = table_of(value) {
+                if let Some(t) = table_of(value, &|n| known.get(n).filter(|(i, _)| *i < at).map(|(_, e)| e)) {
                     cands.insert(name.clone(), (at, t));
                 }
             }
@@ -3862,6 +3964,8 @@ pub(crate) fn global_tables(stmts: &[crate::mir::MirStmt], top: &[crate::mir::Mi
         }
     }
     let mut bad: HashSet<String> = scan.bad;
+    // the statements of the constants and the tables run no code
+    let quiet: HashSet<usize> = known.values().map(|(i, _)| *i).chain(cands.values().map(|(i, _)| *i)).collect();
     // (function, parameter, the table), each followed once
     let mut work: Vec<(String, String, String)> = scan.passes.into_iter().map(|(n, f, p)| (f, p, n)).collect();
     let mut done: HashSet<(String, String, String)> = HashSet::new();
@@ -3891,7 +3995,10 @@ pub(crate) fn global_tables(stmts: &[crate::mir::MirStmt], top: &[crate::mir::Mi
     // method exists yet either.
     let mut out = HashMap::new();
     for (n, (at, mut t)) in cands {
-        t.early = top[..at].iter().any(|s| {
+        t.early = top[..at].iter().enumerate().any(|(i, s)| {
+            if quiet.contains(&i) {
+                return false;
+            }
             let mut runs = false;
             crate::mir_expr::each_stmt_expr(s, &mut |e| runs |= !runs_no_code(e));
             runs
@@ -3941,29 +4048,39 @@ fn top_bindings(s: &crate::mir::MirStmt, f: &mut dyn FnMut(&str)) {
     }
 }
 
-/// A list literal's table, when it is one (global_tables).
-fn table_of(value: &crate::mir::MirExpr) -> Option<GlobalTable> {
+/// A list literal's table, or a repeated one's (`[7] * 64`), when its
+/// elements are constant (global_tables).
+fn table_of<'a>(value: &crate::mir::MirExpr, known: &dyn Fn(&str) -> Option<&'a crate::mir::MirExpr>) -> Option<GlobalTable> {
     use crate::check::Type;
-    let crate::mir::MirExprKind::List(elems) = &value.kind else { return None };
+    use crate::mir::MirExprKind as K;
+    let (elems, times) = match &value.kind {
+        K::List(elems) => (elems, 1),
+        K::Call { func, args, .. } if matches!(&func.kind, K::Name(f) if f.starts_with("__list_repeat__")) && args.len() == 2 => match (&args[0].kind, fold(&args[1], known)?.kind) {
+            (K::List(elems), K::Int(n)) => (elems, usize::try_from(n).ok()?),
+            _ => return None,
+        },
+        _ => return None,
+    };
     let Some(Type::List(t)) = value.ty.as_ref().map(strip_qual) else { return None };
     let t = strip_qual(t);
     if !matches!(t, Type::Int | Type::Float | Type::Bool | Type::Char | Type::Num(_)) {
         return None;
     }
     let (repr, width) = ptr_elem(t).ok()?;
-    if elems.is_empty() || elems.len() * width as usize > TABLE_MAX_BYTES {
+    let len = elems.len().checked_mul(times)?;
+    if len == 0 || len > TABLE_MAX_BYTES / width as usize {
         return None;
     }
-    let mut bytes = Vec::with_capacity(elems.len() * width as usize);
+    let mut bytes = Vec::with_capacity(len * width as usize);
     for e in elems {
-        let bits = table_elem_bits(e, t)?;
+        let bits = table_elem_bits(&fold(e, known)?, t)?;
         match t {
             // a float32's slot holds the float, its register the double
             Type::Num(crate::num::Num::F32) => bytes.extend_from_slice(&(f64::from_bits(bits as u64) as f32).to_bits().to_le_bytes()),
             _ => bytes.extend_from_slice(&bits.to_le_bytes()[..width as usize]),
         }
     }
-    Some(GlobalTable { bytes, width, len: elems.len() as i64, repr, early: false })
+    Some(GlobalTable { bytes: bytes.repeat(times), width, len: len as i64, repr, early: false })
 }
 
 /// Does evaluating an expression's node run none of the program's code
