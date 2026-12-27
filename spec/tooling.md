@@ -915,11 +915,10 @@ are C's to define, and every other function of the runtime (`pat_retain`,
   nothing**, or it calls itself without end. patc does not check it. The
   code that is safe is that of a function called before the initialization
   ("Start and end"), and `malloc` is one: `pat_ensure_init` calls it before
-  the module's variables are set. The allocator's state is therefore in
-  memory it reaches by address (`ptr_at`, a pointer that an `extern "C"`
-  function gives); a constant of the module that is a literal (`HEAP =
-  0x46000000`), above the first top-level statement that calls a
-  function, is readable throughout.
+  the top-level statements run. The allocator keeps its state in module
+  variables that are initialised data (`var heap_next = HEAP`, `var
+  heap_free: ptr[int] = null()`): they have their declared value at the
+  first call, and what the calls store stays.
 - **The body of `memcpy`, `memset` and the others on bytes** copies and
   fills with loops over `p[i]`, of scalars or of `simd` values: the
   compiler makes no call of `memset` or `memcpy` out of a loop on this
@@ -968,11 +967,30 @@ export def kmain() -> none:
 that `malloc` calls, an early console) may use its arguments, local
 variables of the scalar types, the fixed-width ones and `ptr[T]`,
 arithmetic and comparisons on them, `p[i]` and the other accesses, loops
-over `range`, `extern "C"` functions, and functions of the program's that
-do the same. The rest waits for the initialization: a `var` of the module
-panics there with the `NameError` of a variable not set yet; strings,
-lists, classes, closures and `print` need the runtime's tables and
-`malloc`.
+over `range`, `extern "C"` functions, functions of the program's that do
+the same, and the module's constants, variables and tables that are data:
+
+- **A constant** of a scalar type bound to a constant expression
+  (spec/style.md, "Globals") is its value.
+- **A variable** (`var`) of type `int`, `float`, `bool`, `char`, a
+  fixed-width type but `float16` and `bfloat16`, or `ptr[T]` is initialised
+  data, read and written in place, when the first binding of its name is a
+  statement of the module's top level itself, to a constant expression, a
+  constant or, for a `ptr[T]`, `null()`. It is in `.data`, or in `.bss`
+  when the value is zero. The declaration is that data and stores nothing
+  when `pat_top` reaches it: what an earlier call stored stays. Every other
+  assignment runs as written, one that repeats the declaration included.
+- **A table** (a constant list of constant scalars, spec/style.md) gives
+  `TABLE[i]`, `len(TABLE)` and `for x in TABLE` from its data. Its value
+  as a list (an argument of a function, `sum(TABLE)`, `x in TABLE`,
+  `print(TABLE)`) is made by its statement.
+
+On these targets a read of such a constant, variable or table ahead of its
+statement gives the declared value; on the others it is the `NameError` of
+spec/modules.md. The rest waits for the initialization: a variable declared
+under an `if` or with a value that is computed panics there with that
+`NameError`; strings, lists, classes, closures and `print` need the
+runtime's tables and `malloc`.
 
 An exported function that a top-level statement reaches through C runs at
 once, with the variables set so far, and so does a call of
@@ -1008,9 +1026,10 @@ address.
 What is promised is the width, not that each access happens. The compiler
 may leave out an access whose value it knows or nobody uses, make one of
 two equal ones, and move one past accesses of other addresses: `ptr[T]` is
-not C's `volatile`. A register whose reads or writes have an effect of
-their own, or whose order counts, goes through an `extern "C"` function of
-the kernel's, with the barriers the device asks for.
+not C's `volatile`, nor is a module's variable. A register whose reads or
+writes have an effect of their own, or whose order counts, goes through an
+`extern "C"` function of the kernel's, with the barriers the device asks
+for.
 
 The accesses of the runtime and of the program's own values are aligned
 too, so the program runs before the MMU is on, when all memory is of the

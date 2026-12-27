@@ -394,6 +394,7 @@ fn build_program<M: Module>(
         globals: std::collections::HashSet::new(),
         global_index: std::collections::HashMap::new(),
         global_repr: std::collections::HashMap::new(),
+        global_static: std::collections::HashMap::new(),
             global_consts: std::collections::HashMap::new(),
         global_tables: std::collections::HashMap::new(),
         table_data: std::collections::HashMap::new(),
@@ -610,6 +611,8 @@ fn build_program<M: Module>(
         cg.global_repr = reprs;
         cg.global_consts = crate::codegen::global_consts(&module.stmts, &top_stmts);
         cg.global_tables = crate::codegen::global_tables(&module.stmts, &top_stmts);
+        cg.global_static = crate::codegen::static_globals(&top_stmts);
+        cg.global_static.retain(|n, _| cg.global_repr.get(n).is_some_and(|r| r.is_raw()));
         let mut names: Vec<String> = cg.global_repr.keys().cloned().collect();
         names.sort();
         for name in names {
@@ -618,7 +621,10 @@ fn build_program<M: Module>(
                 .declare_data(&format!("pat_g_{}", crate::codegen::symbol(&name)), Linkage::Local, true, false)
                 .map_err(|e| e.to_string())?;
             let mut desc = DataDescription::new();
-            desc.define_zeroinit(16);
+            match cg.global_static.get(&name) {
+                Some((_, bits)) => desc.define(bits.to_le_bytes().to_vec().into_boxed_slice()),
+                None => desc.define_zeroinit(16),
+            }
             cg.module.define_data(id, &desc).map_err(|e| e.to_string())?;
             cg.global_data.insert(name, id);
         }
@@ -1374,6 +1380,10 @@ struct Codegen<M: Module> {
     global_index: std::collections::HashMap<String, i64>,
     /// the globals of a scalar type: raw payload bits in the runtime
     global_repr: std::collections::HashMap<String, Repr>,
+    /// the globals that are initialised data, without a set flag: the
+    /// declaration's place in the top-level statements, the value's bits
+    /// (codegen::static_globals)
+    global_static: std::collections::HashMap<String, (usize, i64)>,
     /// the globals bound once to a literal: a read is the literal
     global_consts: std::collections::HashMap<String, crate::mir::MirExpr>,
     /// the top-level tables (codegen::global_tables): an element read is
@@ -7628,7 +7638,11 @@ impl<M: Module> Codegen<M> {
             self.frame_n = 0;
             self.temps.entry = Some(builder.entry_len());
         }
-        for stmt in top_stmts {
+        for (at, stmt) in top_stmts.iter().enumerate() {
+            // a declaration that is initialised data stores nothing
+            if matches!(&stmt.kind, MirStmtKind::Let { name, .. } | MirStmtKind::BorrowRef { to: name, .. } | MirStmtKind::Move { to: name, .. } if self.global_static.get(name).is_some_and(|(i, _)| *i == at)) {
+                continue;
+            }
             self.lower_stmt(&mut builder, stmt, &mut vars, &mut terminated, &mut loops)?;
         }
         if self.frame_pushed {
@@ -8960,6 +8974,10 @@ impl<M: Module> Codegen<M> {
         }
         // a top-level binding: a runtime-managed global
         if let (Some(addr), Some(&repr)) = (self.global_addr(builder, name), self.global_repr.get(name)) {
+            if self.global_static.contains_key(name) {
+                let bits = builder.ins().load(types::I64, MemFlagsData::new(), addr, 0);
+                return Ok(TV { v: Self::bits_to_raw(builder, bits, repr), repr });
+            }
             // a scalar global: its word, once set (else the runtime's
             // NameError, by name)
             let set = builder.ins().load(types::I64, MemFlagsData::new(), addr, 8);
@@ -9025,8 +9043,10 @@ impl<M: Module> Codegen<M> {
         if let (Some(addr), Some(&repr)) = (self.global_addr(builder, name), self.global_repr.get(name)) {
             let bits = Self::raw_bits(builder, TV { v: value, repr });
             builder.ins().store(MemFlagsData::new(), bits, addr, 0);
-            let one = builder.ins().iconst(types::I64, 1);
-            builder.ins().store(MemFlagsData::new(), one, addr, 8);
+            if !self.global_static.contains_key(name) {
+                let one = builder.ins().iconst(types::I64, 1);
+                builder.ins().store(MemFlagsData::new(), one, addr, 8);
+            }
             return Ok(());
         }
         if let Some(&i) = self.global_index.get(name) {

@@ -3563,7 +3563,8 @@ pub(crate) fn scalar_type_of(r: Repr) -> Option<crate::check::Type> {
 /// fixed-width type but float16 and bfloat16): every top-level binding
 /// of the name has that representation (a global the top level binds by
 /// a move or a copy stays boxed). Such a global is its word in module
-/// data and its set flag: a read loads the word.
+/// data and its set flag: a read loads the word. A program without an
+/// operating system holds a `ptr[T]` the same way.
 pub(crate) fn global_reprs(
     top: &[crate::mir::MirStmt],
     repr_of: impl Fn(&crate::mir::MirExpr) -> Repr,
@@ -3574,10 +3575,11 @@ pub(crate) fn global_reprs(
         let (name, r) = match &s.kind {
             // a scalar's raw word, or a box (an enum's aggregate stays the
             // runtime's table: boxed there)
-            MirStmtKind::Let { name, value, .. } => (name, Some(repr_of(value)).filter(|r| r.field_raw() || *r == Repr::Boxed)),
+            MirStmtKind::Let { name, value, .. } => (name, Some(repr_of(value)).filter(|r| r.field_raw() || *r == Repr::Boxed || (*r == Repr::Ptr && build_ctx().boot_code))),
             // a global bound from another (a comprehension's `__outN`): a
-            // box when that one is
-            MirStmtKind::BorrowRef { from, to, .. } | MirStmtKind::Move { from, to, .. } => (to, seen.get(from).cloned().flatten().filter(|r| *r == Repr::Boxed)),
+            // box when that one is (without an operating system, what that
+            // one is)
+            MirStmtKind::BorrowRef { from, to, .. } | MirStmtKind::Move { from, to, .. } => (to, seen.get(from).cloned().flatten().filter(|r| *r == Repr::Boxed || build_ctx().boot_code)),
             _ => continue,
         };
         let e = seen.entry(name.clone()).or_insert(r);
@@ -3593,13 +3595,14 @@ pub(crate) fn global_reprs(
 /// global's set flag tested at each use. A function that an earlier
 /// top-level statement may run reads the global instead (early_reads): its
 /// read before the binding's statement is the NameError of every mode
-/// (spec/modules.md).
+/// (spec/modules.md). Without an operating system it has its value from
+/// the start (static_globals).
 pub(crate) fn global_consts(stmts: &[crate::mir::MirStmt], top: &[crate::mir::MirStmt]) -> std::collections::HashMap<String, crate::mir::MirExpr> {
     use crate::mir::{MirExprKind as K, MirStmtKind};
     use std::collections::{HashMap, HashSet};
     let known = constants(top);
     let mut consts: HashMap<String, crate::mir::MirExpr> = known.iter().map(|(n, (_, e))| (n.clone(), e.clone())).collect();
-    if consts.is_empty() {
+    if consts.is_empty() || build_ctx().boot_code {
         return consts;
     }
     // the names the code run so far may read (early_reads): what the
@@ -3686,6 +3689,39 @@ fn constant_binding<'a>(s: &'a crate::mir::MirStmt, known: &std::collections::Ha
         MirStmtKind::BorrowRef { mutable, from, to } | MirStmtKind::Move { mutable, from, to } => Some((to, *mutable, of(from)?.clone())),
         _ => None,
     }
+}
+
+/// A program without an operating system: the scalar globals (and the
+/// `ptr[T]` ones) that are initialised data, with the place in `top` of the
+/// declaration and the value's bits. The declaration is the name's first
+/// binding, a top-level statement of its own, to a constant expression or
+/// `null()`. The data is its value: the statement stores nothing, or it
+/// would undo what a function called before it has stored (`malloc`, which
+/// the initialization calls ahead of the top-level statements). A later
+/// binding of the name is an assignment.
+pub(crate) fn static_globals(top: &[crate::mir::MirStmt]) -> std::collections::HashMap<String, (usize, i64)> {
+    use crate::check::Type;
+    use crate::mir::{MirExprKind as K, MirStmtKind};
+    let mut out = std::collections::HashMap::new();
+    if !build_ctx().boot_code {
+        return out;
+    }
+    let known = constants(top);
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+    for (at, s) in top.iter().enumerate() {
+        let null = |value: &crate::mir::MirExpr| matches!((&value.kind, value.ty.as_ref().map(strip_qual)), (K::Call { func, args, .. }, Some(Type::Ptr(_))) if args.is_empty() && matches!(&func.kind, K::Name(f) if f == "null"));
+        let bound = match &s.kind {
+            MirStmtKind::Let { name, value, .. } if null(value) => Some((name, 0)),
+            _ => constant_binding(s, &known).and_then(|(name, _, e)| Some((name, table_elem_bits(&e, e.ty.as_ref()?)?))),
+        };
+        if let Some((name, bits)) = bound.filter(|(n, _)| !seen.contains(*n)) {
+            out.insert(name.clone(), (at, bits));
+        }
+        top_bindings(s, &mut |n| {
+            seen.insert(n.to_string());
+        });
+    }
+    out
 }
 
 /// A constant expression's value, as the literal of its type: a literal of
@@ -3992,10 +4028,11 @@ pub(crate) fn global_tables(stmts: &[crate::mir::MirStmt], top: &[crate::mir::Mi
     // code that may run before a table's binding: a call in a top-level
     // statement before it (a function reads the table there: the
     // interpreter's NameError, kept). Without one, no value with a drop
-    // method exists yet either.
+    // method exists yet either. Without an operating system the elements
+    // are there from the start (static_globals).
     let mut out = HashMap::new();
     for (n, (at, mut t)) in cands {
-        t.early = top[..at].iter().enumerate().any(|(i, s)| {
+        t.early = !build_ctx().boot_code && top[..at].iter().enumerate().any(|(i, s)| {
             if quiet.contains(&i) {
                 return false;
             }

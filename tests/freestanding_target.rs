@@ -640,7 +640,7 @@ fn references(object: &[u8], function: &str) -> BTreeSet<String> {
 #[test]
 fn an_export_runs_its_body_alone() {
     let dir = Dir::new("exports");
-    let mut src = String::from("\"\"\"Exports.\"\"\"\n\nLIMIT = 4096\nvar count = 7\n");
+    let mut src = String::from("\"\"\"Exports.\"\"\"\n\nLIMIT = 4096\nvar count = 7\ncount += 1\n");
     let types = ["int", "float", "bool", "int8", "int16", "int32", "uint8", "uint16", "uint32", "uint64", "float32", "ptr[uint8]", "ptr[float32]"];
     for (i, t) in types.iter().enumerate() {
         src += &format!("\nexport def same{i}(a: {t}, b: {t}) -> {t}:\n    \"\"\"The second.\n\n    a: one.\n    b: other.\n    returns: b.\n    \"\"\"\n    return b\n");
@@ -663,11 +663,140 @@ fn an_export_runs_its_body_alone() {
         // the initialization's last part is the top-level statements;
         // `main` is apart
         let text = std::fs::read_to_string(dir.0.join("p.o.ll")).unwrap();
-        let body = |f: &str| text.split("\ndefine ").find(|d| d.contains(&format!("@{}(", f)) && d.lines().next().unwrap().contains(f)).map(|d| d[..d.find("\n}").unwrap()].to_string()).unwrap();
+        let body = |f: &str| ir(&text, f);
         assert!(body("pat_top").contains("@pat_g_count") && !body("pat_top").contains("main"));
         assert!(!body("pat_main").contains("@pat_g_count") && !body("pat_main").contains("pat_top"));
         assert!(!text.lines().any(|l| l.contains("call ") && (l.contains("@pat_ensure_init(") || l.contains("@pat_export_leave("))));
     }
+}
+
+/// The body of a function in the IR.
+fn ir<'a>(text: &'a str, function: &str) -> &'a str {
+    let start = text.split("\ndefine ").find(|d| d.lines().next().unwrap().contains(&format!("@{}(", function))).unwrap_or_else(|| panic!("no {}", function));
+    &start[..start.find("\n}").unwrap()]
+}
+
+/// A module variable of a scalar type or `ptr[T]` whose declaration is
+/// constant is initialised data: a function reads and writes it without a
+/// call, and the top-level statements do not store the declared value (they
+/// run after `malloc` has changed the allocator's variables). A constant
+/// table is read by index, by length and by a loop from its data.
+#[test]
+fn module_variables_are_initialised_data() {
+    let dir = Dir::new("statics");
+    let vars = [
+        ("int", "K + 1", 4097i64),
+        ("int", "K", 4096),
+        ("int", "0", 0),
+        ("float", "1.5 * 2.0", 3f64.to_bits() as i64),
+        ("bool", "K > 1", 1),
+        ("char", "'z'", 'z' as i64),
+        ("uint8", "uint8(1) << 7", 128),
+        ("int16", "-2", -2),
+        ("uint32", "7", 7),
+        ("uint64", "uint64(1) << 63", i64::MIN),
+        ("float32", "0.5", 0.5f64.to_bits() as i64),
+        ("ptr[uint32]", "null()", 0),
+    ];
+    let mut src = String::from("\"\"\"Variables.\"\"\"\n\nK = 1 << 12\nTABLE = [K, K * 2, 7]\nprint(\"first\")\n");
+    for (i, (t, v, _)) in vars.iter().enumerate() {
+        src += &format!("var v{i}: {t} = {v}\n");
+    }
+    for (i, (t, _, _)) in vars.iter().enumerate() {
+        // (a char crosses the C boundary as its code)
+        let (t, read, value) = if *t == "char" { ("int", format!("int(v{})", i), "'a' if x > 0 else 'b'") } else { (*t, format!("v{}", i), "x") };
+        src += &format!("\nexport def read{i}() -> {t}:\n    \"\"\"Read.\n\n    returns: it.\n    \"\"\"\n    return {read}\n");
+        src += &format!("\nexport def write{i}(x: {t}) -> {t}:\n    \"\"\"Write.\n\n    x: a value.\n    returns: x.\n    \"\"\"\n    v{i} = {value}\n    return x\n");
+    }
+    src += "\nexport def entry(i: int) -> int:\n    \"\"\"The table.\n\n    i: where.\n    returns: a sum.\n    \"\"\"\n    var n = len(TABLE)\n    for x in TABLE:\n        n ^= x\n    return TABLE[i] ^ n\n";
+    src += "\nexport def early() -> int:\n    \"\"\"A constant bound below a call.\n\n    returns: it.\n    \"\"\"\n    return LATE\n\nprint(early())\nLATE = K - 1\n\ndef main():\n    \"\"\"Run.\"\"\"\n    print(TABLE)\n";
+    let file = dir.0.join("v.pat");
+    std::fs::write(&file, &src).unwrap();
+    for target in ["aarch64-none", "x86_64-none"] {
+        let obj = dir.0.join("v.o");
+        patc(target, &file, &obj, &[]).unwrap();
+        let bytes = std::fs::read(&obj).unwrap();
+        let text = std::fs::read_to_string(dir.0.join("v.o.ll")).unwrap();
+        for (i, (t, v, bits)) in vars.iter().enumerate() {
+            let data: String = bits.to_le_bytes().iter().map(|b| format!("\\{:02X}", b)).collect();
+            assert!(text.contains(&format!("@pat_g_v{} = internal global [8 x i8] c\"{}\"", i, data)), "{} = {} for {}", t, v, target);
+            assert!(!ir(&text, "pat_top").contains(&format!("@pat_g_v{} ", i)), "{} = {} for {}", t, v, target);
+            let section = if *bits == 0 { ".bss" } else { ".data" };
+            for f in ["read", "write"] {
+                let r = references(&bytes, &format!("{}{}", f, i));
+                assert!(!r.is_empty() && r.iter().all(|s| s.is_empty() || s.starts_with("pat_g_") || s.starts_with(section) || s.contains("MergedGlobals")), "{}{}: {:?} for {}", f, i, r, target);
+            }
+            // the section itself (sections of the variable's name)
+            let f = object::File::parse(&*bytes).unwrap();
+            let own: Vec<_> = f.sections().filter(|s| s.name().unwrap().split('.').any(|p| p == format!("pat_g_v{}", i))).collect();
+            assert!(own.iter().all(|s| s.name().unwrap().starts_with(section)), "{} for {}", i, target);
+            assert!(*bits == 0 || own.len() == 1, "{} for {}", i, target);
+        }
+        for s in references(&bytes, "entry") {
+            assert!(["pat_panic_msg", "pat_int_overflow", "pat_range_check_step", ""].contains(&s.as_str()) || ["pat_", ".rodata", ".text", "entry"].iter().any(|p| s.starts_with(p)), "{} for {}", s, target);
+            assert!(!s.starts_with("pat_g_") && !s.starts_with("pat_global"), "{} for {}", s, target);
+        }
+        assert_eq!(references(&bytes, "early"), BTreeSet::new(), "{}", target);
+    }
+}
+
+/// Which declarations are the data: the name's first binding, a statement
+/// of the module's own, constant. A later one is an assignment; one under
+/// an `if` or in a loop, and one of a value that changes, run as written
+/// and are read behind their set flag.
+#[test]
+fn a_declaration_that_is_not_the_one_constant_one_runs() {
+    let dir = Dir::new("declarations");
+    let file = dir.0.join("d.pat");
+    let src = r#""""Declarations."""
+
+var count = 1
+count = 2
+var again = 3
+var again = 4
+if count > 1:
+    var under = 5
+for i in range(2):
+    var twice = 6
+    twice += i
+var computed = count + 1
+var copied = count
+var later: uint8 = 9
+if count > 1:
+    later = 10
+if count > 5:
+    var both = 11
+var both = 12
+
+export def total() -> int:
+    """All of them.
+
+    returns: their sum.
+    """
+    count += 1
+    return count + again + computed + copied + int(later) + both
+
+def main():
+    """Run."""
+    print(total())
+"#;
+    std::fs::write(&file, src).unwrap();
+    let obj = dir.0.join("d.o");
+    patc("aarch64-none", &file, &obj, &[]).unwrap();
+    let text = std::fs::read_to_string(dir.0.join("d.o.ll")).unwrap();
+    let top = ir(&text, "pat_top");
+    // the constants the statements store, by variable
+    let stored = |v: i64| top.lines().any(|l| l.trim_end().ends_with(&format!("= add i64 0, {}", v)));
+    for (name, first, size) in [("count", 1, 8), ("again", 3, 8), ("later", 9, 8), ("computed", 0, 16), ("copied", 0, 16), ("both", 0, 16)] {
+        let byte = if first == 0 { String::from("\\00") } else { format!("\\{:02X}", first) };
+        assert!(text.contains(&format!("@pat_g_{} = internal global [{} x i8] c\"{}", name, size, byte)), "{}", name);
+        assert!(top.contains(&format!("@pat_g_{} ", name)), "{} is assigned", name);
+        assert!(first < 3 || !stored(first), "{}'s declaration is stored", name);
+    }
+    for v in [2, 4, 10, 12] {
+        assert!(stored(v), "{} is stored", v);
+    }
+    assert!(!text.contains("@pat_g_under ") && !text.contains("@pat_g_twice "), "a block's own variables");
 }
 
 /// A program that exports its allocator, memcpy, memset and console: the
@@ -696,6 +825,10 @@ fn an_export_takes_the_place_of_a_runtime_function() {
         }
         let needed: BTreeSet<String> = undefined.difference(&defined).cloned().collect();
         assert_eq!(needed, ["pat_exit_now", "pat_panic_end"].map(String::from).into(), "{}", target);
+        // the initialization has called malloc when it runs the top-level
+        // statements: they leave the allocator's variables alone
+        let text = std::fs::read_to_string(dir.0.join("own.a.ll")).unwrap();
+        assert!(ir(&text, "malloc__pat").contains("@pat_g_heap_next ") && !ir(&text, "pat_top").contains("@pat_g_heap_"), "{}", target);
     }
 }
 

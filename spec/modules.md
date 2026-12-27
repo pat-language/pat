@@ -111,7 +111,9 @@ match polar.quadrant(p):
   (Imports), and a function called before it (from an earlier top-level
   statement) finds the binding unbound. The program then panics with
   `NameError: undefined global `X``, naming the binding, in every mode,
-  where Python raises its `NameError`.
+  where Python raises its `NameError`. (On a target without an operating
+  system a binding that is initialised data has its value from the start:
+  spec/tooling.md, "Start and end".)
 - Inside a function, a parameter, a `var` local, a loop variable or a
   pattern's binding of the same name shadows a module-level name from
   where it is bound to the end of its block. When the module-level name
