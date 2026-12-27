@@ -15,7 +15,31 @@ the end of the process, one lock, and the `pat_ext_*` hooks for the boxes
 `platform.c` owns. Its start is `pat_core_init`, before the first box; the
 program's `pat_init` and `pat_main` come after.
 
-## The core on a target without an operating system
+## A target without an operating system
+
+`patc --target aarch64-none` (spec/tooling.md, "A machine without an
+operating system"; `src/codegen/freestanding.rs`) archives the program's
+object with `core.c`, `math.c`, `erfinv.c`, CORE-MATH and
+`freestanding/support.c`, and leaves `platform.c` and `dataframe.c` out.
+
+`support.c` gives the core what `symbols.txt` lists and nobody else
+provides there: the C library's functions, the lock, the `pat_ext_*`
+hooks, and the entry points. Its definitions are weak, so a program's own
+take their place. `freestanding/program.txt` lists what is left to the
+program's boot code, `freestanding/object.txt` what a program's object
+calls outside `core.c` and the float functions.
+
+A program that reaches a function of `platform.c` is refused: the LIR's
+call sites are followed from the entry points, and each call that leads
+to a function neither the library nor an `extern` block has is reported
+at its place in the source.
+
+`tests/freestanding_target.rs` compares the archive's undefined symbols
+with `program.txt`, both ways, `support.c`'s functions with the host's C
+library, and the float functions compiled with `freestanding`'s headers
+with the host's build of them, bit for bit.
+
+## The core alone
 
 ```console
 $ clang --target=aarch64-none-elf -ffreestanding -nostdlibinc -DPAT_FREESTANDING \
@@ -24,12 +48,12 @@ $ clang --target=aarch64-none-elf -ffreestanding -nostdlibinc -DPAT_FREESTANDING
 
 `PAT_FREESTANDING` says that one core runs everything: a thread-local is
 then a plain variable. The headers in `runtime/c/freestanding` declare the
-C library's functions the core calls; the target provides them, and every
-other symbol of `runtime/c/freestanding/symbols.txt`. Every other build uses the
-system's headers.
+C library's functions the core calls. `symbols.txt` lists every symbol
+the core needs. Every other build uses the system's headers.
 
 `tests/freestanding_core.rs` compiles the core for `aarch64-none-elf` and
 `x86_64-none-elf` and compares the symbols its object leaves undefined with
 the list, both ways. A new need of the core goes behind a function of
-`platform.c`; it enters the list when every such target is to provide it.
+`platform.c`; it enters the list with a definition in
+`support.c`, or a line in `program.txt` when only the kernel can give it.
 The test needs a clang (`cc` on macOS, the `clang` package on Linux).

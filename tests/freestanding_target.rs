@@ -1,0 +1,537 @@
+//! The targets without an operating system (`patc --target aarch64-none`,
+//! spec/tooling.md): the static library a program becomes leaves undefined
+//! exactly the functions runtime/c/freestanding/program.txt lists, its
+//! objects are the processor's and use nothing of a system; a program
+//! that needs an operating system is refused with the place of each use;
+//! the C library's functions the library brings answer as the host's.
+
+use cranelift_object::object::{self, Object, ObjectSection, ObjectSymbol};
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+fn root() -> &'static Path {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+}
+
+/// A directory of the test's own, removed at its end.
+struct Dir(PathBuf);
+
+impl Dir {
+    fn new(name: &str) -> Dir {
+        let d = std::env::temp_dir().join(format!("pat_freestanding_target_{}_{}", name, std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        Dir(d)
+    }
+}
+
+impl Drop for Dir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// patc for `target`: Ok when it compiles, else its errors.
+fn patc(target: &str, src: &Path, out: &Path, more: &[&str]) -> Result<(), String> {
+    let o = Command::new(env!("CARGO_BIN_EXE_patc")).args(["--target", target]).arg(src).arg("-o").arg(out).args(more).output().unwrap();
+    let text = String::from_utf8_lossy(&o.stderr).to_string();
+    if o.status.success() {
+        return Ok(());
+    }
+    assert!(!out.exists(), "an output beside an error: {}", text);
+    Err(text.lines().filter(|l| l.contains("error")).collect::<Vec<_>>().join("\n"))
+}
+
+const PROGRAM: &str = r#""""A program for a machine without an operating system."""
+
+class Page:
+    """A page of memory.
+
+    number: which.
+    kind: what for.
+    """
+    number: int
+    kind: str
+
+    def drop(own self):
+        """Say it goes."""
+        print(f"drop {self.kind}")
+
+def check(n: int) -> int throws ValueError:
+    """n, when it is not negative.
+
+    n: the number.
+    returns: n.
+    throws ValueError: below 0.
+    """
+    if n < 0:
+        raise ValueError(f"negative: {n}")
+    return n
+
+export def tick(n: int) -> int:
+    """What an interrupt calls.
+
+    n: a count.
+    returns: the next one.
+    """
+    return n + 1
+
+def main():
+    """Run."""
+    var xs = [3, 1, 2]
+    xs.append(40)
+    xs.sort()
+    var d = {"a": 1.5, "b": 1e300}
+    print(xs, d, f"{d["a"]:.3f} {d["b"]:e}", float("2.5"), 2.0 ** 0.3)
+    var p = Page(17, "page")
+    print(p)
+    try:
+        print(check(-5))
+    except ValueError as e:
+        print(f"caught: {e.message()}")
+    print(xs[xs.len() + check_len(xs)])
+
+def check_len(xs: list[int]) -> int:
+    """Past the end: the index panics.
+
+    xs: a list.
+    returns: its length.
+    """
+    return xs.len()
+"#;
+
+/// The functions a list of runtime/c/freestanding names.
+fn listed(file: &str) -> BTreeSet<String> {
+    let text = std::fs::read_to_string(root().join("runtime/c/freestanding").join(file)).unwrap();
+    text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')).map(String::from).collect()
+}
+
+/// What one object defines and needs; it is an ELF object for the
+/// machine, without thread-locals, a global offset table, start-up tables
+/// or unwinding ones.
+fn read_object(name: &str, bytes: &[u8], machine: object::Architecture) -> (BTreeSet<String>, BTreeSet<String>) {
+    let f = object::File::parse(bytes).unwrap_or_else(|e| panic!("{}: {}", name, e));
+    assert_eq!((f.format(), f.architecture()), (object::BinaryFormat::Elf, machine), "{}", name);
+    for s in f.sections() {
+        let n = s.name().unwrap();
+        for not in [".tdata", ".tbss", ".init_array", ".ctors", ".eh_frame", ".got"] {
+            assert!(!n.starts_with(not), "{}: a section {}", name, n);
+        }
+    }
+    let (mut defined, mut undefined) = (BTreeSet::new(), BTreeSet::new());
+    for s in f.symbols() {
+        let n = s.name().unwrap().to_string();
+        assert!(s.kind() != object::SymbolKind::Tls, "{}: the thread-local {}", name, n);
+        assert!(n != "_GLOBAL_OFFSET_TABLE_", "{}: a global offset table", name);
+        if s.is_undefined() && !n.is_empty() {
+            undefined.insert(n);
+        } else if s.is_global() {
+            defined.insert(n);
+        }
+    }
+    (defined, undefined)
+}
+
+/// A static library as a linker reads it: its members (name, bytes) and
+/// its index (symbol, the member it points at).
+fn read_archive(bytes: &[u8]) -> (Vec<(String, &[u8])>, Vec<(String, String)>) {
+    assert_eq!(&bytes[..8], b"!<arch>\n");
+    let (mut at, mut members, mut index) = (8, Vec::new(), &bytes[..0]);
+    let mut starts = std::collections::HashMap::new();
+    while at < bytes.len() {
+        let head = std::str::from_utf8(&bytes[at..at + 60]).unwrap();
+        assert!(head.ends_with("`\n"), "a member's header at {}: {:?}", at, head);
+        let (name, size): (&str, usize) = (head[..16].trim_end(), head[48..58].trim_end().parse().unwrap());
+        let body = &bytes[at + 60..at + 60 + size];
+        if name == "/" {
+            index = body;
+        } else {
+            let name = name.strip_suffix('/').unwrap().to_string();
+            starts.insert(at, name.clone());
+            members.push((name, body));
+        }
+        at += 60 + size + size % 2;
+    }
+    let word = |i: usize| u32::from_be_bytes(index[4 * i..4 * i + 4].try_into().unwrap()) as usize;
+    let count = word(0);
+    let names = index[4 * count + 4..].split(|b| *b == 0).map(|n| String::from_utf8(n.to_vec()).unwrap());
+    let symbols = names.take(count).enumerate().map(|(i, n)| (n, starts[&word(i + 1)].clone())).collect();
+    (members, symbols)
+}
+
+/// Programs that reach the float instructions and most of the library.
+const MODULES: &str = r#""""Std modules on a machine without an operating system."""
+
+from std.array import ndarray
+from std.json import json_dumps, json_loads
+from std.math import erfinv, exp, floor, fma, hypot, log, sin, sqrt, trunc
+from std.toml import toml_loads
+from std.yaml import yaml_loads
+
+def main() -> none throws ValueError:
+    """Run.
+
+    throws ValueError: a malformed text.
+    """
+    print(json_dumps(toml_loads("a = 1.5")), json_dumps(yaml_loads("b: [1, 2.5]")), json_dumps(json_loads("[1e400]")))
+    print(sqrt(2.0), fma(0.1, 10.0, -1.0), floor(2.5), trunc(-2.5), hypot(3.0, 4.0), 2.0 ** 0.5)
+    print(sin(1.0), exp(1.0), log(3.0), erfinv(0.3), 7.5 % 2.0, f"{1e307:.1%}")
+    print(ndarray([1.0, 2.0]).sum())
+"#;
+
+/// simd_lanes.pat of the examples, and MODULES: the library leaves nothing
+/// undefined outside program.txt; the object alone needs the core's, the
+/// float functions' and object.txt's.
+fn the_modules_need_the_lists(target: &str, machine: object::Architecture, dir: &Path) {
+    let modules = dir.join("modules.pat");
+    std::fs::write(&modules, MODULES).unwrap();
+    for src in [modules, root().join("examples/simd_lanes.pat"), root().join("examples/simd.pat")] {
+        let lib = dir.join("m.a");
+        patc(target, &src, &lib, &[]).unwrap();
+        let bytes = std::fs::read(&lib).unwrap();
+        let (members, _) = read_archive(&bytes);
+        let (mut runtime, mut support, mut all, mut undefined, mut object) = (BTreeSet::new(), BTreeSet::new(), BTreeSet::new(), BTreeSet::new(), BTreeSet::new());
+        for (name, o) in &members {
+            let (d, u) = read_object(name, o, machine);
+            all.extend(d.clone());
+            undefined.extend(u.clone());
+            match name.as_str() {
+                "prog.o" => object = u,
+                "support.o" => support = d,
+                _ => runtime.extend(d),
+            }
+        }
+        let given = listed("program.txt");
+        assert!(undefined.difference(&all).all(|s| given.contains(s)), "{} for {}: {:?}", src.display(), target, undefined.difference(&all));
+        let alone = listed("object.txt");
+        for s in object.difference(&runtime) {
+            assert!(alone.contains(s), "{} for {}: the object needs `{}`, which runtime/c/freestanding/object.txt does not have", src.display(), target, s);
+        }
+        // AArch64 has instructions for the float32 roundings
+        for s in alone.iter().filter(|_| target == "x86_64-none") {
+            assert!(support.contains(s) || given.contains(s), "object.txt's `{}` is neither support.c's nor program.txt's", s);
+        }
+        for s in ["sqrt", "sqrtf"] {
+            assert!(!object.contains(s), "{} for {}: a call of {}", src.display(), target, s);
+        }
+        if target == "aarch64-none" {
+            assert!(!object.contains("fma"), "{}: a call of fma", src.display());
+        }
+    }
+}
+
+/// The library of a program and its object alone, held to the lists.
+fn the_library_needs_the_list(target: &str, machine: object::Architecture) {
+    let dir = Dir::new(target);
+    the_modules_need_the_lists(target, machine, &dir.0);
+    let (src, lib, obj) = (dir.0.join("prog.pat"), dir.0.join("prog.a"), dir.0.join("prog.o"));
+    std::fs::write(&src, PROGRAM).unwrap();
+    patc(target, &src, &lib, &[]).unwrap();
+    let bytes = std::fs::read(&lib).unwrap();
+    let (members, index) = read_archive(&bytes);
+    let (mut defined, mut undefined, mut places) = (BTreeSet::new(), BTreeSet::new(), BTreeSet::new());
+    for (name, object) in &members {
+        let (d, u) = read_object(name, object, machine);
+        places.extend(d.iter().map(|s| (s.clone(), name.clone())));
+        defined.extend(d);
+        undefined.extend(u);
+    }
+    for n in ["prog.o", "core.o", "math.o", "support.o"] {
+        assert!(members.iter().any(|(m, _)| m == n), "{}: no {}", target, n);
+    }
+    let needed: BTreeSet<String> = undefined.difference(&defined).cloned().collect();
+    assert_eq!(needed, listed("program.txt"), "{}: what the library leaves undefined, and runtime/c/freestanding/program.txt", target);
+    for n in ["pat_init", "pat_main", "pat_start", "tick"] {
+        assert!(defined.contains(n), "{}: no {}", target, n);
+    }
+    assert_eq!(index.into_iter().collect::<BTreeSet<_>>(), places, "{}: the archive's index", target);
+
+    // `--release` changes nothing, nor does a second build; the object
+    // alone is the library's member
+    let again = dir.0.join("again.a");
+    patc(target, &src, &again, &["--release"]).unwrap();
+    assert!(std::fs::read(&again).unwrap() == bytes, "{}: another library with --release", target);
+    patc(target, &src, &obj, &[]).unwrap();
+    let alone = std::fs::read(&obj).unwrap();
+    let member = members.iter().find(|(n, _)| n == "prog.o").unwrap().1;
+    assert!(member == &alone[..], "{}: `-o x.o` is not the library's prog.o", target);
+}
+
+#[test]
+fn the_aarch64_library_needs_the_listed_functions_only() {
+    the_library_needs_the_list("aarch64-none", object::Architecture::Aarch64);
+}
+
+#[test]
+fn the_x86_64_library_needs_the_listed_functions_only() {
+    the_library_needs_the_list("x86_64-none", object::Architecture::X86_64);
+}
+
+/// Each program is refused, one error for each line that uses what the
+/// target does not have.
+#[test]
+fn what_needs_an_operating_system_is_refused_at_its_place() {
+    // the name, what is before main, main's lines, the errors (the line
+    // of main, what it uses)
+    type Case = (&'static str, &'static str, &'static str, &'static [(usize, &'static str)]);
+    let helper = "def work(n: int) -> int:\n    \"\"\"Work.\n\n    n: a.\n    returns: b.\n    \"\"\"\n    return n\n";
+    let coroutine = "async def work(n: int) -> int:\n    \"\"\"Work.\n\n    n: a.\n    returns: b.\n    \"\"\"\n    return n\n";
+    let cases: &[Case] = &[
+        ("files", "", "var t = read_file(\"x\")\nprint(t)\nwith f = open(\"y\", \"w\"):\n    f.write(\"a\")", &[(1, "std.fs (`read_file`)"), (3, "std.fs (`open`)"), (4, "std.fs (`f.write`)")]),
+        ("stdin", "", "print(read_line())", &[(1, "std.fs (`read_line`)")]),
+        ("sockets", "from std.net import listen", "var l = listen(\"a\", 3)", &[(1, "std.net (`listen`)")]),
+        ("tasks", helper, "var t = spawn work(3)\nprint(t.join())", &[(1, "tasks and async (`spawn`"), (2, "tasks and async (`spawn`")]),
+        ("async", coroutine, "print(block_on(work(3)))", &[(1, "tasks and async (`spawn`")]),
+        ("clock", "from std.time import perf_counter", "print(1)\nprint(perf_counter())", &[(2, "clocks (std.time)")]),
+        ("sleep", "from std.time import sleep", "sleep(0.1)", &[(1, "tasks and async")]),
+        ("channel", "from std.task import Channel", "var c: Channel[int] = Channel(3)\nc.send(1)", &[(1, "std.sync (`Channel`)"), (2, "std.sync (`c.send`)")]),
+        ("arc", "from std.sync import Arc", "var a = Arc([1, 2])", &[(1, "std.sync (`Arc`)")]),
+        ("environment", "from std.process import env_var", "print(env_var(\"HOME\"))", &[(1, "std.process (`env_var`)")]),
+        ("process", "from std.process import run_process", "var o = run_process([\"ls\"])", &[(1, "std.process (`run_process`)")]),
+        ("arguments", "", "print(argv())", &[(1, "program arguments (`argv`)")]),
+        ("zlib", "from std.gzip import gunzip", "print(gunzip([1, 2]))", &[(1, "std.gzip (`gunzip`)")]),
+        ("regex", "from std.re import regex", "var r = regex(\"a+\")", &[(1, "std.re (`regex`)")]),
+        ("random", "from std.random import os_seed", "print(os_seed())", &[(1, "std.random (`os_seed`)")]),
+        ("python", "from std.python import py_eval", "print(py_eval(\"1\"))", &[(1, "std.python")]),
+    ];
+    let dir = Dir::new("refused");
+    for (name, before, body, uses) in cases {
+        let mut wrong = String::new();
+        // whichever error the calls can raise, main declares it
+        for throws in ["", "IoError", "ValueError"] {
+            let doc = if throws.is_empty() { "    \"\"\"Run.\"\"\"\n".to_string() } else { format!("    \"\"\"Run.\n\n    throws {}: one.\n    \"\"\"\n", throws) };
+            let sig = if throws.is_empty() { "def main():\n".to_string() } else { format!("def main() -> none throws {}:\n", throws) };
+            let head = format!("\"\"\"Refused.\"\"\"\n\n{}\n{}{}", before, sig, doc);
+            let first = head.lines().count();
+            let body: String = body.lines().map(|l| format!("    {}\n", l)).collect();
+            let (src, out) = (dir.0.join(format!("{}.pat", name)), dir.0.join(format!("{}.a", name)));
+            std::fs::write(&src, format!("{}{}", head, body)).unwrap();
+            let e = patc("aarch64-none", &src, &out, &[]).expect_err(name);
+            wrong += &format!("{}\n", e);
+            if !e.contains("does not support") {
+                continue; // the checker's: this main does not declare the error
+            }
+            let lines: Vec<&str> = e.lines().collect();
+            assert_eq!(lines.len(), uses.len(), "{}: {}", name, e);
+            for (l, (at, what)) in lines.iter().zip(*uses) {
+                assert!(l.contains(&format!("{}.pat:{}:", name, first + at)) && l.contains(&format!("the aarch64-none target does not support {}", what)) && l.ends_with(": it has no operating system"), "{}: `{}` at line {} of main, not: {}", name, what, at, l);
+                assert!(!l.split("error: ").last().unwrap().contains("pat_"), "{}: a runtime symbol in {}", name, l);
+            }
+            wrong.clear();
+            break;
+        }
+        assert!(wrong.is_empty(), "{}: not refused for its use: {}", name, wrong);
+    }
+
+    // a generator is refused where it yields
+    let src = dir.0.join("gen.pat");
+    std::fs::write(&src, "\"\"\"Refused.\"\"\"\n\ndef two() -> Iterator[int]:\n    \"\"\"Two.\n\n    returns: them.\n    \"\"\"\n    yield 1\n    yield 2\n\ndef main():\n    \"\"\"Run.\"\"\"\n    var g = two()\n    print(g.next())\n").unwrap();
+    let e = patc("aarch64-none", &src, &dir.0.join("gen.a"), &[]).unwrap_err();
+    assert!(e.contains("gen.pat:8:") && e.contains("generators (`yield`)"), "{}", e);
+}
+
+/// What the target has: a program's use of std's portable modules, of its
+/// own extern functions, and code that is not reached.
+#[test]
+fn what_the_target_has_is_accepted() {
+    let dir = Dir::new("accepted");
+    let src = dir.0.join("ok.pat");
+    std::fs::write(
+        &src,
+        "\"\"\"Accepted.\"\"\"\n\nfrom std.json import json_loads, json_dumps\nfrom std.math import sin, erfinv\nfrom std.array import ndarray\n\nextern \"C\":\n    fn uart_put(c: int)\n\ndef unused():\n    \"\"\"Not called.\"\"\"\n    print(argv())\n\ndef main() -> none throws ValueError:\n    \"\"\"Run.\n\n    throws ValueError: not JSON.\n    \"\"\"\n    print(json_dumps(json_loads(\"[1, 2.5]\")), sin(1.0), erfinv(0.3), ndarray([1.0, 2.0]).sum())\n    unsafe:\n        uart_put(65)\n",
+    )
+    .unwrap();
+    let out = dir.0.join("ok.o");
+    patc("aarch64-none", &src, &out, &[]).unwrap();
+    let bytes = std::fs::read(&out).unwrap();
+    let (defined, undefined) = read_object("ok.o", &bytes, object::Architecture::Aarch64);
+    assert!(undefined.contains("uart_put") && defined.contains("pat_main"));
+}
+
+#[test]
+fn an_output_the_target_does_not_write_is_refused() {
+    let dir = Dir::new("outputs");
+    let src = dir.0.join("p.pat");
+    std::fs::write(&src, "\"\"\"One.\"\"\"\n\ndef main():\n    \"\"\"Run.\"\"\"\n    print(1)\n").unwrap();
+    let e = patc("aarch64-none", &src, &dir.0.join("p"), &[]).unwrap_err();
+    assert!(e.contains("writes a static library (`-o"), "{}", e);
+    for more in [&["--lib"][..], &["--pymodule"], &["--link", "m"]] {
+        let e = patc("aarch64-none", &src, &dir.0.join("p.a"), more).unwrap_err();
+        assert!(e.contains("links nothing"), "{:?}: {}", more, e);
+    }
+    let e = patc("riscv64-none", &src, &dir.0.join("p.a"), &[]).unwrap_err();
+    assert!(e.contains("unknown target") && e.contains("aarch64-none, x86_64-none"), "{}", e);
+}
+
+/// support.c's conversions, float functions and functions on text and
+/// bytes against the host's C library; on AArch64 the functions written
+/// for a processor without the rounding instructions too.
+#[test]
+fn the_support_functions_answer_as_the_hosts() {
+    let dir = Dir::new("libc");
+    for soft in [&[][..], &["-DPAT_SOFT_FLOAT_FUNCTIONS"]] {
+        let (obj, bin) = (dir.0.join("support.o"), dir.0.join("compare"));
+        run(freestanding_cc(&cc())
+            .args(soft)
+            .arg(format!("-DPAT_SUPPORT_NAMES=\"{}\"", root().join("tests/data/freestanding_names.h").display()))
+            .arg("-c")
+            .arg(root().join("runtime/c/freestanding/support.c"))
+            .arg("-o")
+            .arg(&obj));
+        // -ffp-contract=off: the comparison's own products stay products
+        run(Command::new(cc()).args(["-O1", "-fno-builtin", "-ffp-contract=off", "-w", "-DCASES=300000"]).arg(root().join("tests/data/freestanding_support.c")).arg(&obj).arg("-o").arg(&bin).arg("-lm"));
+        let text = run(&mut Command::new(&bin));
+        let n: u64 = text.split(' ').next().unwrap().parse().unwrap();
+        assert!(n > 5_000_000, "{}", text);
+    }
+}
+
+/// A compiler's command with the flags every source of the target has.
+fn freestanding_cc(cc: &str) -> Command {
+    let mut c = Command::new(cc);
+    c.args(["-O2", "-ffreestanding", "-fno-builtin", "-fno-math-errno", "-DPAT_FREESTANDING", "-w", "-I"]).arg(root().join("runtime/c/freestanding"));
+    c
+}
+
+fn run(c: &mut Command) -> String {
+    let o = c.output().unwrap_or_else(|e| panic!("{:?}: {}", c, e));
+    assert!(o.status.success(), "{:?}:\n{}{}", c, String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+    String::from_utf8_lossy(&o.stdout).to_string()
+}
+
+fn cc() -> String {
+    std::env::var("CC").ok().filter(|c| !c.is_empty()).unwrap_or("cc".into())
+}
+
+/// math.c (`**` among them), erfinv.c and CORE-MATH compiled with this
+/// target's headers give the bits the host's build of them gives.
+#[test]
+fn the_float_functions_are_the_hosted_ones_bit_for_bit() {
+    let dir = Dir::new("math");
+    let mut sources = vec![root().join("runtime/c/math.c"), root().join("runtime/c/erfinv.c")];
+    let mut dirs = vec![root().join("runtime/vendor/core-math/src")];
+    while let Some(d) = dirs.pop() {
+        for p in std::fs::read_dir(d).unwrap().map(|e| e.unwrap().path()) {
+            if p.is_dir() {
+                dirs.push(p);
+            } else if p.extension().is_some_and(|x| x == "c") {
+                sources.push(p);
+            }
+        }
+    }
+    assert!(sources.len() > 40, "{} sources", sources.len());
+    let mut hosted = Command::new(cc());
+    hosted.args(["-O2", "-w"]);
+    let mut texts = Vec::new();
+    for (name, mut c) in [("hosted", hosted), ("freestanding", freestanding_cc(&cc()))] {
+        let d = dir.0.join(name);
+        std::fs::create_dir_all(&d).unwrap();
+        run(c.current_dir(&d).arg("-c").args(&sources));
+        let objects: Vec<PathBuf> = std::fs::read_dir(&d).unwrap().map(|e| e.unwrap().path()).collect();
+        assert_eq!(objects.len(), sources.len());
+        run(Command::new(cc()).args(["-O1", "-w", "-DCASES=40000"]).arg(root().join("tests/data/freestanding_math.c")).args(objects).arg("-o").arg(d.join("print")).arg("-lm"));
+        texts.push(run(&mut Command::new(d.join("print"))));
+    }
+    assert_eq!(texts[0].lines().count(), 53, "{}", texts[0]);
+    assert_eq!(texts[0], texts[1]);
+}
+
+/// A kernel's own definitions, in a section of theirs.
+const KERNEL: &str = r#"
+typedef unsigned long size_t;
+#define OWN __attribute__((section(".own"), used))
+OWN void *memcpy(void *to, const void *from, size_t n) { char *d = to; const char *s = from; while (n--) *d++ = *s++; return to; }
+OWN size_t strlen(const char *s) { size_t n = 0; while (s[n]) n++; return n; }
+OWN int snprintf(char *to, size_t n, const char *f, ...) { if (n) *to = 0; return 0; }
+OWN double strtod(const char *s, char **end) { return 0; }
+OWN size_t pat_usable_size(void *p) { return 0; }
+OWN void pat_core_lock(void) {}
+OWN void pat_core_unlock(void) {}
+OWN void pat_ext_drop(void *b) {}
+OWN void pat_ext_display(void *b, void *to) {}
+OWN void *pat_ext_method(void *b, const char *name, void *args) { return 0; }
+OWN int pat_ext_is_iterator(void *b) { return 0; }
+OWN void *pat_ext_next(void *b) { return 0; }
+void *malloc(size_t n) { return 0; }
+void *calloc(size_t n, size_t m) { return 0; }
+void *realloc(void *p, size_t n) { return 0; }
+void free(void *p) {}
+void pat_console_write(long long which, const char *b, long long n) {}
+_Noreturn void pat_exit_now(long long code) { for (;;) ; }
+_Noreturn void pat_panic_end(char *text) { for (;;) ; }
+long long pat_start(void);
+void _start(void) { pat_exit_now(pat_start()); }
+"#;
+
+/// `ld.lld`, on the PATH or in Homebrew's directory.
+fn lld() -> Option<String> {
+    ["ld.lld", "/opt/homebrew/bin/ld.lld", "/usr/local/bin/ld.lld"].into_iter().find(|l| Command::new(l).arg("--version").output().is_ok_and(|o| o.status.success())).map(String::from)
+}
+
+/// Every definition of support.c gives way to the kernel's: it is weak, its
+/// calls inside support.c go through the symbol, and a program linked with
+/// a kernel's own has those and no copy of the library's.
+#[test]
+fn the_kernels_definitions_replace_the_librarys() {
+    let dir = Dir::new("replace");
+    let (src, kernel) = (dir.0.join("prog.pat"), dir.0.join("kernel.c"));
+    std::fs::write(&src, PROGRAM).unwrap();
+    std::fs::write(&kernel, KERNEL).unwrap();
+    let own: Vec<&str> = KERNEL.lines().filter(|l| l.starts_with("OWN")).map(|l| l.split('(').next().unwrap().rsplit([' ', '*']).next().unwrap()).collect();
+    assert_eq!(own.len(), 12);
+    for target in ["aarch64-none", "x86_64-none"] {
+        let lib = dir.0.join(format!("{}.a", target));
+        patc(target, &src, &lib, &[]).unwrap();
+        let bytes = std::fs::read(&lib).unwrap();
+        let (members, _) = read_archive(&bytes);
+        let support = object::File::parse(members.iter().find(|(n, _)| n == "support.o").unwrap().1).unwrap();
+        let mut calls = BTreeSet::new();
+        for s in support.symbols().filter(|s| s.is_global() && s.is_definition()) {
+            assert!(s.is_weak(), "{}: support.c's {} is not weak", target, s.name().unwrap());
+        }
+        // a call bound at compile time would name a section, or nothing
+        for s in support.sections().filter(|s| s.name().unwrap().starts_with(".text")) {
+            for (_, r) in s.relocations() {
+                let object::RelocationTarget::Symbol(i) = r.target() else { continue };
+                let to = support.symbol_by_index(i).unwrap();
+                calls.insert((s.name().unwrap().to_string(), to.name().unwrap().to_string()));
+                if to.kind() == object::SymbolKind::Section {
+                    let named = support.section_by_index(to.section_index().unwrap()).unwrap().name().unwrap();
+                    assert!(!own.iter().any(|f| named == format!(".text.{}", f)), "{}: {} calls {} past its symbol", target, s.name().unwrap(), named);
+                }
+            }
+        }
+        for (from, to) in [("strdup", "strlen"), ("strdup", "memcpy"), ("bcmp", "memcmp"), ("strstr", "strncmp")] {
+            assert!(calls.contains(&(format!(".text.{}", from), to.to_string())), "{}: {} does not call {} by its name", target, from, to);
+        }
+
+        let Some(ld) = lld() else {
+            eprintln!("no ld.lld here: the link is not checked");
+            continue;
+        };
+        let (obj, out, map) = (dir.0.join("kernel.o"), dir.0.join("kernel.elf"), dir.0.join("kernel.map"));
+        let clang = [cc(), "clang".to_string()].into_iter().find(|c| {
+            Command::new(c).args([&format!("--target={}-elf", target), "-O2", "-ffreestanding", "-fno-builtin", "-w", "-c"]).arg(&kernel).arg("-o").arg(&obj).output().is_ok_and(|o| o.status.success())
+        });
+        assert!(clang.is_some(), "no clang here compiles for {}", target);
+        // both orders: the kernel before the library and after it
+        for order in [[&obj, &lib], [&lib, &obj]] {
+            run(Command::new(&ld).arg("--gc-sections").args(["-u", "pat_start"]).args(order).arg("-Map").arg(&map).arg("-o").arg(&out));
+            let image = std::fs::read(&out).unwrap();
+            let image = object::File::parse(&*image).unwrap();
+            for f in &own {
+                let found: Vec<_> = image.symbols().filter(|s| s.name() == Ok(f)).collect();
+                assert_eq!(found.len(), 1, "{}: {}", target, f);
+                let section = image.section_by_index(found[0].section_index().unwrap()).unwrap();
+                assert_eq!(section.name(), Ok(".own"), "{}: {} is not the kernel's", target, f);
+            }
+            // of the library's own, no code in the image; of the others, some
+            let map = std::fs::read_to_string(&map).unwrap();
+            assert!(map.contains("support.o):(.text.memset)"), "{}", target);
+            for f in &own {
+                assert!(!map.contains(&format!("support.o):(.text.{})", f)), "{}: the library's {} is in the image too", target, f);
+            }
+        }
+    }
+}

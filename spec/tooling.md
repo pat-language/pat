@@ -383,7 +383,7 @@ test failed. A file that does not load or check, or that defines a
 interpreter.
 
 `patc file.pat [-o out] [--release] [--no-overflow-checks] [--lib] [--pymodule] [--link name]
-[--target wasm|x86_64-linux|aarch64-linux|x86_64-freebsd]` compiles one entry (spec/ownership.md §9 for the
+[--target wasm|x86_64-linux|aarch64-linux|x86_64-freebsd|aarch64-none|x86_64-none]` compiles one entry (spec/ownership.md §9 for the
 library and Python outputs); `patfmt` formats files (spec/style.md); `pat-lsp` is the
 language server (used by the VS Code extension in `editors/vscode/`):
 diagnostics as the code is edited (edits arrive incrementally), hover,
@@ -829,6 +829,116 @@ and compares their outputs with the interpreter's here (`TARGET=x86_64-freebsd`
 for FreeBSD; `SSH="ssh -F <config>"` for a machine reached through a
 jump host; the loop there runs under `sh`, whatever root's shell).
 
+## A machine without an operating system
+
+`patc prog.pat --target aarch64-none -o prog.a` compiles a program for a
+bare processor: a kernel, a boot loader, a board. `x86_64-none` is the
+same for x86-64. The output's extension says what is written:
+
+- `-o prog.a`: a static library with the program's object, the runtime's
+  core, the float functions (`math.c`, CORE-MATH) and the C library
+  functions they call;
+- `-o prog.o`: the program's object alone.
+
+Both are ELF, compiled by LLVM as a release build is, with or without
+`--release`, by `$PAT_CROSS_CC` or the release builds' clang. patc runs no
+linker and needs none, nor a sysroot: the boot code, the linker script
+and the link are the kernel's. `pat build --target aarch64-none` writes
+`target/aarch64-none-elf/release/<name>.a`.
+
+```console
+$ patc prog.pat --target aarch64-none -o prog.a
+$ ld.lld --gc-sections -T kernel.ld boot.o kernel.o prog.a -o kernel.elf
+```
+
+### What the kernel gives
+
+The library leaves these functions undefined, and no other
+(`runtime/c/freestanding/program.txt`):
+
+| Function | What it does |
+|---|---|
+| `malloc`, `calloc`, `realloc`, `free` | C's; blocks aligned to 16 bytes, `NULL` when there is no room |
+| `void pat_console_write(int64_t which, const char *bytes, int64_t n)` | writes to standard output (`which` 1) or standard error (3); 2 is standard error after what standard output holds, with `n` possibly 0 |
+| `_Noreturn void pat_exit_now(int64_t code)` | ends the program (`exit`) |
+| `_Noreturn void pat_panic_end(char *text)` | ends the program after a panic, `text` its message; the drops of the values in use have run |
+
+A function the program declares in an `extern "C"` block is the kernel's
+too.
+
+Every other function the library brings from outside pat is a default, a
+weak definition: one of the same name in the kernel takes its place
+everywhere, in the runtime and in the program, whichever comes first on
+the linker's line. They are the C library's functions on bytes and text
+(`memcpy`, `strlen`, `snprintf`, `strtod`...) and on floats (`floor`,
+`fma`, `sqrt`...), and the runtime's hooks (`runtime/c/internal.h`):
+
+| Default | What it does |
+|---|---|
+| `pat_usable_size` | 0: the room of a block is not known |
+| `pat_core_lock`, `pat_core_unlock` | nothing, for one core; the lock over the class and variant tables |
+| `pat_ext_drop`, `pat_ext_display`, `pat_ext_method`, `pat_ext_is_iterator`, `pat_ext_next` | nothing: the boxes of tasks, channels and locks, which this target does not make |
+| `pat_ptr_debug_flag` | 0: a null pointer is not checked (`PAT_DEBUG_PTR` elsewhere) |
+
+The object alone (`-o prog.o`) needs more: the runtime's core, compiled
+from `runtime/c/core.c`, with what `runtime/c/freestanding/symbols.txt`
+lists; `math.c`, `erfinv.c` and CORE-MATH for `**` and std.math; and,
+called by the program itself, functions of
+`runtime/c/freestanding/object.txt`. A float's `sqrt` is an instruction on
+both processors; `floor`, `fma` and the other roundings are on aarch64,
+and calls on x86-64.
+
+### Start and end
+
+The runtime calls nothing by itself: the boot code starts the program.
+
+| Call | Who calls it | What it does | What is ready before |
+|---|---|---|---|
+| `pat_core_init()` | `pat_ensure_init` | makes the runtime's tables and shared values | a stack; `.data` in place and `.bss` zeroed; the floating-point registers on; `malloc` and the other three |
+| `pat_init()` | `pat_ensure_init`, right after | registers the program's classes and makes its string literals | the same, and `pat_core_init` done |
+| `pat_main()` | `pat_start`, or the boot code | runs the top-level statements, then `main` | `pat_init` done; `pat_console_write`, `pat_exit_now`, `pat_panic_end`; the memory and devices the program itself reaches, mapped |
+
+`pat_start()` is the three in order, as an executable runs them: it also
+reports an error that leaves `main`, and returns the exit code. A boot code
+that wants the steps apart calls `pat_ensure_init()`, then `pat_main()`.
+`pat_ensure_init` does its work at its first call and nothing after; the
+wrapper of an `export` function calls it too, so an exported function
+called before `pat_start` prepares the runtime, and has the same needs. A
+panic can come at any point: `pat_exit_now` and `pat_panic_end` answer
+from the first call on.
+
+On aarch64 the runtime's and the program's accesses are aligned, so they
+are valid before the MMU is on, when all memory is of the device kind. An
+access through a `ptr[T]` whose address is not a constant is made byte by
+byte there, whatever `T`: a device register that takes one access of its
+width is read and written by an `extern "C"` function of the kernel's. The
+generated code uses the floating-point registers: an interrupt handler
+saves those too. One core runs pat code at a time, and an interrupt
+handler that calls pat runs while no other pat code is halfway.
+
+### What is refused
+
+A program that reaches something the target does not have is refused, one
+error for each line that uses it:
+
+```
+prog.pat:8:13: error: the aarch64-none target does not support std.fs (`read_file`): it has no operating system
+```
+
+That is: files and standard input, sockets, processes and the
+environment, program arguments, clocks, tasks and async, generators,
+std.sync (channels, locks, `Arc`), std.gzip, std.re, std.dataframe,
+std.python, random seeds from the system. Code the program does not reach
+is not looked at. The language, the prelude's collections, f-strings,
+errors, std.math, std.json and std.array's elementwise functions are
+there. `--lib`, `--pymodule`, `--link` and a package's native library do
+not apply.
+
+`tests/freestanding_target.rs` compares the library's undefined symbols
+with `program.txt`, both ways, holds objects to `object.txt`, checks the
+refusals, links a kernel with its own definitions, and compares the C
+library functions and the float functions with the host's.
+
 ## Build flags
 
 `patc` compiles the runtime with `-O2`, plus `-g` for a dev (Cranelift)
@@ -971,7 +1081,7 @@ interpreter's output.
 | `PAT_MEMSTATS` | when set, a compiled program prints its live value counts per kind at exit |
 | `PAT_WASI_SYSROOT` | the WASI sysroot for `--target wasm` (default: Homebrew's wasi-libc) |
 | `PAT_SYSROOT` | the sysroot of a cross target (default: `~/.pat/sysroots/<triple>`, made by `tools/sysroot.sh`, `--freebsd <release>` for FreeBSD) |
-| `PAT_CROSS_CC` | the clang of a cross build (default: Homebrew's LLVM clang, else `clang`) |
+| `PAT_CROSS_CC` | the clang of a cross build (default: Homebrew's LLVM clang, else `clang`; for a target without an operating system, the release builds') |
 | `PAT_DEBUG_PTR` | when set, every `ptr[T]` dereference in a compiled program checks for a null pointer and panics (`RuntimeError: access through a null pointer`, as the interpreter always does) instead of faulting; off by default, cost when off is one predictable branch per deref |
 | `PAT_TIME` | when set, `pat run`, `patc` (dev builds) and the REPL print each compiler phase's time on stderr, `[time] <phase> <duration>`: load and parse, link and library (the runtime library appended), check, MIR (its statements, types, library instances and library rewrite), prune, LIR, Cranelift (IR building, inlining, compiling, finalizing; an object's emission), the runtime and link of a dev build. `PAT_TIME=funcs` also lists the functions compiled |
 | `PAT_CLIF_VERIFY` | when set, the compiler keeps Cranelift's IR verifier on in a release build (it is on in debug builds and off in release ones: the check costs `pat run` 20% on dataframe.pat); a Cranelift lowering bug shows up as a verifier error here |

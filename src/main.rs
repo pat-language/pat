@@ -35,19 +35,13 @@ fn main() -> ExitCode {
             "--pymodule" => opts.pymodule = true,
             "--target" => {
                 i += 1;
-                match args.get(i).map(|s| s.as_str()) {
-                    Some("wasm") | Some("wasm32-wasip1") => opts.wasm = true,
-                    Some(t) => match patc::codegen::resolve_target(t) {
-                        Ok(target) => opts.target = target,
-                        Err(e) => {
-                            eprintln!("error: {}", e);
-                            return ExitCode::FAILURE;
-                        }
-                    },
-                    None => {
-                        eprintln!("error: --target requires a target (wasm, x86_64-linux, aarch64-linux, x86_64-freebsd)");
-                        return ExitCode::FAILURE;
-                    }
+                let Some(t) = args.get(i) else {
+                    eprintln!("error: --target requires a target ({})", patc::codegen::target_names());
+                    return ExitCode::FAILURE;
+                };
+                if let Err(e) = opts.set_target(t) {
+                    eprintln!("error: {}", e);
+                    return ExitCode::FAILURE;
                 }
             }
             "--link" => {
@@ -67,7 +61,8 @@ fn main() -> ExitCode {
                 output = Some(args[i].clone());
             }
             "-h" | "--help" => {
-                eprintln!("usage: patc <file.pat> [--tokens] [--ast] [--hir] [--check] [-o <out>] [--release] [--no-overflow-checks] [--lib] [--pymodule] [--link <name>] [--target wasm|x86_64-linux|aarch64-linux|x86_64-freebsd] [--web] [--offline]");
+                eprintln!("usage: patc <file.pat> [--tokens] [--ast] [--hir] [--check] [-o <out>] [--release] [--no-overflow-checks] [--lib] [--pymodule] [--link <name>] [--target {}] [--web] [--offline]", patc::codegen::target_names().replace(", ", "|"));
+                eprintln!("  --target aarch64-none, x86_64-none: no operating system; -o <out>.a writes a static library, -o <out>.o the program's object (spec/tooling.md)");
                 return ExitCode::SUCCESS;
             }
             _ if path.is_none() => path = Some(arg.to_string()),
@@ -100,7 +95,7 @@ fn main() -> ExitCode {
         let b = &p.build;
         release = release || b.release;
         opts.no_overflow_checks = opts.no_overflow_checks || b.no_overflow_checks;
-        opts.wasm = opts.wasm || b.target.as_deref() == Some("wasm");
+        opts.wasm = opts.wasm || (opts.freestanding.is_none() && b.target.as_deref() == Some("wasm"));
         opts.lib = opts.lib || b.lib;
         opts.pymodule = opts.pymodule || b.pymodule;
         let mut link = b.link.clone();
@@ -217,15 +212,15 @@ fn main() -> ExitCode {
     }
     if let Some(out) = output {
         // compile to a native binary: Cranelift (dev) or LLVM (release);
-        // the wasm target goes through LLVM
-        let result = if release || opts.wasm {
+        // the wasm target and those without a system go through LLVM
+        let result = if release || opts.llvm_only() {
             patc::codegen::compile_release_path_with(Path::new(&path), Path::new(&out), &opts)
         } else {
             patc::codegen::compile_path_with(Path::new(&path), Path::new(&out), &opts)
         };
         return match result {
             Ok(()) => {
-                println!("{}: compiled to {}{}", path, out, if opts.wasm { " (wasm32-wasip1)" } else if release { " (release)" } else { "" });
+                println!("{}: compiled to {}{}", path, out, opts.target_note(release));
                 ExitCode::SUCCESS
             }
             Err(e) => {

@@ -8,6 +8,8 @@
 //!   C runtime.
 
 mod clif;
+mod freestanding;
+pub use freestanding::{freestanding_target, Freestanding, FREESTANDING};
 pub use clif::JitProgram;
 pub(crate) mod layout;
 mod llvmir;
@@ -984,6 +986,12 @@ fn module_decl(src: &str) -> (Vec<&str>, Vec<&str>) {
     (names, calls)
 }
 
+/// The modules of a runtime/std file whose stem is not its module's name
+/// (std.csv is csv.pat and csvreader.pat; builtins.pat and fmt.pat are the
+/// prelude's, of no module).
+const FILE_MODULES: &[(&str, &[&str])] =
+    &[("csvreader", &["csv"]), ("fspath", &["fs"]), ("gz", &["gzip", "gz"]), ("gzmem", &["gzip", "gz"]), ("floatfmt", &["str"]), ("tls", &["net"]), ("builtins", &[]), ("fmt", &[])];
+
 /// The names each std module gives `from std.X import`, read from
 /// where pat defines them: the module-level names of the runtime/std
 /// files a module is made of (their `# names:` and every definition but
@@ -993,11 +1001,6 @@ fn module_decl(src: &str) -> (Vec<&str>, Vec<&str>) {
 pub(crate) fn std_module_table() -> &'static std::collections::HashMap<String, std::collections::HashSet<String>> {
     static TABLE: std::sync::OnceLock<std::collections::HashMap<String, std::collections::HashSet<String>>> = std::sync::OnceLock::new();
     TABLE.get_or_init(|| {
-        // the module of a runtime/std file whose stem is not its module's
-        // name (std.csv is csv.pat and csvreader.pat; builtins.pat and
-        // fmt.pat are the prelude's, of no module)
-        const FILE_MODULES: &[(&str, &[&str])] =
-            &[("csvreader", &["csv"]), ("fspath", &["fs"]), ("gz", &["gzip", "gz"]), ("gzmem", &["gzip", "gz"]), ("floatfmt", &["str"]), ("tls", &["net"]), ("builtins", &[]), ("fmt", &[])];
         // the names no file and no interpreter module defines: the
         // compiled modes' intrinsics (std.gpu's cooperative matrices,
         // std.ptr's), the builtins only the compiled modes have
@@ -2193,6 +2196,43 @@ pub struct BuildOptions {
     /// `--target <triple>`: another system's executable (cross
     /// compilation); None builds for the host
     pub target: Option<CrossTarget>,
+    /// `--target aarch64-none`: a static library or an object for a
+    /// machine without an operating system (LLVM backend)
+    pub freestanding: Option<Freestanding>,
+}
+
+impl BuildOptions {
+    /// The options of `--target name`: wasm, a target without an operating
+    /// system, another system, or the host.
+    pub fn set_target(&mut self, name: &str) -> Result<(), String> {
+        self.wasm = matches!(name, "wasm" | "wasm32-wasip1");
+        self.freestanding = freestanding_target(name);
+        self.target = if self.wasm || self.freestanding.is_some() { None } else { resolve_target(name)? };
+        Ok(())
+    }
+
+    /// Whether the build goes through LLVM whatever `--release` says.
+    pub fn llvm_only(&self) -> bool {
+        self.wasm || self.freestanding.is_some()
+    }
+
+    /// What the build is for, as a message adds it to the output's name.
+    pub fn target_note(&self, release: bool) -> String {
+        match self.freestanding {
+            Some(t) => format!(" ({})", t.name),
+            None if self.wasm => " (wasm32-wasip1)".to_string(),
+            None if release => " (release)".to_string(),
+            None => String::new(),
+        }
+    }
+}
+
+/// The names `--target` takes, for messages.
+pub fn target_names() -> String {
+    let mut names = vec!["wasm"];
+    names.extend(CROSS_TRIPLES.iter().map(|(s, _)| *s));
+    names.extend(FREESTANDING.iter().map(|t| t.name));
+    names.join(", ")
 }
 
 /// A cross-compilation target: the system the executable runs on, the
@@ -2267,7 +2307,8 @@ pub fn resolve_target(name: &str) -> Result<Option<CrossTarget>, String> {
         .map(|(_, full)| full.to_string())
         .ok_or_else(|| {
             let names: Vec<String> = CROSS_TRIPLES.iter().map(|(s, f)| format!("{} ({})", s, f)).collect();
-            format!("unknown target '{}' (the targets: the host, by default, wasm, {})", name, names.join(", "))
+            let bare: Vec<&str> = FREESTANDING.iter().map(|t| t.name).collect();
+            format!("unknown target '{}' (the targets: the host, by default, wasm, {}; without an operating system: {})", name, names.join(", "), bare.join(", "))
         })?;
     let host = host_triple().unwrap_or_default();
     if host == triple || host.replace("-unknown", "") == triple.replace("-unknown", "") {
@@ -3015,15 +3056,21 @@ pub(crate) fn clang_triple(cc: &str, target_args: &[&str]) -> Option<String> {
 /// once per compiler and flags; empty when the compiler writes no LLVM
 /// IR (gcc).
 fn clang_fn_attrs() -> String {
-    static ATTRS: std::sync::Mutex<Vec<(String, String)>> = std::sync::Mutex::new(Vec::new());
     let mut cmd = cc_command();
-    let key = format!("{:?} {:?}", cmd, extra_cflags());
+    cmd.args(extra_cflags());
+    clang_fn_attrs_of(&mut cmd)
+}
+
+/// The same for a compiler and its flags.
+fn clang_fn_attrs_of(cmd: &mut Command) -> String {
+    static ATTRS: std::sync::Mutex<Vec<(String, String)>> = std::sync::Mutex::new(Vec::new());
+    let key = format!("{:?}", cmd);
     // held while clang runs: a build's threads ask once
     let mut seen = ATTRS.lock().unwrap();
     if let Some((_, a)) = seen.iter().find(|(k, _)| *k == key) {
         return a.clone();
     }
-    cmd.args(extra_cflags()).args(["-O2", "-S", "-emit-llvm", "-x", "c", "-", "-o", "-"]);
+    cmd.args(["-O2", "-S", "-emit-llvm", "-x", "c", "-", "-o", "-"]);
     cmd.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null());
     let text = cmd
         .spawn()
@@ -4345,6 +4392,9 @@ fn compile_mir_with(lowered: &Lowered, out: &Path, opts: &BuildOptions) -> Resul
     }
     enter_build(opts);
     let mir = &lowered.mir;
+    if let Some(t) = &opts.freestanding {
+        return freestanding::build(mir, out, t, opts);
+    }
     check_cross(mir, opts)?;
     let obj_bytes = clif::compile_module(mir)?;
     // write the object, compile the runtime, link
@@ -4391,6 +4441,9 @@ fn compile_release_mir_with(lowered: &Lowered, out: &Path, opts: &BuildOptions) 
     }
     enter_build(opts);
     let mir = &lowered.mir;
+    if let Some(t) = &opts.freestanding {
+        return freestanding::build(mir, out, t, opts);
+    }
     check_cross(mir, opts)?;
     // the host's compiler reads the IR (`$CC` or `cc`, else clang)
     if opts.target.is_none() {

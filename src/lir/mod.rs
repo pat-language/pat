@@ -10,6 +10,8 @@ pub mod lower;
 pub mod to_clif;
 pub mod to_llvm;
 
+use crate::lexer::{is_internal_file, Span};
+
 /// A value's machine type.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Ty {
@@ -360,6 +362,12 @@ pub struct Func {
     /// A candidate for inlining into its callers (a translator whose
     /// target inlines nothing by itself does it: Cranelift).
     pub inline: bool,
+    /// where the source has each function it calls or takes the address
+    /// of, in order, and the function itself (its first statement): kept
+    /// for a target that refuses some functions (record_sites), which
+    /// names the place
+    pub sites: Vec<(String, Span)>,
+    pub place: Span,
 }
 
 impl Func {
@@ -469,19 +477,58 @@ impl Module {
 pub struct FuncBuilder {
     pub func: Func,
     current: Block,
+    /// the place being lowered, and whether places are kept
+    here: Span,
+    record: bool,
+}
+
+thread_local! {
+    static RECORD_SITES: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Whether the functions this thread builds from now on keep the places
+/// of their calls (`Func::sites`).
+pub fn record_sites(on: bool) {
+    RECORD_SITES.set(on);
 }
 
 impl FuncBuilder {
     /// A function with its entry block current, its parameters the
     /// entry's.
     pub fn new(name: &str, sig: Sig, linkage: Linkage) -> FuncBuilder {
-        let mut func = Func { name: name.to_string(), sig: sig.clone(), linkage, blocks: vec![BlockData::default()], value_types: Vec::new(), var_types: Vec::new(), slots: Vec::new(), inline: false };
+        let mut func = Func { name: name.to_string(), sig: sig.clone(), linkage, blocks: vec![BlockData::default()], value_types: Vec::new(), var_types: Vec::new(), slots: Vec::new(), inline: false, sites: Vec::new(), place: Span::default() };
         for (t, _) in &sig.params {
             let v = Value(func.value_types.len() as u32);
             func.value_types.push(*t);
             func.blocks[0].params.push(v);
         }
-        FuncBuilder { func, current: Block(0) }
+        FuncBuilder { func, current: Block(0), here: Span::default(), record: RECORD_SITES.get() }
+    }
+
+    /// The source being lowered is at `span`: gives the place before it,
+    /// for `back`. A place without a line, or in the runtime library
+    /// inside a program's function, leaves the current one.
+    pub fn at(&mut self, span: Span) -> Span {
+        let was = self.here;
+        if self.record && span.line > 0 {
+            if self.func.place.line == 0 {
+                self.func.place = span;
+            }
+            if !is_internal_file(span.file) || is_internal_file(self.func.place.file) {
+                self.here = span;
+            }
+        }
+        was
+    }
+
+    pub fn back(&mut self, was: Span) {
+        self.here = was;
+    }
+
+    fn site(&mut self, name: &str) {
+        if self.record {
+            self.func.sites.push((name.to_string(), self.here));
+        }
     }
 
     pub fn finish(self) -> Func {
@@ -655,6 +702,7 @@ impl FuncBuilder {
 
     /// A direct call to a function of signature `sig`: its result.
     pub fn call(&mut self, name: &str, sig: &Sig, args: &[Value]) -> Option<Value> {
+        self.site(name);
         self.call_callee(Callee::Direct(name.to_string()), sig, args)
     }
 
@@ -683,6 +731,7 @@ impl FuncBuilder {
     }
 
     pub fn func_addr(&mut self, name: &str) -> Value {
+        self.site(name);
         self.push1(Inst::FuncAddr(name.to_string()), Ty::I64)
     }
 

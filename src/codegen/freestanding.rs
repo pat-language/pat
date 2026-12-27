@@ -1,0 +1,455 @@
+//! The targets without an operating system (`patc --target aarch64-none`,
+//! `x86_64-none`): the LLVM backend's IR and the runtime's core
+//! (runtime/c/core.c, math.c, CORE-MATH, freestanding/support.c) compiled
+//! by clang for the bare processor, with no header, library or linker of
+//! any system. The output is a static library (`-o x.a`: everything but
+//! the functions runtime/c/freestanding/program.txt lists, which the
+//! program's boot code gives) or the program's object alone (`-o x.o`).
+//!
+//! What needs an operating system (files, tasks, clocks...) is in
+//! platform.c, which this target leaves out: a program that reaches one of
+//! its functions is refused before it is compiled, each use named with its
+//! place in the source.
+
+use super::{export_symbol, extern_symbol, library_index_of_file, std_key, BuildOptions, RUNTIME_LIBRARY};
+use crate::lexer::{is_internal_file, Span};
+use crate::lir;
+use cranelift_object::object::{self, Object, ObjectSymbol};
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+/// A target without an operating system.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Freestanding {
+    /// as `--target` names it
+    pub name: &'static str,
+    /// clang's triple
+    pub triple: &'static str,
+    /// the C flags of this processor
+    flags: &'static [&'static str],
+    /// the LLVM attributes of every function of the program that clang
+    /// does not write for its own (`-mno-red-zone` is not read for LLVM IR)
+    attrs: &'static str,
+}
+
+/// The targets, by their names.
+pub const FREESTANDING: [Freestanding; 2] = [
+    Freestanding {
+        name: "aarch64-none",
+        triple: "aarch64-none-elf",
+        flags: &[
+            // before the MMU is on all memory is of the device kind,
+            // where an access that is not aligned faults
+            "-mstrict-align",
+            // under strict alignment a vector of elements not known to be
+            // aligned to it is put together byte by byte on the stack:
+            // the plain loop is smaller and faster
+            "-fno-vectorize",
+            "-fno-slp-vectorize",
+            // atomics are instructions, not calls of compiler-rt
+            "-mno-outline-atomics",
+        ],
+        attrs: "nounwind",
+    },
+    Freestanding {
+        name: "x86_64-none",
+        triple: "x86_64-none-elf",
+        // an interrupt taken on the same stack writes below the stack
+        // pointer, where the x86-64 ABI lets a function keep values
+        flags: &["-mno-red-zone"],
+        attrs: "nounwind noredzone",
+    },
+];
+
+/// The C flags of every target without an operating system.
+const FLAGS: &[&str] = &[
+    // no C library: its names mean nothing to the compiler, which else
+    // writes a call of memcpy for the loop that defines memcpy
+    "-ffreestanding",
+    "-fno-builtin",
+    // the compiler's own headers (stdint.h) and runtime/c/freestanding's
+    "-nostdlibinc",
+    // one core runs everything: a thread-local is a plain variable
+    "-DPAT_FREESTANDING",
+    // a function and a variable a section: the kernel's link with
+    // --gc-sections keeps those it reaches
+    "-ffunction-sections",
+    "-fdata-sections",
+    // no guard value and no __stack_chk_fail to call
+    "-fno-stack-protector",
+    // addresses are the link's: no global offset table to fill at the
+    // start
+    "-fno-pic",
+    // a panic ends the program, nothing unwinds: no .eh_frame
+    "-fno-unwind-tables",
+    "-fno-asynchronous-unwind-tables",
+    // sqrt is its instruction alone, without a call to set errno
+    "-fno-math-errno",
+    // the driver's hints about flags one of the two languages (C, LLVM
+    // IR) does not use
+    "-Wno-unused-command-line-argument",
+];
+
+/// The functions the program's boot code gives.
+const PROGRAM_SYMBOLS: &str = include_str!("../../runtime/c/freestanding/program.txt");
+
+fn program_symbols() -> impl Iterator<Item = &'static str> {
+    PROGRAM_SYMBOLS.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#'))
+}
+
+/// The target of that name (or triple).
+pub fn freestanding_target(name: &str) -> Option<Freestanding> {
+    FREESTANDING.into_iter().find(|t| name == t.name || name == t.triple)
+}
+
+/// The clang: `$PAT_CROSS_CC` as for the other targets, else the release
+/// builds' compiler (every clang compiles for every processor, and no
+/// linker is run).
+fn compiler() -> Result<String, String> {
+    match std::env::var("PAT_CROSS_CC") {
+        Ok(c) if !c.is_empty() => Ok(c),
+        _ => super::ir_cc(),
+    }
+}
+
+/// The runtime's sources this target has.
+fn sources() -> Vec<PathBuf> {
+    let dir = super::pat_home().join("runtime/c");
+    let mut v: Vec<PathBuf> = ["core.c", "math.c", "erfinv.c", "freestanding/support.c"].iter().map(|f| dir.join(f)).collect();
+    v.extend(super::core_math_sources());
+    v
+}
+
+/// The runtime's objects for the target: (the archive member's name, the
+/// object), each compiled once per source and flags.
+fn runtime(cc: &str, flags: &[String], dir: &Path) -> Result<Vec<(String, Vec<u8>)>, String> {
+    let headers = super::pat_home().join("runtime/c/freestanding");
+    let mut args = flags.to_vec();
+    args.extend(["-O2".to_string(), format!("-I{}", headers.display())]);
+    // the headers are part of what an object depends on (cached_c_object
+    // reads the quoted ones itself)
+    let mut key = args.clone();
+    let mut names: Vec<PathBuf> = std::fs::read_dir(&headers).map_err(|e| format!("cannot read {}: {}", headers.display(), e))?.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "h")).collect();
+    names.sort();
+    for h in names {
+        key.push(std::fs::read_to_string(&h).map_err(|e| format!("cannot read {}: {}", h.display(), e))?);
+    }
+    let mut out = Vec::new();
+    for src in sources() {
+        let name = format!("{}.o", src.file_stem().unwrap_or_default().to_string_lossy());
+        let obj = dir.join(&name);
+        super::cached_c_object(&src, &[cc.to_string()], &key, &obj, |to| {
+            let mut a = args.clone();
+            a.extend(["-c".to_string(), src.display().to_string(), "-o".to_string(), to.display().to_string()]);
+            run(cc, &a)
+        })?;
+        out.push((name, std::fs::read(&obj).map_err(|e| format!("cannot read {}: {}", obj.display(), e))?));
+    }
+    Ok(out)
+}
+
+fn run(cc: &str, args: &[String]) -> Result<(), String> {
+    let o = Command::new(cc).args(args).output().map_err(|e| format!("cannot run {}: {}", cc, e))?;
+    if o.status.success() {
+        return Ok(());
+    }
+    Err(format!("{} failed: {}", cc, String::from_utf8_lossy(&o.stderr).trim()))
+}
+
+/// The global symbols an object defines, and those it leaves undefined.
+fn symbols(name: &str, bytes: &[u8]) -> Result<(Vec<String>, Vec<String>), String> {
+    let file = object::File::parse(bytes).map_err(|e| format!("cannot read {}: {}", name, e))?;
+    let (mut defined, mut undefined) = (Vec::new(), Vec::new());
+    for s in file.symbols() {
+        let Ok(n) = s.name() else { continue };
+        if n.is_empty() {
+            continue;
+        }
+        if s.is_undefined() {
+            undefined.push(n.to_string());
+        } else if s.is_global() {
+            defined.push(n.to_string());
+        }
+    }
+    Ok((defined, undefined))
+}
+
+/// Compile a program's MIR for the target into `out`.
+pub(super) fn build(mir: &crate::mir::MirModule, out: &Path, target: &Freestanding, opts: &BuildOptions) -> Result<(), String> {
+    let archive = match out.extension().and_then(|e| e.to_str()) {
+        Some("a") => true,
+        Some("o") => false,
+        _ => return Err(format!("the {} target writes a static library (`-o {}.a`) or the program's object alone (`-o {}.o`); linking is the kernel's", target.name, out.display(), out.display())),
+    };
+    if opts.lib || opts.pymodule || opts.web || !opts.link.is_empty() || !opts.link_args.is_empty() {
+        return Err(format!("the {} target compiles a program and links nothing: --lib, --pymodule, --web, --link and a package's native library do not apply", target.name));
+    }
+    let cc = compiler()?;
+    let dir = crate::private_temp_dir("pat_freestanding").ok_or("cannot make a temporary directory")?;
+    let r = build_in(mir, out, target, archive, &cc, &dir);
+    let _ = std::fs::remove_dir_all(&dir);
+    r
+}
+
+fn build_in(mir: &crate::mir::MirModule, out: &Path, target: &Freestanding, archive: bool, cc: &str, dir: &Path) -> Result<(), String> {
+    use crate::mir::MirStmtKind;
+    let mut flags = vec![format!("--target={}", target.triple)];
+    flags.extend(FLAGS.iter().chain(target.flags).map(|f| f.to_string()));
+    flags.extend(super::extra_cflags());
+    let members = runtime(cc, &flags, dir)?;
+
+    // the functions there are: the runtime's, the boot code's, those the
+    // program declares `extern` (it is linked with them)
+    let mut there: HashSet<String> = program_symbols().map(String::from).collect();
+    let mut index = Vec::new();
+    for (name, bytes) in &members {
+        let (defined, _) = symbols(name, bytes)?;
+        there.extend(defined.iter().cloned());
+        index.push(defined);
+    }
+    let mut exports: Vec<&str> = Vec::new();
+    for s in &mir.stmts {
+        match &s.kind {
+            MirStmtKind::Extern { fns, .. } => there.extend(fns.iter().filter(|f| !f.name.starts_with("__c_")).map(|f| extern_symbol(&f.name).to_string())),
+            MirStmtKind::FuncDef(f) if f.is_export => exports.push(export_symbol(&f.name)),
+            _ => {}
+        }
+    }
+
+    lir::record_sites(true);
+    let lowered = super::llvmir::lower_module_ll(mir);
+    lir::record_sites(false);
+    let mut lm = lowered?;
+    let mut keep = vec!["pat_main", "pat_init"];
+    keep.extend(exports);
+    check(&lm, &keep, &there, target)?;
+    lm.internalize(&keep);
+
+    let attrs = format!("{} {}", super::clang_fn_attrs_of(Command::new(cc).args(&flags)), target.attrs);
+    // the object names its source: not the output's path, so that the same
+    // program gives the same bytes
+    let ir = format!("source_filename = \"prog\"\ntarget triple = \"{}\"\n{}", target.triple, lir::to_llvm::module_text_for(&lm, attrs.trim())?);
+    let ll = PathBuf::from(format!("{}.ll", out.display()));
+    std::fs::write(&ll, &ir).map_err(|e| format!("cannot write {}: {}", ll.display(), e))?;
+    let prog = dir.join("prog.o");
+    let mut a = flags.clone();
+    a.extend(["-O3".to_string(), "-c".to_string(), ll.display().to_string(), "-o".to_string(), prog.display().to_string()]);
+    run(cc, &a)?;
+    let prog = std::fs::read(&prog).map_err(|e| format!("cannot read {}: {}", prog.display(), e))?;
+    let (defined, undefined) = symbols("prog.o", &prog)?;
+    // the check is over the program's functions; what the compiler calls
+    // of its own is held to the same list
+    if let Some(s) = undefined.iter().find(|s| !there.contains(*s)) {
+        return Err(format!("the {} target's runtime does not define `{}`, which the compiled program calls", target.name, s));
+    }
+    let bytes = if archive {
+        let mut all = vec![("prog.o".to_string(), prog)];
+        all.extend(members);
+        index.insert(0, defined);
+        write_archive(&all, &index)
+    } else {
+        prog
+    };
+    std::fs::write(out, bytes).map_err(|e| format!("cannot write {}: {}", out.display(), e))
+}
+
+/// A static library in the format of System V and GNU `ar`, which every
+/// ELF linker reads: the symbol index first (each global symbol and the
+/// place of the member that defines it), then the objects.
+fn write_archive(members: &[(String, Vec<u8>)], index: &[Vec<String>]) -> Vec<u8> {
+    fn header(name: &str, size: usize) -> Vec<u8> {
+        // no date, no owner: the same program gives the same bytes
+        format!("{:<16}{:<12}{:<6}{:<6}{:<8}{:<10}`\n", name, 0, 0, 0, 644, size).into_bytes()
+    }
+    let names: usize = index.iter().flatten().map(|s| s.len() + 1).sum();
+    let count = index.iter().map(Vec::len).sum::<usize>();
+    // a member starts at an even place
+    let even = |n: usize| n + n % 2;
+    let table = even(4 + 4 * count + names);
+    let mut at = 8 + 60 + table;
+    let mut places = Vec::new();
+    let mut texts = Vec::new();
+    for ((_, bytes), symbols) in members.iter().zip(index) {
+        for s in symbols {
+            places.extend((at as u32).to_be_bytes());
+            texts.extend(s.bytes());
+            texts.push(0);
+        }
+        at += 60 + even(bytes.len());
+    }
+    let mut out = b"!<arch>\n".to_vec();
+    out.extend(header("/", table));
+    out.extend((count as u32).to_be_bytes());
+    out.extend(places);
+    out.extend(texts);
+    out.resize(8 + 60 + table, 0);
+    for (name, bytes) in members {
+        assert!(name.len() < 16, "an archive member's name of 15 characters at most: {}", name);
+        out.extend(header(&format!("{}/", name), bytes.len()));
+        out.extend(bytes);
+        if bytes.len() % 2 == 1 {
+            out.push(b'\n');
+        }
+    }
+    out
+}
+
+/// The stdlib files whose values need the platform's part of the runtime
+/// without calling it where they are made: an Arc's release, a guard's.
+const REFUSED_MODULES: &[&str] = &["runtime/std/sync.pat"];
+
+/// The program reaches nothing the target does not have, or an error for
+/// each use, at its place: a call in the program's own functions of a
+/// function outside `there`, or of a library function that leads to one.
+fn check(m: &lir::Module, roots: &[&str], there: &HashSet<String>, target: &Freestanding) -> Result<(), String> {
+    let funcs: HashMap<&str, &lir::Func> = m.funcs.iter().map(|f| (f.name.as_str(), f)).collect();
+    let ours = |name: &str| funcs.get(name).is_some_and(|f| f.place.line > 0 && !is_internal_file(f.place.file));
+    let library = |f: &lir::Func| library_index_of_file(f.place.file).map(|i| RUNTIME_LIBRARY[i].0);
+    // what a function that is not the program's leads to that is not there
+    fn lacks<'a>(name: &'a str, funcs: &HashMap<&'a str, &'a lir::Func>, bad: &dyn Fn(&str) -> bool, ours: &dyn Fn(&str) -> bool, seen: &mut HashSet<&'a str>) -> Option<&'a str> {
+        if bad(name) {
+            return Some(name);
+        }
+        if !seen.insert(name) {
+            return None;
+        }
+        funcs.get(name)?.sites.iter().filter(|(c, _)| !ours(c)).find_map(|(c, _)| lacks(c, funcs, bad, ours, seen))
+    }
+    let bad = |name: &str| match funcs.get(name) {
+        Some(f) => library(f).is_some_and(|p| REFUSED_MODULES.contains(&p)),
+        None => !there.contains(name),
+    };
+    // every function reached from the entry points
+    let mut reached: Vec<&str> = roots.iter().filter_map(|r| funcs.get_key_value(r).map(|(k, _)| *k)).collect();
+    let mut seen: HashSet<&str> = reached.iter().copied().collect();
+    let mut uses: Vec<(Span, String)> = Vec::new();
+    let mut unplaced: Vec<String> = Vec::new();
+    let mut i = 0;
+    while i < reached.len() {
+        let f = funcs[reached[i]];
+        i += 1;
+        for (callee, span) in &f.sites {
+            if funcs.contains_key(callee.as_str()) && seen.insert(callee) {
+                reached.push(callee);
+            }
+            let placed = span.line > 0 && !is_internal_file(span.file);
+            if placed {
+                // a function of the program's says it at its own calls
+                if ours(callee) {
+                    continue;
+                }
+                if let Some(symbol) = lacks(callee, &funcs, &bad, &ours, &mut HashSet::new()) {
+                    let module = funcs.get(callee.as_str()).and_then(|f| library_index_of_file(f.place.file)).map(module_name);
+                    // the name written there, when it is this function's
+                    // or a class's, whose constructor has another name
+                    let called = called_text(*span).filter(|t| {
+                        let name = t.rsplit('.').next().unwrap_or(t);
+                        name.starts_with(char::is_uppercase) || callee.to_lowercase().contains(&name.to_lowercase())
+                    });
+                    uses.push((*span, feature(symbol, module, called)));
+                }
+            } else if bad(callee) {
+                unplaced.push(feature(callee, library(f).and_then(|_| library_index_of_file(f.place.file)).map(module_name), None));
+            }
+        }
+    }
+    let says = |what: &str| format!("the {} target does not support {}: it has no operating system", target.name, what);
+    if uses.is_empty() {
+        unplaced.dedup();
+        return if unplaced.is_empty() { Ok(()) } else { Err(says(&unplaced.join(", "))) };
+    }
+    uses.sort_by(|a, b| (a.0.file, a.0.line, a.0.col, &a.1).cmp(&(b.0.file, b.0.line, b.0.col, &b.1)));
+    // one error a line of the source: what a statement makes of the value
+    // (its drop, its next item) leads to the same function
+    uses.dedup_by(|b, a| (a.0.file, a.0.line) == (b.0.file, b.0.line));
+    let lines: Vec<String> = uses
+        .iter()
+        .map(|(s, what)| {
+            let place = format!("{}:{}", s.line, s.col);
+            match crate::modules::file_name(s.file) {
+                Some(f) => format!("{}:{}: error: {}", f, place, says(what)),
+                None => format!("{}: {}", place, says(what)),
+            }
+        })
+        .collect();
+    Err(lines.join("\n"))
+}
+
+/// The std module of a runtime library file, None for the prelude's.
+fn module_name(i: usize) -> Option<String> {
+    let path = RUNTIME_LIBRARY[i].0;
+    let stem = std_key(i);
+    match super::FILE_MODULES.iter().find(|(f, _)| stem == format!("std.{}", f)) {
+        Some((_, modules)) => modules.first().map(|m| format!("std.{}", m)),
+        None if path.starts_with("runtime/std/") => Some(stem),
+        None => None,
+    }
+}
+
+/// The function's name as the program writes it at a call's place
+/// (`read_file`, `rx.find`), None where the source is something else.
+fn called_text(span: Span) -> Option<String> {
+    let text = std::fs::read_to_string(crate::modules::file_name(span.file)?).ok()?;
+    let rest: String = text.lines().nth(span.line - 1)?.chars().skip(span.col - 1).collect();
+    let name: String = rest.chars().take_while(|c| c.is_alphanumeric() || *c == '_' || *c == '.').collect();
+    (rest[name.len()..].starts_with(['(', '[']) && !name.is_empty()).then_some(name)
+}
+
+/// What a program uses, from the function that is not there: a part of
+/// the language or of the runtime by the runtime function's name, else
+/// the std module it came through and the name the program calls.
+fn feature(symbol: &str, module: Option<Option<String>>, called: Option<String>) -> String {
+    let s = symbol.strip_prefix("pat_").unwrap_or(symbol);
+    let starts = |ps: &[&str]| ps.iter().any(|p| s.starts_with(p));
+    let of_language = if starts(&["gen_"]) {
+        Some("generators (`yield`)")
+    } else if starts(&["spawn", "task_", "future_new", "future_detach", "await", "block_on", "gather", "par_map", "sleep"]) {
+        Some("tasks and async (`spawn`, `async def`, `await`, `sleep`, `par_map`)")
+    } else if starts(&["perf_counter", "time_ns", "local_utc_offset"]) {
+        Some("clocks (std.time)")
+    } else if s == "argv" {
+        Some("program arguments (`argv`)")
+    } else if starts(&["py_"]) {
+        Some("std.python")
+    } else if ["load_npy", "save_npy", "map_npy"].contains(&s) {
+        Some("std.array's .npy files")
+    } else {
+        None
+    };
+    if let Some(f) = of_language {
+        return f.to_string();
+    }
+    match (module.flatten(), called) {
+        (Some(m), Some(c)) => format!("{} (`{}`)", m, c),
+        (Some(m), None) => m,
+        (None, Some(c)) => format!("`{}`", c),
+        (None, None) => format!("the runtime function `{}`", symbol),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The index gives the place of each symbol's member, the members
+    /// start at even places.
+    #[test]
+    fn the_archive_index_points_at_the_members() {
+        let members = vec![("a.o".to_string(), vec![1u8, 2, 3]), ("b.o".to_string(), vec![4u8, 5])];
+        let bytes = write_archive(&members, &[vec!["f".into(), "gg".into()], vec!["h".into()]]);
+        assert_eq!(&bytes[..8], b"!<arch>\n");
+        let table = &bytes[68..];
+        let word = |i: usize| u32::from_be_bytes(table[4 * i..4 * i + 4].try_into().unwrap()) as usize;
+        assert_eq!(word(0), 3);
+        assert_eq!(&table[16..23], b"f\0gg\0h\0");
+        assert_eq!(word(1), word(2));
+        for (i, name, body) in [(1, "a.o/", &members[0].1), (3, "b.o/", &members[1].1)] {
+            let at = word(i);
+            assert_eq!(at % 2, 0);
+            assert!(bytes[at..].starts_with(name.as_bytes()));
+            assert_eq!(&bytes[at + 58..at + 60], b"`\n");
+            assert!(bytes[at + 60..].starts_with(body));
+        }
+    }
+}

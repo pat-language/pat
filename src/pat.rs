@@ -245,6 +245,7 @@ fn project_build_opts(p: &project::Project) -> patc::codegen::BuildOptions {
         cflags: b.cflags.clone(),
         link_args: Vec::new(),
         target: None,
+        freestanding: None,
     }
 }
 
@@ -309,19 +310,13 @@ fn cmd_build(args: &[String]) -> ExitCode {
             }
             "--target" => {
                 i += 1;
-                match args.get(i).map(|s| s.as_str()) {
-                    Some("wasm") | Some("wasm32-wasip1") => opts.wasm = true,
-                    Some(t) => match patc::codegen::resolve_target(t) {
-                        Ok(target) => opts.target = target,
-                        Err(e) => {
-                            eprintln!("error: {}", e);
-                            return ExitCode::FAILURE;
-                        }
-                    },
-                    None => {
-                        eprintln!("error: --target requires a target (wasm, x86_64-linux, aarch64-linux, x86_64-freebsd)");
-                        return ExitCode::FAILURE;
-                    }
+                let Some(t) = args.get(i) else {
+                    eprintln!("error: --target requires a target ({})", patc::codegen::target_names());
+                    return ExitCode::FAILURE;
+                };
+                if let Err(e) = opts.set_target(t) {
+                    eprintln!("error: {}", e);
+                    return ExitCode::FAILURE;
                 }
             }
             other => {
@@ -360,12 +355,17 @@ fn cmd_build(args: &[String]) -> ExitCode {
     if let Some(t) = &opts.target {
         out_dir = out_dir.join(&t.triple);
     }
+    if let Some(t) = &opts.freestanding {
+        out_dir = out_dir.join(t.triple);
+        release = true;
+    }
     let out_dir = out_dir.join(if release { "release" } else { "debug" });
     if let Err(e) = std::fs::create_dir_all(&out_dir) {
         eprintln!("error: cannot create {}: {}", out_dir.display(), e);
         return ExitCode::FAILURE;
     }
-    let out = out_dir.join(&p.name);
+    // a target without an operating system: a static library
+    let out = out_dir.join(if opts.freestanding.is_some() { format!("{}.a", p.name) } else { p.name.clone() });
     let result = if release {
         patc::codegen::compile_release_path_with(&entry, &out, &opts)
     } else {

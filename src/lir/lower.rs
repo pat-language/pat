@@ -5295,6 +5295,13 @@ impl<M: Module> Codegen<M> {
     /// result (a dict's probe, a `FastRet::Enum` method), else the boxed
     /// value taken apart.
     fn lower_agg(&mut self, builder: &mut FunctionBuilder, e: &crate::mir::MirExpr, id: u32, vars: &Vars) -> Result<(Value, bool), String> {
+        let was = builder.at(e.span);
+        let r = self.lower_agg_kind(builder, e, id, vars)?;
+        builder.back(was);
+        Ok(r)
+    }
+
+    fn lower_agg_kind(&mut self, builder: &mut FunctionBuilder, e: &crate::mir::MirExpr, id: u32, vars: &Vars) -> Result<(Value, bool), String> {
         let l = self.layout(id);
         // a simd computed as vector instructions, stored into a fresh
         // aggregate (no box)
@@ -7672,7 +7679,9 @@ impl<M: Module> Codegen<M> {
         loops: &mut Vec<(Block, Block)>,
     ) -> Result<(), String> {
         let temps = self.temps.live.len();
+        let was = builder.at(stmt.span);
         self.lower_stmt_kind(builder, stmt, vars, terminated, loops)?;
+        builder.back(was);
         self.end_temps(temps);
         Ok(())
     }
@@ -10911,6 +10920,18 @@ impl<M: Module> Codegen<M> {
     }
 
     fn lower_expr(
+        &mut self,
+        builder: &mut FunctionBuilder,
+        expr: &crate::mir::MirExpr,
+        vars: &Vars,
+    ) -> Result<TV, String> {
+        let was = builder.at(expr.span);
+        let tv = self.lower_expr_kind(builder, expr, vars)?;
+        builder.back(was);
+        Ok(tv)
+    }
+
+    fn lower_expr_kind(
         &mut self,
         builder: &mut FunctionBuilder,
         expr: &crate::mir::MirExpr,

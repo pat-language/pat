@@ -1,0 +1,50 @@
+/* The names support.c's functions have beside the host's own, for
+ * freestanding_support.c. */
+#define memcpy my_memcpy
+#define memmove my_memmove
+#define memset my_memset
+#define memcmp my_memcmp
+#define bcmp my_bcmp
+#define memchr my_memchr
+#define strlen my_strlen
+#define strcmp my_strcmp
+#define strncmp my_strncmp
+#define strchr my_strchr
+#define strcspn my_strcspn
+#define strpbrk my_strpbrk
+#define strstr my_strstr
+#define strdup my_strdup
+#define strtoll my_strtoll
+#define snprintf my_snprintf
+#define strtod my_strtod
+#define fabs my_fabs
+#define copysign my_copysign
+#define trunc my_trunc
+#define floor my_floor
+#define ceil my_ceil
+#define nearbyint my_nearbyint
+#define rint my_rint
+#define round my_round
+#define roundeven my_roundeven
+#define sqrt my_sqrt
+#define sqrtf my_sqrtf
+#define fma my_fma
+#define fmaf my_fmaf
+#define truncf my_truncf
+#define floorf my_floorf
+#define ceilf my_ceilf
+#define roundf my_roundf
+#define roundevenf my_roundevenf
+#define nearbyintf my_nearbyintf
+#define rintf my_rintf
+#define fmax my_fmax
+#define fmin my_fmin
+#define nanf my_nanf
+#define frexp my_frexp
+#define ldexp my_ldexp
+#define fmod my_fmod
+#define __lshrti3 my_lshrti3
+#define __ashlti3 my_ashlti3
+/* used there before their definitions */
+double my_fabs(double), my_sqrt(double);
+float my_sqrtf(float);

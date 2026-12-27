@@ -450,6 +450,14 @@ impl<'a> FunctionBuilder<'a> {
         Ins { fb: self }
     }
 
+    /// `FuncBuilder::at` and `back`: the place in the source being lowered.
+    pub fn at(&mut self, span: crate::lexer::Span) -> crate::lexer::Span {
+        self.b().at(span)
+    }
+    pub fn back(&mut self, was: crate::lexer::Span) {
+        self.b().back(was)
+    }
+
     /// A block; the first is the entry (Cranelift's first block is,
     /// once it takes the function's parameters).
     pub fn create_block(&mut self) -> Block {
