@@ -485,22 +485,10 @@ static void cp_to_utf8(uint32_t cp, char *out) {
     }
 }
 
-/* the number of Unicode code points in a UTF-8 string */
-static int64_t str_codepoints(const char *s) {
-    int64_t n = 0;
-    for (const char *p = s; *p; ) {
-        unsigned char c = (unsigned char)*p;
-        p += (c & 0x80) == 0 ? 1 : (c & 0xE0) == 0xC0 ? 2 : (c & 0xF0) == 0xE0 ? 3 : 4;
-        n++;
-    }
-    return n;
-}
-
-/* the code point at index idx (caller bounds-checks; negative idx counts
- * from the end) */
-static uint32_t str_codepoint_at(const char *s, int64_t idx) {
-    if (idx < 0) idx = str_codepoints(s) + idx;
-    for (const char *p = s; *p; ) {
+/* the code point at index idx >= 0 of a text of n bytes, NULs among them
+ * (the caller checks the bounds: 0 past the end) */
+static uint32_t str_codepoint_at(const char *s, int64_t n, int64_t idx) {
+    for (const char *p = s; p < s + n; ) {
         unsigned char c = (unsigned char)*p;
         int clen = (c & 0x80) == 0 ? 1 : (c & 0xE0) == 0xC0 ? 2 : (c & 0xF0) == 0xE0 ? 3 : 4;
         if (idx == 0) {
@@ -513,23 +501,6 @@ static uint32_t str_codepoint_at(const char *s, int64_t idx) {
         p += clen;
         idx--;
     }
-    return 0;
-}
-
-/* s[i]: the i-th code point (negative from the end), in one walk for a
- * non-negative index; out of bounds panics */
-static int64_t str_index(const char *s, int64_t i) {
-    if (i < 0) i += str_codepoints(s);
-    if (i >= 0) {
-        int64_t k = 0;
-        for (const char *p = s; *p; k++) {
-            unsigned char c = (unsigned char)*p;
-            int clen = (c & 0x80) == 0 ? 1 : (c & 0xE0) == 0xC0 ? 2 : (c & 0xF0) == 0xE0 ? 3 : 4;
-            if (k == i) return (int64_t)str_codepoint_at(p, 0);
-            p += clen;
-        }
-    }
-    pat_panic_msg("IndexError: string index out of bounds");
     return 0;
 }
 

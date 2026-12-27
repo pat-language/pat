@@ -693,12 +693,10 @@ void *pat_str_lit(const char *s, int64_t n) {
 /* the character at index i of a str box (negative: from the end) */
 static void *str_box_char(Obj *o, int64_t i) {
     StrMeta *m = str_meta(o);
-    if (m->bytes == m->cps) {
-        if (i < 0) i += m->bytes;
-        if (i < 0 || i >= m->bytes) pat_panic_msg("IndexError: string index out of bounds");
-        return pat_box_char((unsigned char)o->u.s[i]);
-    }
-    return pat_box_char(str_index(o->u.s, i));
+    if (i < 0) i += m->cps;
+    if (i < 0 || i >= m->cps) pat_panic_msg("IndexError: string index out of bounds");
+    if (m->bytes == m->cps) return pat_box_char((unsigned char)o->u.s[i]);
+    return pat_box_char((int64_t)str_codepoint_at(o->u.s, m->bytes, i));
 }
 
 /* ----- lists ----- */
@@ -5382,7 +5380,7 @@ void *pat_iter_get(void *v, int64_t i) {
     if (o->tag == TAG_STR) {
         StrMeta *m = str_meta(o);
         if (m->bytes == m->cps) return pat_box_char((unsigned char)o->u.s[i]);
-        return pat_box_char((int64_t)str_codepoint_at(o->u.s, i));
+        return pat_box_char((int64_t)str_codepoint_at(o->u.s, m->bytes, i));
     }
     if (o->tag == TAG_RANGE) return pat_box_int(range_at((RangeData *)o->u.rg, i));
     pat_panic_msg("TypeError: value is not iterable");
@@ -5471,7 +5469,8 @@ void *pat_char(void *v) {
     Obj *o = (Obj *)v;
     if (o->tag == TAG_CHAR) return pat_retain(v);
     if (o->tag == TAG_STR) {
-        if (str_codepoints(o->u.s) == 1) return pat_box_char((int64_t)str_codepoint_at(o->u.s, 0));
+        StrMeta *m = str_meta(o);
+        if (m->cps == 1) return pat_box_char((int64_t)str_codepoint_at(o->u.s, m->bytes, 0));
         pat_panic_msg("TypeError: cannot convert to char: not a single character");
     }
     if (o->tag == TAG_INT) {
