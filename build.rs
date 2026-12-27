@@ -18,6 +18,7 @@ fn main() {
     let extra = std::env::var("PAT_CFLAGS").unwrap_or_default();
     let extra: Vec<&str> = extra.split_whitespace().collect();
     println!("cargo:rerun-if-changed=runtime/c/internal.h");
+    println!("cargo:rerun-if-changed=runtime/c/text.h");
     // Ryu's sources, which runtime.c includes (runtime/vendor/ryu)
     println!("cargo:rerun-if-changed=runtime/vendor/ryu");
     println!("cargo:rerun-if-changed=build.rs");

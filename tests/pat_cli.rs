@@ -11814,6 +11814,99 @@ fn runs_in_every_mode(tag: &str, src: &str, want: &str) {
     }
 }
 
+/// A compiled program writes the report of an error that leaves `main` as
+/// it comes: what the error's `message` prints on standard error is after
+/// `error: `, before the text, and a `message` that panics leaves the panic
+/// there. A display that panics (a list's third element's `fmt`) writes
+/// nothing of the value, and a task's goes to its report.
+#[test]
+fn error_reports_are_written_as_they_come() {
+    let src = |last: &str| {
+        format!(
+            r#""""Values whose own methods write and panic."""
+
+class Bad:
+    """An error.
+
+    m: its text.
+    """
+    m: str
+
+    @trait(Error)
+    def message(self) -> str:
+        """Its text, or a panic.
+
+        returns: the text.
+        """
+        eprint("in message")
+        if self.m == "":
+            panic("no text")
+        return self.m
+
+class Odd:
+    """A value.
+
+    x: a number.
+    """
+    x: int
+
+    @trait(Display)
+    def fmt(self) -> str:
+        """Its text, or a panic.
+
+        returns: the text.
+        """
+        eprint("in fmt", self.x)
+        if self.x == 3:
+            panic("three")
+        return f"<{{self.x}}>"
+
+def show(n: int) -> int:
+    """Print n values.
+
+    n: how many.
+    returns: n.
+    """
+    print([Odd(x + 1) for x in range(n)])
+    return n
+
+def fail(m: str) -> int throws Bad:
+    """An error.
+
+    m: its text.
+    returns: nothing.
+    throws Bad: always.
+    """
+    raise Bad(m)
+
+def main() throws Bad:
+    """The case.
+
+    throws Bad: in two of them.
+    """
+    print("first", Odd(0))
+    {}
+"#,
+            last
+        )
+    };
+    let cases = [
+        ("raise", "print(fail(\"it é %s\"))", "first <0>\n", "in fmt 0\nerror: in message\nBad: it é %s\n", false),
+        ("message", "print(fail(\"\"))", "first <0>\n", "in fmt 0\nerror: in message\npanic: no text\n", false),
+        ("display", "print(show(4))", "first <0>\n", "in fmt 0\nin fmt 1\nin fmt 2\nin fmt 3\npanic: three\n", false),
+        ("task", "(spawn show(3)).detach()", "first <0>\n", "in fmt 0\nin fmt 1\nin fmt 2\nin fmt 3\ndetached task failed: panic: three\n", true),
+    ];
+    for (tag, last, out, err, ok) in cases {
+        for (mode, done, o, e) in in_every_mode(&format!("report_{}", tag), &src(last)) {
+            if mode == "check" {
+                assert!(done, "{} {}: {}", tag, mode, e);
+            } else if mode != "interp" {
+                assert_eq!((done, o.as_str(), e.as_str()), (ok, out, err), "{} {}", tag, mode);
+            }
+        }
+    }
+}
+
 /// The names the runtime library's functions bind (their locals and
 /// loop variables), read from runtime/core and runtime/std.
 fn runtime_local_names() -> std::collections::BTreeSet<String> {

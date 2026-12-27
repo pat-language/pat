@@ -150,22 +150,13 @@ void pat_files_settle(void) {
     STREAMS_UNLOCK();
 }
 
-/* fdopen and open_memstream, never at the same time as pat_files_settle:
+/* fdopen, never at the same time as pat_files_settle:
  * macOS's C library puts a new stream in the list before it sets the
  * stream's lock up, and a flush of every stream that meets it there
  * aborts (a corrupted mutex). errno is the call's. */
 void *pat_fdopen(int32_t fd, const char *mode) {
     STREAMS_LOCK();
     FILE *f = fdopen(fd, mode);
-    int e = errno;
-    STREAMS_UNLOCK();
-    errno = e;
-    return f;
-}
-
-void *pat_open_memstream(char **buf, size_t *size) {
-    STREAMS_LOCK();
-    FILE *f = open_memstream(buf, size);
     int e = errno;
     STREAMS_UNLOCK();
     errno = e;
@@ -1370,16 +1361,13 @@ static void coro_suspend(void) {
 
 /* a spawn_local future that failed with nobody to await it: reported on
  * stderr, as a failed detached task is at the program's end */
-void format_error(void *e, FILE *f);
 static void local_report(Coro *c) {
     Obj *ro = (Obj *)c->result;
     if (c->awaited || !ro || ro->tag != TAG_ENUM) return;
     EnumData *ed = (EnumData *)ro->u.e;
     if (ed->vid != VID_ERR) return;
     fflush(stdout);
-    fprintf(stderr, "detached future failed: ");
-    format_error(ed->npayload > 0 ? ed->payload[0].p : pat_box_none(), stderr);
-    fprintf(stderr, "\n");
+    pat_error_report("detached future failed: ", ed->npayload > 0 ? ed->payload[0].p : pat_box_none());
 }
 
 /* a coroutine's body: drive its future (or wait for a task), then hand
@@ -1915,16 +1903,13 @@ void *gen_method(void *recv, const char *name, Slot *args) {
 
 /* the box's destruction: a generator waiting at a yield is closed first
  * (an error its close raises is reported, never swallowed) */
-void format_error(void *e, FILE *f);
 void gen_free(void *gd) {
     GenData *g = (GenData *)gd;
     if (g->state == GEN_SUSPENDED) {
         void *e = gen_close(g);
         if (e) {
             fflush(stdout);
-            fprintf(stderr, "generator closed with an error: ");
-            format_error(e, stderr);
-            fprintf(stderr, "\n");
+            pat_error_report("generator closed with an error: ", e);
             pat_release(e);
         }
     }
@@ -2511,7 +2496,6 @@ void *pat_par_map(void *xs, void *f) {
 
 /* program end: drain every task, then report the failed detached ones
  * (spawn order) — a failure is never swallowed */
-void format_error(void *e, FILE *f);
 static void pat_tasks_finish(void) {
     pthread_mutex_lock(&g_pool_mu);
     g_draining = 1;
@@ -2528,9 +2512,7 @@ static void pat_tasks_finish(void) {
         if (ro && ro->tag == TAG_ENUM) {
             EnumData *ed = (EnumData *)ro->u.e;
             if (ed->vid == VID_ERR) {
-                fprintf(stderr, "detached task failed: ");
-                format_error(ed->npayload > 0 ? ed->payload[0].p : pat_box_none(), stderr);
-                fprintf(stderr, "\n");
+                pat_error_report("detached task failed: ", ed->npayload > 0 ? ed->payload[0].p : pat_box_none());
             }
         }
     }

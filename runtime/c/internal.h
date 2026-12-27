@@ -39,6 +39,7 @@
 #include <netinet/tcp.h>
 #include <arpa/inet.h>
 #endif
+#include "text.h"
 
 /* wasm with tasks, channels, async and generators (PAT_WASM_CORO,
  * src/codegen/wasm.rs): one thread, its contexts switched by Binaryen's
@@ -356,8 +357,8 @@ void *lane_box(int64_t tag, int64_t bits);
 void *simd_binop(Obj *x, Obj *y, char op);
 void *simd_neg(Obj *x);
 void *simd_reduce(Obj *x, char op);
-void simd_display(Obj *x, FILE *f);
-void display_to_stream(void *a, FILE *f);
+void simd_display(Obj *x, Out *f);
+void display_to_stream(void *a, Out *f);
 int64_t pat_chan_len(int64_t c);
 
 /* the prelude's variants, interned first: their indices are constants */
@@ -478,7 +479,7 @@ void pat_panic_text_free(char *m);
  * and panic (the interpreter always does) instead of faulting */
 extern int pat_ptr_debug;
 int pat_ptr_debug_flag(void);
-void array_display(ArrayData *ad, FILE *f);
+void array_display(ArrayData *ad, Out *f);
 void *array_clone(ArrayData *ad);
 void array_free(ArrayData *ad);
 int64_t arr_get(ArrayData *ad, int64_t i);
@@ -1079,10 +1080,10 @@ int64_t pat_utf8_lossy(const uint8_t *p, int64_t n, uint8_t *dst);
 int64_t pat_pread_full(int64_t fd, uint8_t *buf, int64_t n, int64_t at);
 int64_t pat_open_read(const char *path);
 void pat_files_settle(void);
+void pat_error_report(const char *what, void *e);
 int32_t pat_fclose(void *f);
 void *pat_fopen(const char *path, const char *mode);
 void *pat_fdopen(int32_t fd, const char *mode);
-void *pat_open_memstream(char **buf, size_t *size);
 void *pat_stdio(int64_t which);
 const char *pat_str_cstr(void *v);
 void *pat_str_from_cstr(const char *s);

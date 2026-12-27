@@ -537,6 +537,13 @@ static void run_frame_drops(PatFrame *f) {
     for (int64_t i = f->nslots - 1; i >= 0; i--) {
         void *p = f->slots[i];
         if (!p) continue;
+        if ((uintptr_t)p & 1) {
+            /* a text being written (text_open) */
+            char **t = (char **)((char *)p - 1);
+            free(*t);
+            *t = NULL;
+            continue;
+        }
         void *v = *(void **)p;
         if (v) {
             *(void **)p = NULL;
@@ -544,6 +551,25 @@ static void run_frame_drops(PatFrame *f) {
         }
     }
 }
+
+/* a text a value is displayed into. The value's own methods may panic: a
+ * frame of its own on the shadow stack holds the text meanwhile (the slot's
+ * address plus one: bytes to free, no box), and the walk frees it. */
+typedef struct {
+    Out out;
+    PatFrame frame;
+} Text;
+
+static Out *text_open(Text *t) {
+    if (!out_open(&t->out)) pat_panic_msg("out of memory");
+    pat_frame_push(&t->frame);
+    t->frame.inl[0] = (char *)&t->out.p + 1;
+    t->frame.nslots = 1;
+    return &t->out;
+}
+
+/* the text is the caller's to free */
+static void text_close(void) { pat_frame_pop(); }
 
 __thread int t_in_panic_walk = 0;
 __thread int t_unwinding = 0;
@@ -571,7 +597,7 @@ void pat_panic_msg(const char *msg) {
      * memory left, into a static buffer, cut to its size) */
     char *copy = strdup(msg);
     if (!copy) {
-        snprintf(g_panic_oom_text, sizeof g_panic_oom_text, "%s", msg);
+        out_into(g_panic_oom_text, sizeof g_panic_oom_text, "%s", msg);
         copy = g_panic_oom_text;
     }
     pat_panic_take(copy);
@@ -1976,13 +2002,10 @@ void *pat_call_method(void *recv, const char *name, Slot *args, int64_t nargs) {
     nargs &= ~(((int64_t)1 << 40) | ((int64_t)1 << 41));
     void *r = builtin_method_dispatch(recv, name, args, nargs);
     if (r) return r;
-    char *buf = NULL;
-    size_t size = 0;
-    FILE *f = pat_open_memstream(&buf, &size);
-    if (!f) pat_panic_msg("out of memory");
-    fprintf(f, "AttributeError: `%s` has no attribute or method `%s`", pat_type_name(recv), name);
-    pat_fclose(f);
-    pat_panic_msg(buf);
+    Text text;
+    Out *f = text_open(&text);
+    out_fmt(f, "AttributeError: `%s` has no attribute or method `%s`", pat_type_name(recv), name);
+    pat_panic_msg(f->p);
     return NULL;
 }
 
@@ -2372,13 +2395,10 @@ static void *pat_trait_binop(void *a, void *b, const char *trait_name, const cha
         PatOperatorFn fn = operator_lookup(tn, trait_name, symbol);
         if (fn) return p_of(fn(w_of(a), w_of(b)));
     }
-    char *buf = NULL;
-    size_t size = 0;
-    FILE *f = pat_open_memstream(&buf, &size);
-    if (!f) pat_panic_msg("out of memory");
-    fprintf(f, "TypeError: no operator `%s` for %s and %s", symbol, pat_type_name(a), pat_type_name(b));
-    pat_fclose(f);
-    pat_panic_msg(buf);
+    Text text;
+    Out *f = text_open(&text);
+    out_fmt(f, "TypeError: no operator `%s` for %s and %s", symbol, pat_type_name(a), pat_type_name(b));
+    pat_panic_msg(f->p);
     return NULL;
 }
 
@@ -2780,12 +2800,12 @@ static double num_to_double(Obj *o) {
 
 /* print a fixed-width value: an integer in decimal, a float as
  * pat_fmt_float writes it */
-static void num_display(Obj *x, FILE *f) {
+static void num_display(Obj *x, Out *f) {
     int64_t tag = (int64_t)x->tag;
-    if (tag == TAG_U64) { fprintf(f, "%llu", (unsigned long long)x->u.i); return; }
-    if (IS_NUM_INT_TAG(tag)) { fprintf(f, "%lld", (long long)x->u.i); return; }
+    if (tag == TAG_U64) { out_uint(f, (uint64_t)x->u.i); return; }
+    if (IS_NUM_INT_TAG(tag)) { out_int(f, x->u.i); return; }
     char buf[400];
-    fwrite(buf, 1, (size_t)pat_fmt_float(x->u.f, tag, buf), f);
+    out_put(f, buf, (size_t)pat_fmt_float(x->u.f, tag, buf));
 }
 
 /* ----- simd[T, N] -----
@@ -2846,7 +2866,7 @@ void *pat_simd_new(void *x, int64_t n) {
         ListData *ld = (ListData *)o->u.l;
         if (ld->len != n) {
             char msg[128];
-            snprintf(msg, sizeof msg, "RuntimeError: a simd of %lld lanes from a list of %lld", (long long)n, (long long)ld->len);
+            out_into(msg, sizeof msg, "RuntimeError: a simd of %lld lanes from a list of %lld", (long long)n, (long long)ld->len);
             pat_panic_msg(msg);
         }
         int fresh;
@@ -3100,16 +3120,16 @@ void pat_simd_store(void *x, void *addr) {
     }
 }
 
-void simd_display(Obj *x, FILE *f) {
+void simd_display(Obj *x, Out *f) {
     SimdData *s = (SimdData *)x->u.l;
-    fprintf(f, "simd[");
+    out_str(f, "simd[");
     for (int64_t i = 0; i < s->n; i++) {
-        if (i) fprintf(f, ", ");
+        if (i) out_str(f, ", ");
         void *e = lane_box(s->lane_tag, s->bits[i]);
         display_to_stream(e, f);
         pat_release(e);
     }
-    fprintf(f, "]");
+    out_str(f, "]");
 }
 
 /* ----- arithmetic ----- */
@@ -3698,7 +3718,7 @@ static int64_t fmt_float_search(double v, int64_t tag, char *out) {
         if (pow2 && back < a) {
             /* the next digits up */
             m += 1;
-            snprintf(t, sizeof t, "%llue%d", (unsigned long long)m, (int)e);
+            out_into(t, sizeof t, "%llue%d", (unsigned long long)m, (int)e);
             if (num_round(tag, strtod(t, NULL)) == a) return fmt_float_digits(signbit(v) != 0, m, e, a >= 1e16, out);
         }
     }
@@ -3755,13 +3775,13 @@ typedef struct {
 
 static void fmt_fail(const char *msg) {
     char buf[200];
-    snprintf(buf, sizeof buf, "ValueError: %s", msg);
+    out_into(buf, sizeof buf, "ValueError: %s", msg);
     pat_panic_msg(buf);
 }
 
 static void fmt_fail_code(char code, const char *what) {
     char buf[120];
-    snprintf(buf, sizeof buf, "Unknown format code '%c' for %s", code, what);
+    out_into(buf, sizeof buf, "Unknown format code '%c' for %s", code, what);
     fmt_fail(buf);
 }
 
@@ -3822,7 +3842,7 @@ static FmtSpec fmt_parse(const char *s) {
             char buf[80];
             int k = (int)utf8_len1((unsigned char)s[i]);
             if (k > n - i) k = (int)(n - i);
-            snprintf(buf, sizeof buf, "Unknown format code '%.*s'", k, s + i);
+            out_into(buf, sizeof buf, "Unknown format code '%.*s'", k, s + i);
             fmt_fail(buf);
         }
         sp.ty = s[i++];
@@ -3967,10 +3987,10 @@ void *pat_format(void *v, void *specv) {
         const char *prefix = "";
         int every = 3;
         switch (sp.ty) {
-            case 0: case 'd': snprintf(d, sizeof d, "%llu", (unsigned long long)a); break;
-            case 'x': snprintf(d, sizeof d, "%llx", (unsigned long long)a); prefix = "0x"; every = 4; break;
-            case 'X': snprintf(d, sizeof d, "%llX", (unsigned long long)a); prefix = "0X"; every = 4; break;
-            case 'o': snprintf(d, sizeof d, "%llo", (unsigned long long)a); prefix = "0o"; every = 4; break;
+            case 0: case 'd': out_into(d, sizeof d, "%llu", (unsigned long long)a); break;
+            case 'x': out_into(d, sizeof d, "%llx", (unsigned long long)a); prefix = "0x"; every = 4; break;
+            case 'X': out_into(d, sizeof d, "%llX", (unsigned long long)a); prefix = "0X"; every = 4; break;
+            case 'o': out_into(d, sizeof d, "%llo", (unsigned long long)a); prefix = "0o"; every = 4; break;
             case 'b': {
                 int k = 0;
                 char t[70];
@@ -3988,13 +4008,13 @@ void *pat_format(void *v, void *specv) {
                 if (sp.alt) fmt_fail("Alternate form (#) not allowed with integer format specifier 'c'");
                 if (sp.grouping) {
                     char m[40];
-                    snprintf(m, sizeof m, "Cannot specify '%c' with 'c'.", sp.grouping);
+                    out_into(m, sizeof m, "Cannot specify '%c' with 'c'.", sp.grouping);
                     fmt_fail(m);
                 }
                 if (neg || a > 0x10FFFF || (a >= 0xD800 && a <= 0xDFFF)) fmt_fail("%c arg not in range(0x110000)");
                 void *c = pat_box_char((int64_t)a);
                 void *ds = pat_display(c);
-                snprintf(d, sizeof d, "%s", pat_str_cstr(ds));
+                out_into(d, sizeof d, "%s", pat_str_cstr(ds));
                 pat_release(ds);
                 pat_release(c);
                 break;
@@ -4097,7 +4117,7 @@ void *pat_format(void *v, void *specv) {
  * (0), standard output (1) or standard error (2) */
 void *pat_stdio(int64_t which) { return which == 0 ? (void *)stdin : which == 2 ? (void *)stderr : (void *)stdout; }
 
-/* display a value to a stream (shared by print and pat_display) */
+/* display a value into a text (shared by print and pat_display) */
 /* The name a value shows: a name qualified by its module (`geo.Vec2`,
    linked so when two modules define a `Vec2`) without the module, an
    instance of a generic class (`Pair[int, str]`) without its arguments
@@ -4110,7 +4130,7 @@ static const char *shown_name(const char *name) {
 }
 #define SHOWN(name) (int)strcspn(shown_name(name), "["), shown_name(name)
 
-void display_to_stream(void *a, FILE *f) {
+void display_to_stream(void *a, Out *f) {
     Obj *x = (Obj *)a;
     /* a class/enum with a Display impl prints through its fmt (the
      * trampoline returns Result Ok(str)) */
@@ -4125,7 +4145,7 @@ void display_to_stream(void *a, FILE *f) {
                     if (ed->vid == VID_OK && ed->npayload > 0) r = (Obj *)ed->payload[0].p;
                 }
                 if (r->tag == TAG_STR) {
-                    fputs(r->u.s, f);
+                    out_str(f, r->u.s);
                     pat_release(res);
                     return;
                 }
@@ -4142,101 +4162,101 @@ void display_to_stream(void *a, FILE *f) {
         return;
     }
     switch (x->tag) {
-        case TAG_INT: fprintf(f, "%lld", (long long)x->u.i); break;
+        case TAG_INT: out_int(f, x->u.i); break;
         case TAG_FLOAT: {
             char buf[400];
-            fwrite(buf, 1, (size_t)pat_fmt_float(x->u.f, TAG_FLOAT, buf), f);
+            out_put(f, buf, (size_t)pat_fmt_float(x->u.f, TAG_FLOAT, buf));
             break;
         }
-        case TAG_BOOL: fprintf(f, x->u.b ? "true" : "false"); break;
-        case TAG_STR: fprintf(f, "%s", x->u.s); break;
-        case TAG_NONE: fprintf(f, "none"); break;
+        case TAG_BOOL: out_str(f, x->u.b ? "true" : "false"); break;
+        case TAG_STR: out_str(f, x->u.s); break;
+        case TAG_NONE: out_str(f, "none"); break;
         case TAG_CHAR: {
             char buf[5];
             cp_to_utf8((uint32_t)x->u.i, buf);
-            fprintf(f, "%s", buf);
+            out_str(f, buf);
             break;
         }
         case TAG_DICT: {
             DictData *dd = (DictData *)x->u.d;
-            fprintf(f, "{");
+            out_str(f, "{");
             for (int64_t i = 0; i < dd->len; i++) {
-                if (i > 0) fprintf(f, ", ");
+                if (i > 0) out_str(f, ", ");
                 int fk;
                 void *dk = dict_key_box(dd, i, &fk);
                 display_to_stream(dk, f);
                 if (fk) pat_release(dk);
-                fprintf(f, ": ");
+                out_str(f, ": ");
                 int fv;
                 void *dv = dict_val_box(dd, i, &fv);
                 display_to_stream(dv, f);
                 if (fv) pat_release(dv);
             }
-            fprintf(f, "}");
+            out_str(f, "}");
             break;
         }
         case TAG_SET: {
             ListData *ld = (ListData *)x->u.l;
-            fprintf(f, "{");
+            out_str(f, "{");
             for (int64_t i = 0; i < ld->len; i++) {
-                if (i > 0) fprintf(f, ", ");
+                if (i > 0) out_str(f, ", ");
                 int fresh;
                 void *iv = list_item_box(ld, i, &fresh);
                 display_to_stream(iv, f);
                 if (fresh) pat_release(iv);
             }
-            fprintf(f, "}");
+            out_str(f, "}");
             break;
         }
         case TAG_ENUM: {
             EnumData *ed = (EnumData *)x->u.e;
             if (ed->npayload == 0) {
-                fprintf(f, "%.*s", SHOWN(ed->variant));
+                out_fmt(f, "%.*s", SHOWN(ed->variant));
             } else {
-                fprintf(f, "%.*s(", SHOWN(ed->variant));
+                out_fmt(f, "%.*s(", SHOWN(ed->variant));
                 for (int64_t i = 0; i < ed->npayload; i++) {
-                    if (i > 0) fprintf(f, ", ");
+                    if (i > 0) out_str(f, ", ");
                     display_to_stream(ed->payload[i].p, f);
                 }
-                fprintf(f, ")");
+                out_str(f, ")");
             }
             break;
         }
         case TAG_EXCEPTION: {
             ExceptionData *xd = (ExceptionData *)x->u.x;
-            fprintf(f, "%s(\"%s\")", xd->type_name, xd->message);
+            out_fmt(f, "%s(\"%s\")", xd->type_name, xd->message);
             break;
         }
         case TAG_LIST: {
             ListData *ld = (ListData *)x->u.l;
-            fprintf(f, "[");
+            out_str(f, "[");
             for (int64_t i = 0; i < ld->len; i++) {
-                if (i > 0) fprintf(f, ", ");
+                if (i > 0) out_str(f, ", ");
                 int fresh;
                 void *iv = list_item_box(ld, i, &fresh);
                 display_to_stream(iv, f);
                 if (fresh) pat_release(iv);
             }
-            fprintf(f, "]");
+            out_str(f, "]");
             break;
         }
         case TAG_RANGE: {
             /* the call that builds it: range(0, 3), range(0, 10, 2) */
             RangeData *r = (RangeData *)x->u.rg;
-            if (r->step == 1) fprintf(f, "range(%lld, %lld)", (long long)r->start, (long long)r->stop);
-            else fprintf(f, "range(%lld, %lld, %lld)", (long long)r->start, (long long)r->stop, (long long)r->step);
+            if (r->step == 1) out_fmt(f, "range(%lld, %lld)", (long long)r->start, (long long)r->stop);
+            else out_fmt(f, "range(%lld, %lld, %lld)", (long long)r->start, (long long)r->stop, (long long)r->step);
             break;
         }
         case TAG_CLASS: {
             ClassData *cd = (ClassData *)x->u.c;
-            fprintf(f, "%.*s(", SHOWN(cd->class_name));
+            out_fmt(f, "%.*s(", SHOWN(cd->class_name));
             const char *p = cd->field_names;
             int64_t idx = 0;
             while (*p) {
                 const char *comma = strchr(p, ',');
                 size_t len = comma ? (size_t)(comma - p) : strlen(p);
-                if (idx > 0) fprintf(f, ", ");
-                fprintf(f, "%.*s = ", (int)len, p);
+                if (idx > 0) out_str(f, ", ");
+                out_fmt(f, "%.*s = ", (int)len, p);
                 int fresh;
                 void *fv = field_box(cd, idx, &fresh);
                 display_to_stream(fv, f);
@@ -4245,38 +4265,38 @@ void display_to_stream(void *a, FILE *f) {
                 p = comma + 1;
                 idx++;
             }
-            fprintf(f, ")");
+            out_str(f, ")");
             break;
         }
         case TAG_FUNCTION: {
             ClosureData *cd = (ClosureData *)x->u.fn;
-            if (cd->name) fprintf(f, "<fn %s>", cd->name);
-            else fprintf(f, "<lambda>");
+            if (cd->name) out_fmt(f, "<fn %s>", cd->name);
+            else out_str(f, "<lambda>");
             break;
         }
         case TAG_ARRAY: array_display((ArrayData *)x->u.ar, f); break;
-        case TAG_TASK: fprintf(f, "<task>"); break;
-        case TAG_FUTURE: fprintf(f, "<future>"); break;
-        case TAG_GEN: fprintf(f, "<generator>"); break;
+        case TAG_TASK: out_str(f, "<task>"); break;
+        case TAG_FUTURE: out_str(f, "<future>"); break;
+        case TAG_GEN: out_str(f, "<generator>"); break;
         case TAG_TUPLE: {
             ListData *ld = (ListData *)x->u.l;
-            fprintf(f, "(");
+            out_str(f, "(");
             for (int64_t i = 0; i < ld->len; i++) {
-                if (i > 0) fprintf(f, ", ");
+                if (i > 0) out_str(f, ", ");
                 int fresh;
                 void *iv = list_item_box(ld, i, &fresh);
                 display_to_stream(iv, f);
                 if (fresh) pat_release(iv);
             }
-            fprintf(f, ")");
+            out_str(f, ")");
             break;
         }
-        case TAG_TYPE: fprintf(f, "%s", x->u.s); break;
-        case TAG_PTR: fprintf(f, "%s", ((PtrData *)x->u.pt)->p ? "<ptr>" : "<null>"); break;
+        case TAG_TYPE: out_str(f, x->u.s); break;
+        case TAG_PTR: out_str(f, ((PtrData *)x->u.pt)->p ? "<ptr>" : "<null>"); break;
 #if !defined(__wasi__) || defined(PAT_WASM_CORO)
-        case TAG_CHAN: fprintf(f, "Channel(%lld)", (long long)pat_chan_len(x->u.i)); break;
+        case TAG_CHAN: out_fmt(f, "Channel(%lld)", (long long)pat_chan_len(x->u.i)); break;
 #endif
-        case TAG_ATOMIC: fprintf(f, "Atomic(%lld)", (long long)pat_atomic_load((int64_t)(intptr_t)&x->u.i)); break;
+        case TAG_ATOMIC: out_fmt(f, "Atomic(%lld)", (long long)pat_atomic_load((int64_t)(intptr_t)&x->u.i)); break;
         case TAG_GUARD:
         case TAG_ARC:
         case TAG_MUTEX:
@@ -4285,9 +4305,9 @@ void display_to_stream(void *a, FILE *f) {
             void *holder = x->tag == TAG_GUARD ? (void *)(intptr_t)SYNC_W(x)[3] : (void *)x;
             int fresh;
             void *v = sync_value_box(holder, &fresh);
-            if (x->tag == TAG_MUTEX || x->tag == TAG_RWLOCK) fprintf(f, x->tag == TAG_MUTEX ? "Mutex(" : "RwLock(");
+            if (x->tag == TAG_MUTEX || x->tag == TAG_RWLOCK) out_str(f, x->tag == TAG_MUTEX ? "Mutex(" : "RwLock(");
             display_to_stream(v, f);
-            if (x->tag == TAG_MUTEX || x->tag == TAG_RWLOCK) fprintf(f, ")");
+            if (x->tag == TAG_MUTEX || x->tag == TAG_RWLOCK) out_str(f, ")");
             if (fresh) pat_release(v);
             break;
         }
@@ -4296,14 +4316,12 @@ void display_to_stream(void *a, FILE *f) {
 
 /* to_display: a value as a boxed string */
 void *pat_display(void *v) {
-    char *buf = NULL;
-    size_t size = 0;
-    FILE *f = pat_open_memstream(&buf, &size);
-    if (!f) pat_panic_msg("out of memory");
+    Text text;
+    Out *f = text_open(&text);
     display_to_stream(v, f);
-    pat_fclose(f);
-    void *r = pat_box_str(buf);
-    free(buf);
+    text_close();
+    void *r = pat_box_str(f->p);
+    free(f->p);
     return r;
 }
 
@@ -4521,15 +4539,12 @@ static void pat_dict_set(void *dict, void *key, void *value) {
 
 static void dict_key_error(int64_t tag, int64_t k) {
     void *key = tag < 0 ? pat_retain((void *)k) : box_of_bits(tag_kind(tag), k);
-    char *buf = NULL;
-    size_t size = 0;
-    FILE *f = pat_open_memstream(&buf, &size);
-    if (!f) pat_panic_msg("out of memory");
-    fprintf(f, "KeyError: key not found: ");
+    Text text;
+    Out *f = text_open(&text);
+    out_str(f, "KeyError: key not found: ");
     display_to_stream(key, f);
-    pat_fclose(f);
     pat_release(key);
-    pat_panic_msg(buf);
+    pat_panic_msg(f->p);
 }
 
 /* d[k] for a handed-over k: the value as payload bits of `vtag`, or (vtag
@@ -4994,13 +5009,10 @@ uint8_t pat_result_is_err(void *v) { return enum_vid(v) == VID_ERR; }
 /* the i-th payload value (for unwrapping / match) */
 void *pat_enum_payload(void *v, int64_t i) {
     if (((Obj *)v)->tag != TAG_ENUM) {
-        char *buf = NULL;
-        size_t size = 0;
-        FILE *f = pat_open_memstream(&buf, &size);
-        if (!f) pat_panic_msg("out of memory");
-        fprintf(f, "TypeError: `?` on non-Result value of type %s", pat_type_name(v));
-        pat_fclose(f);
-        pat_panic_msg(buf);
+        Text text;
+        Out *f = text_open(&text);
+        out_fmt(f, "TypeError: `?` on non-Result value of type %s", pat_type_name(v));
+        pat_panic_msg(f->p);
     }
     Obj *o = (Obj *)v;
     EnumData *ed = (EnumData *)o->u.e;
@@ -5031,13 +5043,11 @@ void *pat_exception_new(const char *type_name, void *msg) {
     ExceptionData *xd = (ExceptionData *)calloc(1, sizeof(ExceptionData));
     if (!xd) pat_panic_msg("out of memory");
     xd->type_name = strdup(type_name);
-    char *buf = NULL;
-    size_t size = 0;
-    FILE *f = pat_open_memstream(&buf, &size);
-    if (!f) pat_panic_msg("out of memory");
+    Text text;
+    Out *f = text_open(&text);
     if (msg) display_to_stream(msg, f);
-    pat_fclose(f);
-    xd->message = buf;
+    text_close();
+    xd->message = out_take(f);
     o->u.i = 0;
     o->u.x = xd;
     return o;
@@ -5157,7 +5167,7 @@ void pat_global_set_i(int64_t i, void *value) {
 void *pat_global_get_i(int64_t i, const char *name) {
     if (i >= g_slots_cap || !g_slots[i]) {
         char msg[256];
-        snprintf(msg, sizeof msg, "NameError: undefined global `%s`", name);
+        out_into(msg, sizeof msg, "NameError: undefined global `%s`", name);
         pat_panic_msg(msg);
     }
     return pat_retain(g_slots[i]);
@@ -5181,7 +5191,7 @@ void *pat_global_get(const char *name) {
         }
     }
     char msg[256];
-    snprintf(msg, sizeof msg, "NameError: undefined global `%s`", name);
+    out_into(msg, sizeof msg, "NameError: undefined global `%s`", name);
     pat_panic_msg(msg);
     return NULL;
 }
@@ -5276,7 +5286,7 @@ void *pat_call_closure(void *closure, Slot *args, int64_t nargs) {
         /* bits 40/41 of nargs are the var-writeback flags, not a count */
         int64_t n = nargs & ~(((int64_t)1 << 40) | ((int64_t)1 << 41));
         if (n != cd->nargs) {
-            snprintf(msg, sizeof msg, "TypeError: dynamic call to `%s`: expected %lld argument(s), got %lld",
+            out_into(msg, sizeof msg, "TypeError: dynamic call to `%s`: expected %lld argument(s), got %lld",
                      cd->name ? cd->name : "?", (long long)cd->nargs, (long long)n);
             pat_panic_msg(msg);
         }
@@ -5287,7 +5297,7 @@ void *pat_call_closure(void *closure, Slot *args, int64_t nargs) {
             void *a = args[i].p;
             int got = (a != NULL) ? ((Obj *)a)->tag : -1;
             if (got != want) {
-                snprintf(msg, sizeof msg, "TypeError: dynamic call to `%s`: argument %lld is %s, expected %s",
+                out_into(msg, sizeof msg, "TypeError: dynamic call to `%s`: argument %lld is %s, expected %s",
                          cd->name ? cd->name : "?", (long long)(i + 1), tag_name((uint64_t)got), kind_name(k));
                 pat_panic_msg(msg);
             }
@@ -5669,7 +5679,7 @@ void *pat_result_and_then(void *self, Slot *args, int64_t nargs) {
     return pat_result_ok(call_closure_unwrap(f, one, 1));
 }
 
-void format_error(void *e, FILE *f);
+void format_error(void *e, Out *f);
 
 /* unwrap: Option -> panic on None; Result -> panic on Err, a fault
  * (RuntimeError) carrying the error's report: the error leaves the
@@ -5684,14 +5694,11 @@ void *pat_unwrap(void *v) {
         }
         if ((ed->vid == VID_OK || ed->vid == VID_ERR)) {
             if (ed->vid == VID_OK) return pat_retain(enum_payload0(v));
-            char *buf = NULL;
-            size_t size = 0;
-            FILE *f = pat_open_memstream(&buf, &size);
-            if (!f) pat_panic_msg("out of memory");
-            fprintf(f, "RuntimeError: called unwrap() on Err: ");
+            Text text;
+            Out *f = text_open(&text);
+            out_str(f, "RuntimeError: called unwrap() on Err: ");
             format_error(enum_payload0(v), f);
-            pat_fclose(f);
-            pat_panic_msg(buf);
+            pat_panic_msg(f->p);
         }
     }
     pat_panic_msg("AttributeError: value has no unwrap()");
@@ -5719,27 +5726,21 @@ void *pat_expect(void *v, void *msg) {
         EnumData *ed = (EnumData *)o->u.e;
         if ((ed->vid == VID_NONE || ed->vid == VID_SOME)) {
             if (ed->vid == VID_SOME) return pat_retain(enum_payload0(v));
-            char *buf = NULL;
-            size_t size = 0;
-            FILE *f = pat_open_memstream(&buf, &size);
-            if (!f) pat_panic_msg("out of memory");
-            fprintf(f, "RuntimeError: ");
+            Text text;
+            Out *f = text_open(&text);
+            out_str(f, "RuntimeError: ");
             display_to_stream(msg, f);
-            pat_fclose(f);
-            pat_panic_msg(buf);
+            pat_panic_msg(f->p);
         }
         if ((ed->vid == VID_OK || ed->vid == VID_ERR)) {
             if (ed->vid == VID_OK) return pat_retain(enum_payload0(v));
-            char *buf = NULL;
-            size_t size = 0;
-            FILE *f = pat_open_memstream(&buf, &size);
-            if (!f) pat_panic_msg("out of memory");
-            fprintf(f, "RuntimeError: ");
+            Text text;
+            Out *f = text_open(&text);
+            out_str(f, "RuntimeError: ");
             display_to_stream(msg, f);
-            fprintf(f, ": ");
+            out_str(f, ": ");
             format_error(enum_payload0(v), f);
-            pat_fclose(f);
-            pat_panic_msg(buf);
+            pat_panic_msg(f->p);
         }
     }
     pat_panic_msg("AttributeError: value has no expect()");
@@ -5751,29 +5752,26 @@ void *pat_expect(void *v, void *msg) {
  * built. vid is the bad variant's (VID_NONE or VID_ERR); msg NULL for
  * unwrap. The messages are pat_unwrap's / pat_expect's, byte for byte. */
 void *pat_unwrap_bad(int64_t vid, void *payload, void *msg) {
-    char *buf = NULL;
-    size_t size = 0;
-    FILE *f = pat_open_memstream(&buf, &size);
-    if (!f) pat_panic_msg("out of memory");
+    Text text;
+    Out *f = text_open(&text);
     if (vid == VID_ERR) {
         if (msg) {
-            fprintf(f, "RuntimeError: ");
+            out_str(f, "RuntimeError: ");
             display_to_stream(msg, f);
-            fprintf(f, ": ");
+            out_str(f, ": ");
         } else {
-            fprintf(f, "RuntimeError: called unwrap() on Err: ");
+            out_str(f, "RuntimeError: called unwrap() on Err: ");
         }
         format_error(payload, f);
     } else {
         if (msg) {
-            fprintf(f, "RuntimeError: ");
+            out_str(f, "RuntimeError: ");
             display_to_stream(msg, f);
         } else {
-            fprintf(f, "RuntimeError: called unwrap() on None");
+            out_str(f, "RuntimeError: called unwrap() on None");
         }
     }
-    pat_fclose(f);
-    pat_panic_msg(buf);
+    pat_panic_msg(f->p);
     return NULL;
 }
 
@@ -5796,13 +5794,10 @@ void *pat_propagate(void *v) {
             }
         }
     }
-    char *buf = NULL;
-    size_t size = 0;
-    FILE *f = pat_open_memstream(&buf, &size);
-    if (!f) pat_panic_msg("out of memory");
-    fprintf(f, "TypeError: `?` on non-Result value of type %s", pat_type_name(v));
-    pat_fclose(f);
-    pat_panic_msg(buf);
+    Text text;
+    Out *f = text_open(&text);
+    out_fmt(f, "TypeError: `?` on non-Result value of type %s", pat_type_name(v));
+    pat_panic_msg(f->p);
     return NULL;
 }
 
@@ -6004,15 +5999,15 @@ void *builtin_method_dispatch(void *recv, const char *name, Slot *args, int64_t 
 
 /* format an error value as `TypeName: message` — error classes format
  * via the Error trait's `message` method, like the interpreter */
-void format_error(void *e, FILE *f) {
+void format_error(void *e, Out *f) {
     Obj *m = (Obj *)e;
     if (m->tag == TAG_STR) {
-        fprintf(f, "%s", m->u.s);
+        out_str(f, m->u.s);
         return;
     }
     if (m->tag == TAG_EXCEPTION) {
         ExceptionData *xd = (ExceptionData *)m->u.x;
-        fprintf(f, "%s: %s", xd->type_name, xd->message);
+        out_fmt(f, "%s: %s", xd->type_name, xd->message);
         return;
     }
     if (m->tag == TAG_CLASS) {
@@ -6031,7 +6026,7 @@ void format_error(void *e, FILE *f) {
                     }
                 }
                 if (mo->tag == TAG_STR) {
-                    fprintf(f, "%.*s: %s", SHOWN(cd->class_name), mo->u.s);
+                    out_fmt(f, "%.*s: %s", SHOWN(cd->class_name), mo->u.s);
                     pat_release(msg);
                     return;
                 }
@@ -6039,11 +6034,23 @@ void format_error(void *e, FILE *f) {
             }
         }
         /* no `message` method: TypeName: <display> */
-        fprintf(f, "%.*s: ", SHOWN(cd->class_name));
+        out_fmt(f, "%.*s: ", SHOWN(cd->class_name));
         display_to_stream(e, f);
         return;
     }
     display_to_stream(e, f);
+}
+
+static void err_sink(const char *s, size_t n) { fwrite(s, 1, n, stderr); }
+
+/* an error on a line of standard error, after `what`: each piece written
+ * as it comes, so that the text shows around what the value's own methods
+ * write (and up to the panic of one that panics) */
+void pat_error_report(const char *what, void *e) {
+    Out err = { NULL, 0, 0, 0, err_sink };
+    out_str(&err, what);
+    format_error(e, &err);
+    out_str(&err, "\n");
 }
 
 /* raise: report at the runtime boundary (the error channel is
@@ -6051,9 +6058,7 @@ void format_error(void *e, FILE *f) {
  * when an error escapes `main`) */
 void pat_raise_obj(void *e) {
     fflush(stdout);
-    fprintf(stderr, "error: ");
-    format_error(e, stderr);
-    fprintf(stderr, "\n");
+    pat_error_report("error: ", e);
     exit(1);
 }
 
@@ -6411,11 +6416,11 @@ void *array_clone(ArrayData *ad) {
     return out;
 }
 
-void array_display(ArrayData *ad, FILE *f) {
+void array_display(ArrayData *ad, Out *f) {
     /* nested brackets, one level a dimension */
     if (ad->size == 0) {
-        for (int64_t d = 0; d < ad->rank; d++) fprintf(f, "[");
-        for (int64_t d = 0; d < ad->rank; d++) fprintf(f, "]");
+        for (int64_t d = 0; d < ad->rank; d++) out_str(f, "[");
+        for (int64_t d = 0; d < ad->rank; d++) out_str(f, "]");
         return;
     }
     for (int64_t i = 0; i < ad->size; i++) {
@@ -6425,8 +6430,8 @@ void array_display(ArrayData *ad, FILE *f) {
             starts++;
             rest /= ad->shape[d];
         }
-        if (i > 0) fprintf(f, ", ");
-        for (int64_t s = 0; s < starts; s++) fprintf(f, "[");
+        if (i > 0) out_str(f, ", ");
+        for (int64_t s = 0; s < starts; s++) out_str(f, "[");
         void *e = box_of_bits(ad->kind, arr_get(ad, i));
         display_to_stream(e, f);
         pat_release(e);
@@ -6436,6 +6441,6 @@ void array_display(ArrayData *ad, FILE *f) {
             ends++;
             rest /= ad->shape[d];
         }
-        for (int64_t s = 0; s < ends; s++) fprintf(f, "]");
+        for (int64_t s = 0; s < ends; s++) out_str(f, "]");
     }
 }
