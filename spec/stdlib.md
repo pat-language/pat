@@ -1928,7 +1928,8 @@ resize and SIGINT when ^C is typed.
   for a `simd[T, N]` (N times T's width), 8 for every other type (a box
   type's element is its reference). Inside `unsafe`:
   - `alloc(n: int) -> ptr[T]` — room for `n` values, zeroed, from the C
-    allocator (`T` is the expected type's: `var p: ptr[int] = alloc(8)`)
+    allocator (`T` is the expected type's: `var p: ptr[int] = alloc(8)`).
+    `static_alloc` below is its counterpart for memory of the program's
   - `p[i]` — the value at index `i`; for a box type, a new reference to
     it (of a `@copy` class, stored or bound it is a copy). `p[i] = v`
     stores `v` (a box type's reference moves in; the value the slot held
@@ -1992,6 +1993,37 @@ resize and SIGINT when ^C is typed.
     across element and field writes (runtime/std/array.pat's indexing,
     runtime/core/list.pat's). Breaking the promise is undefined
     behaviour
+- `static_alloc(n: int, align = N) -> ptr[T]` — memory that is part of the
+  program: room for `n` values, zeroed, its address a multiple of `align`,
+  there from the start to the end of the program.
+
+  ```pat
+  from std.ptr import static_alloc
+
+  PAGE = 1 << 12
+  TABLE: ptr[uint64] = static_alloc(512, align = PAGE)
+  var next: ptr[uint8] = static_alloc(PAGE * 4)
+  ```
+
+  - It is the whole value of a binding at the module's top level, with or
+    without `var`; `T` is the binding's type's. Anywhere else is a compile
+    error (`alloc` makes memory while the program runs). Each one is a
+    region of its own, in every module
+  - `n` and `align` are constant expressions (spec/style.md, "Globals"):
+    literals, module constants bound above, arithmetic on them. `n` is at
+    least 1, and the region at most 1 GB
+  - `align` is a power of two up to 2 MB, at least the natural alignment of
+    `T`, which it is by default: `T`'s width, a simd's lane's
+  - `T` is a type of which zeros are a value, held in place: `int`,
+    `float`, `bool`, `char`, `float32`, an integer of a fixed width, a
+    `ptr` (null), a `simd`. A type held by reference (a `str`, a list, a
+    class) is a compile error
+  - the declaration needs no `unsafe`; the accesses do, as any pointer's
+  - the memory takes no room in an executable's file, and is never given
+    back: `free` and `resize` of it are undefined behaviour, a
+    `RuntimeError` in the interpreter
+  - without an operating system its address is the link's
+    (spec/tooling.md)
 - no bounds are checked: an index outside what was allocated, a freed
   pointer, or a box element read before it is stored is undefined
   behaviour, as in C. The interpreter panics with a `RuntimeError`

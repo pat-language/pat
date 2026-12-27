@@ -267,20 +267,30 @@ pub struct SigRef(u32);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Inst(u32);
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct DataDescription {
-    bytes: Vec<u8>,
+    init: lir::Init,
+    align: u32,
 }
 
 impl DataDescription {
     pub fn new() -> Self {
-        DataDescription::default()
+        DataDescription { init: lir::Init::Bytes(Vec::new()), align: 8 }
     }
     pub fn define(&mut self, bytes: Box<[u8]>) {
-        self.bytes = bytes.into_vec();
+        self.init = lir::Init::Bytes(bytes.into_vec());
     }
     pub fn define_zeroinit(&mut self, n: usize) {
-        self.bytes = vec![0; n];
+        self.init = lir::Init::Bytes(vec![0; n]);
+    }
+    /// `n` zero bytes aligned to `align`, of no size in the program's file.
+    pub fn define_zeros(&mut self, n: u64, align: u32) {
+        self.init = lir::Init::Zeros(n);
+        self.align = align.max(8);
+    }
+    /// The address of another data object of the module.
+    pub fn define_address(&mut self, name: &str) {
+        self.init = lir::Init::Address(name.to_string());
     }
     pub fn set_align(&mut self, _align: u64) {}
 }
@@ -413,7 +423,7 @@ impl Module for LirModule {
 
     fn define_data(&mut self, id: DataId, desc: &DataDescription) -> Result<(), String> {
         let (name, linkage, writable) = &self.data[id.0 as usize];
-        self.lir.data.push(lir::Data { name: name.clone(), bytes: desc.bytes.clone(), writable: *writable, export: *linkage == Linkage::Export, external: false });
+        self.lir.data.push(lir::Data { name: name.clone(), init: desc.init.clone(), align: desc.align, writable: *writable, export: *linkage == Linkage::Export, external: false });
         Ok(())
     }
 

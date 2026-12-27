@@ -97,6 +97,20 @@ const INLINE_CAP: usize = 100;
 /// CLASS_SLOTS, asserted there).
 const CLASS_SLOTS: i64 = 72;
 
+/// The symbol of a `static_alloc`'s memory, by its number.
+fn static_symbol(number: i64) -> String {
+    format!("pat_static_{}", number)
+}
+
+/// A `static_alloc`'s memory, defined: zeros at an alignment.
+fn static_memory<M: Module>(module: &mut M, bytes: u64, align: u32, number: i64) -> Result<crate::lir::compat::DataId, String> {
+    let id = module.declare_data(&static_symbol(number), Linkage::Local, true, false).map_err(|e| e.to_string())?;
+    let mut desc = DataDescription::new();
+    desc.define_zeros(bytes, align);
+    module.define_data(id, &desc).map_err(|e| e.to_string())?;
+    Ok(id)
+}
+
 fn is_library_fn(name: &str) -> bool {
     // `__entry__.f`: the entry module's own `f`, named like a builtin or
     // a std name (src/modules.rs)
@@ -628,7 +642,11 @@ fn build_program<M: Module>(
                 .map_err(|e| e.to_string())?;
             let mut desc = DataDescription::new();
             match cg.global_static.get(&name) {
-                Some((_, bits)) => desc.define(bits.to_le_bytes().to_vec().into_boxed_slice()),
+                Some((_, crate::codegen::StaticValue::Bits(bits))) => desc.define(bits.to_le_bytes().to_vec().into_boxed_slice()),
+                Some((_, crate::codegen::StaticValue::Region(bytes, align, number))) => {
+                    static_memory(&mut cg.module, *bytes as u64, *align as u32, *number)?;
+                    desc.define_address(&static_symbol(*number));
+                }
                 None => desc.define_zeroinit(16),
             }
             cg.module.define_data(id, &desc).map_err(|e| e.to_string())?;
@@ -1393,7 +1411,7 @@ struct Codegen<M: Module> {
     /// the globals that are initialised data, without a set flag: the
     /// declaration's place in the top-level statements, the value's bits
     /// (codegen::static_globals)
-    global_static: std::collections::HashMap<String, (usize, i64)>,
+    global_static: std::collections::HashMap<String, (usize, crate::codegen::StaticValue)>,
     /// the globals bound once to a literal: a read is the literal
     global_consts: std::collections::HashMap<String, crate::mir::MirExpr>,
     /// the top-level tables (codegen::global_tables): an element read is
@@ -10147,6 +10165,23 @@ impl<M: Module> Codegen<M> {
     ) -> Result<Option<TV>, String> {
         let want = self.expr_repr(expr);
         let out = match (name, args) {
+            // a `static_alloc`'s memory (codegen::static_regions): its
+            // address. The program's loader places it at a page: a larger
+            // alignment is found in room of its own, but where the link
+            // gives the address
+            (crate::codegen::STATIC_REGION, _) => {
+                let (bytes, align, number) = crate::codegen::static_region(expr).ok_or("a static_alloc that is not lowered")?;
+                let page = if crate::codegen::build_ctx().boot_code { align } else { align.min(4096) };
+                let id = static_memory(&mut self.module, (bytes + align - page) as u64, page as u32, number)?;
+                let gv = self.module.declare_data_in_func(id, builder.func);
+                let mut v = builder.ins().symbol_value(self.pointer_type, gv);
+                if align > page {
+                    let up = builder.ins().iadd_imm(v, align - page);
+                    let mask = builder.ins().iconst(types::I64, -align);
+                    v = builder.ins().band(up, mask);
+                }
+                TV { v, repr: Repr::Ptr }
+            }
             ("__box_new", [tag, extra]) => {
                 let tag = self.lower_as(builder, tag, Repr::Int, vars)?;
                 let extra = self.lower_as(builder, extra, Repr::Int, vars)?;

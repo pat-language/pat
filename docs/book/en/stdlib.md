@@ -255,7 +255,7 @@ Compiled modes, macOS and Linux: `start_pty(argv, cols = 80, rows = 24, cwd = ""
 
 ### `std.ptr` — raw pointers and FFI
 
-`ptr[T]` is raw and non-owning (`null()`, `is_null`, address comparison); `own ptr[T]` is owning, freed on drop, and handed to a C function's `own ptr` parameter without a double free. Indexing `p[i]` / `p[i] = v`; `p.read_volatile(i)` / `p.write_volatile(i, v)` make exactly one access of the element's width, for a device's registers; `p.to_bytes(n)` copies the first `n` bytes of a `ptr[uint8]` into a new `list[uint8]` at once; with `PAT_DEBUG_PTR=1`, compiled programs check null and bounds first. See the ownership chapter.
+`ptr[T]` is raw and non-owning (`null()`, `is_null`, address comparison); `own ptr[T]` is owning, freed on drop, and handed to a C function's `own ptr` parameter without a double free. Indexing `p[i]` / `p[i] = v`; `p.read_volatile(i)` / `p.write_volatile(i, v)` make exactly one access of the element's width, for a device's registers; `p.to_bytes(n)` copies the first `n` bytes of a `ptr[uint8]` into a new `list[uint8]` at once; with `PAT_DEBUG_PTR=1`, compiled programs check for a null pointer first. Memory comes from `alloc(n)` while the program runs, or from `static_alloc(n, align = N)`, the value of a module-level binding: zeroed memory that is part of the program, at the alignment asked for. See the ownership chapter.
 
 ### `std.dataframe`, `std.table` and `std.parquet`
 

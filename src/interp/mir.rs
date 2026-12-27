@@ -1065,6 +1065,10 @@ impl Interp {
                     if name == "__zero" && args.is_empty() {
                         return Ok(zero_of(expr.ty.as_ref()));
                     }
+                    // a `static_alloc` (codegen::static_regions)
+                    if let Some((bytes, align, _)) = crate::codegen::static_region(expr) {
+                        return self.ptr_static(expr.ty.as_ref(), bytes as usize, align as usize);
+                    }
                     // std.ptr: the pointer's elements are the call's type's
                     if (name == "alloc" || name == "ptr_at") && args.len() == 1 {
                         let n = self.eval_mir_expr(env, &args[0])?;

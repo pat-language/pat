@@ -150,6 +150,18 @@ impl Interp {
         self.ptr_new(t, p as usize)
     }
 
+    /// `static_alloc`: zeroed memory at an alignment, kept for the process.
+    pub(crate) fn ptr_static(&mut self, t: Option<&Type>, bytes: usize, align: usize) -> InterpResult<Value> {
+        let layout = std::alloc::Layout::from_size_align(bytes, align).map_err(|_| out_of_memory())?;
+        let p = unsafe { std::alloc::alloc_zeroed(layout) };
+        if p.is_null() {
+            return Err(out_of_memory());
+        }
+        self.ptr_boxes_purge(p as usize, bytes);
+        self.ptr_statics.insert(p as usize);
+        self.ptr_new(t, p as usize)
+    }
+
     /// The box elements' table entries of a block dropped.
     fn ptr_boxes_purge(&mut self, addr: usize, bytes: usize) {
         let keys: Vec<usize> = self.ptr_boxes.range(addr..addr.saturating_add(bytes)).map(|(k, _)| *k).collect();
@@ -203,7 +215,13 @@ impl Interp {
                 PtrElem::Simd(..) => unreachable!("read lane by lane above"),
                 PtrElem::Boxed | PtrElem::Ptr(_) => {
                     let v = if take { self.ptr_boxes.remove(&at) } else { self.ptr_boxes.get(&at).cloned() };
-                    v.unwrap_or(Value::None)
+                    match (v, elem) {
+                        (Some(v), _) => v,
+                        // a pointer not stored: the address in memory, null
+                        // in zeroed memory
+                        (None, PtrElem::Ptr(of)) => Value::Ptr(PtrVal::new((a as *const usize).read_unaligned(), false, Some(*of))),
+                        _ => Value::None,
+                    }
                 }
                 PtrElem::Int => Value::Int((a as *const i64).read_unaligned()),
                 PtrElem::Float => Value::Float((a as *const f64).read_unaligned()),
@@ -343,17 +361,27 @@ impl Interp {
     /// `p.free()`: the memory given back once; every copy of `p` is null
     /// then and owns nothing (an `own ptr`'s drop frees nothing more).
     /// A null pointer's free does nothing, as C's.
-    fn ptr_free(&mut self, p: &PtrVal) {
+    fn ptr_free(&mut self, p: &PtrVal) -> InterpResult<()> {
         let addr = p.addr();
+        self.ptr_not_static(addr, "free")?;
         p.cell.addr.set(0);
         p.cell.owned.set(false);
         if addr == 0 {
-            return;
+            return Ok(());
         }
         if let Some(bytes) = self.ptr_blocks.remove(&addr) {
             self.ptr_boxes_purge(addr, bytes);
         }
         unsafe { free(addr as *mut u8) };
+        Ok(())
+    }
+
+    /// Memory of `static_alloc` is the program's to its end.
+    fn ptr_not_static(&self, addr: usize, method: &str) -> InterpResult<()> {
+        if self.ptr_statics.contains(&addr) {
+            return Err(Signal::Panic(exception("RuntimeError", &format!("ptr.{}: this memory is static_alloc's, never given back", method))));
+        }
+        Ok(())
     }
 
     /// `p.resize(n)`: the values moved to room for n (at least one);
@@ -363,6 +391,7 @@ impl Interp {
         let elem = p.elem.ok_or_else(unknown_elem)?;
         let bytes = (n.max(1) as usize).checked_mul(elem.width()).filter(|&b| b <= isize::MAX as usize).ok_or_else(out_of_memory)?;
         let addr = p.addr();
+        self.ptr_not_static(addr, "resize")?;
         let q = unsafe { realloc(addr as *mut u8, bytes) } as usize;
         if q == 0 {
             return Err(out_of_memory());
@@ -448,7 +477,7 @@ impl Interp {
                 Ok(Value::List(Rc::new(std::cell::RefCell::new(items))))
             }
             "free" => {
-                self.ptr_free(p);
+                self.ptr_free(p)?;
                 Ok(Value::None)
             }
             "resize" => self.ptr_resize(p, int_arg()?),

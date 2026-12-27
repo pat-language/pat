@@ -629,6 +629,9 @@ impl Checker {
                     if raw_memory && self.in_unsafe == 0 {
                         return Err(self.err(format!("`{}` works on raw memory: call it inside an `unsafe` block", name), expr.span));
                     }
+                    if name == "static_alloc" && self.is_static_alloc() {
+                        return self.check_static_alloc(expr, func, args, keywords);
+                    }
                     if self.externs.contains(&name) && self.in_unsafe == 0 {
                         return Err(self.err(
                             format!("call to extern function `{}` requires an `unsafe` block", name),
@@ -1989,6 +1992,39 @@ impl Checker {
             }
             _ => false,
         }
+    }
+
+    /// Is `static_alloc` std.ptr's here (no local's nor function's of the
+    /// program)?
+    fn is_static_alloc(&self) -> bool {
+        self.prelude_builtin_params("static_alloc").is_some() && self.functions.contains_key("static_alloc")
+    }
+
+    /// `static_alloc(n, align = N)` (std.ptr): the whole value of a
+    /// binding of the module's top level. The values of n and align, and
+    /// T, are checked as the program is lowered (codegen::static_regions).
+    fn check_static_alloc(&mut self, expr: &HirExpr, func: &HirExpr, args: &[HirExpr], keywords: &[(String, HirExpr)]) -> CResult<Type> {
+        if !self.static_sites.contains(&expr.span) {
+            return Err(self.err(
+                "`static_alloc` makes memory that is part of the program: it is the whole value of a binding at the module's top level (`NAME: ptr[T] = static_alloc(n)`)\n  help: `alloc(n)`, inside `unsafe`, makes memory while the program runs".to_string(),
+                expr.span,
+            ));
+        }
+        if let Some((k, v)) = keywords.iter().find(|(k, _)| k != "align") {
+            return Err(self.err(format!("`static_alloc` has no parameter to name `{}`: static_alloc(n, align = N)", k), v.span));
+        }
+        if args.is_empty() || args.len() + keywords.len() > 2 {
+            return Err(self.err("`static_alloc` takes a number of values, and the alignment it may ask for: static_alloc(n, align = N)".to_string(), expr.span));
+        }
+        for a in args.iter().chain(keywords.iter().map(|(_, a)| a)) {
+            let t = self.check_expr(a)?;
+            self.unify(&Type::Int, &t, a.span)?;
+        }
+        let elem = self.fresh_var();
+        let ret = Type::Ptr(Box::new(elem.clone()));
+        self.expr_types.record(func, &Type::Function(vec![Type::Int; args.len() + keywords.len()], Box::new(ret.clone())));
+        self.expr_types.record_values(expr, vec![elem]);
+        Ok(ret)
     }
 
     /// The parameters of a call by name of a prelude builtin

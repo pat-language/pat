@@ -13864,3 +13864,101 @@ fn constant_texts_in_every_mode() {
         assert!(mode == "check" || !ok && err.contains("NameError"), "{}: {}", mode, err);
     }
 }
+
+/// `static_alloc` (tests/data/ptr/static.pat): each region zeroed, at its
+/// alignment (of a page, of more than a page), apart from the others, for
+/// each kind of value; the same in every mode and on wasm.
+#[test]
+fn static_memory_in_every_mode() {
+    let src = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/ptr/static.pat")).unwrap();
+    let want = "0 0 <null> true 0 0.0 false 0 simd[0.0, 0.0, 0.0, 0.0] 0.0\n7 511 255 true\n9 simd[1.0, 1.0, 1.0, 1.0] simd[0.0, 0.0, 0.0, 0.0] 0 0\n0 0 0 0 0\n0 10\n";
+    runs_in_every_mode("static_memory", &src, want);
+    if Command::new("wasmtime").arg("--version").output().is_ok_and(|o| o.status.success()) {
+        let dir = std::env::temp_dir().join(format!("pat_cli_static_wasm_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("a.pat"), &src).unwrap();
+        let st = Command::new(env!("CARGO_BIN_EXE_patc")).args(["a.pat", "-o", "a.wasm", "--target", "wasm"]).current_dir(&dir).output().unwrap();
+        let err = String::from_utf8_lossy(&st.stderr).to_string();
+        if st.status.success() {
+            let run = Command::new("wasmtime").args(["run", "a.wasm"]).current_dir(&dir).output().unwrap();
+            assert_eq!(String::from_utf8_lossy(&run.stdout), want, "wasm");
+        } else {
+            assert!(err.contains("needs a WASI sysroot") || err.contains("needs wasm-ld"), "{}", err);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+/// Each module has its own regions, a program and a library alike, and a
+/// name bound again leads to another one. A program's own `static_alloc`
+/// is its function.
+#[test]
+fn static_memory_of_modules_and_libraries() {
+    let dir = std::env::temp_dir().join(format!("pat_cli_static_modules_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let side = "\"\"\"A module's memory.\"\"\"\n\nfrom std.ptr import static_alloc\n\nROOM: ptr[int] = static_alloc(2, align = 64)\n\ndef put(v: int) -> int:\n    \"\"\"Store.\n\n    v: a value.\n    returns: the one before.\n    \"\"\"\n    unsafe:\n        was = ROOM[1]\n        ROOM[1] = v\n        return was\n";
+    let main = "\"\"\"Two modules' memory.\"\"\"\n\nimport side\nfrom std.ptr import static_alloc\n\nROOM: ptr[int] = static_alloc(2, align = 64)\nvar again: ptr[int] = static_alloc(1)\nfirst = again\nagain = static_alloc(1)\n\nexport def probe(v: int) -> int:\n    \"\"\"Both.\n\n    v: a value.\n    returns: a sum.\n    \"\"\"\n    unsafe:\n        ROOM[1] += v\n        again[0] += 100\n        return side.put(v * 10) + ROOM[1] + again[0] + first[0]\n\ndef main():\n    \"\"\"Run.\"\"\"\n    print(probe(1), probe(2), first == again, ROOM == side.ROOM)\n";
+    std::fs::write(dir.join("side.pat"), side).unwrap();
+    std::fs::write(dir.join("two.pat"), main).unwrap();
+    for (mode, mut c) in every_mode_commands(&dir, "two.pat") {
+        let o = c.output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&o.stdout), "101 213 false false\n", "{}: {}", mode, String::from_utf8_lossy(&o.stderr));
+    }
+    std::fs::write(dir.join("host.c"), "#include <stdio.h>\nlong probe(long);\nint main(void) { long a = probe(1); printf(\"%ld %ld\\n\", a, (long)probe(2)); return 0; }\n").unwrap();
+    for flags in [&[][..], &["--release"][..]] {
+        let mut args = vec!["two.pat", "--lib", "-o", "libtwo.a"];
+        args.extend(flags);
+        assert_eq!(library_run(&dir, &args, "host.c", "libtwo.a"), "101 213\n", "{:?}", flags);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    let own = "\"\"\"Its own.\"\"\"\n\ndef static_alloc(n: int, align: int = 2) -> int:\n    \"\"\"A product.\n\n    n: a number.\n    align: another.\n    returns: it.\n    \"\"\"\n    return n * align\n\nA = static_alloc(4)\n\ndef main():\n    \"\"\"Run.\"\"\"\n    print(A, static_alloc(4, align = 5))\n";
+    runs_in_every_mode("static_own", own, "8 20\n");
+}
+
+/// What `static_alloc` refuses, at its place, whatever the mode; the
+/// interpreter names a `free` and a `resize` of its memory.
+#[test]
+fn static_memory_errors() {
+    let dir = std::env::temp_dir().join(format!("pat_cli_static_errors_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let place = "`static_alloc` makes memory that is part of the program: it is the whole value of a binding at the module's top level (`NAME: ptr[T] = static_alloc(n)`)\n  help: `alloc(n)`, inside `unsafe`, makes memory while the program runs";
+    let cases = [
+        ("A: ptr[int] = static_alloc(0)", "5:28", "the number of values is at least 1"),
+        ("N = 2 - 3\nA: ptr[int] = static_alloc(N)", "6:28", "`static_alloc(-1)`: the number of values is at least 1"),
+        ("var N = 3\nA: ptr[int] = static_alloc(N)", "6:28", "number of values is a constant expression"),
+        ("A: ptr[int] = static_alloc(1, align = len(\"abcd\"))", "5:39", "alignment is a constant expression"),
+        ("A: ptr[int] = static_alloc(2, align = 24)", "5:39", "alignment is a power of two, not 24"),
+        ("A: ptr[int] = static_alloc(2, align = 0)", "5:39", "alignment is a power of two, not 0"),
+        ("A: ptr[int] = static_alloc(2, align = 4)", "5:39", "alignment is at least 8, the width its values are aligned to, not 4"),
+        ("A: ptr[uint8] = static_alloc(2, 1 << 22)", "5:33", "alignment is at most 2097152 (2 MB), not 4194304"),
+        ("A: ptr[uint32] = static_alloc(1 << 62)", "5:31", "`static_alloc(4611686018427387904)` of values of 4 bytes: it holds at most 1073741824 bytes (1 GB)"),
+        ("A: ptr[uint8] = static_alloc((1 << 30) + 1)", "5:30", "it holds at most 1073741824 bytes (1 GB)"),
+        ("A = static_alloc(4)", "5:5", "the element type of this `static_alloc` is not known: annotate the binding"),
+        ("A: ptr[str] = static_alloc(4)", "5:15", "`static_alloc` starts as zeros, which are no `str`"),
+        ("A: ptr[float16] = static_alloc(4)", "5:19", "a `ptr[float16]` is not supported in the compiled modes yet"),
+        ("if true:\n    A: ptr[int] = static_alloc(4)", "6:19", place),
+        ("A: list[ptr[int]] = [static_alloc(4)]", "5:22", place),
+        ("def f() -> none:\n    \"\"\"One.\"\"\"\n    var a: ptr[int] = static_alloc(4)", "7:23", place),
+        ("A: ptr[int] = static_alloc()", "5:15", "static_alloc(n, align = N)"),
+        ("A: ptr[int] = static_alloc(1, size = 9)", "5:38", "`static_alloc` has no parameter to name `size`"),
+    ];
+    let (pat, patc) = (env!("CARGO_BIN_EXE_pat"), env!("CARGO_BIN_EXE_patc"));
+    for (i, (src, at, want)) in cases.iter().enumerate() {
+        std::fs::write(dir.join("t.pat"), format!("\"\"\"Errors.\"\"\"\n\nfrom std.ptr import static_alloc\n\n{}\n\ndef main():\n    \"\"\"Run.\"\"\"\n    print(1)\n", src)).unwrap();
+        let modes = [(pat, &["run", "t.pat"][..]), (pat, &["run", "--interp", "t.pat"]), (patc, &["--release", "t.pat", "-o", "t"])];
+        for (bin, mode) in &modes[i % 3..=i % 3] {
+            let o = Command::new(bin).args(*mode).current_dir(&dir).output().unwrap();
+            let err = String::from_utf8_lossy(&o.stderr).to_string();
+            assert!(!o.status.success() && err.contains(&format!("t.pat:{}: error: ", at)) && err.contains(want), "{} {:?}: {}", src, mode, err);
+        }
+    }
+    for m in ["free()", "resize(9)"] {
+        std::fs::write(dir.join("t.pat"), format!("\"\"\"Given back.\"\"\"\n\nfrom std.ptr import static_alloc\n\nA: ptr[int] = static_alloc(4)\n\ndef main():\n    \"\"\"Run.\"\"\"\n    unsafe:\n        A.{}\n", m)).unwrap();
+        let o = Command::new(pat).args(["run", "--interp", "t.pat"]).current_dir(&dir).output().unwrap();
+        assert!(String::from_utf8_lossy(&o.stderr).contains("this memory is static_alloc's, never given back"), "{}: {}", m, String::from_utf8_lossy(&o.stderr));
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

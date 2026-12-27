@@ -163,6 +163,7 @@ pub const BUILTIN_PARAMS: &[(&str, &[&str])] = &[
     ("py_eval_array", &["expr"]),
     ("alloc", &["n"]),
     ("ptr_at", &["a"]),
+    ("static_alloc", &["n", "align"]),
     ("float_from_bits", &["u"]),
     ("type_desc", &["x"]),
     ("block_on", &["fut"]),

@@ -976,15 +976,29 @@ the same, and the module's constants, variables and tables that are data:
   fixed-width type but `float16` and `bfloat16`, or `ptr[T]` is initialised
   data, read and written in place, when the first binding of its name is a
   statement of the module's top level itself, to a constant expression, a
-  constant or, for a `ptr[T]`, `null()`. It is in `.data`, or in `.bss`
-  when the value is zero. The declaration is that data and stores nothing
-  when `pat_top` reaches it: what an earlier call stored stays. Every other
-  assignment runs as written, one that repeats the declaration included.
+  constant or, for a `ptr[T]`, `null()` or `static_alloc(…)`. It is in
+  `.data`, or in `.bss` when the value is zero. The declaration is that
+  data and stores nothing when `pat_top` reaches it: what an earlier call
+  stored stays. Every other assignment runs as written, one that repeats
+  the declaration included.
 - **A table** (a constant list of constant scalars, or a constant text's
   bytes or characters: `BANNER = encode_utf8("booting\n")`; spec/style.md)
   gives `TABLE[i]`, `len(TABLE)` and `for x in TABLE` from its data. Its value
   as a list (an argument of a function, `sum(TABLE)`, `x in TABLE`,
   `print(TABLE)`) is made by its statement.
+- **A region** of `static_alloc` (spec/stdlib.md, std.ptr) is in `.bss`, at
+  its alignment, and the name bound to it holds its address, which the link
+  fixes: page tables, stacks, a DMA buffer, an allocator's first room.
+
+  ```
+  PAGE = 1 << 12
+  KERNEL_L1: ptr[uint64] = static_alloc(512, align = PAGE)
+  STACK: ptr[uint8] = static_alloc(PAGE * 4, align = 16)
+  ```
+
+  Each region is an input section of its own, `.bss.pat_static_<number>`:
+  a linker script that places `.bss*` holds them, at an alignment of up to
+  2 MB. The boot code zeroes them with the rest of `.bss`.
 
 On these targets a read of such a constant, variable or table ahead of its
 statement gives the declared value; on the others it is the `NameError` of
@@ -1020,9 +1034,9 @@ the methods that copy a run of values.
 
 **The address is a multiple of T's width** (of the lane's, for a `simd`):
 the program sees to it, for the pointers it makes with `ptr_at` or gets
-from C; `alloc` gives such addresses. Any other is undefined behaviour:
-on aarch64 it faults before the MMU is on. A hosted build takes any
-address.
+from C; `alloc` and `static_alloc` give such addresses. Any other is
+undefined behaviour: on aarch64 it faults before the MMU is on. A hosted
+build takes any address.
 
 What is promised of `p[i]` is the width, not that each access happens: the
 compiler may leave out an access whose value it knows or nobody uses, make
@@ -1046,10 +1060,10 @@ device asks for (`dsb`, `dmb`, `isb`) is an `extern "C"` function of the
 kernel's, called between the accesses.
 
 A word shared with an interrupt handler is in memory a `ptr[T]` leads to
-(from `alloc`, or an address of the kernel's), read and written with these
-two methods on the program's side and as `volatile` on a C handler's. A
-module's variable is the compiler's to keep in a register, and has no
-address a program can take: the variable holds the pointer.
+(from `static_alloc`, `alloc`, or an address of the kernel's), read and
+written with these two methods on the program's side and as `volatile` on a
+C handler's. A module's variable is the compiler's to keep in a register,
+and has no address a program can take: the variable holds the pointer.
 
 The accesses of the runtime and of the program's own values are aligned
 too, so the program runs before the MMU is on, when all memory is of the

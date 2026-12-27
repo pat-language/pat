@@ -1201,6 +1201,8 @@ pub struct Interp {
     /// the bytes of each block `alloc` and `resize` made (a free drops
     /// its box elements' entries)
     ptr_blocks: HashMap<usize, usize>,
+    /// the addresses `static_alloc` gave: no `free` or `resize` takes one
+    ptr_statics: std::collections::HashSet<usize>,
     /// The `var T` params the last returning function rebound: the
     /// function, and each param's position and final value (written back
     /// to the call's argument place)
@@ -1253,6 +1255,7 @@ impl Interp {
             checker: None,
             ptr_boxes: std::collections::BTreeMap::new(),
             ptr_blocks: HashMap::new(),
+            ptr_statics: std::collections::HashSet::new(),
             var_out: None,
             gen_yielders: Vec::new(),
             id: NEXT_INTERP_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
@@ -1600,6 +1603,8 @@ impl Interp {
         // std.ptr: their element type is the call's (src/interp/ptr.rs)
         def("alloc", Value::Builtin("alloc".into(), builtins::bi_ptr_untyped));
         def("ptr_at", Value::Builtin("ptr_at".into(), builtins::bi_ptr_untyped));
+        def("static_alloc", Value::Builtin("static_alloc".into(), builtins::bi_ptr_untyped));
+        def(crate::codegen::STATIC_REGION, Value::Builtin(crate::codegen::STATIC_REGION.into(), builtins::bi_ptr_untyped));
         def("argv", Value::Builtin("argv".into(), builtins::bi_argv));
         def("getopt", Value::Builtin("getopt".into(), builtins::bi_getopt));
         def("perf_counter", Value::Builtin("perf_counter".into(), builtins::bi_perf_counter));

@@ -370,6 +370,7 @@ pub fn lower_typed_with_globals(module: &HirModule, types: Option<&crate::check:
     let mut out = typed(MirModule { doc: module.doc.clone(), stmts, kernels: Default::default() }, types, &l.type_instances, &l.temp_types);
     crate::phase_time("mir: types", t0);
     volatile_elements(&out)?;
+    crate::codegen::static_regions(&mut out).map_err(|(message, at)| Unsupported { message, at: Some(at) })?;
     let t0 = std::time::Instant::now();
     // each generator: its body, and the function that makes it
     crate::mir_gen::split(&mut out);

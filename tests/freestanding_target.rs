@@ -829,7 +829,8 @@ class Port:
     }
 }
 
-/// The functions and data a function of an object refers to.
+/// The functions and data a function of an object refers to (a section's
+/// symbol by the section's name).
 fn references(object: &[u8], function: &str) -> BTreeSet<String> {
     let f = object::File::parse(object).unwrap();
     let s = f.section_by_name(&format!(".text.{}", function)).unwrap_or_else(|| panic!("no {}", function));
@@ -838,7 +839,10 @@ fn references(object: &[u8], function: &str) -> BTreeSet<String> {
             object::RelocationTarget::Symbol(i) => f.symbol_by_index(i).ok(),
             _ => None,
         })
-        .map(|s| s.name().unwrap().to_string())
+        .map(|s| match (s.name().unwrap(), s.section_index()) {
+            ("", Some(i)) => f.section_by_index(i).unwrap().name().unwrap().to_string(),
+            (n, _) => n.to_string(),
+        })
         .collect()
 }
 
@@ -1300,5 +1304,93 @@ def main():
             assert!(!r.contains("pat_box_none") && !r.contains("pat_release"), "{} for {}: {:?}", f, target, r);
         }
         assert!(references(&bytes, "used$pat").contains("pat_box_none"), "{}", target);
+    }
+}
+
+/// `static_alloc` without an operating system: each region is in `.bss`
+/// at its alignment, apart from the program's file, and an exported
+/// function reaches it by its address in the link, ahead of the
+/// initialization, with no call; the declaration stores nothing, a `var`'s
+/// included.
+#[test]
+fn static_memory_is_the_links() {
+    let dir = Dir::new("static_memory");
+    let file = dir.0.join("s.pat");
+    std::fs::write(&file, r#""""A kernel's memory."""
+from std.ptr import static_alloc
+
+PAGE = 4096
+L1: ptr[uint64] = static_alloc(512, align = PAGE)
+var L2: ptr[uint64] = static_alloc(512, align = 1 << 21)
+STACK: ptr[uint8] = static_alloc(PAGE * 4, align = 16)
+SMALL: ptr[uint8] = static_alloc(3)
+
+export def map(i: int, to: uint64) -> uint64:
+    """Before the initialization.
+
+    i: where.
+    to: what.
+    returns: what was there.
+    """
+    unsafe:
+        was = L1[i]
+        L1[i] = to
+        L2[i] = to
+        return was
+
+export def top() -> ptr[uint8]:
+    """The stack's end.
+
+    returns: where.
+    """
+    unsafe:
+        return STACK.offset(PAGE * 4)
+
+export def swap() -> ptr[uint64]:
+    """The table changed.
+
+    returns: where it was.
+    """
+    was = L2
+    L2 = L1
+    return was
+
+export def small(i: int) -> ptr[uint8]:
+    """One.
+
+    i: where.
+    returns: its address.
+    """
+    unsafe:
+        return SMALL.offset(i)
+
+def main():
+    """Run."""
+    print(L1 == L2)
+"#).unwrap();
+    for target in ["aarch64-none", "x86_64-none"] {
+        let obj = dir.0.join("s.o");
+        patc(target, &file, &obj, &[]).unwrap();
+        let bytes = std::fs::read(&obj).unwrap();
+        let text = std::fs::read_to_string(dir.0.join("s.o.ll")).unwrap();
+        let f = object::File::parse(&*bytes).unwrap();
+        let mut regions: Vec<(u64, u64)> = f
+            .sections()
+            .filter(|s| s.name().unwrap().starts_with(".bss.pat_static_"))
+            .map(|s| {
+                assert_eq!(s.kind(), object::SectionKind::UninitializedData, "{}", target);
+                (s.size(), s.align())
+            })
+            .collect();
+        regions.sort();
+        assert_eq!(regions, [(3, 8), (4096, 4096), (4096, 1 << 21), (16384, 16)], "{}", target);
+        assert!(!ir(&text, "pat_top").contains("pat_static_") && !ir(&text, "pat_top").contains("store"), "{}", target);
+        // the `var`: initialised data, the region's address
+        assert!(text.contains("@pat_g_L2 = internal global i64 ptrtoint (ptr @pat_static_1 to i64)"), "{}", target);
+        for (function, regions) in [("map", 2), ("top", 1), ("swap", 2), ("small", 1)] {
+            let r = references(&bytes, function);
+            assert!(r.iter().all(|s| s.is_empty() || s.starts_with(".bss") || s.starts_with("pat_g_") || s.starts_with("pat_static_")), "{} for {}: {:?}", function, target, r);
+            assert_eq!(r.iter().filter(|s| s.contains("pat_static_")).count(), regions, "{} for {}: {:?}", function, target, r);
+        }
     }
 }

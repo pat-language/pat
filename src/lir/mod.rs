@@ -400,16 +400,29 @@ impl Func {
     }
 }
 
-/// A data object: its bytes (read-only unless writable).
+/// A data object: its bytes (read-only unless writable), or its size in
+/// zeros, which take no room in the program's file, or the address of
+/// another.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Data {
     pub name: String,
-    pub bytes: Vec<u8>,
+    pub init: Init,
+    /// A power of two, at least 8.
+    pub align: u32,
     pub writable: bool,
     pub export: bool,
     /// Declared only: defined in another module of a split program
     /// (`Module::split`).
     pub external: bool,
+}
+
+/// What a data object holds.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Init {
+    Bytes(Vec<u8>),
+    Zeros(u64),
+    /// the address (8 bytes) of the data object of that name
+    Address(String),
 }
 
 /// A module: functions, the external functions they call, data.

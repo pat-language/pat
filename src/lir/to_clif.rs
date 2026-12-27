@@ -192,11 +192,22 @@ pub fn translate<M: ClifModule>(cm: &mut M, m: &Module) -> Result<Ids, String> {
     for d in &m.data {
         let link = if d.export { cranelift_module::Linkage::Export } else { cranelift_module::Linkage::Local };
         let id = cm.declare_data(&d.name, link, d.writable, false).map_err(|e| e.to_string())?;
-        let mut desc = DataDescription::new();
-        desc.define(d.bytes.clone().into_boxed_slice());
-        desc.set_align(8);
-        cm.define_data(id, &desc).map_err(|e| e.to_string())?;
         ids.data.insert(d.name.clone(), id);
+    }
+    for d in &m.data {
+        let mut desc = DataDescription::new();
+        match &d.init {
+            Init::Bytes(b) => desc.define(b.clone().into_boxed_slice()),
+            Init::Zeros(n) => desc.define_zeroinit(*n as usize),
+            Init::Address(n) => {
+                desc.define(Box::new([0; 8]));
+                let of = *ids.data.get(n).ok_or_else(|| format!("{}: no data {}", d.name, n))?;
+                let of = cm.declare_data_in_data(of, &mut desc);
+                desc.write_data_addr(0, of, 0);
+            }
+        }
+        desc.set_align(d.align as u64);
+        cm.define_data(ids.data[&d.name], &desc).map_err(|e| e.to_string())?;
     }
     for (name, sig) in &m.externs {
         if m.funcs.iter().any(|f| &f.name == name) {

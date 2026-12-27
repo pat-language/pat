@@ -149,9 +149,24 @@ fn cases() -> (Module, Vec<(&'static str, i64)>) {
         let n = b.call("strlen", &i64s(1), &[d]).unwrap();
         b.iadd(a, n)
     });
+    // zeros at an alignment, and a word that holds their address
+    t("t_zeros", 42, &|b| {
+        let (at, room) = (b.data_addr("lir_where"), b.data_addr("lir_room"));
+        let p = b.load(Ty::I64, at, 0);
+        let (same, page) = (b.isub(p, room), b.iconst(Ty::I64, 4095));
+        let low = b.int(IntOp::And, p, page);
+        let last = b.load(Ty::I64, p, 7992);
+        let c = b.iconst(Ty::I64, 42);
+        b.store(c, p, 0);
+        let x = b.load(Ty::I64, room, 0);
+        let (s, r) = (b.iadd(same, low), b.iadd(last, x));
+        b.iadd(s, r)
+    });
     m.declare("labs", i64s(1));
     m.declare("strlen", i64s(1));
-    m.data.push(Data { name: "lir_hello".into(), bytes: b"hello\0".to_vec(), writable: false, export: false, external: false });
+    m.data.push(Data { name: "lir_where".into(), init: Init::Address("lir_room".into()), align: 8, writable: true, export: false, external: false });
+    m.data.push(Data { name: "lir_room".into(), init: Init::Zeros(8000), align: 4096, writable: true, export: false, external: false });
+    m.data.push(Data { name: "lir_hello".into(), init: Init::Bytes(b"hello\0".to_vec()), align: 8, writable: false, export: false, external: false });
     (m, want)
 }
 

@@ -331,6 +331,9 @@ pub struct Checker {
     /// a function body may read them, never change them (the borrow
     /// pass, spec/ownership.md §2)
     pub(crate) imm_globals: HashMap<String, GlobalDecl>,
+    /// the values of the top-level bindings, where `static_alloc` may be
+    /// called
+    pub(crate) static_sites: HashSet<Span>,
     /// resolving an `extern "C"` signature (the C integer widths are ints)
     pub(crate) in_extern: std::cell::Cell<bool>,
     /// The type variables of numeric literals: an integer literal's
@@ -748,6 +751,7 @@ impl Checker {
             fn_bodies: HashMap::new(),
             var_globals: HashSet::new(),
             imm_globals: HashMap::new(),
+            static_sites: HashSet::new(),
             in_extern: std::cell::Cell::new(false),
             lit_vars: HashMap::new(),
             current_value_params: Vec::new(),
@@ -1030,6 +1034,8 @@ impl Checker {
             // std.ptr (inside `unsafe`; T from the expected type)
             ("alloc", vec!["T"], vec![Type::Int], Type::Ptr(Box::new(tp("T")))),
             ("ptr_at", vec!["T"], vec![Type::Int], Type::Ptr(Box::new(tp("T")))),
+            // (its call is checked by check_static_alloc)
+            ("static_alloc", vec!["T"], vec![Type::Int, Type::Int], Type::Ptr(Box::new(tp("T")))),
             // the runtime library's intrinsics (runtime/core/list.pat; `__`
             // names, which a program does not call): a box's address; a
             // new box of a value; a box's value at T; the reference at an
@@ -2972,6 +2978,7 @@ impl Checker {
             }
         }
         self.note_imm_globals(&module.stmts);
+        self.note_static_sites(&module.stmts);
         // pass 2: check bodies (items) and top-level statements — the
         // latter in the global scope, so bindings persist across
         // statements (matching the interpreter's globals and the REPL).
@@ -3182,6 +3189,7 @@ impl Checker {
             g.earlier = true;
         }
         trial.note_imm_globals(&module.stmts);
+        trial.note_static_sites(&module.stmts);
         // the REPL top level is the runtime boundary: it catches every
         // declared error (function bodies in the snippet still enforce
         // their own `throws` sets — check_top_stmt resets the context)
@@ -3233,6 +3241,18 @@ impl Checker {
         }
         *self = trial;
         Ok(())
+    }
+
+    /// Where `static_alloc` may be called: the values of the top-level
+    /// bindings (of a module, of a REPL input).
+    fn note_static_sites(&mut self, stmts: &[HirStmt]) {
+        self.static_sites = stmts
+            .iter()
+            .filter_map(|s| match &s.kind {
+                HirStmtKind::Binding { value, .. } => Some(value.span),
+                _ => None,
+            })
+            .collect();
     }
 
     /// Record the module-level bindings without `var` of `stmts` (a

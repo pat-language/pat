@@ -1014,7 +1014,7 @@ pub(crate) fn std_module_table() -> &'static std::collections::HashMap<String, s
             ("future", &["spawn_blocking"]),
             ("task", &["Channel", "yield_now"]),
             ("gpu", &["coop_load", "coop_load_t", "coop_mat", "coop_mul_add", "coop_store", "CoopMat", "kernel"]),
-            ("ptr", &["alloc", "ptr_at"]),
+            ("ptr", &["alloc", "ptr_at", "static_alloc"]),
             ("dataframe", &["read_parquet", "write_parquet"]),
             ("plot", &["newick"]),
             // `http_get` is std.http's, and std.net's as before
@@ -3724,15 +3724,141 @@ fn constant_binding<'a>(s: &'a crate::mir::MirStmt, known: &std::collections::Ha
     }
 }
 
+/// The call `static_regions` makes of a `static_alloc`: the memory's bytes,
+/// its alignment, its number in the program, all literals.
+pub(crate) const STATIC_REGION: &str = "__static_region";
+
+/// The largest alignment of a `static_alloc`: a 2 MB block of a page table.
+pub(crate) const STATIC_ALIGN_MAX: i64 = 2 << 20;
+
+/// The largest `static_alloc`, in bytes: the code reaches its data within
+/// 2 GB on every target.
+pub(crate) const STATIC_BYTES_MAX: i64 = 1 << 30;
+
+/// The memory of a `static_alloc` as lowered (STATIC_REGION): its bytes,
+/// its alignment, its number.
+pub(crate) fn static_region(e: &crate::mir::MirExpr) -> Option<(i64, i64, i64)> {
+    use crate::mir::MirExprKind as K;
+    let K::Call { func, args, .. } = &e.kind else { return None };
+    if !matches!(&func.kind, K::Name(f) if f == STATIC_REGION) {
+        return None;
+    }
+    let int = |e: &crate::mir::MirExpr| if let K::Int(i) = e.kind { Some(i as i64) } else { None };
+    let [bytes, align, at] = args.as_slice() else { return None };
+    Some((int(bytes)?, int(align)?, int(at)?))
+}
+
+/// The width and the natural alignment of a `ptr[T]`'s values, when T is
+/// one `static_alloc` takes: a type whose value memory holds itself, zeros
+/// among them. A box type's memory holds references, and a zeroed one is
+/// none of its values.
+fn static_elem(t: &crate::check::Type) -> Result<(i64, i64), String> {
+    use crate::check::{fmt_type, Type};
+    use crate::num::Num;
+    match t {
+        Type::Int | Type::Float | Type::Bool | Type::Char | Type::Ptr(_) => Ok((8, 8)),
+        Type::Num(k) if !matches!(k, Num::F16 | Num::BF16) => Ok((k.bytes() as i64, k.bytes() as i64)),
+        Type::Simd(lane, _) if !matches!(**lane, Type::Num(Num::F16 | Num::BF16)) => match (static_elem(lane), ptr_elem(t)) {
+            (Ok((_, align)), Ok((_, width))) => Ok((width, align)),
+            _ => Err(format!("`static_alloc` of a `ptr[{}]`: its width is not known", fmt_type(t))),
+        },
+        Type::Var(_) | Type::Any => Err("the element type of this `static_alloc` is not known: annotate the binding (`NAME: ptr[uint64] = static_alloc(512)`)".to_string()),
+        Type::Num(_) | Type::Simd(..) => Err(format!("a `ptr[{}]` is not supported in the compiled modes yet", fmt_type(t))),
+        t => Err(format!(
+            "`static_alloc` starts as zeros, which are no `{}`: T is int, float, bool, char, float32, an integer of a fixed width, a ptr or a simd\n  help: `alloc(n)`, inside `unsafe`, makes memory for any type while the program runs",
+            fmt_type(t)
+        )),
+    }
+}
+
+/// Every `static_alloc` (std.ptr) of the program made the call of
+/// STATIC_REGION: its size and alignment folded, its element type one it
+/// takes. The checker keeps them to the values of top-level bindings.
+pub(crate) fn static_regions(m: &mut crate::mir::MirModule) -> Result<(), (String, crate::lexer::Span)> {
+    use crate::check::Type;
+    use crate::mir::{MirExpr, MirExprKind as K, MirStmtKind};
+    let own = |s: &crate::mir::MirStmt| matches!(&s.kind, MirStmtKind::FuncDef(f) if f.name == "static_alloc");
+    // (a name bound again is assigned)
+    let call = |s: &crate::mir::MirStmt| {
+        matches!(&s.kind, MirStmtKind::Let { value: MirExpr { kind: K::Call { func, .. }, .. }, .. } | MirStmtKind::Assign { value: MirExpr { kind: K::Call { func, .. }, .. }, .. }
+            if matches!(&func.kind, K::Name(f) if f == "static_alloc"))
+    };
+    if !m.stmts.iter().any(call) || m.stmts.iter().any(own) {
+        return Ok(());
+    }
+    let known = constants(&m.stmts);
+    let mut number = 0;
+    for at in 0..m.stmts.len() {
+        if !call(&m.stmts[at]) {
+            continue;
+        }
+        let (MirStmtKind::Let { value, .. } | MirStmtKind::Assign { value, .. }) = &mut m.stmts[at].kind else { unreachable!() };
+        let K::Call { func, args, keywords } = &mut value.kind else { unreachable!() };
+        let constant = |e: &MirExpr, what: &str| match fold(e, &|n| known.get(n).filter(|(i, _)| *i < at).map(|(_, e)| e)).map(|e| e.kind) {
+            Some(K::Int(i)) => Ok(i as i64),
+            _ => Err((format!("`static_alloc`'s {} is a constant expression: a literal, a module constant bound above, arithmetic on these", what), e.span)),
+        };
+        let elem = match value.ty.as_ref().map(strip_qual) {
+            Some(Type::Ptr(t)) => static_elem(strip_qual(t)),
+            _ => static_elem(&Type::Any),
+        };
+        let (width, natural) = elem.map_err(|e| (e, value.span))?;
+        let n = constant(&args[0], "number of values")?;
+        if n < 1 {
+            return Err((format!("`static_alloc({})`: the number of values is at least 1", n), args[0].span));
+        }
+        let align = match args.get(1).or(keywords.first().map(|(_, a)| a)) {
+            None => natural,
+            Some(a) => {
+                let align = constant(a, "alignment")?;
+                let why = if align < 1 || align & (align - 1) != 0 {
+                    "a power of two".to_string()
+                } else if align < natural {
+                    format!("at least {}, the width its values are aligned to", natural)
+                } else if align > STATIC_ALIGN_MAX {
+                    format!("at most {} (2 MB)", STATIC_ALIGN_MAX)
+                } else {
+                    String::new()
+                };
+                if !why.is_empty() {
+                    return Err((format!("`static_alloc`'s alignment is {}, not {}", why, align), a.span));
+                }
+                align
+            }
+        };
+        let bytes = n.checked_mul(width).filter(|b| *b <= STATIC_BYTES_MAX);
+        let Some(bytes) = bytes else {
+            return Err((format!("`static_alloc({})` of values of {} bytes: it holds at most {} bytes (1 GB)", n, width, STATIC_BYTES_MAX), args[0].span));
+        };
+        let span = value.span;
+        let int = |i: i64| MirExpr { kind: K::Int(i as i128), ty: Some(Type::Int), span };
+        func.kind = K::Name(STATIC_REGION.to_string());
+        *args = vec![int(bytes), int(align), int(number)];
+        keywords.clear();
+        number += 1;
+    }
+    Ok(())
+}
+
+/// What a global that is initialised data holds (static_globals).
+#[derive(Clone, Debug)]
+pub(crate) enum StaticValue {
+    /// a scalar's bits
+    Bits(i64),
+    /// the address of a `static_alloc`'s memory: its bytes, its alignment,
+    /// its number
+    Region(i64, i64, i64),
+}
+
 /// A program without an operating system: the scalar globals (and the
 /// `ptr[T]` ones) that are initialised data, with the place in `top` of the
-/// declaration and the value's bits. The declaration is the name's first
-/// binding, a top-level statement of its own, to a constant expression or
-/// `null()`. The data is its value: the statement stores nothing, or it
-/// would undo what a function called before it has stored (`malloc`, which
-/// the initialization calls ahead of the top-level statements). A later
-/// binding of the name is an assignment.
-pub(crate) fn static_globals(top: &[crate::mir::MirStmt]) -> std::collections::HashMap<String, (usize, i64)> {
+/// declaration and the value. The declaration is the name's first
+/// binding, a top-level statement of its own, to a constant expression,
+/// `null()` or a `static_alloc`. The data is its value: the statement
+/// stores nothing, or it would undo what a function called before it has
+/// stored (`malloc`, which the initialization calls ahead of the top-level
+/// statements). A later binding of the name is an assignment.
+pub(crate) fn static_globals(top: &[crate::mir::MirStmt]) -> std::collections::HashMap<String, (usize, StaticValue)> {
     use crate::check::Type;
     use crate::mir::{MirExprKind as K, MirStmtKind};
     let mut out = std::collections::HashMap::new();
@@ -3744,11 +3870,12 @@ pub(crate) fn static_globals(top: &[crate::mir::MirStmt]) -> std::collections::H
     for (at, s) in top.iter().enumerate() {
         let null = |value: &crate::mir::MirExpr| matches!((&value.kind, value.ty.as_ref().map(strip_qual)), (K::Call { func, args, .. }, Some(Type::Ptr(_))) if args.is_empty() && matches!(&func.kind, K::Name(f) if f == "null"));
         let bound = match &s.kind {
-            MirStmtKind::Let { name, value, .. } if null(value) => Some((name, 0)),
-            _ => constant_binding(s, &known).and_then(|(name, _, e)| Some((name, table_elem_bits(&e, e.ty.as_ref()?)?))),
+            MirStmtKind::Let { name, value, .. } if null(value) => Some((name, StaticValue::Bits(0))),
+            MirStmtKind::Let { name, value, .. } if static_region(value).is_some() => static_region(value).map(|(bytes, align, at)| (name, StaticValue::Region(bytes, align, at))),
+            _ => constant_binding(s, &known).and_then(|(name, _, e)| Some((name, StaticValue::Bits(table_elem_bits(&e, e.ty.as_ref()?)?)))),
         };
-        if let Some((name, bits)) = bound.filter(|(n, _)| !seen.contains(*n)) {
-            out.insert(name.clone(), (at, bits));
+        if let Some((name, value)) = bound.filter(|(n, _)| !seen.contains(*n)) {
+            out.insert(name.clone(), (at, value));
         }
         top_bindings(s, &mut |n| {
             seen.insert(n.to_string());
@@ -4233,7 +4360,7 @@ fn runs_no_code(e: &crate::mir::MirExpr, texts: &TextFuncs) -> bool {
         K::Compare { operands, .. } => operands.iter().all(plain),
         K::BoolOp { values, .. } => values.iter().all(plain),
         K::Cond { .. } => true,
-        K::Call { .. } => texts.of(e).is_some() || converted_literal(e).is_some(),
+        K::Call { .. } => texts.of(e).is_some() || static_region(e).is_some() || converted_literal(e).is_some(),
         _ => false,
     }
 }

@@ -103,19 +103,25 @@ pub fn module_text_for(m: &Module, fn_attrs: &str) -> Result<String, String> {
     let mut out = String::new();
     let mut intrinsics: BTreeSet<String> = BTreeSet::new();
     for d in &m.data {
+        let (ty, init) = match &d.init {
+            Init::Bytes(b) if d.external => (format!("[{} x i8]", b.len()), String::new()),
+            Init::Bytes(b) => (format!("[{} x i8]", b.len()), format!("c\"{}\"", b.iter().map(|b| format!("\\{:02X}", b)).collect::<String>())),
+            Init::Zeros(n) => (format!("[{} x i8]", n), "zeroinitializer".to_string()),
+            Init::Address(n) => ("i64".to_string(), format!("ptrtoint (ptr {} to i64)", sym(n))),
+        };
         if d.external {
-            let _ = writeln!(out, "{} = external {} [{} x i8], align 8", sym(&d.name), if d.writable { "global" } else { "constant" }, d.bytes.len());
+            let _ = writeln!(out, "{} = external {} {}, align {}", sym(&d.name), if d.writable { "global" } else { "constant" }, ty, d.align);
             continue;
         }
-        let bytes: String = d.bytes.iter().map(|b| format!("\\{:02X}", b)).collect();
         let _ = writeln!(
             out,
-            "{} = {}{} [{} x i8] c\"{}\", align 8",
+            "{} = {}{} {} {}, align {}",
             sym(&d.name),
             if d.export { "" } else { "internal " },
             if d.writable { "global" } else { "constant" },
-            d.bytes.len(),
-            bytes
+            ty,
+            init,
+            d.align
         );
     }
     for (name, sig) in &m.externs {
