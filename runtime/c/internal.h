@@ -1112,6 +1112,13 @@ _Noreturn void pat_exit_now(int64_t code) __attribute__((cold));
  * panic's own) goes to the boundary around the call, or else to standard
  * error, and the process ends */
 _Noreturn void pat_panic_end(char *text) __attribute__((cold));
+/* the one lock over the class and variant tables (runtime.c), taken to
+ * add to them; a lookup that finds what it looks for reads them without
+ * it. Not reentrant: what runs under it is the tables' own code, and a
+ * panic there lets go of it first (its walk runs the program's drops,
+ * which may add a variant). */
+void pat_core_lock(void);
+void pat_core_unlock(void);
 const char *pat_str_cstr(void *v);
 void *pat_str_from_cstr(const char *s);
 void *pat_str_lit(const char *s, int64_t n);

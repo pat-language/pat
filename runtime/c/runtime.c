@@ -1654,7 +1654,6 @@ static void *pat_list_clone(void *list) {
 #define MAX_CLASSES 8192
 static ClassDesc g_classes[MAX_CLASSES];
 static int64_t g_nclasses = 0;
-static pthread_mutex_t g_classes_mu = PTHREAD_MUTEX_INITIALIZER;
 static void *drop_method_of(const char *class_name);
 
 static ClassDesc *class_desc_slow(const char *name, const char *field_names, int64_t nfields, const char *kinds) {
@@ -1663,26 +1662,32 @@ static ClassDesc *class_desc_slow(const char *name, const char *field_names, int
     if (!k) pat_panic_msg("out of memory");
     for (int64_t i = 0; i < nfields; i++) k[i] = kinds && kinds[i] ? kinds[i] : 'b';
     k[nfields] = 0;
-    pthread_mutex_lock(&g_classes_mu);
+    pat_core_lock();
     int64_t n = __atomic_load_n(&g_nclasses, __ATOMIC_ACQUIRE);
     for (int64_t i = 0; i < n; i++) {
         ClassDesc *d = &g_classes[i];
         if (d->nfields == nfields && strcmp(d->name, name) == 0 && strcmp(d->field_names, field_names) == 0 && strcmp(d->kinds, k) == 0) {
-            pthread_mutex_unlock(&g_classes_mu);
+            pat_core_unlock();
             free(k);
             return d;
         }
     }
-    if (n == MAX_CLASSES) pat_panic_msg("too many classes");
+    if (n == MAX_CLASSES) {
+        pat_core_unlock();
+        pat_panic_msg("too many classes");
+    }
     ClassDesc *d = &g_classes[n];
     d->name = strdup(name);
     d->field_names = strdup(field_names);
     d->kinds = k;
     d->nfields = nfields;
     __atomic_store_n(&d->drop, drop_method_of(name), __ATOMIC_RELAXED);
-    if (!d->name || !d->field_names) pat_panic_msg("out of memory");
+    if (!d->name || !d->field_names) {
+        pat_core_unlock();
+        pat_panic_msg("out of memory");
+    }
     __atomic_store_n(&g_nclasses, n + 1, __ATOMIC_RELEASE);
-    pthread_mutex_unlock(&g_classes_mu);
+    pat_core_unlock();
     return d;
 }
 
@@ -1904,12 +1909,12 @@ static void *drop_method_of(const char *class_name) {
 /* a `drop` registered for a class whose descriptors exist (a REPL
  * snippet redefining it): theirs replaced */
 static void class_drop_set(const char *class_name, PatMethodFn fn) {
-    pthread_mutex_lock(&g_classes_mu);
+    pat_core_lock();
     int64_t n = __atomic_load_n(&g_nclasses, __ATOMIC_ACQUIRE);
     for (int64_t i = 0; i < n; i++) {
         if (strcmp(g_classes[i].name, class_name) == 0) __atomic_store_n(&g_classes[i].drop, (void *)fn, __ATOMIC_RELAXED);
     }
-    pthread_mutex_unlock(&g_classes_mu);
+    pat_core_unlock();
 }
 
 void pat_register_method(const char *class_name, const char *method_name, PatMethodFn fn) {
@@ -4883,34 +4888,39 @@ typedef struct {
 #define MAX_VARIANTS 16384
 static VariantEntry g_variants[MAX_VARIANTS];
 static int64_t g_nvariants = 0;
-static pthread_mutex_t g_variants_mu = PTHREAD_MUTEX_INITIALIZER;
 
-/* the interned copy of a name (variant names compare by pointer) */
+/* the interned copy of a name (variant names compare by pointer), NULL
+ * without memory for it */
 static const char *name_intern_locked(const char *s) {
     for (int64_t i = 0; i < g_nvariants; i++) {
         if (strcmp(g_variants[i].variant, s) == 0) return g_variants[i].variant;
         if (strcmp(g_variants[i].enum_name, s) == 0) return g_variants[i].enum_name;
     }
-    char *c = strdup(s);
-    if (!c) pat_panic_msg("out of memory");
-    return c;
+    return strdup(s);
 }
 
 static int64_t variant_intern_slow(const char *enum_name, const char *variant) {
-    pthread_mutex_lock(&g_variants_mu);
+    pat_core_lock();
     int64_t n = __atomic_load_n(&g_nvariants, __ATOMIC_ACQUIRE);
     for (int64_t i = 0; i < n; i++) {
         if (strcmp(g_variants[i].variant, variant) == 0 && strcmp(g_variants[i].enum_name, enum_name) == 0) {
-            pthread_mutex_unlock(&g_variants_mu);
+            pat_core_unlock();
             return i;
         }
     }
-    if (n == MAX_VARIANTS) pat_panic_msg("too many enum variants");
+    if (n == MAX_VARIANTS) {
+        pat_core_unlock();
+        pat_panic_msg("too many enum variants");
+    }
     g_variants[n].enum_name = name_intern_locked(enum_name);
     g_variants[n].variant = name_intern_locked(variant);
     g_variants[n].unit = NULL;
+    if (!g_variants[n].enum_name || !g_variants[n].variant) {
+        pat_core_unlock();
+        pat_panic_msg("out of memory");
+    }
     __atomic_store_n(&g_nvariants, n + 1, __ATOMIC_RELEASE);
-    pthread_mutex_unlock(&g_variants_mu);
+    pat_core_unlock();
     return n;
 }
 
@@ -4944,11 +4954,14 @@ static void *enum_new_v(int64_t vid, Slot *payload, int64_t npayload) {
     if (npayload == 0) {
         Obj *u = __atomic_load_n(&g_variants[vid].unit, __ATOMIC_ACQUIRE);
         if (u) return u;
-        pthread_mutex_lock(&g_variants_mu);
+        pat_core_lock();
         u = g_variants[vid].unit;
         if (!u) {
             u = (Obj *)malloc(sizeof(Obj) + sizeof(EnumData));
-            if (!u) pat_panic_msg("out of memory");
+            if (!u) {
+                pat_core_unlock();
+                pat_panic_msg("out of memory");
+            }
             u->tag = TAG_ENUM;
             u->rc = INT64_MAX / 4; /* immortal, like none */
             EnumData *ed = (EnumData *)(u + 1);
@@ -4960,7 +4973,7 @@ static void *enum_new_v(int64_t vid, Slot *payload, int64_t npayload) {
             u->u.e = ed;
             __atomic_store_n(&g_variants[vid].unit, u, __ATOMIC_RELEASE);
         }
-        pthread_mutex_unlock(&g_variants_mu);
+        pat_core_unlock();
         return u;
     }
     Obj *o = box_sized(TAG_ENUM, sizeof(Obj) + sizeof(EnumData) + (size_t)npayload * sizeof(Slot));

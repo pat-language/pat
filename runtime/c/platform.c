@@ -146,6 +146,11 @@ void pat_console_write(int64_t which, const char *p, int64_t n) {
 
 void pat_exit_now(int64_t code) { exit((int)code); }
 
+/* the lock over runtime.c's class and variant tables */
+static pthread_mutex_t g_core_mu = PTHREAD_MUTEX_INITIALIZER;
+void pat_core_lock(void) { pthread_mutex_lock(&g_core_mu); }
+void pat_core_unlock(void) { pthread_mutex_unlock(&g_core_mu); }
+
 /* panic capture inside a pool task (see the tasks section): the
  * worker's pat_panic_end longjmps back to the pool loop with the
  * message; `join` re-panics on the joining thread */
