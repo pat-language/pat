@@ -127,6 +127,48 @@ void *sync_value_box(void *b, int *fresh) {
 }
 
 
+/* ----- the console and the end of the process -----
+ * Standard output is the C library's stream: what a program prints is in
+ * order with what the C functions it calls write there. */
+
+/* a standard stream, for runtime/std/fs.pat: standard input (0), standard
+ * output (1) or standard error (2) */
+void *pat_stdio(int64_t which) { return which == 0 ? (void *)stdin : which == 2 ? (void *)stderr : (void *)stdout; }
+
+void pat_console_write(int64_t which, const char *p, int64_t n) {
+    if (which == CONSOLE_OUT) {
+        fwrite(p, 1, (size_t)n, stdout);
+        return;
+    }
+    if (which == CONSOLE_ERR) fflush(stdout);
+    if (n) fwrite(p, 1, (size_t)n, stderr);
+}
+
+void pat_exit_now(int64_t code) { exit((int)code); }
+
+/* panic capture inside a pool task (see the tasks section): the
+ * worker's pat_panic_end longjmps back to the pool loop with the
+ * message; `join` re-panics on the joining thread */
+#ifndef __wasi__
+__thread jmp_buf *t_panic_jmp = NULL;
+#endif
+__thread char *t_panic_msg = NULL;
+
+void pat_panic_end(char *text) {
+#ifndef __wasi__
+    if (t_panic_jmp) {
+        t_panic_msg = text;
+        longjmp(*t_panic_jmp, 1);
+    }
+#elif defined(PAT_WASM_CORO)
+    if (t_catch) pat_catch_panic(text);
+#endif
+    fflush(stdout);
+    fprintf(stderr, "panic: %s\n", text);
+    pat_panic_text_free(text);
+    exit(1);
+}
+
 /* ----- streams flushed and closed from several tasks -----
  * fflush(NULL) walks every stream, holding the stream list's lock while
  * it takes each stream's; fclose holds its stream's lock while it takes
@@ -385,7 +427,7 @@ static int pat_catch_call(void (*fn)(void *), void *arg, char **msg) {
  * waiting thread never runs on its stack a task that could wait for
  * the waiter's own next step. The outcome is the trampoline's Result (Ok = the value,
  * Err = the raised error) or a captured panic (the worker's
- * pat_panic_msg longjmps back to the pool loop; join re-panics on the
+ * pat_panic_end longjmps back to the pool loop; join re-panics on the
  * joining thread) — join/await re-raise on the original channel. A
  * task's handle is ended by join or detach (task_unbox panics at the
  * release of one neither joined nor detached, but while unwinding): at

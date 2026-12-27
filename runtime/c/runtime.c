@@ -117,9 +117,22 @@ void box_free(void *p, size_t size) {
     free(p);
 }
 
+/* standard error, a piece at a time (Out's sink) */
+static void err_sink(const char *s, size_t n) { pat_console_write(CONSOLE_ERR_MORE, s, (int64_t)n); }
+
+/* no memory for a value: a panic without the walk, whose drops may
+ * allocate. Always inlined: a call in its place makes box_sized look
+ * smaller than it is, the link-time inliner copies it into more callers
+ * and a program's own loops lose the room (pystone, 18% slower). */
+__attribute__((always_inline)) static inline _Noreturn void out_of_memory(void) {
+    static const char text[] = "panic: out of memory\n";
+    pat_console_write(CONSOLE_ERR_MORE, text, sizeof text - 1);
+    pat_exit_now(1);
+}
+
 void *box_sized(uint64_t tag, size_t size) {
     Obj *o = (Obj *)box_alloc(size);
-    if (!o) { fprintf(stderr, "panic: out of memory\n"); exit(1); }
+    if (!o) out_of_memory();
     o->tag = tag;
     o->rc = 1;
     if (g_memstats) {
@@ -153,20 +166,21 @@ static int64_t g_frame_slots_skipped;
 
 void pat_mem_report(void) {
     if (!g_memstats) return;
-    fflush(stdout);
-    fprintf(stderr, "live boxes at exit:");
+    Out err = { NULL, 0, 0, 0, err_sink };
+    pat_console_write(CONSOLE_ERR, NULL, 0);
+    out_str(&err, "live boxes at exit:");
     for (uint64_t t = 0; t < TAG_COUNT; t++) {
         int64_t n = __atomic_load_n(&g_live[t], __ATOMIC_RELAXED);
-        if (n) fprintf(stderr, " %s=%lld", tag_name(t), (long long)n);
+        if (n) out_fmt(&err, " %s=%lld", tag_name(t), (long long)n);
     }
-    fprintf(stderr, "\nboxes allocated:");
+    out_str(&err, "\nboxes allocated:");
     for (uint64_t t = 0; t < TAG_COUNT; t++) {
         int64_t n = __atomic_load_n(&g_alloc[t], __ATOMIC_RELAXED);
-        if (n) fprintf(stderr, " %s=%lld", tag_name(t), (long long)n);
+        if (n) out_fmt(&err, " %s=%lld", tag_name(t), (long long)n);
     }
-    fprintf(stderr, "\n");
+    out_str(&err, "\n");
     int64_t skipped = __atomic_load_n(&g_frame_slots_skipped, __ATOMIC_RELAXED);
-    if (skipped) fprintf(stderr, "frame slots not registered (out of memory): %lld\n", (long long)skipped);
+    if (skipped) out_fmt(&err, "frame slots not registered (out of memory): %lld\n", (long long)skipped);
 }
 
 /* ----- reference counts (see the header comment) ----- */
@@ -473,14 +487,6 @@ static int64_t bits_convert(int64_t bits, char from, char to) {
     return 0;
 }
 
-/* panic capture inside a pool task (see the tasks section): the
- * worker's pat_panic_msg longjmps back to the pool loop with the
- * message; `join` re-panics on the joining thread */
-#ifndef __wasi__
-__thread jmp_buf *t_panic_jmp = NULL;
-#endif
-__thread char *t_panic_msg = NULL;
-
 /* the shadow stack of frames with drops (internal.h) */
 __thread PatFrame *t_frames = NULL;
 __thread PatFrame *t_frames_floor = NULL;
@@ -611,18 +617,7 @@ void pat_panic_take(char *copy) {
         for (PatFrame *f = t_frames; f && f != t_frames_floor; f = f->prev) run_frame_drops(f);
         t_in_panic_walk = 0;
     }
-#ifndef __wasi__
-    if (t_panic_jmp) {
-        t_panic_msg = copy;
-        longjmp(*t_panic_jmp, 1);
-    }
-#elif defined(PAT_WASM_CORO)
-    if (t_catch) pat_catch_panic(copy);
-#endif
-    fflush(stdout);
-    fprintf(stderr, "panic: %s\n", copy);
-    pat_panic_text_free(copy);
-    exit(1);
+    pat_panic_end(copy);
 }
 
 /* The small ints and the Latin-1 chars are immortal shared boxes (like
@@ -676,7 +671,7 @@ static void *box_str_take(char *s) { return box_str_n(s, (int64_t)strlen(s), -1)
 void *pat_box_str(const char *s) {
     size_t n = strlen(s);
     char *c = (char *)malloc(n + 1);
-    if (!c) { fprintf(stderr, "panic: out of memory\n"); exit(1); }
+    if (!c) out_of_memory();
     memcpy(c, s, n + 1);
     return box_str_n(c, (int64_t)n, -1);
 }
@@ -686,7 +681,7 @@ void *pat_box_str(const char *s) {
  * loads): its n bytes, NULs included */
 void *pat_str_lit(const char *s, int64_t n) {
     char *c = (char *)malloc((size_t)n + 1);
-    if (!c) { fprintf(stderr, "panic: out of memory\n"); exit(1); }
+    if (!c) out_of_memory();
     memcpy(c, s, (size_t)n);
     c[n] = 0;
     Obj *o = (Obj *)box_str_n(c, n, -1);
@@ -4113,10 +4108,6 @@ void *pat_format(void *v, void *specv) {
     return r;
 }
 
-/* a standard stream, for runtime/std/fmt.pat and fs.pat: standard input
- * (0), standard output (1) or standard error (2) */
-void *pat_stdio(int64_t which) { return which == 0 ? (void *)stdin : which == 2 ? (void *)stderr : (void *)stdout; }
-
 /* display a value into a text (shared by print and pat_display) */
 /* The name a value shows: a name qualified by its module (`geo.Vec2`,
    linked so when two modules define a `Vec2`) without the module, an
@@ -6041,8 +6032,6 @@ void format_error(void *e, Out *f) {
     display_to_stream(e, f);
 }
 
-static void err_sink(const char *s, size_t n) { fwrite(s, 1, n, stderr); }
-
 /* an error on a line of standard error, after `what`: each piece written
  * as it comes, so that the text shows around what the value's own methods
  * write (and up to the panic of one that panics) */
@@ -6057,9 +6046,9 @@ void pat_error_report(const char *what, void *e) {
  * Result-returning — a raise is a `return Err`, so this is only reached
  * when an error escapes `main`) */
 void pat_raise_obj(void *e) {
-    fflush(stdout);
+    pat_console_write(CONSOLE_ERR, NULL, 0);
     pat_error_report("error: ", e);
-    exit(1);
+    pat_exit_now(1);
 }
 
 /* ----- drops (scope end, `del`, moves) ----- */

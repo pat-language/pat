@@ -1,11 +1,11 @@
 # names: print eprint str Display Add
-# calls: fs
 # (`Display`: an f-string's pieces; `Add`: `+`)
 """Formatting in Pat (typed MIR, milestone 7): `print`, `eprint`,
 `str(x)` and the pieces of an f-string for the compiled modes, at each
 value's static type (the interpreter formats its own values, the
 reference). A value is formatted into a byte buffer; a printed line is
-written with one `fwrite`, so lines of concurrent tasks never mix.
+written with one `pat_console_write`, so lines of concurrent tasks never
+mix.
 
 `__fmt_value(b, x)` is the compiler's: the MIR rewrite (src/mir_lib.rs)
 turns it into the formatter of x's type once the type is known — a
@@ -16,7 +16,7 @@ with `__`: the backends call them, a program does not.
 
 extern "C":
     fn __c_pat_fmt_float(x: float, tag: int, out: ptr[uint8]) -> int
-    fn __c_pat_stdio(which: int) -> ptr[uint8]
+    fn __c_pat_console_write(which: int, p: ptr[uint8], n: int)
     fn __c_pat_display(v: int) -> int
     fn __c_pat_release(v: int)
     fn __c_pat_str_append(a: int, b: int) -> int
@@ -97,11 +97,7 @@ def __print_buf(b: ptr[int], err: bool):
     __buf_byte(b, 10)
     unsafe:
         var t: ptr[uint8] = ptr_at(b[0])
-        if err:
-            __c_fflush(__c_pat_stdio(1))
-            __c_fwrite(t, 1, b[1], __c_pat_stdio(2))
-        else:
-            __c_fwrite(t, 1, b[1], __c_pat_stdio(1))
+        __c_pat_console_write(2 if err else 1, t, b[1])
         t.free()
         b.free()
 

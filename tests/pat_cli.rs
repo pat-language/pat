@@ -11907,6 +11907,124 @@ def main() throws Bad:
     }
 }
 
+/// Standard output and standard error in one stream, however a program
+/// ends: what `print` writes is in order with what a C function writes
+/// through the C library's standard output; `eprint`, a panic (of `main`,
+/// a closure, a generator, a task) and an error come after what was
+/// printed; `flush`, a read of standard input and `exit` write what is
+/// buffered, and C's `_exit` loses it. A pipe nobody reads ends a compiled
+/// program by SIGPIPE.
+#[test]
+fn output_keeps_its_order_at_every_end() {
+    let head = r#""""Output and the ends of a program."""
+
+from std.io import exit, flush, read_line
+
+extern "C":
+    fn printf(s: str) -> int32
+    fn puts(s: str) -> int32
+    fn _exit(code: int32)
+
+class Noisy:
+    """A value that tells its drop.
+
+    n: a number.
+    """
+    n: int
+
+    def drop(own self):
+        """Tell it."""
+        print("drop", self.n)
+
+def boom(n: int) -> int:
+    """A panic.
+
+    n: a number.
+    returns: nothing.
+    """
+    print("boom", n)
+    if n > 0:
+        panic(f"no {n}")
+    return n
+
+def count(n: int) -> Iterator[int]:
+    """A generator that panics.
+
+    n: a number.
+    returns: 1, then nothing.
+    """
+    yield 1
+    yield boom(n)
+
+def fail(n: int) -> int throws ValueError:
+    """An error.
+
+    n: a number.
+    returns: nothing.
+    throws ValueError: always.
+    """
+    print("fail", n)
+    raise ValueError(f"no {n}")
+
+def main() throws ValueError:
+    """The case.
+
+    throws ValueError: in one of them.
+    """
+    var kept = Noisy(1)
+    print("first")
+"#;
+    let cases: &[(&str, &str, &str, Option<i32>)] = &[
+        (
+            "c",
+            "unsafe:\n        var a = puts(\"puts\")\n        var b = printf(\"printf \")\n    print(\"print\")\n    eprint(\"err\")\n    unsafe:\n        var c = printf(\"kept \")\n    eprint(\"err\")\n    print(\"last\")",
+            "first\nputs\nprintf print\nerr\nkept err\nlast\ndrop 1\n",
+            Some(0),
+        ),
+        ("input", "var a = read_line().unwrap()\n    print(\"got\", a)", "first\ngot \ndrop 1\n", Some(0)),
+        ("exit", "eprint(\"err\")\n    print(\"last\")\n    exit(7)", "first\nerr\nlast\n", Some(7)),
+        ("_exit", "flush()\n    print(\"lost\")\n    unsafe:\n        _exit(int32(3))", "first\n", Some(3)),
+        ("panic", "print(boom(2))", "first\nboom 2\ndrop 1\npanic: no 2\n", Some(1)),
+        ("closure", "print(sorted([5, 4], key=lambda x: boom(x)))", "first\nboom 5\ndrop 1\npanic: no 5\n", Some(1)),
+        ("generator", "for x in count(3):\n        print(x)", "first\n1\nboom 3\ndrop 1\npanic: no 3\n", Some(1)),
+        ("task", "print((spawn boom(4)).join())", "first\nboom 4\ndrop 1\npanic: no 4\n", Some(1)),
+        ("raise", "print(fail(6))", "first\nfail 6\ndrop 1\nerror: ValueError: no 6\n", Some(1)),
+    ];
+    let dir = std::env::temp_dir().join(format!("pat_cli_order_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    // a command's standard output and error in one file, and its exit code
+    // (None: a signal); its standard input is empty
+    let run = |cmd: &str, args: &[&str]| {
+        let f = std::fs::File::create(dir.join("both")).unwrap();
+        let st = Command::new(cmd).args(args).current_dir(&dir).stdin(std::process::Stdio::null()).stdout(f.try_clone().unwrap()).stderr(f).status().unwrap();
+        (std::fs::read_to_string(dir.join("both")).unwrap(), st.code())
+    };
+    let bin = dir.join("bin");
+    let bin = bin.to_str().unwrap();
+    for (tag, last, want, code) in cases {
+        std::fs::write(dir.join("t.pat"), format!("{}    {}\n", head, last)).unwrap();
+        assert_eq!(run(env!("CARGO_BIN_EXE_pat"), &["run", "t.pat"]), (want.to_string(), *code), "{} jit", tag);
+        // the release build of the two ends most unlike each other
+        let builds = if matches!(*tag, "c" | "task") { &[&[][..], &["--release"][..]][..] } else { &[&[][..]][..] };
+        for &flags in builds {
+            let st = Command::new(env!("CARGO_BIN_EXE_patc")).args(["t.pat", "-o", "bin"]).args(flags).current_dir(&dir).output().unwrap();
+            assert!(st.status.success(), "{}: {}", tag, String::from_utf8_lossy(&st.stderr));
+            assert_eq!(run(bin, &[]), (want.to_string(), *code), "{} {:?}", tag, flags);
+        }
+    }
+    // the last case's binary, its standard output a pipe closed at its end
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::ExitStatusExt;
+        let (reader, writer) = std::io::pipe().unwrap();
+        drop(reader);
+        let out = Command::new(bin).current_dir(&dir).stdout(writer).stderr(std::process::Stdio::piped()).output().unwrap();
+        assert_eq!((out.status.signal(), String::from_utf8_lossy(&out.stderr).as_ref()), (Some(13), ""));
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// The names the runtime library's functions bind (their locals and
 /// loop variables), read from runtime/core and runtime/std.
 fn runtime_local_names() -> std::collections::BTreeSet<String> {

@@ -754,8 +754,8 @@ typedef struct Coro {
 #endif
 } Coro;
 
-/* the panic capture inside a pool task (platform.c sets t_panic_jmp; the
- * worker's pat_panic_msg longjmps back to the pool loop) */
+/* the panic capture inside a pool task (platform.c sets t_panic_jmp, and
+ * pat_panic_end longjmps back to the pool loop) */
 #ifndef __wasi__
 extern __thread jmp_buf *t_panic_jmp;
 #endif
@@ -1085,6 +1085,24 @@ int32_t pat_fclose(void *f);
 void *pat_fopen(const char *path, const char *mode);
 void *pat_fdopen(int32_t fd, const char *mode);
 void *pat_stdio(int64_t which);
+/* What the value model needs of the platform to write and to end
+ * (platform.c). pat_console_write writes n bytes to standard output
+ * (CONSOLE_OUT), to standard error after what was written to standard
+ * output (CONSOLE_ERR; no byte: that alone), or to standard error as it
+ * is (CONSOLE_ERR_MORE: the pieces of a report begun). The bytes of one
+ * call stay together whatever other tasks write. */
+#define CONSOLE_OUT 1
+#define CONSOLE_ERR 2
+#define CONSOLE_ERR_MORE 3
+void pat_console_write(int64_t which, const char *p, int64_t n);
+/* the process ends with that status, what was written shown (`cold`, as
+ * the C library's exit is to the compiler: the code before it is kept out
+ * of the way) */
+_Noreturn void pat_exit_now(int64_t code) __attribute__((cold));
+/* the end of a panic whose drops have run: its text (malloc'd, or a
+ * panic's own) goes to the boundary around the call, or else to standard
+ * error, and the process ends */
+_Noreturn void pat_panic_end(char *text) __attribute__((cold));
 const char *pat_str_cstr(void *v);
 void *pat_str_from_cstr(const char *s);
 void *pat_str_lit(const char *s, int64_t n);
