@@ -624,21 +624,21 @@ const CORE_MATH_WASM_FLAGS: &[&str] = &[
     "-Wno-ignored-pragmas",
 ];
 
-/// The C runtime's sources (the value model, the platform layer, std.math's
-/// CORE-MATH functions): the native build's.
+/// The C runtime's sources (the value model, the dataframe kernels, the
+/// platform layer, std.math's CORE-MATH functions): the native build's.
 fn runtime_sources() -> Vec<std::path::PathBuf> {
     super::runtime_sources()
 }
 
 /// The runtime's sources for prototype parsing: the value model, the
-/// platform layer, the shared header (which declares the cross-file
+/// dataframe kernels, the platform layer, the shared header (which declares the cross-file
 /// functions), std.math's float32 table and inverse error functions
 /// (math.c, erfinv.c): every `pat_*` function the IR may call. CORE-MATH's
 /// functions take and return C's double and float, as the IR declares
 /// them: no shim.
 fn runtime_proto_sources() -> Vec<std::path::PathBuf> {
     let dir = super::pat_home().join("runtime/c");
-    ["runtime.c", "platform.c", "internal.h", "math.c", "erfinv.c"].iter().map(|f| dir.join(f)).collect()
+    ["runtime.c", "dataframe.c", "platform.c", "internal.h", "math.c", "erfinv.c"].iter().map(|f| dir.join(f)).collect()
 }
 
 /// Compile the IR and the runtime for wasm32-wasip1 and link them.
@@ -882,12 +882,13 @@ fn compile_and_link(ll: &str, runtime_cs: &[std::path::PathBuf], sysroot: &Path,
 mod tests {
     use super::*;
 
-    /// The runtime's sources (the value model, the platform layer, the
-    /// shared header).
+    /// The runtime's sources (the value model, the dataframe kernels,
+    /// the platform layer, the shared header).
     fn runtime_src() -> String {
         format!(
-            "{}\n{}\n{}\n{}\n{}",
+            "{}\n{}\n{}\n{}\n{}\n{}",
             include_str!("../../runtime/c/runtime.c"),
+            include_str!("../../runtime/c/dataframe.c"),
             include_str!("../../runtime/c/platform.c"),
             include_str!("../../runtime/c/internal.h"),
             include_str!("../../runtime/c/math.c"),

@@ -3058,14 +3058,15 @@ fn host_triple() -> Option<String> {
     T.get_or_init(|| clang_triple(&ir_cc().ok()?, &[])).clone()
 }
 
-/// The C runtime's sources: the dynamic value model (runtime.c) and the
-/// platform layer (platform.c), sharing internal.h, std.math of a float32
+/// The C runtime's sources: the dynamic value model (runtime.c),
+/// std.dataframe's kernels (dataframe.c) and the platform layer
+/// (platform.c), sharing internal.h, std.math of a float32
 /// (math.c), std.math's inverse error functions and normal distribution
 /// (erfinv.c, on CORE-MATH's erfc.c), then std.math's correctly rounded
 /// functions (core_math_sources).
 pub(crate) fn runtime_sources() -> Vec<PathBuf> {
     let dir = pat_home().join("runtime/c");
-    let mut v = vec![dir.join("runtime.c"), dir.join("platform.c"), dir.join("math.c"), dir.join("erfinv.c")];
+    let mut v = vec![dir.join("runtime.c"), dir.join("dataframe.c"), dir.join("platform.c"), dir.join("math.c"), dir.join("erfinv.c")];
     v.extend(core_math_sources());
     v
 }
@@ -3091,8 +3092,8 @@ pub(crate) fn core_math_sources() -> Vec<PathBuf> {
 }
 
 /// A build's objects of the runtime's sources, beside its output
-/// (`out.runtime.o`, `out.platform.o`, `out.log.o`, ...), in
-/// runtime_sources' order.
+/// (`out.runtime.o`, `out.dataframe.o`, `out.platform.o`, `out.log.o`,
+/// ...), in runtime_sources' order.
 fn runtime_objects(out: &Path) -> Vec<PathBuf> {
     runtime_sources().iter().map(|s| PathBuf::from(format!("{}.{}.o", out.display(), s.file_stem().unwrap_or_default().to_string_lossy()))).collect()
 }

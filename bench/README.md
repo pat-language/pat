@@ -69,9 +69,10 @@ quarter of the reads.
 
 runtime.c is to shrink (ROADMAP, Phase 9: an optimization is local to
 an existing helper, or waits for typed MIR). Every report gives, next
-to the timings, the line count of `runtime/c/runtime.c` and the number of
-its exported `pat_*` functions (non-`static` definitions in the source,
-all build configurations together).
+to the timings, the line count of `runtime/c` (runtime.c, dataframe.c
+and platform.c) and the number of its exported `pat_*` functions
+(non-`static` definitions in the source, all build configurations
+together).
 
 Baseline, 2026-10-26 (after a second round of small optimizations): **8,377 lines, 241
 exported functions.**

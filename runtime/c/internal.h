@@ -1,8 +1,9 @@
-/* pat runtime, shared internals: the value model (runtime.c) and the
- * platform layer (platform.c) both include this. The types, the tag
- * enum, the pure helpers and the prototypes of everything that crosses
- * the file boundary; the shared globals (the allocator's free lists,
- * the memory statistics, the panic capture) are defined in runtime.c.
+/* pat runtime, shared internals: the value model (runtime.c),
+ * std.dataframe's kernels (dataframe.c) and the platform layer
+ * (platform.c) include this. The types, the tag enum, the pure helpers
+ * and the prototypes of everything that crosses the file boundary; the
+ * shared globals (the allocator's free lists, the memory statistics, the
+ * panic capture) are defined in runtime.c.
  */
 #ifndef PAT_RUNTIME_INTERNAL_H
 #define PAT_RUNTIME_INTERNAL_H
@@ -954,7 +955,6 @@ void *pat_mod(void *a, void *b);
 double pat_mod_float(double a, double b);
 double pat_floordiv_float(double a, double b);
 void *pat_floordiv(void *a, void *b);
-int64_t pat_mod_int(int64_t a, int64_t b);
 void *pat_mul(void *a, void *b);
 void *pat_ne(void *a, void *b);
 void *pat_neg(void *a);
@@ -991,7 +991,6 @@ void pat_release(void *v);
 void *pat_result_err(void *e);
 uint8_t pat_result_is_err(void *v);
 void *pat_result_ok(void *v);
-void *pat_retain(void *v);
 void *pat_save_npy(void *path, void *a);
 void pat_set_threads(int64_t n);
 void *pat_shl(void *a, void *b);
@@ -1007,9 +1006,9 @@ void pat_simd_store(void *x, void *addr);
 void *pat_sleep(void *secs);
 void *pat_slice(void *v, int64_t lo, int64_t hi);
 int64_t pat_sock_open(const char *host, int64_t port, int64_t listener);
-/* std.dataframe's C kernels (runtime/std/dataframe.pat declares them as
- * __c_pat_df_*; the extern prefix strips to these symbols) and the mode
- * flag (1 in the compiled modes, 0 in the interpreter) */
+/* std.dataframe's C kernels (dataframe.c; runtime/std/dataframe.pat
+ * declares them as __c_pat_df_*; the extern prefix strips to these
+ * symbols) and the mode flag (1 in the compiled modes, 0 in the interpreter) */
 void *pat_native(void);
 void *pat_df_list_new(char kind, int64_t n);
 void *pat_df_list_new_nz(char kind, int64_t n);
@@ -1150,5 +1149,77 @@ void *pat_result_map_err(void *self, Slot *args, int64_t nargs);
 void pat_mem_report(void);
 
 size_t kind_width(char k);
+
+/* ----- what runtime.c and dataframe.c share, inline in both -----
+ *
+ * The JIT's library and dev builds compile each source on its own, and the
+ * dataframe kernels call these once a row. pat_retain and pat_mod_int are
+ * C99 inline functions: runtime.c, which declares them without `inline`,
+ * holds the exported ones. */
+
+/* a count this high is pinned (an immortal value: none, true, false, a
+ * variant without payload; a value whose drop is running): retain and
+ * release leave it alone, no atomic on its shared cache line */
+#define RC_PINNED (INT64_MAX / 8)
+
+/* (retain and release are inlined into the program at every count
+ * operation; they test the flag first, then the null: 1% fewer
+ * instructions in pystone with the pool linked than the other order) */
+inline void *pat_retain(void *v) {
+    Obj *o = (Obj *)v;
+    if (g_atomic_rc) {
+        if (o && __atomic_load_n(&o->rc, __ATOMIC_RELAXED) < RC_PINNED) __atomic_add_fetch(&o->rc, 1, __ATOMIC_RELAXED);
+    } else if (o && o->rc < RC_PINNED) {
+        o->rc++;
+    }
+    return v;
+}
+
+/* A str box holds, after the Obj, its text's length in bytes and in
+ * code points: equal for ASCII text, where code point i is byte i — so
+ * indexing and iterating an ASCII string is O(1) a character, and
+ * len() is O(1) for any. */
+typedef struct {
+    int64_t bytes, cps;
+} StrMeta;
+
+static StrMeta *str_meta(Obj *o) { return (StrMeta *)(o + 1); }
+
+/* the code points of `bytes` bytes of UTF-8: eight bytes at a time
+ * while they are ASCII (no high bit in the word) */
+static int64_t utf8_count(const char *s, int64_t bytes) {
+    int64_t cps = 0, i = 0;
+    for (; i + 8 <= bytes; i += 8) {
+        uint64_t w;
+        memcpy(&w, s + i, 8);
+        if ((w & 0x8080808080808080ULL) == 0) {
+            cps += 8;
+            continue;
+        }
+        for (int j = 0; j < 8; j++) cps += ((unsigned char)s[i + j] & 0xC0) != 0x80;
+    }
+    for (; i < bytes; i++) cps += ((unsigned char)s[i] & 0xC0) != 0x80;
+    return cps;
+}
+
+void *box_sized(uint64_t tag, size_t size);
+
+/* a str box over a malloc'd buffer of `bytes` bytes (NUL-terminated)
+ * the box takes; `cps` its code points, or -1 to count them */
+static void *box_str_n(char *s, int64_t bytes, int64_t cps) {
+    Obj *o = (Obj *)box_sized(TAG_STR, sizeof(Obj) + sizeof(StrMeta));
+    o->u.s = s;
+    str_meta(o)->bytes = bytes;
+    str_meta(o)->cps = cps >= 0 ? cps : utf8_count(s, bytes);
+    return o;
+}
+
+/* a % b on int64: the remainder of //, with the divisor's sign */
+inline int64_t pat_mod_int(int64_t a, int64_t b) {
+    if (b == 0) pat_panic_msg("RuntimeError: division by zero");
+    if (b == -1) return 0;
+    int64_t r = a % b;
+    return (r != 0 && ((r ^ b) < 0)) ? r + b : r;
+}
 
 #endif /* PAT_RUNTIME_INTERNAL_H */

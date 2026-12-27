@@ -2099,7 +2099,7 @@ def __tab_keep(names: list[str], only: list[str]) -> list[int] throws ValueError
         keep.append(at)
     return keep
 
-# a column's fields so far (the flags of runtime.c's pat_df_tab_scan): every
+# a column's fields so far (the flags of dataframe.c's pat_df_tab_scan): every
 # value an int, a number, a bool; some field missing; some field a value
 TAB_INT = 1
 TAB_FLOAT = 2
@@ -2385,7 +2385,7 @@ def __tab_blank(c: int, sep: int) -> bool:
     return (c == 32 or c == 9) and c != sep
 
 def __tab_records(text: str, lo: int, hi: int, sep: int) -> list[list[str]] throws ValueError:
-    """The records of text[lo:hi], as runtime.c's tab_record splits them
+    """The records of text[lo:hi], as dataframe.c's tab_record splits them
     (pandas' tokenizer): blank lines passed over, quoted fields unquoted.
 
     text: the text.
@@ -2542,7 +2542,7 @@ def __tab_bool(s: str) -> int:
     return -1
 
 def __tab_classify(fl: int, v: str, na: dict[str, bool]) -> int:
-    """A column's flags after one more field (runtime.c's tab_classify).
+    """A column's flags after one more field (dataframe.c's tab_classify).
 
     fl: the flags so far.
     v: the field.
@@ -2897,7 +2897,7 @@ def dfc_op(op: str) -> int:
     """An operator name as the C kernels' op code.
 
     op: one of + - * / % < <= > >= == != & |.
-    returns: 1..13 (DF_ADD..DF_OR in runtime.c).
+    returns: 1..13 (DF_ADD..DF_OR in dataframe.c).
     """
     return match op:
         case "+": 1
@@ -3262,7 +3262,7 @@ def dfc_agg_op(op: str) -> int:
     """An aggregation name as the C kernels' op code.
 
     op: the aggregation's name.
-    returns: 0..7 (AGG_SUM..AGG_VAR in runtime.c).
+    returns: 0..7 (AGG_SUM..AGG_VAR in dataframe.c).
     """
     return match op:
         case "sum": 0

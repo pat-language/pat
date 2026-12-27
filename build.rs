@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use std::process::Command;
 
 fn main() {
-    let srcs = [PathBuf::from("runtime/c/runtime.c"), PathBuf::from("runtime/c/platform.c")];
+    let srcs = [PathBuf::from("runtime/c/runtime.c"), PathBuf::from("runtime/c/dataframe.c"), PathBuf::from("runtime/c/platform.c")];
     for s in &srcs {
         println!("cargo:rerun-if-changed={}", s.display());
     }
