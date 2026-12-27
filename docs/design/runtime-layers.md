@@ -34,6 +34,12 @@ call sites are followed from the entry points, and each call that leads
 to a function neither the library nor an `extern` block has is reported
 at its place in the source.
 
+An exported function's wrapper runs no initialization on this target: the
+boot code does. The top-level statements are a function apart, `pat_top`,
+which `pat_ensure_init` calls last; `pat_main` is `main` alone (the
+hosted library's split, `BuildCtx::boot_code` beside
+`BuildCtx::library`).
+
 The LIR module of this target is `natural`: LLVM is told that each access is
 at a multiple of its width (hosted IR says `align 1`), and a program's own
 `ptr[T]` access is a relaxed atomic (`monotonic`), the same instruction as

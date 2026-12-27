@@ -221,7 +221,7 @@ fn build_in(mir: &crate::mir::MirModule, out: &Path, target: &Freestanding, arch
     let lowered = super::llvmir::lower_module_ll(mir);
     lir::record_sites(false);
     let mut lm = lowered?;
-    let mut keep = vec!["pat_main", "pat_init"];
+    let mut keep = vec!["pat_main", "pat_init", "pat_top"];
     keep.extend(exports);
     check(&lm, &keep, &there, target)?;
     lm.internalize(&keep);

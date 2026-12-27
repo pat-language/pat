@@ -242,7 +242,7 @@ fn the_library_needs_the_list(target: &str, machine: object::Architecture) {
     }
     let needed: BTreeSet<String> = undefined.difference(&defined).cloned().collect();
     assert_eq!(needed, listed("program.txt"), "{}: what the library leaves undefined, and runtime/c/freestanding/program.txt", target);
-    for n in ["pat_init", "pat_main", "pat_start", "tick"] {
+    for n in ["pat_init", "pat_top", "pat_main", "pat_start", "tick"] {
         assert!(defined.contains(n), "{}: no {}", target, n);
     }
     assert_eq!(index.into_iter().collect::<BTreeSet<_>>(), places, "{}: the archive's index", target);
@@ -620,4 +620,52 @@ fn an_access_through_a_pointer_is_one_of_its_width() {
     assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
     let lines = accesses_of(&dir.0.join("host.ll"));
     assert!(lines.len() > 50 && lines.iter().all(|l| l.contains(", align 1") && !l.contains("atomic")));
+}
+
+/// The functions and data a function of an object refers to.
+fn references(object: &[u8], function: &str) -> BTreeSet<String> {
+    let f = object::File::parse(object).unwrap();
+    let s = f.section_by_name(&format!(".text.{}", function)).unwrap_or_else(|| panic!("no {}", function));
+    s.relocations()
+        .filter_map(|(_, r)| match r.target() {
+            object::RelocationTarget::Symbol(i) => f.symbol_by_index(i).ok(),
+            _ => None,
+        })
+        .map(|s| s.name().unwrap().to_string())
+        .collect()
+}
+
+/// An exported function is its body: nothing prepares the runtime, no
+/// argument or result is boxed.
+#[test]
+fn an_export_runs_its_body_alone() {
+    let dir = Dir::new("exports");
+    let mut src = String::from("\"\"\"Exports.\"\"\"\n\nLIMIT = 4096\nvar count = 7\n");
+    let types = ["int", "float", "bool", "int8", "int16", "int32", "uint8", "uint16", "uint32", "uint64", "float32", "ptr[uint8]", "ptr[float32]"];
+    for (i, t) in types.iter().enumerate() {
+        src += &format!("\nexport def same{i}(a: {t}, b: {t}) -> {t}:\n    \"\"\"The second.\n\n    a: one.\n    b: other.\n    returns: b.\n    \"\"\"\n    return b\n");
+    }
+    src += "\nexport def fill(p: ptr[uint16], n: uint64, v: uint16) -> ptr[uint16]:\n    \"\"\"Fill.\n\n    p: where.\n    n: how many.\n    v: with what.\n    returns: the end.\n    \"\"\"\n    unsafe:\n        for i in range(int(n)):\n            p[i] = v\n        return p.offset(int(n))\n";
+    src += "\nexport def kmain() -> none:\n    \"\"\"The module's variables.\"\"\"\n    print(LIMIT, count)\n\ndef main():\n    \"\"\"Run.\"\"\"\n    kmain()\n";
+    let file = dir.0.join("p.pat");
+    std::fs::write(&file, &src).unwrap();
+    for target in ["aarch64-none", "x86_64-none"] {
+        let obj = dir.0.join("p.o");
+        patc(target, &file, &obj, &[]).unwrap();
+        let bytes = std::fs::read(&obj).unwrap();
+        for i in 0..types.len() {
+            assert_eq!(references(&bytes, &format!("same{}", i)), BTreeSet::new(), "{} for {}", types[i], target);
+        }
+        // the null check, the panics, `range`'s; no box and no init
+        for s in references(&bytes, "fill") {
+            assert!(["pat_ptr_dbg", "pat_panic_msg", "pat_int_overflow", "pat_range_check_step", ""].contains(&s.as_str()) || s.starts_with("pat_str_") || s.starts_with(".") || s.starts_with("fill"), "{} for {}", s, target);
+        }
+        // the initialization's last part is the top-level statements;
+        // `main` is apart
+        let text = std::fs::read_to_string(dir.0.join("p.o.ll")).unwrap();
+        let body = |f: &str| text.split("\ndefine ").find(|d| d.contains(&format!("@{}(", f)) && d.lines().next().unwrap().contains(f)).map(|d| d[..d.find("\n}").unwrap()].to_string()).unwrap();
+        assert!(body("pat_top").contains("@pat_g_count") && !body("pat_top").contains("main"));
+        assert!(!body("pat_main").contains("@pat_g_count") && !body("pat_main").contains("pat_top"));
+        assert!(!text.lines().any(|l| l.contains("call ") && (l.contains("@pat_ensure_init(") || l.contains("@pat_export_leave("))));
+    }
 }

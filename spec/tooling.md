@@ -894,18 +894,46 @@ The runtime calls nothing by itself: the boot code starts the program.
 
 | Call | Who calls it | What it does | What is ready before |
 |---|---|---|---|
-| `pat_core_init()` | `pat_ensure_init` | makes the runtime's tables and shared values | a stack; `.data` in place and `.bss` zeroed; the floating-point registers on; `malloc` and the other three |
-| `pat_init()` | `pat_ensure_init`, right after | registers the program's classes and makes its string literals | the same, and `pat_core_init` done |
-| `pat_main()` | `pat_start`, or the boot code | runs the top-level statements, then `main` | `pat_init` done; `pat_console_write`, `pat_exit_now`, `pat_panic_end`; the memory and devices the program itself reaches, mapped |
+| `pat_ensure_init()` | the boot code, or `pat_start` | the initialization: the runtime's tables, the program's classes and string literals, then the top-level statements of its modules, in a program's order (spec/modules.md) | a stack; `.data` in place and `.bss` zeroed; the floating-point registers on; `malloc` and the other three; what the top-level statements reach: `pat_console_write`, memory and devices, mapped |
+| `pat_main()` | `pat_start`, or the boot code | runs `main`, alone; its result is a value of the program's | the initialization done |
+| an `export def`'s name | anyone | runs the function's body, alone | the initialization done, but for the functions below |
 
-`pat_start()` is the three in order, as an executable runs them: it also
-reports an error that leaves `main`, and returns the exit code. A boot code
-that wants the steps apart calls `pat_ensure_init()`, then `pat_main()`.
-`pat_ensure_init` does its work at its first call and nothing after; the
-wrapper of an `export` function calls it too, so an exported function
-called before `pat_start` prepares the runtime, and has the same needs. A
-panic can come at any point: `pat_exit_now` and `pat_panic_end` answer
-from the first call on.
+`pat_start()` is the first two in order, as an executable runs them: it
+also reports an error that leaves `main`, and returns the exit code. A boot
+code that runs no `main` calls `pat_ensure_init()`, then the program's
+exported functions. `pat_ensure_init` does its work at its first call and
+nothing after, so `pat_start` after it runs `main` alone. Its parts, for a
+kernel that links the object without the library's start
+(`runtime/c/freestanding/support.c`), are `pat_core_init()`, `pat_init()`
+and `pat_top()`, the top-level statements; `pat_top`'s result and
+`pat_main`'s are given back with `pat_release`.
+
+```pat
+LIMIT = 4096
+var count = 7
+
+export def kmain() -> none:
+    """Called by the boot code after pat_ensure_init()."""
+    print(LIMIT, count)
+```
+
+**An exported function called before the initialization** (the allocator
+that `malloc` calls, an early console) may use its arguments, local
+variables of the scalar types, the fixed-width ones and `ptr[T]`,
+arithmetic and comparisons on them, `p[i]` and the other accesses, loops
+over `range`, `extern "C"` functions, and functions of the program's that
+do the same. The rest waits for the initialization: a `var` of the module
+panics there with the `NameError` of a variable not set yet; strings,
+lists, classes, closures and `print` need the runtime's tables and
+`malloc`.
+
+An exported function that a top-level statement reaches through C runs at
+once, with the variables set so far, and so does a call of
+`pat_ensure_init` there: it returns, the initialization still under way.
+An error cannot leave a top-level statement (the compiler refuses the
+program); a panic in one runs the drops of the values in use, then
+`pat_panic_end`, as anywhere else. A panic can come at any point:
+`pat_exit_now` and `pat_panic_end` answer from the first call on.
 
 The generated code uses the floating-point registers: an interrupt handler
 saves those too. One core runs pat code at a time, and an interrupt

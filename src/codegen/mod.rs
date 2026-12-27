@@ -2365,11 +2365,16 @@ pub(crate) struct BuildCtx {
     /// `pat_main` is the top-level statements alone, which the runtime
     /// runs at the first exported call
     pub(crate) library: bool,
+    /// the target has no operating system (BuildOptions::freestanding):
+    /// the boot code runs the initialization, whose last part is the
+    /// top-level statements (`pat_top`); `pat_main` is `main` alone, and
+    /// an exported function its body
+    pub(crate) boot_code: bool,
 }
 
 impl BuildCtx {
     /// A build for the host with the default options.
-    const HOST: BuildCtx = BuildCtx { target: None, cc: None, overflow_checks: true, cflags: Vec::new(), library: false };
+    const HOST: BuildCtx = BuildCtx { target: None, cc: None, overflow_checks: true, cflags: Vec::new(), library: false, boot_code: false };
 }
 
 thread_local! {
@@ -2388,7 +2393,7 @@ pub(crate) fn install_build_ctx(ctx: BuildCtx) {
 
 /// A build starts on this thread with `opts`' settings.
 fn enter_build(opts: &BuildOptions) {
-    install_build_ctx(BuildCtx { target: opts.target.clone(), cc: None, overflow_checks: !opts.no_overflow_checks, cflags: opts.cflags.clone(), library: opts.lib || opts.pymodule });
+    install_build_ctx(BuildCtx { target: opts.target.clone(), cc: None, overflow_checks: !opts.no_overflow_checks, cflags: opts.cflags.clone(), library: opts.lib || opts.pymodule, boot_code: opts.freestanding.is_some() });
 }
 
 /// The release build's host compiler (`ir_cc`'s choice).
@@ -4262,16 +4267,6 @@ pub(crate) fn num_of_type_expr(t: &Option<crate::ast::TypeExpr>) -> Option<crate
 }
 
 /// The representation of a declared type (a parameter, a return, a
-/// A parameter's or result's representation in an exported function's
-/// ABI: its callers (the Python module, C) box a fixed-width number.
-pub(crate) fn export_repr(export: bool, r: Repr) -> Repr {
-    if export && matches!(r, Repr::Fix(_)) {
-        Repr::Boxed
-    } else {
-        r
-    }
-}
-
 /// field); none or a non-scalar is boxed.
 pub(crate) fn repr_of_type_expr(t: &Option<crate::ast::TypeExpr>) -> Repr {
     use crate::ast::TypeExpr;

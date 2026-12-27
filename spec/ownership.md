@@ -534,7 +534,15 @@ with var f = open("data.txt", "r"):   # f: File; an IoError raises here
   is the entry of a program: a library leaves it out. A panic in a
   top-level statement ends the process, as one in an exported function
   does. The same holds for a Python module: its import runs nothing, the
-  first call of one of its functions initializes it.
+  first call of one of its functions initializes it. On a target without
+  an operating system the boot code runs the initialization, and an
+  exported function its body alone (spec/tooling.md, "Start and end").
+- A scalar, a fixed-width number and a `ptr[T]` cross in registers, both
+  ways: neither the call nor the exported function allocates for them. A
+  `str` and an `own ptr[T]` are made a value of the program's, which
+  allocates. An exported function reads the bits of a narrow argument that
+  its type has, whatever the rest of the register holds, and extends a
+  narrow result to 32 bits.
 - `patc --pymodule -o name.so` builds a CPython extension module `name`
   whose functions are the `export def`s: a generated C shim parses the
   Python arguments (`int` ↔ Python int, `float` ↔ float, `bool` ↔ bool,

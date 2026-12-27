@@ -28,6 +28,7 @@ char *my_strchr(const char *, int), *my_strpbrk(const char *, const char *), *my
 /* what support.c's program entry calls: not run here */
 int64_t pat_main_throws;
 void pat_init(void) {}
+int64_t pat_top(void) { return 0; }
 int64_t pat_main(void) { return 0; }
 void pat_core_init(void) {}
 void pat_exit_now(int64_t code) { exit((int)code); }

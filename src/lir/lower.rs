@@ -565,7 +565,10 @@ fn build_program<M: Module>(
     // a library's entry point is its top-level statements, without `main`
     // (the runtime runs it at the first exported call): always a wrapper
     let library = !repl && crate::codegen::build_ctx().library;
-    let has_top = library || !top_stmts.is_empty();
+    // for a target without an operating system they are a function of
+    // their own, `pat_top`, the last part of the initialization
+    let boot_code = crate::codegen::build_ctx().boot_code;
+    let has_top = !boot_code && (library || !top_stmts.is_empty());
     for g in repl_globals.unwrap_or(&[]) {
         cg.globals.insert(g.clone());
     }
@@ -720,9 +723,12 @@ fn build_program<M: Module>(
             _ => {}
         }
     }
+    if boot_code {
+        cg.lower_top("pat_top", &top_stmts, false)?;
+    }
     if has_top {
         // the entry point: registration + top-level statements + main
-        cg.lower_main_wrapper(&top_stmts, main_func.is_some() && !library)?;
+        cg.lower_top("pat_main", &top_stmts, main_func.is_some() && !library)?;
         if let Some(f) = main_func {
             let returns_result = !f.throws.is_empty();
             let fid = *cg.funcs.get("main").ok_or("undeclared main")?;
@@ -2750,9 +2756,7 @@ impl<M: Module> Codegen<M> {
                     k += 1;
                     let r = match t.and_then(|t| self.layouts.borrow_mut().of(t)) {
                         Some(id) if agg(id) => Repr::Enum(id),
-                        // an exported function's caller (Python, C) passes a
-                        // fixed-width number boxed
-                        _ => crate::codegen::export_repr(f.is_export, repr_of_type_expr(ty)),
+                        _ => repr_of_type_expr(ty),
                     };
                     match r.addr_of() {
                         Some(a) if matches!(ty, Some(crate::ast::TypeExpr::MutRef(_))) && by_ref.contains(name) => a,
@@ -2776,7 +2780,7 @@ impl<M: Module> Codegen<M> {
         } else {
             match sig_ret.and_then(|t| self.layouts.borrow_mut().of(t)) {
                 Some(id) if agg(id) => Repr::Enum(id),
-                _ => crate::codegen::export_repr(f.is_export, repr_of_type_expr(&f.ret)),
+                _ => repr_of_type_expr(&f.ret),
             }
         };
         (params, ret)
@@ -7238,19 +7242,16 @@ impl<M: Module> Codegen<M> {
             })
             .collect();
         for ((a, k), num) in args.iter().zip(params.iter()).zip(nums.iter().chain(std::iter::repeat(&None))) {
-            // a pointer C does not take, and a fixed-width integer: from
+            // a pointer C does not take, and a fixed-width number: from
             // their registers
-            match (*k, *num) {
-                (FfiKind::Ptr { owned: false }, _) => {
-                    cargs.push(self.lower_as(builder, a, Repr::Ptr, vars)?);
-                    continue;
-                }
-                (FfiKind::IntN { .. }, Some(n)) => {
-                    let v = self.lower_as(builder, a, Repr::Fix(n), vars)?;
-                    cargs.push(builder.ins().ireduce(ffi_ir_type(*k), v));
-                    continue;
-                }
-                _ => {}
+            if *k == (FfiKind::Ptr { owned: false }) {
+                cargs.push(self.lower_as(builder, a, Repr::Ptr, vars)?);
+                continue;
+            }
+            if let Some(n) = *num {
+                let v = self.lower_as(builder, a, Repr::Fix(n), vars)?;
+                cargs.push(Self::num_to_ffi(builder, v, *k));
+                continue;
             }
             let tv = self.lower_expr(builder, a, vars)?;
             let owned = self.owns(a, tv, vars);
@@ -7267,14 +7268,19 @@ impl<M: Module> Codegen<M> {
         for b in boxes {
             self.release(builder, b)?;
         }
-        // a pointer C keeps, and a fixed-width integer: registers
-        match (ret, crate::codegen::num_of_type_expr(&ef.ret), results.first().copied()) {
-            (FfiKind::Ptr { owned: false }, _, Some(v)) => Ok(TV { v, repr: Repr::Ptr }),
-            (FfiKind::IntN { signed, .. }, Some(n), Some(v)) => {
-                let w = if signed { builder.ins().sextend(types::I64, v) } else { builder.ins().uextend(types::I64, v) };
-                Ok(TV { v: w, repr: Repr::Fix(n) })
+        self.box_ffi(builder, results.first().copied(), ret, crate::codegen::num_of_type_expr(&ef.ret))
+    }
+
+    /// A fixed-width number's register (its value in 64 bits, a
+    /// float32's as a double's bits) as its C value.
+    fn num_to_ffi(builder: &mut FunctionBuilder, v: Value, k: FfiKind) -> Value {
+        match k {
+            FfiKind::Float32 => {
+                let d = builder.ins().bitcast(types::F64, MemFlagsData::new(), v);
+                builder.ins().fdemote(types::F32, d)
             }
-            _ => self.box_ffi(builder, results.first().copied(), ret, crate::codegen::num_of_type_expr(&ef.ret)),
+            FfiKind::IntN { .. } => builder.ins().ireduce(ffi_ir_type(k), v),
+            _ => v,
         }
     }
 
@@ -7298,47 +7304,39 @@ impl<M: Module> Codegen<M> {
                 let c = self.call_rt1(builder, self.rt.str_cstr, &[b])?;
                 Ok((c, if rel { Some(b) } else { None }))
             }
-            FfiKind::Ptr { owned: own } => {
+            FfiKind::Ptr { owned: false } => Ok((self.tv_to_raw(builder, tv, owned, Repr::Ptr)?, None)),
+            FfiKind::Ptr { owned: true } => {
                 let (b, rel) = self.tv_to_boxed(builder, tv, owned)?;
                 let p = self.call_rt1(builder, self.rt.unbox_ptr, &[b])?;
-                if own {
-                    self.call_rt(builder, self.rt.ptr_release, &[b])?;
-                }
+                self.call_rt(builder, self.rt.ptr_release, &[b])?;
                 Ok((p, if rel { Some(b) } else { None }))
             }
             FfiKind::None => Ok((self.call_rt1(builder, self.rt.box_none, &[])?, None)),
         }
     }
 
-    /// A C value as a lowered value (an `int`, `float` or `bool` stays
-    /// raw; a fixed-width type's value, `num`, is boxed at its kind).
+    /// A C value as a lowered value: a scalar, a fixed-width number
+    /// (`num`) and a pointer that is not owned stay in their register.
     fn box_ffi(&mut self, builder: &mut FunctionBuilder, v: Option<Value>, k: FfiKind, num: Option<crate::num::Num>) -> Result<TV, String> {
-        let box_num = |cg: &mut Self, builder: &mut FunctionBuilder, bits: Value, n: crate::num::Num| -> Result<TV, String> {
-            let tag = builder.ins().iconst(types::I64, n.tag());
-            Ok(Self::boxed(cg.call_rt1(builder, cg.rt.box_num, &[tag, bits])?))
-        };
+        // a fixed-width number's register: its value in 64 bits
+        let repr = num.map_or(Repr::Int, Repr::Fix);
         match (k, v) {
-            (FfiKind::Int, Some(v)) => match num {
-                Some(n) => box_num(self, builder, v, n),
-                None => Ok(TV { v, repr: Repr::Int }),
-            },
+            (FfiKind::Int, Some(v)) => Ok(TV { v, repr }),
             (FfiKind::IntN { signed, .. }, Some(v)) => {
                 let w = if signed { builder.ins().sextend(types::I64, v) } else { builder.ins().uextend(types::I64, v) };
-                match num {
-                    Some(n) => box_num(self, builder, w, n),
-                    None => Ok(TV { v: w, repr: Repr::Int }),
-                }
+                Ok(TV { v: w, repr })
             }
             (FfiKind::Float32, Some(v)) => {
                 let d = builder.ins().fpromote(types::F64, v);
                 let bits = builder.ins().bitcast(types::I64, MemFlagsData::new(), d);
-                box_num(self, builder, bits, crate::num::Num::F32)
+                Ok(TV { v: bits, repr: Repr::Fix(crate::num::Num::F32) })
             }
             (FfiKind::Float, Some(v)) => Ok(TV { v, repr: Repr::Float }),
             (FfiKind::Bool, Some(v)) => Ok(TV { v, repr: Repr::Bool }),
             (FfiKind::Str, Some(v)) => Ok(TV { v: self.call_rt1(builder, self.rt.str_from_cstr, &[v])?, repr: Repr::Boxed }),
-            (FfiKind::Ptr { owned }, Some(v)) => {
-                let o = builder.ins().iconst(types::I64, if owned { 1 } else { 0 });
+            (FfiKind::Ptr { owned: false }, Some(v)) => Ok(TV { v, repr: Repr::Ptr }),
+            (FfiKind::Ptr { owned: true }, Some(v)) => {
+                let o = builder.ins().iconst(types::I64, 1);
                 Ok(TV { v: self.call_rt1(builder, self.rt.box_ptr, &[v, o])?, repr: Repr::Boxed })
             }
             _ => Ok(TV { v: self.call_rt1(builder, self.rt.box_none, &[])?, repr: Repr::Boxed }),
@@ -7347,8 +7345,9 @@ impl<M: Module> Codegen<M> {
 
     /// The C-ABI wrapper of an `export def`: `name(c args) -> c result`
     /// converts the arguments to the pat function's typed ABI, calls it
-    /// (`name__pat`), converts the result. It runs the registrations
-    /// first (a library's first entry may be an export).
+    /// (`name__pat`), converts the result. It runs the initialization
+    /// first (a library's first entry may be an export), but for a target
+    /// without an operating system, whose boot code does.
     fn lower_export_wrapper(&mut self, f: &MirFunc) -> Result<(), String> {
         // an ndarray crosses as its box (a pointer-sized word): the
         // caller's, borrowed for the call; a returned one is the caller's
@@ -7377,7 +7376,9 @@ impl<M: Module> Codegen<M> {
             sig.params.push(AbiParam::new(ffi_ir_type(*k)));
         }
         if ret != FfiKind::None {
-            sig.returns.push(AbiParam::new(ffi_ir_type(ret)));
+            // a caller may count on a narrow result's extension; the
+            // parameters' is not counted on here
+            sig.returns.push(ffi_abi_param(ret));
         }
         let func_id = self
             .module
@@ -7393,7 +7394,10 @@ impl<M: Module> Codegen<M> {
         builder.switch_to_block(entry);
         builder.seal_block(entry);
         let cparams: Vec<Value> = builder.block_params(entry).to_vec();
-        self.call_rt(&mut builder, self.rt.ensure_init, &[])?;
+        let boot_code = crate::codegen::build_ctx().boot_code;
+        if !boot_code {
+            self.call_rt(&mut builder, self.rt.ensure_init, &[])?;
+        }
         let mut argv = Vec::new();
         let mut temps = Vec::new();
         let nums: Vec<Option<crate::num::Num>> = f
@@ -7436,7 +7440,9 @@ impl<M: Module> Codegen<M> {
         let rtv = TV { v: r, repr: abi.1 };
         // the host may read what the call printed (wasm: nothing else
         // flushes stdio after `_start`)
-        self.call_rt(&mut builder, self.rt.export_leave, &[])?;
+        if !boot_code {
+            self.call_rt(&mut builder, self.rt.export_leave, &[])?;
+        }
         if ret_array {
             if rtv.repr != Repr::Boxed {
                 return Err(format!("export `{}`: an ndarray result is not returned boxed", f.name));
@@ -7447,6 +7453,10 @@ impl<M: Module> Codegen<M> {
                 self.release(&mut builder, r)?;
             }
             builder.ins().return_(&[]);
+        } else if let Some(n) = crate::codegen::num_of_type_expr(&f.ret) {
+            let v = self.tv_to_raw(&mut builder, rtv, true, Repr::Fix(n))?;
+            let c = Self::num_to_ffi(&mut builder, v, ret);
+            builder.ins().return_(&[c]);
         } else {
             let (c, _) = self.unbox_ffi(&mut builder, rtv, false, ret)?;
             // a returned str's bytes belong to the box: it is kept (C
@@ -7573,8 +7583,9 @@ impl<M: Module> Codegen<M> {
     /// call the user's `main` (renamed `pat_user_main`) if defined. The
     /// wrapper returns the user's main's result (a Result when main
     /// declares `throws` — the runtime reports an escaping Err).
-    fn lower_main_wrapper(
+    fn lower_top(
         &mut self,
+        symbol: &str,
         top_stmts: &[MirStmt],
         has_user_main: bool,
     ) -> Result<(), String> {
@@ -7582,7 +7593,7 @@ impl<M: Module> Codegen<M> {
         sig.returns.push(AbiParam::new(types::I64));
         let func_id = self
             .module
-            .declare_function("pat_main", Linkage::Export, &sig)
+            .declare_function(symbol, Linkage::Export, &sig)
             .map_err(|e| e.to_string())?;
         let mut ctx: Context = self.module.make_context();
         ctx.func.signature = sig;

@@ -195,6 +195,41 @@ fn run_links_a_shared_library() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Every scalar type and a pointer through `extern "C"` and through an
+/// exported function, the limits of each: the same in every mode; and from
+/// C, with garbage in a register above a narrow argument.
+#[test]
+fn values_cross_the_c_boundary_whole() {
+    let dir = std::env::temp_dir().join(format!("pat_cli_ffi_values_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/ffi");
+    for f in ["values.pat", "callee.c", "caller.c"] {
+        std::fs::copy(data.join(f), dir.join(f)).unwrap();
+    }
+    let lib = if cfg!(target_os = "macos") { "libcallee.dylib" } else { "libcallee.so" };
+    let ok = |c: &mut Command| {
+        let o = c.current_dir(&dir).output().unwrap();
+        assert!(o.status.success(), "{:?}: {}{}", c, String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+        String::from_utf8_lossy(&o.stdout).to_string()
+    };
+    let shared = dir.join(lib);
+    ok(Command::new("cc").args(["-shared", "-fPIC", "-O1", "-o"]).arg(&shared).arg(format!("-Wl,{},{}", if cfg!(target_os = "macos") { "-install_name" } else { "-soname" }, shared.display())).arg("callee.c"));
+    let (done, want, err) = pat(&dir, &["run", "--interp", "--link", "callee", "values.pat"]);
+    assert!(done, "{}", err);
+    assert!(want.contains("18446744073709551615 18446744073709551615\n") && want.ends_with("255 256\n"), "{}", want);
+    let (done, out, err) = pat(&dir, &["run", "--link", "callee", "values.pat"]);
+    assert!(done && out == want, "{}{}", out, err);
+    for release in [&[][..], &["--release"]] {
+        ok(Command::new(env!("CARGO_BIN_EXE_patc")).args(["values.pat", "-o", "values", "--link", "callee"]).args(release).env("LIBRARY_PATH", &dir));
+        assert_eq!(ok(Command::new(dir.join("values")).env("LD_LIBRARY_PATH", &dir)), want, "{:?}", release);
+        ok(Command::new(env!("CARGO_BIN_EXE_patc")).args(["values.pat", "--lib", "-o", "libvalues.a"]).args(release));
+        ok(Command::new("cc").args(["-O2", "-w", "-o", "caller", "caller.c", "callee.c", "libvalues.a", "-lm", "-lz", "-lpthread"]));
+        assert_eq!(ok(&mut Command::new(dir.join("caller"))), "good\n", "{:?}", release);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// C integer widths at the FFI boundary: narrowed going out, sign- or
 /// zero-extended coming back, the same in the JIT, the interpreter and
 /// both compiled backends.

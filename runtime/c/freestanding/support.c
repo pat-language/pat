@@ -728,26 +728,28 @@ WEAK void *pat_ext_next(void *box) { (void)box; return NULL; }
 /* ----- the program's start and end ----- */
 
 void pat_init(void);
+Word pat_top(void);
 Word pat_main(void);
 extern int64_t pat_main_throws;
 
 WEAK int pat_ptr_debug_flag(void) { return 0; }
 WEAK void pat_exit(int64_t code) { pat_exit_now(code); }
 
-/* the runtime's tables, then the program's registrations: once, at the
- * first call (an exported function's wrapper calls it) */
+/* the initialization: the runtime's tables, the program's registrations,
+ * its modules' top-level statements. Once, at the first call; one made
+ * meanwhile (by a top-level statement, through C) does nothing. */
 WEAK void pat_ensure_init(void) {
     static int done;
     if (done) return;
     done = 1;
     pat_core_init();
     pat_init();
+    pat_release(p_of(pat_top()));
 }
-WEAK void pat_export_leave(void) {}
 
 /* the program from its start to its end, as an executable's `main` runs
- * it: its top-level statements and its `main`, an error that leaves
- * `main` reported. Gives the exit code. */
+ * it: the initialization, unless done, and its `main`, an error that
+ * leaves `main` reported. Gives the exit code. */
 WEAK int64_t pat_start(void) {
     pat_ensure_init();
     void *r = p_of(pat_main());

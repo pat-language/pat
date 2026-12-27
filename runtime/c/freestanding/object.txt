@@ -12,12 +12,8 @@ realloc
 free
 pat_console_write
 
-# support.c's entry points: whether pointers are checked, which pat_init
-# asks; what the wrapper of an `export` function calls first and last;
-# `exit`.
+# support.c's: whether pointers are checked, which pat_init asks; `exit`.
 pat_ptr_debug_flag
-pat_ensure_init
-pat_export_leave
 pat_exit
 
 # Bytes and text: the library's calls, and the compiler's for a copy or a
