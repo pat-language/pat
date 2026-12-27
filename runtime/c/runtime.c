@@ -46,8 +46,7 @@
 #define TAG_COUNT (TAG_ATOMIC + 1)
 int64_t g_live[TAG_COUNT];
 int64_t g_alloc[TAG_COUNT];
-int g_memstats = 0;
-__attribute__((constructor)) static void memstats_init(void) { g_memstats = getenv("PAT_MEMSTATS") != NULL; }
+int g_memstats = 0; /* set by the start code (platform.c, pat_init_once) */
 
 #if defined(PAT_LIB) && !defined(PAT_JIT)
 int g_atomic_rc = 1;
@@ -628,7 +627,7 @@ void pat_panic_take(char *copy) {
 static Obj g_small_ints[SMALL_INT_MAX - SMALL_INT_MIN + 1];
 static Obj g_small_chars[256];
 
-__attribute__((constructor)) static void small_boxes_init(void) {
+static void small_boxes_init(void) {
     for (int64_t v = SMALL_INT_MIN; v <= SMALL_INT_MAX; v++) {
         Obj *o = &g_small_ints[v - SMALL_INT_MIN];
         o->tag = TAG_INT;
@@ -4874,7 +4873,7 @@ static int64_t variant_id(const char *enum_name, const char *variant) {
 }
 
 /* the prelude's variants at their constant indices */
-__attribute__((constructor)) static void variants_init(void) {
+static void variants_init(void) {
     variant_intern_slow("Option", "None");
     variant_intern_slow("Option", "Some");
     variant_intern_slow("Result", "Ok");
@@ -5507,7 +5506,7 @@ static void *call_closure_unwrap(void *f, Slot *args, int64_t nargs) {
 }
 
 /* list.map(f) -> list */
-void *pat_list_map(void *self, Slot *args, int64_t nargs) {
+static void *pat_list_map(void *self, Slot *args, int64_t nargs) {
     if (nargs != 1) pat_panic_msg("TypeError: map() takes 1 argument");
     void *f = args[0].p;
     ListData *ld = (ListData *)((Obj *)self)->u.l;
@@ -5522,7 +5521,7 @@ void *pat_list_map(void *self, Slot *args, int64_t nargs) {
 }
 
 /* list.filter(f) -> list (keeps items where f(item) is truthy) */
-void *pat_list_filter(void *self, Slot *args, int64_t nargs) {
+static void *pat_list_filter(void *self, Slot *args, int64_t nargs) {
     if (nargs != 1) pat_panic_msg("TypeError: filter() takes 1 argument");
     void *f = args[0].p;
     ListData *ld = (ListData *)((Obj *)self)->u.l;
@@ -5539,7 +5538,7 @@ void *pat_list_filter(void *self, Slot *args, int64_t nargs) {
 }
 
 /* list.fold(init, f) -> acc */
-void *pat_list_fold(void *self, Slot *args, int64_t nargs) {
+static void *pat_list_fold(void *self, Slot *args, int64_t nargs) {
     if (nargs != 2) pat_panic_msg("TypeError: fold() takes 2 arguments (init, f)");
     void *acc = pat_retain(args[0].p);
     void *f = args[1].p;
@@ -5556,7 +5555,7 @@ void *pat_list_fold(void *self, Slot *args, int64_t nargs) {
 }
 
 /* Option.map(f) -> Option */
-void *pat_option_map(void *self, Slot *args, int64_t nargs) {
+static void *pat_option_map(void *self, Slot *args, int64_t nargs) {
     if (nargs != 1) pat_panic_msg("TypeError: map() takes 1 argument");
     void *f = args[0].p;
     if (enum_is(self, "Option", "None")) return pat_result_ok(pat_retain(self));
@@ -5567,7 +5566,7 @@ void *pat_option_map(void *self, Slot *args, int64_t nargs) {
 }
 
 /* Option.and_then(f) -> Option (f returns an Option) */
-void *pat_option_and_then(void *self, Slot *args, int64_t nargs) {
+static void *pat_option_and_then(void *self, Slot *args, int64_t nargs) {
     if (nargs != 1) pat_panic_msg("TypeError: and_then() takes 1 argument");
     void *f = args[0].p;
     if (enum_is(self, "Option", "None")) return pat_result_ok(pat_retain(self));
@@ -5576,7 +5575,7 @@ void *pat_option_and_then(void *self, Slot *args, int64_t nargs) {
 }
 
 /* Option.or_else(f) -> T (Some -> the payload; None -> f()) */
-void *pat_option_or_else(void *self, Slot *args, int64_t nargs) {
+static void *pat_option_or_else(void *self, Slot *args, int64_t nargs) {
     if (nargs != 1) pat_panic_msg("TypeError: or_else() takes 1 argument");
     void *f = args[0].p;
     if (enum_is(self, "Option", "Some")) return pat_result_ok(pat_retain(enum_payload0(self)));
@@ -5584,7 +5583,7 @@ void *pat_option_or_else(void *self, Slot *args, int64_t nargs) {
 }
 
 /* Result.map(f) -> Result */
-void *pat_result_map(void *self, Slot *args, int64_t nargs) {
+static void *pat_result_map(void *self, Slot *args, int64_t nargs) {
     if (nargs != 1) pat_panic_msg("TypeError: map() takes 1 argument");
     void *f = args[0].p;
     if (enum_is(self, "Result", "Err")) return pat_result_ok(pat_retain(self));
@@ -5594,7 +5593,7 @@ void *pat_result_map(void *self, Slot *args, int64_t nargs) {
 }
 
 /* Result.map_err(f) -> Result */
-void *pat_result_map_err(void *self, Slot *args, int64_t nargs) {
+static void *pat_result_map_err(void *self, Slot *args, int64_t nargs) {
     if (nargs != 1) pat_panic_msg("TypeError: map_err() takes 1 argument");
     void *f = args[0].p;
     if (enum_is(self, "Result", "Ok")) return pat_result_ok(pat_retain(self));
@@ -5604,12 +5603,47 @@ void *pat_result_map_err(void *self, Slot *args, int64_t nargs) {
 }
 
 /* Result.and_then(f) -> Result (f returns a Result) */
-void *pat_result_and_then(void *self, Slot *args, int64_t nargs) {
+static void *pat_result_and_then(void *self, Slot *args, int64_t nargs) {
     if (nargs != 1) pat_panic_msg("TypeError: and_then() takes 1 argument");
     void *f = args[0].p;
     if (enum_is(self, "Result", "Err")) return pat_result_ok(pat_retain(self));
     Slot one[1] = { slot_ptr(enum_payload0(self)) };
     return pat_result_ok(call_closure_unwrap(f, one, 1));
+}
+
+/* the stdlib's C methods, with the method signature the dispatch
+ * table holds (words in and out, like a compiled method). Bit 40 of
+ * nargs (the call site asks a compiled trampoline for changed `var`
+ * arguments back) is masked here: these C builtins count their
+ * arguments plainly. */
+#define WORD_METHOD(f) \
+    static Word f##_w(Word self, Slot *args, int64_t nargs) { return w_of(f(p_of(self), args, nargs & ~(((int64_t)1 << 40) | ((int64_t)1 << 41)))); }
+WORD_METHOD(pat_list_map)
+WORD_METHOD(pat_list_filter)
+WORD_METHOD(pat_list_fold)
+WORD_METHOD(pat_option_map)
+WORD_METHOD(pat_option_and_then)
+WORD_METHOD(pat_option_or_else)
+WORD_METHOD(pat_result_map)
+WORD_METHOD(pat_result_map_err)
+WORD_METHOD(pat_result_and_then)
+
+/* The value model's own tables: the shared small boxes, the prelude's
+ * variants, the methods that take a closure. Run once, before the first
+ * box and before the program's registrations, whose method of the same
+ * name replaces one of these (platform.c, pat_init_once). */
+void pat_core_init(void) {
+    small_boxes_init();
+    variants_init();
+    pat_register_method("list", "map", pat_list_map_w);
+    pat_register_method("list", "filter", pat_list_filter_w);
+    pat_register_method("list", "fold", pat_list_fold_w);
+    pat_register_method("Option", "map", pat_option_map_w);
+    pat_register_method("Option", "and_then", pat_option_and_then_w);
+    pat_register_method("Option", "or_else", pat_option_or_else_w);
+    pat_register_method("Result", "map", pat_result_map_w);
+    pat_register_method("Result", "map_err", pat_result_map_err_w);
+    pat_register_method("Result", "and_then", pat_result_and_then_w);
 }
 
 void format_error(void *e, Out *f);

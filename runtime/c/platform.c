@@ -4254,23 +4254,6 @@ void *pat_map_npy(void *path, void *kind_box, void *rank_box) {
 #endif
 }
 
-/* the stdlib's C methods, with the method signature the dispatch
- * table holds (words in and out, like a compiled method). Bit 40 of
- * nargs (the call site asks a compiled trampoline for changed `var`
- * arguments back) is masked here: these C builtins count their
- * arguments plainly. */
-#define WORD_METHOD(f) \
-    static Word f##_w(Word self, Slot *args, int64_t nargs) { return w_of(f(p_of(self), args, nargs & ~(((int64_t)1 << 40) | ((int64_t)1 << 41)))); }
-WORD_METHOD(pat_list_map)
-WORD_METHOD(pat_list_filter)
-WORD_METHOD(pat_list_fold)
-WORD_METHOD(pat_option_map)
-WORD_METHOD(pat_option_and_then)
-WORD_METHOD(pat_option_or_else)
-WORD_METHOD(pat_result_map)
-WORD_METHOD(pat_result_map_err)
-WORD_METHOD(pat_result_and_then)
-
 int pat_ptr_debug = 0;
 
 /* pat_ptr_debug_flag(): the flag for a program's pat_init (PAT_DEBUG_PTR) */
@@ -4280,6 +4263,7 @@ int pat_ptr_debug_flag(void) { return pat_ptr_debug; }
  * library's top-level statements: t_in_init) */
 static void pat_init_once(void) {
     pat_ptr_debug = getenv("PAT_DEBUG_PTR") != NULL;
+    g_memstats = getenv("PAT_MEMSTATS") != NULL; /* before the first box */
 #if defined(__linux__) && defined(__GLIBC__)
     /* glibc maps each allocation above 128 KB on its own and unmaps it
      * when freed: a program that allocates and frees arrays of that size
@@ -4288,16 +4272,7 @@ static void pat_init_once(void) {
     mallopt(M_MMAP_THRESHOLD, 64 << 20);
     mallopt(M_TRIM_THRESHOLD, 128 << 20);
 #endif
-    // higher-order collection/Option/Result methods (take closures)
-    pat_register_method("list", "map", pat_list_map_w);
-    pat_register_method("list", "filter", pat_list_filter_w);
-    pat_register_method("list", "fold", pat_list_fold_w);
-    pat_register_method("Option", "map", pat_option_map_w);
-    pat_register_method("Option", "and_then", pat_option_and_then_w);
-    pat_register_method("Option", "or_else", pat_option_or_else_w);
-    pat_register_method("Result", "map", pat_result_map_w);
-    pat_register_method("Result", "map_err", pat_result_map_err_w);
-    pat_register_method("Result", "and_then", pat_result_and_then_w);
+    pat_core_init();
     PAT_CALL_INIT();
 #if defined(PAT_LIB) && !defined(PAT_JIT)
     pat_release(p_of(pat_main()));

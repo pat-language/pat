@@ -1124,6 +1124,9 @@ _Noreturn void pat_exit_now(int64_t code) __attribute__((cold));
  * panic's own) goes to the boundary around the call, or else to standard
  * error, and the process ends */
 _Noreturn void pat_panic_end(char *text) __attribute__((cold));
+/* what the value model needs before the first box, once (runtime.c); the
+ * program's pat_init and pat_main come after */
+void pat_core_init(void);
 /* the one lock over the class and variant tables (runtime.c), taken to
  * add to them; a lookup that finds what it looks for reads them without
  * it. Not reentrant: what runs under it is the tables' own code, and a
@@ -1188,18 +1191,7 @@ int array_extent_bytes(char kind, int64_t rank, const int64_t *shape, int64_t *s
 ArrayData *array_of(void *v);
 void *pat_array_extern(int64_t kind, int64_t rank, const int64_t *shape, void *data, int64_t readonly, void (*release)(void *), void *ctx);
 int64_t bits_of_box(void *v, char kind);
-void *pat_list_map(void *self, Slot *args, int64_t nargs);
 void slot_put(Slot *items, char kind, int64_t i, Slot s);
-
-/* added by the cross-file fixup */
-void *pat_list_filter(void *self, Slot *args, int64_t nargs);
-void *pat_list_fold(void *self, Slot *args, int64_t nargs);
-void *pat_option_and_then(void *self, Slot *args, int64_t nargs);
-void *pat_option_map(void *self, Slot *args, int64_t nargs);
-void *pat_option_or_else(void *self, Slot *args, int64_t nargs);
-void *pat_result_and_then(void *self, Slot *args, int64_t nargs);
-void *pat_result_map(void *self, Slot *args, int64_t nargs);
-void *pat_result_map_err(void *self, Slot *args, int64_t nargs);
 
 /* added by the cross-file fixup */
 void pat_mem_report(void);

@@ -8785,6 +8785,115 @@ fn a_library_called_back_while_it_initialises() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// What tests/data/library/early.pat's `probe(n)` prints.
+fn probe_shows(n: i64) -> String {
+    format!("[{n}, c, true, none] [Some({n}), None] [Ok({n}), Err(no)] true ({n}, c, true)\ndrop {n}\n")
+}
+
+/// The runtime is ready at the first call that needs it, not when the
+/// process starts: a C constructor that calls an exported function before
+/// `main`, in a program (whose PAT_MEMSTATS counts the boxes made then)
+/// and in a host of the library, static and shared (fixed bug: when the
+/// constructor ran before the runtime's own, a segmentation fault).
+#[test]
+fn a_c_constructor_calls_an_export_before_main() {
+    let dir = library_dir("early");
+    let src = std::fs::read_to_string(dir.join("early.pat")).unwrap();
+    let src = src
+        .replace("class Seen:", "extern \"C\":\n    fn early_here() -> int\n\nclass Seen:")
+        .replace("    print(\"main\", probe(7))", "    unsafe:\n        print(\"main\", probe(7), early_here())");
+    std::fs::write(dir.join("linked.pat"), src).unwrap();
+    for c in [&["-c", "early.c", "-o", "early.o"][..], &["-DHOST", "-c", "early.c", "-o", "host.o"][..]] {
+        assert!(Command::new("cc").args(c).current_dir(&dir).status().unwrap().success());
+    }
+    assert!(Command::new("ar").args(["rcs", "libearly.a", "early.o"]).current_dir(&dir).status().unwrap().success());
+    let shared = if cfg!(target_os = "macos") { "libprobe.dylib" } else { "libprobe.so" };
+    let early = format!("{}early 6\n", probe_shows(5));
+    for flags in [&[][..], &["--release"][..]] {
+        let st = Command::new(env!("CARGO_BIN_EXE_patc"))
+            .args(["linked.pat", "--link", "early", "-o", "linked"])
+            .args(flags)
+            .env("LIBRARY_PATH", &dir)
+            .current_dir(&dir)
+            .output()
+            .unwrap();
+        assert!(st.status.success(), "{:?}: {}", flags, String::from_utf8_lossy(&st.stderr));
+        let run = Command::new(dir.join("linked")).env("PAT_MEMSTATS", "1").output().unwrap();
+        let err = String::from_utf8_lossy(&run.stderr).to_string();
+        assert!(run.status.success(), "{:?}: {} {}", flags, run.status, err);
+        assert_eq!(String::from_utf8_lossy(&run.stdout), format!("{}{}main 8 1\n", early, probe_shows(7)), "{:?}", flags);
+        assert!(err.contains(" class=2 "), "{:?}: {}", flags, err);
+        for lib in ["libprobe.a", shared] {
+            let mut args = vec!["early.pat", "--lib", "-o", lib];
+            args.extend(flags);
+            assert_eq!(library_run(&dir, &args, "host.o", lib), format!("{}{}host 7\n", early, probe_shows(6)), "{:?}", args);
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The nine list, Option and Result methods that take a closure, called by
+/// name on boxed receivers (tests/data/library/methods.c): the runtime
+/// registers them itself.
+#[test]
+fn the_closure_methods_are_in_the_method_table() {
+    let dir = library_dir("methods");
+    let want = probe_shows(4)
+        + "map [2, 3, 4]\nfilter [2, 3]\nfold 16\nmap Some(6)\nand_then Some(6)\nor_else 42\nmap Ok(8)\nmap_err Err(9)\nand_then Ok(8)\n";
+    for flags in [&[][..], &["--release"][..]] {
+        let mut args = vec!["early.pat", "--lib", "-o", "libprobe.a"];
+        args.extend(flags);
+        assert_eq!(library_run(&dir, &args, "methods.c", "libprobe.a"), want, "{:?}", args);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A `--web` module's exports work before `_start` as after it (fixed bug:
+/// a host that called one first read a small int as 0 and a char as no
+/// char). Skipped without node or the WASI toolchain.
+#[test]
+fn a_web_modules_export_is_called_first() {
+    if Command::new("node").arg("--version").output().map(|o| !o.status.success()).unwrap_or(true) {
+        eprintln!("no node: skipped");
+        return;
+    }
+    let dir = library_dir("web_first");
+    let st = Command::new(env!("CARGO_BIN_EXE_patc")).args(["early.pat", "-o", "e.wasm", "--target", "wasm", "--web"]).current_dir(&dir).output().unwrap();
+    let err = String::from_utf8_lossy(&st.stderr).to_string();
+    if !st.status.success() && (err.contains("needs a WASI sysroot") || err.contains("needs wasm-ld")) {
+        eprintln!("no WASI toolchain: skipped ({})", err.trim());
+        return;
+    }
+    assert!(st.status.success(), "{}", err);
+    // the module's writes to standard output, by the host's own fd_write
+    let run = r#"const fs = require("fs");
+let mem;
+const fd_write = (fd, iovs, n, out) => {
+  const v = new DataView(mem.buffer);
+  let done = 0;
+  for (let i = 0; i < n; i++) {
+    const p = v.getUint32(iovs + 8 * i, true), len = v.getUint32(iovs + 8 * i + 4, true);
+    fs.writeSync(fd, new Uint8Array(mem.buffer, p, len));
+    done += len;
+  }
+  v.setUint32(out, done, true);
+  return 0;
+};
+const zero = (a, b) => { const v = new DataView(mem.buffer); v.setUint32(a, 0, true); v.setUint32(b, 0, true); return 0; };
+const host = { fd_write, environ_sizes_get: zero, args_sizes_get: zero, fd_fdstat_get: (fd, p) => { new Uint8Array(mem.buffer, p, 24).fill(0); return 0; } };
+const wasi = new Proxy(host, { get: (h, k) => h[k] || (() => 0) });
+WebAssembly.compile(fs.readFileSync("e.wasm")).then(m => WebAssembly.instantiate(m, { wasi_snapshot_preview1: wasi })).then(x => {
+  mem = x.exports.memory;
+  fs.writeSync(1, x.exports.probe(5n) + "\n");
+  x.exports._start();
+  fs.writeSync(1, x.exports.probe(6n) + "\n");
+});"#;
+    let out = Command::new("node").arg("-e").arg(run).current_dir(&dir).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(String::from_utf8_lossy(&out.stdout), format!("{}6\n{}main 8\n{}7\n", probe_shows(5), probe_shows(7), probe_shows(6)), "{}", String::from_utf8_lossy(&out.stderr));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A Python module's top-level statements run at the first call of one of
 /// its functions, once. Skipped without python3-config.
 #[test]
