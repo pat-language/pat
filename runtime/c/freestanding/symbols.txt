@@ -3,10 +3,11 @@
 # other. tests/freestanding_core.rs compiles core.c for targets without an
 # operating system and compares the two sets both ways.
 #
-# A new line is a decision: every target without an operating system then
-# has to provide the function. runtime/c/internal.h says what each pat_*
-# function does; the others are the C library's, declared in the headers
-# beside this file.
+# support.c defines these functions but for those program.txt lists, which
+# are the program's boot code's to give. A new line is a decision: it needs
+# a definition in support.c, or one more function asked of every kernel.
+# runtime/c/internal.h says what each pat_* function does; the others are
+# the C library's, declared in the headers beside this file.
 
 # Memory. pat_usable_size: the room of a malloc'd block, 0 when not known.
 malloc
@@ -52,6 +53,8 @@ strtoll
 
 # A float's text: snprintf writes the digits of a given precision ("%.*e",
 # "%.*E", "%.*f", "%.17g"), strtod reads them back and reads float("1.5").
+# The value can be infinite: f"{x:.1%}" multiplies by 100 first, past the
+# largest double for a large x ("inf"). The core writes a NaN by itself.
 snprintf
 strtod
 

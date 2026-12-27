@@ -1,0 +1,24 @@
+# What a program for a target without an operating system is linked with
+# (`patc --target aarch64-none`): the functions its boot code gives the
+# static library patc writes, one a line. Every other symbol of the library
+# is defined in it. tests/freestanding_target.rs compares the two, both
+# ways.
+
+# Memory, as C has them: blocks aligned to 16 bytes, NULL when there is no
+# room.
+malloc
+calloc
+realloc
+free
+
+# void pat_console_write(int64_t which, const char *bytes, int64_t n):
+# which is 1 for standard output, 2 for standard error after what was
+# written to standard output (n may be 0), 3 for standard error.
+pat_console_write
+
+# _Noreturn void pat_exit_now(int64_t code): the program ends.
+pat_exit_now
+
+# _Noreturn void pat_panic_end(char *text): the program ends by a panic,
+# its message in text. The drops of the values in use have run.
+pat_panic_end

@@ -1,0 +1,52 @@
+# What a program's object alone (`patc --target aarch64-none -o prog.o`)
+# can need besides the functions of core.c (symbols.txt has what those
+# need in turn), math.c, erfinv.c and CORE-MATH: one a line. A program
+# needs those it uses; the static library (`-o prog.a`) has them all but
+# program.txt's. tests/freestanding_target.rs holds the objects of its
+# programs to this list.
+
+# The boot code's (program.txt).
+malloc
+calloc
+realloc
+free
+pat_console_write
+
+# support.c's entry points: whether pointers are checked, which pat_init
+# asks; what the wrapper of an `export` function calls first and last;
+# `exit`.
+pat_ptr_debug_flag
+pat_ensure_init
+pat_export_leave
+pat_exit
+
+# Bytes and text: the library's calls, and the compiler's for a copy or a
+# fill.
+memcpy
+memmove
+memset
+memcmp
+bcmp
+memchr
+strlen
+
+# Rounded float functions, correctly rounded or exact. AArch64 has an
+# instruction for each and calls none; x86_64-none calls them. sqrt is an
+# instruction on both.
+floor
+ceil
+trunc
+round
+roundeven
+nearbyint
+rint
+fma
+floorf
+ceilf
+truncf
+roundf
+roundevenf
+nearbyintf
+rintf
+fmaf
+fmod
