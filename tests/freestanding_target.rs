@@ -1213,3 +1213,92 @@ def main():
         }
     }
 }
+
+/// An exported function without a result, and a function of the program's
+/// that only statements call, make no `none` and release none. One whose
+/// result is used (bound, or called through a value) returns it.
+#[test]
+fn a_function_without_a_result_makes_no_none() {
+    let dir = Dir::new("no_result");
+    let file = dir.0.join("n.pat");
+    let src = r#""""Functions without a result."""
+
+extern "C":
+    fn put(c: int) -> none
+
+var count = 0
+
+def steps(n: int) -> none:
+    """Too large a recursion to inline.
+
+    n: how many.
+    """
+    if n > 3:
+        steps(n - 1)
+        steps(n - 2)
+        return
+    unsafe:
+        put(n)
+        put(n + 1)
+
+def used(n: int) -> none:
+    """The same, its result used below.
+
+    n: how many.
+    """
+    if n > 3:
+        used(n - 1)
+        used(n - 2)
+        return
+    unsafe:
+        put(n)
+
+export def plain(n: int) -> none:
+    """A store and a call.
+
+    n: a number.
+    """
+    count += 1
+    unsafe:
+        put(n)
+
+export def walk(n: int) -> none:
+    """A recursion through the pat function.
+
+    n: how many.
+    """
+    if n > 0:
+        walk(n - 1)
+        steps(n)
+        walk(n - 2)
+
+export def early(n: int) -> none:
+    """A return ahead of the end.
+
+    n: a number.
+    """
+    if n > 5:
+        return
+    plain(n)
+
+def main():
+    """Run."""
+    plain(3)
+    x = used(5)
+    f = used
+    f(2)
+    print(x, count)
+    walk(3)
+"#;
+    std::fs::write(&file, src).unwrap();
+    for target in ["aarch64-none", "x86_64-none"] {
+        let obj = dir.0.join("n.o");
+        patc(target, &file, &obj, &[]).unwrap();
+        let bytes = std::fs::read(&obj).unwrap();
+        for f in ["plain", "walk", "early", "walk__pat", "steps$pat"] {
+            let r = references(&bytes, f);
+            assert!(!r.contains("pat_box_none") && !r.contains("pat_release"), "{} for {}: {:?}", f, target, r);
+        }
+        assert!(references(&bytes, "used$pat").contains("pat_box_none"), "{}", target);
+    }
+}

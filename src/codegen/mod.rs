@@ -3659,6 +3659,38 @@ pub(crate) fn global_consts(stmts: &[crate::mir::MirStmt], top: &[crate::mir::Mi
     consts
 }
 
+/// The functions among `none` (top-level ones that return none) whose
+/// result nothing uses: every mention of the name is a statement that calls
+/// it, or the C wrapper of an exported one. `main`'s goes to the runtime.
+pub(crate) fn statement_only(stmts: &[crate::mir::MirStmt], none: &std::collections::HashSet<String>) -> std::collections::HashSet<String> {
+    use crate::mir::{MirExprKind as K, MirStmtKind as S};
+    let mut mentions: std::collections::HashMap<&str, i64> = none.iter().map(|n| (n.as_str(), 0)).collect();
+    mentions.remove("main");
+    let mut count = |n: &str, by: i64| {
+        if let Some(c) = mentions.get_mut(n) {
+            *c += by;
+        }
+    };
+    for s in stmts {
+        crate::mir_expr::each_stmt_expr(s, &mut |e| match &e.kind {
+            K::Name(n) | K::Move { name: n } | K::ClosureNew { func: n, .. } => count(n, 1),
+            _ => {}
+        });
+        crate::mir_expr::each_stmt(s, &mut |s| match &s.kind {
+            S::Expr { expr } => {
+                if let K::Call { func, .. } = &expr.kind {
+                    if let K::Name(n) = &func.kind {
+                        count(n, -1);
+                    }
+                }
+            }
+            S::BorrowRef { from, .. } | S::Move { from, .. } => count(from, 1),
+            _ => {}
+        });
+    }
+    mentions.into_iter().filter(|(_, c)| *c == 0).map(|(n, _)| n.to_string()).collect()
+}
+
 /// The top-level bindings without `var` to a constant expression (`fold`),
 /// each name bound once in the program's top level, its nested blocks
 /// included: the place of the statement in `top` and the value's literal.

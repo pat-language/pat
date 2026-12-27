@@ -344,7 +344,8 @@ fn build_program<M: Module>(
         library_pending: None,
         library_slow: HashSet::new(),
         library_capped: HashSet::new(),
-        void_library_fn: false,
+        void_fn: false,
+        func_void: std::collections::HashSet::new(),
         pointer_type,
         rt,
         reuse,
@@ -494,12 +495,17 @@ fn build_program<M: Module>(
             if defaults.iter().any(|d| d != "[]") {
                 cg.func_param_defaults.insert(f.name.clone(), format!("[{}]", defaults.join(",")));
             }
-            if f.ret.is_none() && f.throws.is_empty() && !f.is_async {
+            // (an exported function keeps its `-> none`)
+            let no_result = matches!(&f.ret, None) || matches!(&f.ret, Some(crate::ast::TypeExpr::Name(n)) if n == "none");
+            if no_result && f.throws.is_empty() && !f.is_async {
                 cg.func_none.insert(f.name.clone());
             }
             let abi = cg.fn_abi(f, !f.throws.is_empty());
             cg.func_sigs.insert(f.name.clone(), abi);
         }
+    }
+    if crate::codegen::build_ctx().boot_code {
+        cg.func_void = crate::codegen::statement_only(&module.stmts, &cg.func_none);
     }
     // every class/enum method, declared up front: a method call on a
     // receiver of known type is a direct call (forward references too)
@@ -1205,9 +1211,10 @@ struct Codegen<M: Module> {
     /// the functions of a domain module (std.plot, std.dataframe...):
     /// inlined into their callers only when small (INLINE_CAP)
     library_capped: HashSet<u32>,
-    /// the function being built is the library's and returns nothing:
-    /// only a statement calls it (src/mir_lib.rs), it returns 0, no none
-    void_library_fn: bool,
+    /// the function being built returns nothing and only statements call
+    /// it: a library's (src/mir_lib.rs), one of `func_void`; it returns
+    /// 0, no none
+    void_fn: bool,
     pointer_type: crate::lir::Ty,
     rt: RuntimeFns,
     /// pat function name → Cranelift function id
@@ -1215,6 +1222,9 @@ struct Codegen<M: Module> {
     /// the top-level functions declared without a result (they return
     /// none: the immortal none, which needs no release)
     func_none: std::collections::HashSet<String>,
+    /// those among them that only statements call, in a program without an
+    /// operating system (codegen::statement_only)
+    func_void: std::collections::HashSet<String>,
     /// class name → field names (for construction)
     classes: HashMap<String, Vec<String>>,
     /// variant name → (enum name, payload arity) — for construction
@@ -6265,9 +6275,9 @@ impl<M: Module> Codegen<M> {
         abi: &(Vec<Repr>, Repr),
     ) -> Result<(), String> {
         let _ = clif_name;
-        let saved_void = std::mem::replace(&mut self.void_library_fn, is_library_fn(&f.name) && f.ret.is_none() && !returns_result);
+        let saved_void = std::mem::replace(&mut self.void_fn, is_library_fn(&f.name) && f.ret.is_none() && !returns_result || self.func_void.contains(&f.name));
         let r = self.define_function_body(f, func_id, returns_result, mut_ref_by_addr, abi).map_err(|e| format!("{} (in {})", e, f.name));
-        self.void_library_fn = saved_void;
+        self.void_fn = saved_void;
         r
     }
 
@@ -6485,7 +6495,7 @@ impl<M: Module> Codegen<M> {
             // none, a raw one zero (the checker guarantees a typed
             // function returns a value)
             self.emit_drops_all(&mut builder)?;
-            let v = if abi.1 == Repr::Boxed && self.void_library_fn {
+            let v = if abi.1 == Repr::Boxed && self.void_fn {
                 builder.ins().iconst(types::I64, 0)
             } else if abi.1 == Repr::Boxed {
                 let none = self.call_rt1(&mut builder, self.rt.box_none, &[])?;
@@ -7459,9 +7469,7 @@ impl<M: Module> Codegen<M> {
             }
             builder.ins().return_(&[r]);
         } else if ret == FfiKind::None {
-            if rtv.repr == Repr::Boxed {
-                self.release(&mut builder, r)?;
-            }
+            // (nothing to release: none is immortal)
             if boot_code && crate::codegen::freestanding_noreturn(crate::codegen::export_symbol(&f.name)) {
                 // C's callers have nothing after the call
                 builder.ins().trap(crate::lir::compat::TrapCode::unwrap_user(1));
@@ -8196,7 +8204,7 @@ impl<M: Module> Codegen<M> {
                         }
                     }
                     None => {
-                        if ret == Repr::Boxed && self.void_library_fn {
+                        if ret == Repr::Boxed && self.void_fn {
                             builder.ins().iconst(types::I64, 0)
                         } else if ret == Repr::Boxed {
                             self.call_rt1(builder, self.rt.box_none, &[])?
