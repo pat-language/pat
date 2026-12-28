@@ -8814,6 +8814,78 @@ async def main() throws IoError:
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A child's arguments and variables reach it one by one, whatever bytes
+/// they hold; a NUL in one, a name that is empty or has an `=`, is an
+/// IoError, by std.process in every mode and by std.pty.
+#[test]
+fn a_childs_arguments_hold_any_byte_in_every_mode() {
+    let src = r#""""Arguments of any bytes."""
+
+from std.process import run_process, start_process
+
+
+
+
+def main() throws IoError:
+    """Run.
+
+    throws IoError: no.
+    """
+    var odd = ["printf", "[%s]", "a\x1fb", "", "c\nd", "é\x01\x7f", "\x1f", ""]
+    var r = run_process(odd)?
+    print(r.out == "[a\x1fb][][c\nd][é\x01\x7f][\x1f][]", [r.err])
+    var en = run_process(["sh", "-c", "printf '%s|%s|%s' \"$A\" \"$B\" \"$C\""], env = {"A": "1\x1fB=2", "B": "", "C": "x=y"})?
+    print(en.out == "1\x1fB=2||x=y", run_process(["printf", "ok"])?.out, run_process([""]))
+    for argv in [["a\0b"], ["true", "x", "y\0"], ["true"]]:
+        match start_process(argv, cwd = "/\0x" if len(argv) == 1 else ""):
+            case Ok(_):
+                print("started")
+            case Err(e):
+                print([e.message()])
+    for env in [{"": "x"}, {"A=B": "x"}, {"A\0": "x"}, {"A": "x\0y"}]:
+        match run_process(["true"], env = env):
+            case Ok(_):
+                print("started")
+            case Err(e):
+                print([e.message()])
+"#;
+    let refused = "[start_process: the program's name holds a NUL]\n[start_process: argument 2 holds a NUL]\n[start_process: cwd holds a NUL]\n\
+        [start_process: bad name for a variable of env: ``]\n[start_process: bad name for a variable of env: `A=B`]\n\
+        [start_process: a variable's name in env holds a NUL]\n[start_process: the value of `A` in env holds a NUL]\n";
+    let want = format!("true []\ntrue ok Err(IoError(\"start : No such file or directory (os error 2)\"))\n{}", refused);
+    runs_in_every_mode("child_args", src, &want);
+    // the interpreter has no std.pty
+    let dir = std::env::temp_dir().join(format!("pat_cli_pty_args_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let pty = r#""""The same on a terminal."""
+
+from std.pty import start_pty
+
+async def main() throws IoError:
+    """Start two.
+
+    throws IoError: one does not start.
+    """
+    var t = start_pty(["sh", "-c", "printf '%s,' \"$A\" \"$@\"", "sh", "a\x1fb", "", "c"], env = {"A": "1\x1fB=2"})?
+    var text = ""
+    while true:
+        var piece = await t.read(1000)
+        if piece == "":
+            break
+        text += piece
+    print(text == "1\x1fB=2,a\x1fb,,c,", t.wait())
+    match start_pty(["true", "\0"]):
+        case Ok(_):
+            print("started")
+        case Err(e):
+            print(e.message())
+"#;
+    std::fs::write(dir.join("p.pat"), pty).unwrap();
+    let (ok, out, err) = pat(&dir, &["run", "p.pat"]);
+    assert!(ok && out == "true 0\nstart_pty: argument 1 holds a NUL\n", "{}{}", out, err);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// `spawn_local(fut)` starts a future beside the caller on the running
 /// event loop (a server's connections); its handle, awaited, gives the
 /// result; a failure nobody awaits is reported on stderr; outside an

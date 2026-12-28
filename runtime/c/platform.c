@@ -4329,39 +4329,37 @@ extern char **environ;
 int posix_spawn_file_actions_addchdir_np(posix_spawn_file_actions_t *__restrict, const char *__restrict);
 #endif
 
-/* The environment of a child: this process's, the `K=V` entries of
- * `env` (joined with \x1f) set over it. NULL-terminated; the caller
- * frees the array, the strings are environ's and env_copy's. */
-static char **proc_env(char *env_copy) {
-    size_t n = 0, m = 0;
+/* The `n` strings of `text`, each ended by a NUL: a NULL-terminated array
+ * of them, which the caller frees. */
+static char **text_items(const char *text, int64_t n) {
+    char **items = (char **)calloc((size_t)n + 1, sizeof(char *));
+    if (!items) pat_panic_msg("out of memory");
+    for (int64_t i = 0; i < n; i++) {
+        items[i] = (char *)text;
+        text += strlen(text) + 1;
+    }
+    return items;
+}
+
+/* The environment of a child: this process's, the `m` entries `K=V` of
+ * `env` (text_items) set over it. NULL-terminated; the caller frees the
+ * array, the strings are environ's and env's. */
+static char **proc_env(const char *env, int64_t m) {
+    size_t n = 0;
     while (environ[n]) n++;
-    if (*env_copy) {
-        m = 1;
-        for (const char *p = env_copy; *p; p++)
-            if (*p == '\x1f') m++;
-    }
-    char **over = (char **)calloc(m + 1, sizeof(char *));
-    char **envp = (char **)calloc(n + m + 1, sizeof(char *));
-    if (!over || !envp) pat_panic_msg("out of memory");
-    if (m) {
-        size_t k = 0;
-        over[k++] = env_copy;
-        for (char *p = env_copy; *p; p++)
-            if (*p == '\x1f') {
-                *p = 0;
-                over[k++] = p + 1;
-            }
-    }
+    char **over = text_items(env, m);
+    char **envp = (char **)calloc(n + (size_t)m + 1, sizeof(char *));
+    if (!envp) pat_panic_msg("out of memory");
     size_t k = 0;
     for (size_t i = 0; i < n; i++) {
         const char *eq = strchr(environ[i], '=');
         size_t klen = eq ? (size_t)(eq - environ[i]) : strlen(environ[i]);
         int replaced = 0;
-        for (size_t j = 0; j < m && !replaced; j++)
+        for (int64_t j = 0; j < m && !replaced; j++)
             replaced = strncmp(over[j], environ[i], klen) == 0 && over[j][klen] == '=';
         if (!replaced) envp[k++] = environ[i];
     }
-    for (size_t j = 0; j < m; j++) envp[k++] = over[j];
+    for (int64_t j = 0; j < m; j++) envp[k++] = over[j];
     free(over);
     return envp;
 }
@@ -4703,10 +4701,11 @@ static void cloexec_all_but(const int64_t *keep, int64_t nkeep) {
 }
 #endif
 
-/* Start `args` (the arguments, separated by \x1f) in `cwd` ("": the
- * current directory), its stdin, stdout and stderr on pipes: out[0] its
- * pid, out[1] the write end of its stdin, out[2] and out[3] the read
- * ends of its stdout and stderr (close-on-exec in this process). The
+/* Start `args` (text_items: out[0] of them) in `cwd` ("": the current
+ * directory) with the variables of `env` (proc_env: out[1] of them), its
+ * stdin, stdout and stderr on pipes: out[0] becomes its pid, out[1] the
+ * write end of its stdin, out[2] and out[3] the read ends of its stdout
+ * and stderr (close-on-exec in this process). The
  * child gets the `nkeep` descriptors of `keep` under the same numbers,
  * and no other besides its standard streams (POSIX_SPAWN_CLOEXEC_DEFAULT
  * on macOS; elsewhere every other descriptor is marked close-on-exec
@@ -4716,19 +4715,8 @@ static void cloexec_all_but(const int64_t *keep, int64_t nkeep) {
  * error, not the end of the program. The child has its default. */
 static int64_t proc_spawn(const char *args, const char *cwd, const char *env, const int64_t *keep, int64_t nkeep, int64_t *out, int group) {
     signal(SIGPIPE, SIG_IGN);
-    size_t n = 1;
-    for (const char *p = args; *p; p++)
-        if (*p == '\x1f') n++;
-    char *copy = strdup(args);
-    char **argv = (char **)calloc(n + 1, sizeof(char *));
-    if (!copy || !argv) pat_panic_msg("out of memory");
-    size_t k = 0;
-    argv[k++] = copy;
-    for (char *p = copy; *p; p++)
-        if (*p == '\x1f') {
-            *p = 0;
-            argv[k++] = p + 1;
-        }
+    char **argv = text_items(args, out[0]);
+    int64_t nenv = out[1];
     int in[2] = {-1, -1}, o[2] = {-1, -1}, e[2] = {-1, -1};
     pthread_mutex_lock(&g_spawn_mu);
     if (pipe(in) || pipe(o) || pipe(e)) {
@@ -4740,7 +4728,6 @@ static int64_t proc_spawn(const char *args, const char *cwd, const char *env, co
             if (e[i] >= 0) close(e[i]);
         }
         free(argv);
-        free(copy);
         return err;
     }
     fcntl(in[1], F_SETFD, FD_CLOEXEC);
@@ -4790,12 +4777,9 @@ static int64_t proc_spawn(const char *args, const char *cwd, const char *env, co
 #pragma clang diagnostic pop
 #endif
     pid_t pid = 0;
-    char *env_copy = strdup(env ? env : "");
-    if (!env_copy) pat_panic_msg("out of memory");
-    char **envp = proc_env(env_copy);
+    char **envp = proc_env(env, nenv);
     int rc = posix_spawnp(&pid, argv[0], &fa, &attr, argv, envp);
     free(envp);
-    free(env_copy);
     posix_spawn_file_actions_destroy(&fa);
     posix_spawnattr_destroy(&attr);
     close(in[0]);
@@ -4803,7 +4787,6 @@ static int64_t proc_spawn(const char *args, const char *cwd, const char *env, co
     close(e[1]);
     pthread_mutex_unlock(&g_spawn_mu);
     free(argv);
-    free(copy);
     if (rc) {
         close(in[1]);
         close(o[0]);
@@ -4826,12 +4809,6 @@ int64_t pat_proc_spawn_fds(const char *args, const char *cwd, const char *env, c
  * with a time limit: its kill reaches what the child started). */
 int64_t pat_proc_spawn_group(const char *args, const char *cwd, const char *env, const int64_t *keep, int64_t nkeep, int64_t *out) {
     return proc_spawn(args, cwd, env, keep, nkeep, out, 1);
-}
-
-/* pat_proc_spawn_fds passing no descriptor: the signature programs that
- * declare the runtime's spawn themselves were written against. */
-int64_t pat_proc_spawn(const char *args, const char *cwd, const char *env, int64_t *out) {
-    return pat_proc_spawn_fds(args, cwd, env, NULL, 0, out);
 }
 
 /* wait for a child: its exit status, 128 + the signal that ended it, or
@@ -5066,35 +5043,23 @@ static char *pty_find_program(const char *name) {
     }
 }
 
-/* Start `args` (separated by \x1f) on a new pseudo-terminal of `cols`
+/* Start `args` (text_items: out[0] of them) on a new pseudo-terminal of `cols`
  * x `rows`, in `cwd` ("": the current directory), with this process's
- * environment and the `K=V` entries of `env` (separated by \x1f) set
- * over it. The child leads a new session whose controlling terminal is
+ * environment and the out[1] variables of `env` set
+ * over it (proc_env). The child leads a new session whose controlling terminal is
  * the pty, its stdin, stdout and stderr on it, the signals at their
- * defaults. out[0] its pid, out[1] the pty's controller side
+ * defaults. out[0] becomes its pid, out[1] the pty's controller side
  * (non-blocking, close-on-exec), out[2] and out[3] the read and write
  * ends of its stop pipe (a byte written there ends the waits of
  * pat_pty_wait). 0, or the errno (a program that does
  * not start: its exec's errno, carried back on a close-on-exec pipe). */
 int64_t pat_pty_start(const char *args, int64_t cols, int64_t rows, const char *cwd, const char *env, int64_t *out) {
-    size_t n = 1;
-    for (const char *p = args; *p; p++)
-        if (*p == '\x1f') n++;
-    char *copy = strdup(args);
-    char **argv = (char **)calloc(n + 1, sizeof(char *));
-    if (!copy || !argv) pat_panic_msg("out of memory");
-    size_t k = 0;
-    argv[k++] = copy;
-    for (char *p = copy; *p; p++)
-        if (*p == '\x1f') {
-            *p = 0;
-            argv[k++] = p + 1;
-        }
+    char **argv = text_items(args, out[0]);
+    int64_t nenv = out[1];
     int err = 0;
     char *prog = pty_find_program(argv[0]);
     if (!prog) err = ENOENT;
     int master = -1, slave = -1, pipefd[2] = {-1, -1}, stop[2] = {-1, -1};
-    char *env_copy = NULL;
     char **envp = NULL;
     pthread_mutex_lock(&g_spawn_mu);
     int spawn_locked = 1;
@@ -5131,9 +5096,7 @@ int64_t pat_pty_start(const char *args, int64_t cols, int64_t rows, const char *
         fcntl(stop[0], F_SETFD, FD_CLOEXEC);
         fcntl(stop[1], F_SETFD, FD_CLOEXEC);
         fcntl(stop[1], F_SETFL, fcntl(stop[1], F_GETFL) | O_NONBLOCK);
-        env_copy = strdup(env ? env : "");
-        if (!env_copy) pat_panic_msg("out of memory");
-        envp = proc_env(env_copy);
+        envp = proc_env(env, nenv);
         pid_t pid = fork();
         if (pid == 0) {
             /* the child: only calls that are safe after fork */
@@ -5201,10 +5164,8 @@ int64_t pat_pty_start(const char *args, int64_t cols, int64_t rows, const char *
         fcntl(master, F_SETFL, fl | O_NONBLOCK);
     }
     free(envp);
-    free(env_copy);
     free(prog);
     free(argv);
-    free(copy);
     return err;
 }
 

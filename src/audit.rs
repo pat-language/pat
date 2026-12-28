@@ -177,10 +177,9 @@ pub const STD_METHODS: &[(&str, Option<&str>, &[Cap])] = &[
 
 /// The C functions the runtime library declares that reach outside the
 /// process: what a direct call of a library internal (`__fs_remove`,
-/// `__c_pat_proc_spawn`) is followed down to. A `pat_gpu_` prefix is
+/// `__c_pat_proc_spawn_fds`) is followed down to. A `pat_gpu_` prefix is
 /// the GPU's.
 const C_FNS: &[(&str, &[Cap])] = &[
-    ("pat_proc_spawn", &[Process]),
     ("pat_proc_spawn_fds", &[Process]),
     ("pat_proc_spawn_group", &[Process]),
     ("pat_proc_communicate", &[Process]),

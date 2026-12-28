@@ -15,8 +15,8 @@ three standard streams and the descriptors of `pass_fds`, nothing else
 single-use secret that the programs it starts in turn do not get."""
 
 extern "C":
-    fn __c_pat_proc_spawn_fds(args: str, cwd: str, env: str, keep: ptr[int], nkeep: int, out: ptr[int]) -> int
-    fn __c_pat_proc_spawn_group(args: str, cwd: str, env: str, keep: ptr[int], nkeep: int, out: ptr[int]) -> int
+    fn __c_pat_proc_spawn_fds(args: ptr[uint8], cwd: str, env: ptr[uint8], keep: ptr[int], nkeep: int, out: ptr[int]) -> int
+    fn __c_pat_proc_spawn_group(args: ptr[uint8], cwd: str, env: ptr[uint8], keep: ptr[int], nkeep: int, out: ptr[int]) -> int
     fn __c_pat_proc_communicate(pid: int, io: ptr[int], out: ptr[int]) -> int
     fn __c_pat_proc_wait_for(pid: int, ms: int) -> int
     fn __c_free(p: ptr[uint8])
@@ -154,17 +154,42 @@ class ProcessOutput:
     out: str
     err: str
 
-def __env_text(env: dict[str, str]) -> str:
-    """The variables a child gets over this process's environment, as
-    pat_proc_spawn reads them (`K=V` joined with \\x1f).
+def __proc_texts(parts: list[str]) -> str:
+    """Strings one after the other, each ended by a NUL: a child's
+    arguments, or its variables, as the C platform layer reads them
+    (std.process, std.pty).
 
-    env: the variables.
+    parts: the strings (none holds a NUL).
     returns: the text.
     """
-    var parts: list[str] = []
-    for k in env.keys():
-        parts.append(k + "=" + env[k])
-    return "\x1f".join(parts)
+    var text = ""
+    for p in parts:
+        text += p
+        text += "\0"
+    return text
+
+def __proc_refused(argv: list[str], cwd: str, env: dict[str, str]) -> Option[str]:
+    """Why a child cannot be given what it is started with, which C's
+    strings carry: a NUL ends one, and a variable's name ends at its `=`.
+
+    argv: the program and its arguments.
+    cwd: its working directory.
+    env: its variables.
+    returns: the reason, or None.
+    """
+    for i, a in enumerate(argv):
+        if a.contains("\0"):
+            return Some("the program's name holds a NUL" if i == 0 else f"argument {i} holds a NUL")
+    if cwd.contains("\0"):
+        return Some("cwd holds a NUL")
+    for k, v in env.items():
+        if k.contains("\0"):
+            return Some("a variable's name in env holds a NUL")
+        if k == "" or k.contains("="):
+            return Some(f"bad name for a variable of env: `{k}`")
+        if v.contains("\0"):
+            return Some(f"the value of `{k}` in env holds a NUL")
+    return None
 
 def __os_error(what: str, rc: int) -> IoError:
     """An IoError of an errno, as Rust's io::Error words it.
@@ -213,17 +238,39 @@ def __proc_spawn(
     for fd in pass_fds:
         if fd < 3:
             return Err(IoError(f"start {argv[0]}: pass_fds holds {fd}, a standard stream"))
-    var joined = "\x1f".join(argv)
+    match __proc_refused(argv, cwd, env):
+        case Some(why):
+            return Err(IoError("start_process: " + why))
+        case None:
+            pass
+    var args = __proc_texts(argv)
+    var vars = __proc_texts([f"{k}={v}" for k, v in env.items()])
     unsafe:
         var out: ptr[int] = alloc(4)
+        out[0] = len(argv)
+        out[1] = len(env)
         var keep: ptr[int] = alloc(len(pass_fds) + 1)
         for i in range(len(pass_fds)):
             keep[i] = pass_fds[i]
         var rc = 0
         if group:
-            rc = __c_pat_proc_spawn_group(joined, cwd, __env_text(env), keep, len(pass_fds), out)
+            rc = __c_pat_proc_spawn_group(
+                args.text_ptr(),
+                cwd,
+                vars.text_ptr(),
+                keep,
+                len(pass_fds),
+                out,
+            )
         else:
-            rc = __c_pat_proc_spawn_fds(joined, cwd, __env_text(env), keep, len(pass_fds), out)
+            rc = __c_pat_proc_spawn_fds(
+                args.text_ptr(),
+                cwd,
+                vars.text_ptr(),
+                keep,
+                len(pass_fds),
+                out,
+            )
         keep.free()
         if rc != 0:
             out.free()

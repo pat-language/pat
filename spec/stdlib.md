@@ -1698,7 +1698,11 @@ runtime's C functions).
   `POSIX_SPAWN_CLOEXEC_DEFAULT` on macOS, every other descriptor marked
   close-on-exec first on Linux). A descriptor of `pass_fds` that is not
   open is `IoError("start x: Bad file descriptor (os error 9)")`; one
-  under 3, a standard stream, is an `IoError` too
+  under 3, a standard stream, is an `IoError` too. An argument or a
+  variable's value reaches the child whole, whatever its bytes; a NUL,
+  which C's strings cannot hold, in one of them or in `cwd` is
+  `IoError("start_process: argument 2 holds a NUL")`, and a variable's
+  name is not empty and has no `=`
 - `Process`: `stdin`, `stdout`, `stderr` (`File`s), `pid`
   - `send(self, text: str) -> Result[none, IoError]` — write to its stdin
     and flush (a plain `stdin.write` stays in the buffer): a line sent,
@@ -1855,7 +1859,8 @@ resize and SIGINT when ^C is typed.
   environment and `env` set over it (`TERM` among them: the program
   reads it to know what the terminal understands); the signals at their
   defaults. A program that does not start is `IoError("start x: No such
-  file or directory (os error 2)")`
+  file or directory (os error 2)")`; the arguments and variables are held
+  to `start_process`'s rules
 - `Pty`: `pid`
   - `read(n: int) -> Future[str]` — up to `n` bytes of what the program
     wrote (`""` at the end: the program closed the terminal, it ended);

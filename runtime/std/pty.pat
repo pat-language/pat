@@ -1,5 +1,5 @@
 # names: start_pty Pty
-# calls: fs fmt sync
+# calls: fs fmt sync process
 """std.pty for the compiled modes: a program on a pseudo-terminal, as a
 terminal emulator runs a shell. The C platform layer opens the pty and
 starts the program (`pat_pty_start`: fork, a new session whose
@@ -10,7 +10,7 @@ loop as a socket's do: an operation that would block suspends the
 running coroutine until the pty is ready."""
 
 extern "C":
-    fn __c_pat_pty_start(args: str, cols: int, rows: int, cwd: str, env: str, out: ptr[int]) -> int
+    fn __c_pat_pty_start(args: ptr[uint8], cols: int, rows: int, cwd: str, env: ptr[uint8], out: ptr[int]) -> int
     fn __c_pat_pty_resize(fd: int, cols: int, rows: int) -> int
     fn __c_pat_pty_read(fd: int, buf: ptr[uint8], n: int) -> int
     fn __c_pat_pty_write(fd: int, buf: ptr[uint8], n: int) -> int
@@ -339,18 +339,6 @@ async def __pty_write_bytes(fd: int, stop: int, b: list[uint8]) -> none throws I
         if e != 0:
             raise __pty_error("write", e)
 
-def __pty_env_text(env: dict[str, str]) -> str:
-    """The variables the program gets over this process's environment,
-    as pat_pty_start reads them (`K=V` joined with \\x1f).
-
-    env: the variables.
-    returns: the text.
-    """
-    var parts: list[str] = []
-    for k in env.keys():
-        parts.append(k + "=" + env[k])
-    return "\x1f".join(parts)
-
 def start_pty(
     argv: list[str],
     cols: int = 80,
@@ -374,10 +362,18 @@ def start_pty(
     """
     if len(argv) == 0:
         return Err(IoError("start_pty: no program"))
-    var joined = "\x1f".join(argv)
+    match __proc_refused(argv, cwd, env):
+        case Some(why):
+            return Err(IoError("start_pty: " + why))
+        case None:
+            pass
+    var args = __proc_texts(argv)
+    var vars = __proc_texts([f"{k}={v}" for k, v in env.items()])
     unsafe:
         var out: ptr[int] = alloc(4)
-        var rc = __c_pat_pty_start(joined, cols, rows, cwd, __pty_env_text(env), out)
+        out[0] = len(argv)
+        out[1] = len(env)
+        var rc = __c_pat_pty_start(args.text_ptr(), cols, rows, cwd, vars.text_ptr(), out)
         if rc != 0:
             out.free()
             return Err(__pty_error("start " + argv[0], rc))
