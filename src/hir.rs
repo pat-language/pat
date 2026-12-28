@@ -2328,6 +2328,7 @@ impl Renamer<'_> {
                 }
             }
             TypeExpr::Const(_) => {}
+            TypeExpr::Expr(e) => crate::ast::map_const_names(e, &mut |n| self.type_name(n)),
             TypeExpr::Constrained { base, .. } => self.ty(base),
         }
     }

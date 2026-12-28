@@ -204,7 +204,7 @@ struct FnText<'a> {
 impl FnText<'_> {
     /// The `!tbaa` suffix of an access of a memory class ("" for any).
     fn tbaa(&mut self, region: u8) -> String {
-        if region == 0 || region == crate::lir::PTR_ELEMENT || region == crate::lir::VOLATILE {
+        if region == 0 || region == crate::lir::PTR_ELEMENT || region == crate::lir::VOLATILE || region == crate::lir::PTR_PACKED {
             return String::new();
         }
         for n in TBAA_NODES {
@@ -227,7 +227,7 @@ impl FnText<'_> {
         if region == crate::lir::VOLATILE {
             return (" volatile", format!(", align {}", t.natural_align()));
         }
-        if !self.m.natural {
+        if !self.m.natural || region == crate::lir::PTR_PACKED {
             return ("", ", align 1".to_string());
         }
         let align = format!(", align {}", t.natural_align());

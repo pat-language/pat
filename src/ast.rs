@@ -259,6 +259,7 @@ pub fn type_expr_name(t: &TypeExpr) -> String {
         TypeExpr::Tuple(_) => "tuple".to_string(),
         TypeExpr::Function { .. } => "fn".to_string(),
         TypeExpr::Const(v) => v.to_string(),
+        TypeExpr::Expr(e) => const_text(e),
         TypeExpr::Constrained { base, .. } => type_expr_name(base),
     }
 }
@@ -617,6 +618,48 @@ pub enum TypeExpr {
     /// base type for the checker; frameworks validate them): each
     /// constraint's name and its value as JSON (`1`, `"^a+$"`)
     Constrained { base: Box<TypeExpr>, constraints: Vec<(String, String)> },
+    /// a constant expression as a type argument, other than a literal or
+    /// a name: the length of a `@c_layout` class's `array[T, N * 2]`
+    Expr(Box<Expr>),
+}
+
+/// A constant expression as it is written.
+pub fn const_text(e: &Expr) -> String {
+    match &e.kind {
+        ExprKind::Int(i) => i.to_string(),
+        ExprKind::Str { value, .. } => format!("{:?}", value),
+        ExprKind::Name(n) => n.clone(),
+        ExprKind::Paren(x) => format!("({})", const_text(x)),
+        ExprKind::UnaryOp { op, operand: e } => format!("{}{}", match op { UnOp::Neg => "-", UnOp::Pos => "+", UnOp::BitNot => "~" }, const_text(e)),
+        ExprKind::BinOp { op, left: l, right: r } => format!("{} {} {}", const_text(l), op.symbol(), const_text(r)),
+        ExprKind::Call { func, args, .. } => format!("{}({})", const_text(func), args.iter().map(const_text).collect::<Vec<_>>().join(", ")),
+        ExprKind::Attr { value, name } => format!("{}.{}", const_text(value), name),
+        _ => "...".to_string(),
+    }
+}
+
+/// Every name a constant expression reads (its operands and calls),
+/// rewritten by `f`.
+pub fn map_const_names(e: &mut Expr, f: &mut dyn FnMut(&mut String)) {
+    match &mut e.kind {
+        ExprKind::Name(n) => f(n),
+        // a name of an imported module (`cfg.N`): what it links under
+        ExprKind::Attr { .. } => {
+            let mut path = const_text(e);
+            f(&mut path);
+            e.kind = ExprKind::Name(path);
+        }
+        ExprKind::Paren(x) | ExprKind::UnaryOp { operand: x, .. } => map_const_names(x, f),
+        ExprKind::BinOp { left: l, right: r, .. } => {
+            map_const_names(l, f);
+            map_const_names(r, f);
+        }
+        ExprKind::Call { func, args, .. } => {
+            map_const_names(func, f);
+            args.iter_mut().for_each(|a| map_const_names(a, f));
+        }
+        _ => {}
+    }
 }
 
 /// A module with its type aliases expanded: every name a `type Name = T`
@@ -682,6 +725,7 @@ pub fn map_type_names(t: &mut TypeExpr, f: &mut dyn FnMut(&mut String)) {
             }
         }
         TypeExpr::Const(_) => {}
+        TypeExpr::Expr(e) => map_const_names(e, f),
         TypeExpr::Constrained { base, .. } => map_type_names(base, f),
     }
 }
@@ -715,7 +759,7 @@ impl AliasExpander {
                     self.ty_at(r, depth);
                 }
             }
-            TypeExpr::Const(_) => {}
+            TypeExpr::Const(_) | TypeExpr::Expr(_) => {}
             TypeExpr::Constrained { base, .. } => self.ty_at(base, depth),
         }
     }

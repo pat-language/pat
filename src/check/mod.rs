@@ -26,6 +26,8 @@ pub(crate) mod decorators;
 mod expr;
 pub(crate) mod flow;
 pub(crate) mod handles;
+mod layout;
+pub(crate) use layout::is_c_layout;
 pub(crate) mod sigs;
 #[cfg(test)]
 mod tests;
@@ -334,6 +336,14 @@ pub struct Checker {
     /// the values of the top-level bindings, where `static_alloc` may be
     /// called
     pub(crate) static_sites: HashSet<Span>,
+    /// the `@c_layout` classes' layouts
+    pub(crate) layouts: crate::c_layout::CLayouts,
+    /// the module constants a layout may name (check/layout.rs)
+    pub(crate) constants: HashMap<String, HirExpr>,
+    /// the expression about to be checked is a place whose field, whose
+    /// element or whose copy is what the program asks: it may be memory
+    /// with C's layout
+    pub(crate) layout_place: bool,
     /// resolving an `extern "C"` signature (the C integer widths are ints)
     pub(crate) in_extern: std::cell::Cell<bool>,
     /// The type variables of numeric literals: an integer literal's
@@ -509,6 +519,10 @@ pub struct ExprTypes {
     /// (`V.default()` with `V: Default`): the callee `V.default` → `V`;
     /// the MIR calls the type argument's in each instance
     bound_statics: HashMap<(Span, u8, usize), String>,
+    /// the `@c_layout` classes' layouts, and the values of the calls of
+    /// `size_of` and `offset_of` by their span (src/c_layout.rs)
+    pub(crate) c_layouts: crate::c_layout::CLayouts,
+    pub(crate) layout_consts: HashMap<Span, i64>,
 }
 
 impl ExprTypes {
@@ -633,6 +647,9 @@ impl ExprTypes {
         self.class_meta.extend(other.class_meta);
         self.enum_meta.extend(other.enum_meta);
         self.compares.extend(other.compares);
+        self.c_layouts.classes.extend(other.c_layouts.classes);
+        self.c_layouts.own_array = other.c_layouts.own_array;
+        self.layout_consts.extend(other.layout_consts);
         self.widened.extend(other.widened);
         self.moved.get_mut().extend(other.moved.into_inner());
     }
@@ -752,6 +769,9 @@ impl Checker {
             var_globals: HashSet::new(),
             imm_globals: HashMap::new(),
             static_sites: HashSet::new(),
+            layouts: Default::default(),
+            constants: HashMap::new(),
+            layout_place: false,
             in_extern: std::cell::Cell::new(false),
             lit_vars: HashMap::new(),
             current_value_params: Vec::new(),
@@ -1036,6 +1056,9 @@ impl Checker {
             ("ptr_at", vec!["T"], vec![Type::Int], Type::Ptr(Box::new(tp("T")))),
             // (its call is checked by check_static_alloc)
             ("static_alloc", vec!["T"], vec![Type::Int, Type::Int], Type::Ptr(Box::new(tp("T")))),
+            // (their calls are checked by check_layout_constant)
+            ("size_of", vec![], vec![Type::Type], Type::Int),
+            ("offset_of", vec![], vec![Type::Type, Type::Str], Type::Int),
             // the runtime library's intrinsics (runtime/core/list.pat; `__`
             // names, which a program does not call): a box's address; a
             // new box of a value; a box's value at T; the reference at an
@@ -1965,6 +1988,9 @@ impl Checker {
                 _ => {}
             }
         }
+        if trait_name == "Copy" && self.is_layout(t) {
+            return true;
+        }
         match self.resolve(t) {
             Type::Any | Type::Var(_) => true, // unknown: defer
             Type::Int if trait_name == "BitNot" => true,
@@ -2194,12 +2220,20 @@ impl Checker {
                 }
                 self.validate_type(&k, span)?;
             }
+            // a pointer to a `@c_layout` class
+            Type::Ptr(x) if matches!(self.resolve(&x), Type::Class(n, _) if self.is_layout_class(&n)) => {}
             Type::List(x) | Type::Option(x) | Type::Task(x) | Type::Future(x) | Type::Ptr(x)
             | Type::Ref(x) | Type::MutRef(x) | Type::Own(x) => self.validate_type(&x, span)?,
             Type::Tuple(ts) => {
                 for t in &ts {
                     self.validate_type(t, span)?;
                 }
+            }
+            Type::Class(n, _) if self.is_layout_class(&n) => {
+                return Err(self.err(
+                    format!("`{0}` is a `@c_layout` class: memory, reached through a `ptr[{0}]`, that no variable, parameter or container holds", n),
+                    span,
+                ));
             }
             Type::Class(_, args) | Type::Enum(_, args) => {
                 for a in &args {
@@ -2219,7 +2253,8 @@ impl Checker {
             // an unknown name resolves to an opaque error type; only the
             // builtin error types are names a type expression may use
             Type::Error(n) if !crate::ast::is_builtin_error_type(n.as_str()) => {
-                return Err(self.err(format!("unknown type `{}`", n), span));
+                let help = if n == crate::c_layout::ARRAY { "\n  help: `array[T, N]` is the type of a `@c_layout` class's field; a value is a `list[T]` or an `ndarray[T, N]`" } else { "" };
+                return Err(self.err(format!("unknown type `{}`{}", n, help), span));
             }
             _ => {}
         }
@@ -2268,6 +2303,8 @@ impl Checker {
             // the constraints are for frameworks: the checker sees the base
             TypeExpr::Constrained { base, .. } => self.resolve_type(base, type_params),
             TypeExpr::Const(v) => Type::Const(*v),
+            // (a constant expression is a layout's: check/layout.rs)
+            TypeExpr::Expr(e) => Type::Error(const_text(e)),
             TypeExpr::Name(n) => {
                 if type_params.iter().any(|p| p == n) {
                     Type::TypeParam(n.clone())
@@ -2963,6 +3000,7 @@ impl Checker {
         for stmt in &module.stmts {
             self.collect_stmt(stmt)?;
         }
+        self.collect_layouts(&module.stmts, false)?;
         self.check_finite_types(&module.stmts)?;
         // what spawned work can reach: the functions' bodies, the `var`
         // globals
@@ -3093,7 +3131,8 @@ impl Checker {
     }
     // each class's fields and each enum's variants, at their declared
     // types (src/type_desc.rs)
-    for c0 in self.classes.values() {
+    types.c_layouts = self.layouts.clone();
+    for c0 in self.classes.values().filter(|c| !is_c_layout(c)) {
         let tps: Vec<String> = c0.type_params.iter().map(|p| p.name.clone()).collect();
         let fs = c0
             .fields
@@ -3190,6 +3229,7 @@ impl Checker {
         }
         trial.note_imm_globals(&module.stmts);
         trial.note_static_sites(&module.stmts);
+        trial.collect_layouts(&module.stmts, true)?;
         // the REPL top level is the runtime boundary: it catches every
         // declared error (function bodies in the snippet still enforce
         // their own `throws` sets — check_top_stmt resets the context)
@@ -3436,7 +3476,9 @@ impl Checker {
                 self.class_files.insert(s.name.clone(), stmt.span.file);
                 self.define(&s.name, Type::Type);
                 let mut seen_private = false;
-                for f in &s.fields {
+                // (a `@c_layout` class's fields: collect_layouts)
+                let layout = is_c_layout(s);
+                for f in s.fields.iter().filter(|_| !layout) {
                     let tp_names: Vec<String> = s.type_params.iter().map(|p| p.name.clone()).collect();
                     self.validate_type(&self.resolve_type(&f.ty, &tp_names), f.span)?;
                     if f.private {
@@ -4968,8 +5010,16 @@ impl Checker {
                 Ok(())
             }
             HirStmtKind::Assign { target, value } => {
+                // memory with C's layout: copied from place to place
+                let place = |e: &HirExpr| matches!(e.kind, HirExprKind::Attr { .. } | HirExprKind::Index { .. });
+                self.layout_place = place(target);
                 let t = self.check_expr(target)?;
+                self.layout_place = place(value);
                 let v = self.check_expr(value)?;
+                if self.is_layout(&t) != self.is_layout(&v) {
+                    self.refuse_whole(target, &t)?;
+                    self.refuse_whole(value, &v)?;
+                }
                 self.coerce(&t, value, &v, value.span)?;
                 Ok(())
             }
@@ -5579,6 +5629,7 @@ pub(crate) fn type_expr_name(t: &TypeExpr) -> String {
         TypeExpr::Tuple(_) => "tuple".to_string(),
         TypeExpr::Function { .. } => "fn".to_string(),
         TypeExpr::Const(v) => v.to_string(),
+        TypeExpr::Expr(e) => const_text(e),
         TypeExpr::Constrained { base, .. } => type_expr_name(base),
     }
 }

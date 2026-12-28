@@ -999,6 +999,8 @@ the same, and the module's constants, variables and tables that are data:
   Each region is an input section of its own, `.bss.pat_static_<number>`:
   a linker script that places `.bss*` holds them, at an alignment of up to
   2 MB. The boot code zeroes them with the rest of `.bss`.
+- **A `@c_layout` class's fields** (spec/stdlib.md, std.ptr), through a
+  `ptr[C]`; `size_of` and `offset_of` are numbers.
 
 On these targets a read of such a constant, variable or table ahead of its
 statement gives the declared value; on the others it is the `NameError` of
@@ -1031,6 +1033,14 @@ neighbour's. A device's register of 1, 2, 4 or 8 bytes is read and written
 at its width. Elsewhere the compiler chooses the accesses: a
 `ptr[simd[T, N]]`'s element, `p.meta(i)`, `p.data(i)`, `p.set_data(i, x)`,
 the methods that copy a run of values.
+
+A field of a `@c_layout` class (`p[i].esr`, `p[i].x[k]`) is accessed in the
+same way, at the field's width: an exception's frame, a descriptor. In a
+packed class, a field whose place is no multiple of its width is read and
+written byte by byte on aarch64, which holds before the MMU is on, and by one
+instruction on x86-64; the whole is then not one access. `q[j] = p[i]` is a
+call of `memmove`. A register among the fields is read with `read_volatile`,
+on the `ptr_at` of its address (`offset_of`, spec/stdlib.md).
 
 **The address is a multiple of T's width** (of the lane's, for a `simd`):
 the program sees to it, for the pointers it makes with `ptr_at` or gets

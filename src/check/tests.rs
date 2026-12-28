@@ -727,7 +727,7 @@ fn an_unknown_decorator_is_an_error() {
         Err(e) => format!("{}:{}: {}", e.span.line, e.span.col, e.message),
         Ok(_) => check_src(src).unwrap_err(),
     };
-    let on_class = "(a class takes `@clone`, `@copy`, `@schema(...)`, `@send`)";
+    let on_class = "(a class takes `@c_layout`, `@clone`, `@copy`, `@schema(...)`, `@send`)";
     let on_function = "(a function takes `@constructor(C)`, `@kernel`)";
     let on_method = "(a method takes `@staticmethod`, `@trait(T)`)";
     for (src, line, want) in [

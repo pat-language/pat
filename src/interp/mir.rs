@@ -297,6 +297,15 @@ impl Interp {
                 // the compiled modes'): it is bound to a hidden name in a
                 // child scope, and the read and the write index by it
                 if let MirExprKind::Index { value: container, index } = &target.kind {
+                    // (a `@c_layout` class's field: its address is found once)
+                    if crate::c_layout::is_field(container) {
+                        if let (Value::Ptr(p), Value::Int(i)) = (self.eval_mir_expr(env, container)?, self.eval_mir_expr(env, index)?) {
+                            let cur = self.ptr_read(&p, i, false)?;
+                            let v = self.eval_mir_expr(env, value)?;
+                            let result = self.eval_binop(*op, cur, v)?;
+                            return self.ptr_write(&p, i, result);
+                        }
+                    }
                     if !matches!(index.kind, MirExprKind::Name(_) | MirExprKind::Int(_)) {
                         let iv = self.eval_mir_expr(env, index)?;
                         let scope = env.child();
@@ -1068,6 +1077,18 @@ impl Interp {
                     // a `static_alloc` (codegen::static_regions)
                     if let Some((bytes, align, _)) = crate::codegen::static_region(expr) {
                         return self.ptr_static(expr.ty.as_ref(), bytes as usize, align as usize);
+                    }
+                    // a `@c_layout` class's field, a copy of one (src/c_layout.rs)
+                    if let (crate::c_layout::PTR_FIELD | crate::c_layout::PTR_FIELD_PACKED | crate::c_layout::PTR_COPY, [p, i, n]) = (name.as_str(), args.as_slice()) {
+                        let (p, i, n) = (self.eval_mir_expr(env, p)?, self.eval_mir_expr(env, i)?, self.eval_mir_expr(env, n)?);
+                        return match (&p, &i, &n) {
+                            (Value::Ptr(p), Value::Int(i), Value::Int(offset)) => self.ptr_field(expr.ty.as_ref(), p, *i, *offset),
+                            (Value::Ptr(to), Value::Ptr(from), Value::Int(n)) => {
+                                self.ptr_copy(to, from, *n as usize);
+                                Ok(Value::None)
+                            }
+                            _ => Err(type_error("a field's access through a value that is no pointer".to_string())),
+                        };
                     }
                     // std.ptr: the pointer's elements are the call's type's
                     if (name == "alloc" || name == "ptr_at") && args.len() == 1 {

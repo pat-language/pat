@@ -287,6 +287,12 @@ pub const PTR_ELEMENT: u8 = 3;
 /// computed address (`promote_globals` works on the globals' own).
 pub const VOLATILE: u8 = 4;
 
+/// Not an alias hint: an access of a `@c_layout` class's field whose
+/// address may be no multiple of its width (a packed class), any memory as
+/// class 0. A module of natural alignment tells LLVM so, which makes the
+/// accesses the processor has (bytes, under strict alignment).
+pub const PTR_PACKED: u8 = 5;
+
 /// An instruction (its results are the `InstData`'s).
 #[derive(Clone, Debug, PartialEq)]
 pub enum Inst {

@@ -190,7 +190,11 @@ fn ptr_elem_of_type_expr(t: &Option<crate::ast::TypeExpr>) -> Option<super::PtrE
                 "bool" => Some(PtrElem::Bool),
                 "char" => Some(PtrElem::Char),
                 "none" => None,
-                n => Some(crate::num::Num::from_name(n).map_or(PtrElem::Boxed, PtrElem::Num)),
+                n => Some(match (crate::num::Num::from_name(n), crate::codegen::c_layout_size(&crate::check::Type::Class(n.to_string(), vec![]))) {
+                    (Some(k), _) => PtrElem::Num(k),
+                    (_, Some((size, _))) => PtrElem::Layout(size as u32),
+                    _ => PtrElem::Boxed,
+                }),
             },
             TypeExpr::Generic { name, .. } if name == "simd" => None,
             inner @ TypeExpr::Generic { name, .. } if name == "ptr" => Some(ptr_elem_of_type_expr(&Some(inner.clone())).map_or(PtrElem::Boxed, PtrElem::pointer)),

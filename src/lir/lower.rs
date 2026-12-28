@@ -1546,6 +1546,7 @@ impl DropTypes {
             X::Tuple(ts) => T::Tuple(ts.iter().map(|t| self.type_of(t, subst)).collect()),
             X::Function { .. } => T::Function(vec![], bx(T::None)),
             X::Const(v) => T::Const(*v),
+            X::Expr(_) => T::Any,
             X::Name(n) => match subst.get(n.as_str()) {
                 Some(t) => (*t).clone(),
                 None => match n.as_str() {
@@ -8168,6 +8169,18 @@ impl<M: Module> Codegen<M> {
                 let elem = crate::codegen::ptr_elem_of(value).unwrap()?;
                 self.volatile_store(builder, value, elem, &args[0], &args[1], vars)?;
             }
+            // `q[0] = p[0]` of a `@c_layout` class (src/c_layout.rs)
+            MirStmtKind::Expr { expr: crate::mir::MirExpr { kind: MirExprKind::Call { func, args, .. }, .. } }
+                if args.len() == 3 && matches!(&func.kind, MirExprKind::Name(f) if f == crate::c_layout::PTR_COPY) =>
+            {
+                let to = self.lower_as(builder, &args[0], Repr::Ptr, vars)?;
+                let from = self.lower_as(builder, &args[1], Repr::Ptr, vars)?;
+                let n = self.lower_as(builder, &args[2], Repr::Int, vars)?;
+                // (declared where it is called: the other modules' text has
+                // no trace of it)
+                let memmove = declare_rt(&mut self.module, "memmove", &[types::I64, types::I64, types::I64], Some(types::I64))?;
+                self.call_rt1(builder, memmove, &[to, from, n])?;
+            }
             MirStmtKind::Expr { expr } => {
                 let tv = self.lower_expr(builder, expr, vars)?;
                 // none is immortal: a none-typed value needs no release
@@ -9600,7 +9613,11 @@ impl<M: Module> Codegen<M> {
     /// own is `PTR_ELEMENT`, the runtime library's (its structures' words)
     /// any memory.
     fn element_region(p: &crate::mir::MirExpr) -> u8 {
-        if crate::codegen::library_index_of_file(p.span.file).is_some() { 0 } else { crate::lir::PTR_ELEMENT }
+        match &p.kind {
+            _ if crate::codegen::library_index_of_file(p.span.file).is_some() => 0,
+            MirExprKind::Call { func, .. } if matches!(&func.kind, MirExprKind::Name(f) if f == crate::c_layout::PTR_FIELD_PACKED) => crate::lir::PTR_PACKED,
+            _ => crate::lir::PTR_ELEMENT,
+        }
     }
 
     /// ptr_load of a memory class (lir::ALIAS_META, ALIAS_DATA, PTR_ELEMENT;
@@ -9689,7 +9706,10 @@ impl<M: Module> Codegen<M> {
             let off = builder.ins().imul_imm(i, w);
             return Ok(builder.ins().iadd(base, off));
         }
-        self.ptr_null_check(builder, base)?;
+        // (a field's pointer: `lower_intrinsic` checked the class's)
+        if !crate::c_layout::is_field(p) {
+            self.ptr_null_check(builder, base)?;
+        }
         let i = self.lower_as(builder, i, Repr::Int, vars)?;
         let off = builder.ins().imul_imm(i, w);
         Ok(builder.ins().iadd(base, off))
@@ -10180,6 +10200,14 @@ impl<M: Module> Codegen<M> {
                     let mask = builder.ins().iconst(types::I64, -align);
                     v = builder.ins().band(up, mask);
                 }
+                TV { v, repr: Repr::Ptr }
+            }
+            // a `@c_layout` class's field: its address (src/c_layout.rs)
+            (crate::c_layout::PTR_FIELD | crate::c_layout::PTR_FIELD_PACKED, [p, i, offset]) => {
+                let (_, w) = crate::codegen::ptr_elem_of(p).ok_or("a field of a value that is no pointer")??;
+                let MirExprKind::Int(offset) = offset.kind else { return Err("a field's offset is a literal".to_string()) };
+                let at = self.ptr_slot(builder, p, i, w, vars)?;
+                let v = if offset == 0 { at } else { builder.ins().iadd_imm(at, offset as i64) };
                 TV { v, repr: Repr::Ptr }
             }
             ("__box_new", [tag, extra]) => {

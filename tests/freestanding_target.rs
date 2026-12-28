@@ -1394,3 +1394,106 @@ def main():
         }
     }
 }
+
+/// A `@c_layout` class without an operating system: a field access is one
+/// load or store of the field's width at its place, bytes where a packed
+/// field may be unaligned, and a copy is `memmove`; none of them needs the
+/// runtime, so an exported function makes them before the initialization.
+#[test]
+fn a_layouts_field_is_one_access() {
+    let dir = Dir::new("layout");
+    let file = dir.0.join("l.pat");
+    let function = |head: &str, body: &str| {
+        let given = head[head.find('(').unwrap() + 1..head.rfind(')').unwrap()].split(", ").map(|p| format!("    {}: given.\n", p.split(':').next().unwrap())).collect::<String>();
+        let result = if head.ends_with("none") { "" } else { "    returns: a value.\n" };
+        format!("\nexport def {}:\n    \"\"\"One.\n\n{}{}    \"\"\"\n    unsafe:\n{}", head, given, result, body.lines().map(|l| format!("        {}\n", l)).collect::<String>())
+    };
+    let mut src = String::from(
+        r#""""A processor's frame."""
+from std.ptr import offset_of, ptr_at, size_of, static_alloc
+
+@c_layout
+class Frame:
+    """What an exception saves.
+
+    x: the registers.
+    esr: why.
+    level: a word.
+    kind: a half word.
+    """
+    x: array[uint64, 31]
+    esr: uint64
+    level: uint32
+    kind: uint16
+
+@c_layout(packed = true)
+class Wire:
+    """Packed.
+
+    a: a byte.
+    b: a word.
+    c: a long one.
+    """
+    a: uint8
+    b: uint32
+    c: uint64
+
+@c_layout(packed = true, align = 8)
+class Aligned:
+    """Packed, at a known alignment.
+
+    a: a long word.
+    b: a word.
+    """
+    a: uint64
+    b: uint32
+
+FRAMES: ptr[Frame] = static_alloc(4, align = size_of(Aligned) * 4)
+"#,
+    );
+    // each function, its body, and its accesses on aarch64: (load, width)
+    let cases: [(&str, &str, &[(bool, u32)]); 13] = [
+        ("read(f: ptr[Frame], i: int) -> uint64", "return f[i].esr", &[(true, 8)]),
+        ("low(f: ptr[Frame], i: int) -> int", "return int(f[i].esr) & 1", &[(true, 8)]),
+        ("half(f: ptr[Frame], i: int) -> int", "return int(f[i].kind)", &[(true, 2)]),
+        ("write(f: ptr[Frame], i: int, v: int) -> none", "f[i].kind = uint16(v)", &[(false, 2)]),
+        ("two(f: ptr[Frame]) -> none", "f[0].x[3] = 0\nf[0].x[4] = 0", &[(false, 8), (false, 8)]),
+        ("register(f: ptr[Frame], i: int, v: uint64) -> none", "f[0].x[i] = v", &[(false, 8)]),
+        ("add(f: ptr[Frame], i: int) -> none", "f[i].kind += 3", &[(true, 2), (false, 2)]),
+        ("early(i: int) -> uint64", "return FRAMES[i].esr", &[(true, 8)]),
+        ("wire(w: ptr[Wire]) -> none", "w[1].c = w[0].c", &[(true, 1), (true, 1), (true, 1), (true, 1), (true, 1), (true, 1), (true, 1), (true, 1), (false, 1), (false, 1), (false, 1), (false, 1), (false, 1), (false, 1), (false, 1), (false, 1)]),
+        ("byte(w: ptr[Wire]) -> uint8", "return w[1].a", &[(true, 1)]),
+        ("aligned(w: ptr[Aligned]) -> uint64", "return w[1].a", &[(true, 8)]),
+        ("volatile(f: ptr[Frame]) -> uint64", "var esr: ptr[uint64] = ptr_at(f.addr() + offset_of(Frame, \"esr\"))\nesr.write_volatile(0, 1)\nreturn esr.read_volatile(0)", &[(false, 8), (true, 8)]),
+        ("copy(w: ptr[Frame]) -> none", "w[1] = w[0]", &[]),
+    ];
+    for (head, body, _) in cases {
+        src += &function(head, body);
+    }
+    src += "\ndef main():\n    \"\"\"Run.\"\"\"\n    print(size_of(Frame))\n";
+    std::fs::write(&file, &src).unwrap();
+    for target in ["aarch64-none", "x86_64-none"] {
+        let obj = dir.0.join("l.o");
+        patc(target, &file, &obj, &[]).unwrap();
+        let bytes = std::fs::read(&obj).unwrap();
+        for (head, _, want) in &cases {
+            let name = &head[..head.find('(').unwrap()];
+            // the flag of PAT_DEBUG_PTR, and what reports a null pointer or a
+            // conversion's overflow, in place or in a part apart (by the
+            // LLVM's version)
+            let own = [".bss.pat_ptr_dbg", "pat_ptr_dbg", "pat_panic", "pat_int_overflow", "memmove", ".bss.pat_static_", &format!(".text.unlikely.{}.cold", name)];
+            let r = references(&bytes, name);
+            assert!(r.iter().all(|s| s.is_empty() || s.starts_with(".rodata") || s.starts_with("pat_static_") || own.iter().any(|o| s.starts_with(o))), "{} for {}: {:?}", name, target, r);
+            assert_eq!(r.contains("memmove"), name == "copy", "{} for {}: {:?}", name, target, r);
+            if target == "aarch64-none" {
+                // (the flag is a word of 4 bytes)
+                let found: Vec<(bool, u32)> = accesses(&bytes, name).into_iter().filter(|a| *a != (true, 4)).collect();
+                let sorted = |mut v: Vec<(bool, u32)>| {
+                    v.sort();
+                    v
+                };
+                assert_eq!(sorted(found), sorted(want.to_vec()), "{}", name);
+            }
+        }
+    }
+}

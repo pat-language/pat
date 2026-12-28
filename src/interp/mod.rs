@@ -1054,6 +1054,7 @@ fn type_expr_name(t: &TypeExpr) -> String {
         TypeExpr::Tuple(_) => "tuple".to_string(),
         TypeExpr::Function { .. } => "fn".to_string(),
         TypeExpr::Const(v) => v.to_string(),
+        TypeExpr::Expr(e) => crate::ast::const_text(e),
         TypeExpr::Constrained { base, .. } => type_expr_name(base),
     }
 }
@@ -1604,6 +1605,9 @@ impl Interp {
         def("alloc", Value::Builtin("alloc".into(), builtins::bi_ptr_untyped));
         def("ptr_at", Value::Builtin("ptr_at".into(), builtins::bi_ptr_untyped));
         def("static_alloc", Value::Builtin("static_alloc".into(), builtins::bi_ptr_untyped));
+        for f in ["size_of", "offset_of", crate::c_layout::PTR_FIELD, crate::c_layout::PTR_FIELD_PACKED, crate::c_layout::PTR_COPY] {
+            def(f, Value::Builtin(f.into(), builtins::bi_ptr_untyped));
+        }
         def(crate::codegen::STATIC_REGION, Value::Builtin(crate::codegen::STATIC_REGION.into(), builtins::bi_ptr_untyped));
         def("argv", Value::Builtin("argv".into(), builtins::bi_argv));
         def("getopt", Value::Builtin("getopt".into(), builtins::bi_getopt));

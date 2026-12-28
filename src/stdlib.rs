@@ -164,6 +164,8 @@ pub const BUILTIN_PARAMS: &[(&str, &[&str])] = &[
     ("alloc", &["n"]),
     ("ptr_at", &["a"]),
     ("static_alloc", &["n", "align"]),
+    ("size_of", &["cls"]),
+    ("offset_of", &["cls", "field"]),
     ("float_from_bits", &["u"]),
     ("type_desc", &["x"]),
     ("block_on", &["fut"]),

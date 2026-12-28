@@ -369,6 +369,10 @@ pub fn lower_typed_with_globals(module: &HirModule, types: Option<&crate::check:
     let t0 = std::time::Instant::now();
     let mut out = typed(MirModule { doc: module.doc.clone(), stmts, kernels: Default::default() }, types, &l.type_instances, &l.temp_types);
     crate::phase_time("mir: types", t0);
+    if let Some(types) = types {
+        crate::codegen::set_c_layouts(&types.c_layouts);
+        crate::c_layout::lower(&mut out, types).map_err(|(message, at)| Unsupported { message, at: Some(at) })?;
+    }
     volatile_elements(&out)?;
     crate::codegen::static_regions(&mut out).map_err(|(message, at)| Unsupported { message, at: Some(at) })?;
     let t0 = std::time::Instant::now();
@@ -1547,7 +1551,7 @@ fn subst_type_expr(te: &TypeExpr, env: &TypeEnv) -> TypeExpr {
             throws: throws.iter().map(|x| subst_type_expr(x, env)).collect(),
             ret: ret.as_ref().map(|x| r(x)),
         },
-        TypeExpr::Const(_) => te.clone(),
+        TypeExpr::Const(_) | TypeExpr::Expr(_) => te.clone(),
         TypeExpr::Constrained { base, constraints } => TypeExpr::Constrained { base: r(base), constraints: constraints.clone() },
     }
 }
@@ -1849,7 +1853,9 @@ impl Lowerer<'_> {
                 let value = self.lower_expr(out, &sum, true)?;
                 MirStmtKind::Assign { target, value }
             }
-            HirStmtKind::AugAssign { target, op, value } if matches!(target.kind, HirExprKind::Attr { .. }) => {
+            HirStmtKind::AugAssign { target, op, value }
+                if matches!(&target.kind, HirExprKind::Attr { value, .. } if !self.types.is_some_and(|t| t.get(value).is_some_and(|r| t.c_layouts.is(crate::codegen::strip_qual(r))))) =>
+            {
                 // `xs[i].f += v` is `xs[i].f = xs[i].f + v` with the
                 // receiver evaluated once: bound to a temporary (a place
                 // borrowed, a call's result owned), then a name path

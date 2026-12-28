@@ -336,6 +336,9 @@ impl Parser {
             self.expect_newline()?;
             return Ok(Decorator { name, arg: None, meta, span });
         }
+        if name == crate::c_layout::DECORATOR && self.eat(&TokenKind::LParen) {
+            return self.parse_layout_options(span);
+        }
         let arg = if self.eat(&TokenKind::LParen) {
             let t = self.parse_type().and_then(|t| self.expect(&TokenKind::RParen, "')'").map(|_| t));
             // an unknown decorator's argument may be anything: the
@@ -866,7 +869,7 @@ impl Parser {
                 if self.at(&TokenKind::RBracket) {
                     break;
                 }
-                args.push(self.parse_type_arg()?);
+                args.push(if name == crate::c_layout::ARRAY { self.parse_constant_arg()? } else { self.parse_type_arg()? });
             }
             self.expect(&TokenKind::RBracket, "']'")?;
             t = TypeExpr::Generic { name, args };
@@ -918,6 +921,54 @@ impl Parser {
             return Ok(TypeExpr::Const(if negative { -v } else { v }));
         }
         self.parse_type()
+    }
+
+    /// A type argument that may be a constant expression (`array[T, N * 2]`):
+    /// a type argument, or what is no type.
+    fn parse_constant_arg(&mut self) -> PResult<TypeExpr> {
+        let start = self.pos;
+        if let Ok(t) = self.parse_type_arg() {
+            if self.at(&TokenKind::Comma) || self.at(&TokenKind::RBracket) || self.at(&TokenKind::RParen) {
+                return Ok(t);
+            }
+        }
+        self.pos = start;
+        Ok(TypeExpr::Expr(Box::new(self.parse_expr()?)))
+    }
+
+    /// `@c_layout(packed = true, align = N)`'s options, after the
+    /// parenthesis: `packed` in the settings, `align` as the argument.
+    fn parse_layout_options(&mut self, span: Span) -> PResult<Decorator> {
+        let mut d = Decorator { name: crate::c_layout::DECORATOR.to_string(), arg: None, meta: Vec::new(), span };
+        while !self.at(&TokenKind::RParen) {
+            let at = self.peek_span();
+            let key = self.expect_ident()?;
+            let given = match key.as_str() {
+                "packed" => !d.meta.is_empty(),
+                "align" => d.arg.is_some(),
+                _ => return Err(ParseError { message: format!("`@c_layout` has no option `{}`: `packed = true`, `align = N`", key), span: at }),
+            };
+            if given {
+                return Err(ParseError { message: format!("`@c_layout`'s `{}` is given twice", key), span: at });
+            }
+            self.expect(&TokenKind::Eq, "'='")?;
+            if key == "align" {
+                d.arg = Some(self.parse_constant_arg()?);
+            } else {
+                let at = self.peek_span();
+                let e = self.parse_expr()?;
+                let ExprKind::Bool(b) = e.kind else {
+                    return Err(ParseError { message: "`@c_layout`'s `packed` is `true` or `false`".to_string(), span: at });
+                };
+                d.meta.push((key, b.to_string()));
+            }
+            if !self.eat(&TokenKind::Comma) {
+                break;
+            }
+        }
+        self.expect(&TokenKind::RParen, "')'")?;
+        self.expect_newline()?;
+        Ok(d)
     }
 
     fn parse_suite(&mut self) -> PResult<Vec<Stmt>> {

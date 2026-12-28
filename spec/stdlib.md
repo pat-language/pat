@@ -1925,8 +1925,9 @@ resize and SIGINT when ^C is typed.
   always does) instead of faulting; the check is off by default.
 - `ptr[T]` is a sequence of `T` values in memory, each at `T`'s width:
   1, 2 or 4 bytes for the fixed-width types of that size, N lanes packed
-  for a `simd[T, N]` (N times T's width), 8 for every other type (a box
-  type's element is its reference). Inside `unsafe`:
+  for a `simd[T, N]` (N times T's width), C's size for a `@c_layout`
+  class (below), 8 for every other type (a box type's element is its
+  reference). Inside `unsafe`:
   - `alloc(n: int) -> ptr[T]` — room for `n` values, zeroed, from the C
     allocator (`T` is the expected type's: `var p: ptr[int] = alloc(8)`).
     `static_alloc` below is its counterpart for memory of the program's
@@ -2013,17 +2014,113 @@ resize and SIGINT when ^C is typed.
     literals, module constants bound above, arithmetic on them. `n` is at
     least 1, and the region at most 1 GB
   - `align` is a power of two up to 2 MB, at least the natural alignment of
-    `T`, which it is by default: `T`'s width, a simd's lane's
+    `T`, which it is by default: `T`'s width, a simd's lane's, a
+    `@c_layout` class's own
   - `T` is a type of which zeros are a value, held in place: `int`,
     `float`, `bool`, `char`, `float32`, an integer of a fixed width, a
-    `ptr` (null), a `simd`. A type held by reference (a `str`, a list, a
-    class) is a compile error
+    `ptr` (null), a `simd`, a `@c_layout` class. A type held by reference
+    (a `str`, a list, another class) is a compile error
   - the declaration needs no `unsafe`; the accesses do, as any pointer's
   - the memory takes no room in an executable's file, and is never given
     back: `free` and `resize` of it are undefined behaviour, a
     `RuntimeError` in the interpreter
   - without an operating system its address is the link's
     (spec/tooling.md)
+- `@c_layout class C` — a C structure in memory: its fields at the places
+  the C compiler of the target gives them, each at a multiple of its own
+  alignment, the size a multiple of the largest one. A `ptr[C]` reaches it,
+  and its fields are read and written in place.
+
+  ```pat
+  from std.ptr import static_alloc
+
+  @c_layout
+  class Frame:
+      """What an exception saves.
+
+      x: the registers.
+      esr: why.
+      far: the address at fault.
+      """
+      x: array[uint64, 31]
+      esr: uint64
+      far: uint64
+
+  FRAMES: ptr[Frame] = static_alloc(4)
+
+  def skip(f: ptr[Frame]):
+      """Answer 0.
+
+      f: a frame.
+      """
+      unsafe:
+          if f[0].esr != uint64(0):
+              f[0].x[0] = 0
+              f[0].x[1] += 1
+              FRAMES[1] = f[0]
+  ```
+
+  - A field is an `int`, a `float`, a `float32`, an integer of a fixed
+    width, a `ptr[T]`, another `@c_layout` class (in place, as C nests
+    one), or an `array[T, N]` of these: `N` values one after the other,
+    `N` a constant expression (`array[array[int32, 3], 2]` is C's
+    `int32_t m[2][3]`). `array` is a type for these fields alone. Any
+    other field is a compile error; C's `_Bool` and `char` are a `uint8`
+  - a pointer is 8 bytes in every mode, as a `ptr[ptr[T]]`'s element. On
+    wasm32, where C's is 4, a structure with a pointer differs from C's:
+    there, a C pointer in a structure is a `uint32` field
+  - `@c_layout(packed = true)` puts each field right after the one before,
+    as GCC's `packed` (a class nested in it keeps its own layout);
+    `@c_layout(align = N)` raises the alignment, and the size to a multiple
+    of it, as `aligned(N)`: a power of two, a constant expression, up to
+    2 MB, and at least the fields' own. Both may be given
+  - the class has fields only: no methods, no type parameters, no default
+    values, no other decorator. It is at most 1 GB
+  - `p[i].f`, `p[i].f = v`, `p[i].f += v`, `p[i].a[k]`, `p[i].inner.f`:
+    each is an access of the one field, at its width, with no call. A
+    literal `k` outside the array is a compile error; any other index is
+    unchecked, as `p[i]`'s. In a packed class, a field that may be off its
+    natural alignment is read and written at any address: by bytes on a
+    processor that asks for alignment (spec/tooling.md)
+  - `q[j] = p[i]` copies the structure's bytes, and `q[j].f = p[i].f` a
+    nested one's or an array's, of the same type; the two may overlap.
+    That is the one use of a whole one: it is memory and no value, so a
+    variable, a parameter, a list or a function's result holds a `ptr[C]`,
+    and `C(…)` is a compile error (`alloc(1)` and `static_alloc(1)` give
+    zeroed ones)
+  - `p.offset(n)`, `p.resize(n)`, `alloc(n)` and `static_alloc(n)` count in
+    structures. An `extern "C"` function takes and gives a `ptr[C]` as a
+    `struct C *`
+- `size_of(C) -> int`, `offset_of(C, "field") -> int` — the size of a
+  `@c_layout` class, and where a field of it starts, in bytes
+  (`"inner.f"` for one of a nested class). They are constant expressions: an
+  argument of `static_alloc`, an array's length, a module constant.
+  The pointer to a field is `ptr_at` at its address, for a volatile access
+  or a C function:
+
+  ```pat
+  from std.ptr import offset_of, ptr_at
+
+  @c_layout
+  class Uart:
+      """A device's registers.
+
+      data: a byte to send.
+      status: what the last one did.
+      """
+      data: uint32
+      status: uint32
+
+  def status(p: ptr[Uart]) -> uint32:
+      """Read the register, once.
+
+      p: the device.
+      returns: its status.
+      """
+      unsafe:
+          var r: ptr[uint32] = ptr_at(p.addr() + offset_of(Uart, "status"))
+          return r.read_volatile(0)
+  ```
 - no bounds are checked: an index outside what was allocated, a freed
   pointer, or a box element read before it is stored is undefined
   behaviour, as in C. The interpreter panics with a `RuntimeError`

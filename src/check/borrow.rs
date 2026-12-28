@@ -258,7 +258,7 @@ fn loop_head(targets: &[String], iter: &HirExpr, body: &[HirStmt]) -> Option<(St
 
 /// The source text of a place argument (`self.nodes[i]`, `p.name`), for
 /// an error's suggestion; None for anything else.
-fn place_text(e: &HirExpr) -> Option<String> {
+pub(super) fn place_text(e: &HirExpr) -> Option<String> {
     match &e.kind {
         HirExprKind::Name(n) => Some(n.clone()),
         HirExprKind::Attr { value, name } => Some(format!("{}.{}", place_text(value)?, name)),

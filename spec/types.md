@@ -91,7 +91,8 @@ In an annotation (`var x: T = ...`, a field), a bare `T` is owned.
   ```
 - Class decorators: `@copy` (all fields `Copy` → the class is `Copy`),
   `@clone` (generates a `Clone` impl), `@send` (its pointer fields
-  cross threads: spec/ownership.md §10). A `@copy` value read from a
+  cross threads: spec/ownership.md §10), `@c_layout` (memory with C's
+  layout, reached through a `ptr`: spec/stdlib.md, std.ptr). A `@copy` value read from a
   variable, a field or an element is a copy wherever it is stored: a
   binding, an assignment, a `return`, a collection literal, a class's
   constructor, an enum variant's (`Some(q)`, `Ok(q)`, `Full(q)`), and

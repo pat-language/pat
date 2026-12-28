@@ -146,7 +146,7 @@ fn resolve_sig_text(te: &TypeExpr, mapping: &HashMap<&str, Type>) -> Type {
         TypeExpr::Ref(inner) => Type::Ref(Box::new(resolve_sig_text(inner, mapping))),
         TypeExpr::MutRef(inner) => Type::MutRef(Box::new(resolve_sig_text(inner, mapping))),
         TypeExpr::Own(inner) => Type::Own(Box::new(resolve_sig_text(inner, mapping))),
-        TypeExpr::Const(_) => Type::Any,
+        TypeExpr::Const(_) | TypeExpr::Expr(_) => Type::Any,
     }
 }
 

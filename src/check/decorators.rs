@@ -8,7 +8,7 @@ use crate::lexer::Span;
 /// What takes decorators: its name in a message, and the ones it takes
 /// (an enum's and a trait's are the parser's to refuse).
 const TAKEN: [(&str, &[(&str, &str)]); 5] = [
-    ("class", &[("clone", "@clone"), ("copy", "@copy"), ("schema", "@schema(...)"), ("send", "@send")]),
+    ("class", &[("c_layout", "@c_layout"), ("clone", "@clone"), ("copy", "@copy"), ("schema", "@schema(...)"), ("send", "@send")]),
     ("enum", &[("schema", "@schema(...)")]),
     ("trait", &[]),
     ("function", &[("constructor", "@constructor(C)"), ("kernel", "@kernel")]),
@@ -19,6 +19,9 @@ const TAKEN: [(&str, &[(&str, &str)]); 5] = [
 /// "" where the parser cannot tell), naming the ones known there; None
 /// when some place takes it.
 pub(crate) fn unknown(d: &Decorator, what: &str) -> Option<String> {
+    if d.name == crate::c_layout::DECORATOR && !matches!(what, "" | "class") {
+        return Some(format!("`@c_layout` is a class's decorator, not a{} {}'s", if what.starts_with('e') { "n" } else { "" }, what));
+    }
     if d.name == crate::lir::lower::COMPILED || TAKEN.iter().any(|(_, ds)| ds.iter().any(|(n, _)| *n == d.name)) {
         return None;
     }

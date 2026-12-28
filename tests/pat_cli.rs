@@ -13962,3 +13962,369 @@ fn static_memory_errors() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A program in every mode and on wasm.
+fn runs_everywhere(tag: &str, src: &str, want: &str) {
+    runs_in_every_mode(tag, src, want);
+    if !Command::new("wasmtime").arg("--version").output().is_ok_and(|o| o.status.success()) {
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("pat_cli_{}_wasm_{}", tag, std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("a.pat"), src).unwrap();
+    let st = Command::new(env!("CARGO_BIN_EXE_patc")).args(["a.pat", "-o", "a.wasm", "--target", "wasm"]).current_dir(&dir).output().unwrap();
+    let err = String::from_utf8_lossy(&st.stderr).to_string();
+    if st.status.success() {
+        let run = Command::new("wasmtime").args(["run", "a.wasm"]).current_dir(&dir).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&run.stdout), want, "wasm");
+    } else {
+        assert!(err.contains("needs a WASI sysroot") || err.contains("needs wasm-ld"), "{}", err);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The `@c_layout` classes of tests/data/ptr/layout.pat as C declares them.
+const LAYOUT_C: &str = r#"#include <stddef.h>
+#include <stdint.h>
+#include <stdio.h>
+struct Frame { uint64_t x[31], sp, elr, spsr, esr, far, fpsr, fpcr, q[64]; };
+struct Point { uint8_t a; float b; int16_t c; struct Point *next; };
+struct __attribute__((packed)) Packed { uint8_t a; uint32_t b; double c; struct Point p; int16_t ks[3]; };
+struct __attribute__((aligned(64))) Lines { uint8_t v; struct Point pts[4]; int32_t m[2][3]; };
+struct __attribute__((packed, aligned(4))) Mixed { uint8_t a; uint16_t b; uint32_t c; uint8_t n[sizeof(struct Point) - 1]; };
+#define S(t) (int)sizeof(struct t)
+#define O(t, f) (int)offsetof(struct t, f)
+int main(void) {
+    printf("%d %d %d %d %d %d %d %d %d\n", S(Frame), O(Frame, sp), O(Frame, elr), O(Frame, spsr), O(Frame, esr), O(Frame, far), O(Frame, fpsr), O(Frame, fpcr), O(Frame, q));
+    printf("%d %d %d %d\n", S(Point), O(Point, b), O(Point, c), O(Point, next));
+    printf("%d %d %d %d %d %d\n", S(Packed), O(Packed, b), O(Packed, c), O(Packed, p), O(Packed, p.next), O(Packed, ks));
+    printf("%d %d %d\n", S(Lines), O(Lines, pts), O(Lines, m));
+    printf("%d %d %d %d\n", S(Mixed), O(Mixed, b), O(Mixed, c), O(Mixed, n));
+    return 0;
+}
+"#;
+
+/// `@c_layout` classes (std.ptr) in every mode: the sizes and the offsets
+/// are the C compiler's, a field is read and written in place (nested, in
+/// arrays, packed, with one evaluation of its indices), a copy is of the
+/// bytes.
+#[test]
+fn c_layout_in_every_mode() {
+    let src = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/ptr/layout.pat")).unwrap();
+    let numbers = "816 248 256 264 272 280 288 296 304\n24 4 8 16\n43 1 5 13 29 37\n128 8 104\n32 1 3 7\n";
+    let dir = std::env::temp_dir().join(format!("pat_cli_layout_c_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("l.c"), LAYOUT_C).unwrap();
+    let st = Command::new("cc").args(["l.c", "-o", "l"]).current_dir(&dir).output().unwrap();
+    assert!(st.status.success(), "{}", String::from_utf8_lossy(&st.stderr));
+    assert_eq!(String::from_utf8_lossy(&Command::new(dir.join("l")).output().unwrap().stdout), numbers, "the C compiler's");
+    let _ = std::fs::remove_dir_all(&dir);
+    let want = "at 3\nat 1\n9 5 4 0\n9 5 4\n77 77\nat 1\n200 3735928559 3.0 0.25 true -3 -4 0\n3735928559 86\n3735928559 -4\nat 2\nat 2\nat 1\nat 2\n9 2.5 12 12 0\nat 3\n[0, -11, 12] 9\n4 true\n3\n";
+    runs_everywhere("c_layout", &src, &format!("{}{}", numbers, want));
+    let elf = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/ptr/elf.pat")).unwrap();
+    runs_everywhere("c_layout_elf", &elf, "64 2 183 1 1074266112 64 264\n0 64 56 3 64 7 6\n");
+}
+
+/// A structure shared with C both ways: one of the C library's in every
+/// mode (`struct tm`, its address given and returned), and one a host
+/// program and a library hand to each other, a nested one and an array
+/// among its fields.
+#[test]
+fn c_layout_is_shared_with_c() {
+    let tm = r#""""C's date."""
+
+from std.ptr import alloc
+
+@c_layout
+class Tm:
+    """`struct tm`.
+
+    sec: seconds.
+    min: minutes.
+    hour: hours.
+    mday: the day.
+    mon: the month, from 0.
+    year: from 1900.
+    rest: the days of the week and of the year, summer time.
+    gmtoff: seconds from UTC.
+    zone: its name.
+    """
+
+    sec: int32
+    min: int32
+    hour: int32
+    mday: int32
+    mon: int32
+    year: int32
+    rest: array[int32, 3]
+    gmtoff: int
+    zone: ptr[uint8]
+
+extern "C":
+    fn gmtime_r(t: ptr[int], out: ptr[Tm]) -> ptr[Tm]
+    fn timegm(t: ptr[Tm]) -> int
+
+def main():
+    """Run."""
+    unsafe:
+        t: ptr[int] = alloc(1)
+        out: ptr[Tm] = alloc(2)
+        t[0] = 86400 * 366 + 3661
+        r = gmtime_r(t, out.offset(1))
+        print(r == out.offset(1), r[0].year, r[0].mon, r[0].mday, r[0].hour, out[1].min, out[1].sec, out[0].year)
+        out[1].year += 10
+        print(timegm(out.offset(1)), r[0].rest[1], r[0].gmtoff, r[0].zone.is_null())
+"#;
+    runs_in_every_mode("c_layout_tm", tm, "true 71 0 2 1 1 1 0\n347245261 1 0 false\n");
+    let dir = std::env::temp_dir().join(format!("pat_cli_layout_shared_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("s.pat"), r#""""A structure of the host's."""
+
+@c_layout
+class In:
+    """Inside.
+
+    n: a number.
+    f: a float.
+    """
+
+    n: int16
+    f: float32
+
+@c_layout
+class S:
+    """Shared.
+
+    tag: a byte.
+    ins: two of them.
+    total: a sum.
+    next: another one.
+    """
+
+    tag: uint8
+    ins: array[In, 2]
+    total: float
+    next: ptr[S]
+
+extern "C":
+    fn host_tag(s: ptr[S]) -> int32
+
+export def work(s: ptr[S], n: int) -> float:
+    """Sums, and marks.
+
+    s: the structures.
+    n: how many.
+    returns: the sum.
+    """
+    var sum = 0.0
+    unsafe:
+        for i in range(n):
+            s[i].total = float(s[i].ins[0].f) * float(s[i].ins[1].n)
+            sum += s[i].total
+            s[i].ins[1].f = float32(i)
+            s[i].tag = uint8(host_tag(s.offset(i)) + 1)
+        s[n - 1].next = s
+        s[0].ins[0] = s[1].ins[1]
+        return sum + s[n - 1].next[0].total
+"#).unwrap();
+    std::fs::write(dir.join("host.c"), "#include <stdint.h>\n#include <stdio.h>\nstruct In { int16_t n; float f; };\nstruct S { uint8_t tag; struct In ins[2]; double total; struct S *next; };\ndouble work(struct S *, int64_t);\nint32_t host_tag(struct S *s) { return s->tag * 2 + (int)s->ins[1].f; }\nint main(void) {\n  struct S s[2] = {{3, {{1, 0.5f}, {4, 9}}, 0, 0}, {5, {{2, 1.5f}, {6, 9}}, 0, 0}};\n  double r = work(s, 2);\n  printf(\"%g %d %d %g %d %g %g %d\\n\", r, s[0].tag, s[1].tag, s[1].total, s[0].ins[0].n, s[0].ins[0].f, s[1].ins[1].f, s[1].next == s);\n  return 0;\n}\n").unwrap();
+    for flags in [&[][..], &["--release"][..]] {
+        let mut args = vec!["s.pat", "--lib", "-o", "libs.a"];
+        args.extend(flags);
+        assert_eq!(library_run(&dir, &args, "host.c", "libs.a"), "13 7 12 9 6 1 1 1\n", "{:?}", flags);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Two modules' classes of the same name, their constants and their sizes
+/// in each other's layouts; the pointers in values, a lambda, a generator
+/// and a generic function; a program's own `size_of` and `array`.
+#[test]
+fn c_layout_of_modules() {
+    let dir = std::env::temp_dir().join(format!("pat_cli_layout_modules_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("regs.pat"), "\"\"\"Registers.\"\"\"\n\nN = 3\n\n@c_layout\nclass R:\n    \"\"\"Some.\n\n    a: a byte.\n    b: half words.\n    \"\"\"\n    a: uint8\n    b: array[uint16, N + 1]\n").unwrap();
+    std::fs::write(dir.join("main.pat"), r#""""Two modules' layouts."""
+
+import regs
+from regs import R as Q
+from std.ptr import alloc, offset_of, size_of, static_alloc
+
+N = 7
+
+@c_layout(align = N + 1)
+class R:
+    """Its own.
+
+    a: a byte.
+    b: half words.
+    r: the other module's.
+    q: bytes.
+    """
+    a: uint8
+    b: array[uint16, N]
+    r: regs.R
+    q: array[uint8, size_of(regs.R) - regs.N]
+
+BUF: ptr[R] = static_alloc(size_of(R))
+
+class Holder:
+    """Pointers in a value.
+
+    p: one.
+    ps: some.
+    """
+    p: ptr[R]
+    ps: list[ptr[regs.R]]
+
+def further[T](p: ptr[T], i: int) -> ptr[T]:
+    """Further.
+
+    p: where from.
+    i: how many.
+    returns: where.
+    """
+    unsafe:
+        return p.offset(i)
+
+def items(p: ptr[R]) -> Iterator[int]:
+    """Each, one more.
+
+    p: where.
+    returns: the values.
+    """
+    unsafe:
+        for i in range(3):
+            p[0].b[i] += 1
+            yield int(p[0].b[i])
+
+def main():
+    """Run."""
+    print(size_of(R), size_of(regs.R), size_of(Q), offset_of(R, "r.b"), offset_of(R, "q"))
+    unsafe:
+        q: ptr[Q] = alloc(2)
+        for i in range(4):
+            further(q, 1)[0].b[i] = uint16(5 + i)
+        BUF[2].r = q[1]
+        h = Holder(BUF, [q, q.offset(1)])
+        h.ps[1][0].b[2] -= 1
+        h.p[2].r.b[0] = h.ps[1][0].b[2]
+        print([h.p[2].r.b[i] for i in range(4)], h.ps[1][0].b[2])
+        f = lambda i: int(h.p[i].r.b[3])
+        print(f(2), list(items(BUF)))
+"#).unwrap();
+    for (mode, mut c) in every_mode_commands(&dir, "main.pat") {
+        let o = c.output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&o.stdout), "40 10 10 18 26\n[6, 6, 7, 8] 6\n8 [1, 1, 1]\n", "{}: {}", mode, String::from_utf8_lossy(&o.stderr));
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    let own = "\"\"\"Its own names.\"\"\"\n\nclass array[T, N: int]:\n    \"\"\"A program's.\n\n    xs: values.\n    \"\"\"\n    xs: list[T]\n\ndef size_of(n: int) -> int:\n    \"\"\"Twice.\n\n    n: a number.\n    returns: it.\n    \"\"\"\n    return n * 2\n\ndef main():\n    \"\"\"Run.\"\"\"\n    var a: array[int, 3] = array([1, 2])\n    print(size_of(4), a.xs[1], a)\n";
+    runs_in_every_mode("c_layout_own", own, "8 2 array(xs = [1, 2])\n");
+}
+
+/// The REPL: a decorated class is one input, and its layout is known to
+/// the next ones.
+#[test]
+fn c_layout_in_the_repl() {
+    use std::io::Write;
+    let input = "from std.ptr import alloc, size_of\nN = 3\n@c_layout(packed = true)\nclass C:\n    a: uint8\n    x: array[int32, N]\n\nM = size_of(C)\n@c_layout\nclass D:\n    c: C\n    y: array[uint8, M]\n\nprint(size_of(D), M)\ndef f(p: ptr[C]) -> int:\n    unsafe:\n        p[1].x[2] += 2\n        return int(p[1].x[2])\n\nunsafe:\n    p: ptr[C] = alloc(2)\n    print(f(p), f(p))\n\n";
+    for args in [&["repl"][..], &["repl", "--interp"][..]] {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_pat")).args(args).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn().unwrap();
+        c.stdin.take().unwrap().write_all(input.as_bytes()).unwrap();
+        let o = c.wait_with_output().unwrap();
+        let out = String::from_utf8_lossy(&o.stdout).to_string();
+        assert!(out.contains("26 13\n") && out.contains("2 4\n"), "{:?}: {}{}", args, out, String::from_utf8_lossy(&o.stderr));
+    }
+}
+
+/// What a `@c_layout` class refuses, at its place.
+#[test]
+fn c_layout_errors() {
+    let dir = std::env::temp_dir().join(format!("pat_cli_layout_errors_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let class = |deco: &str, name: &str, field: &str| format!("{}\nclass {}:\n    \"\"\"One.\n\n    f: a field.\n    \"\"\"\n    f: {}\n", deco, name, field);
+    let field = |t: &str| class("@c_layout", "E", t);
+    // `body` in a function where p: ptr[C], d: ptr[D]
+    let body = |lines: &str| {
+        format!(
+            "{}\n{}\ndef use():\n    \"\"\"One.\"\"\"\n    unsafe:\n        p: ptr[C] = alloc(2)\n        d: ptr[D] = alloc(2)\n{}",
+            class("@c_layout", "C", "int\n    x: array[int32, 4]").replace("    f: a field.\n", "    f: a field.\n    x: four.\n"),
+            class("@c_layout", "D", "C"),
+            lines.lines().map(|l| format!("        {}\n", l)).collect::<String>()
+        )
+    };
+    let whole = "a whole `C` is memory with C's layout, which is no value of its own";
+    let held = "`C` is a `@c_layout` class: memory, reached through a `ptr[C]`";
+    let c = class("@c_layout", "C", "int");
+    let cases = [
+        (field("bool"), "11:5", "not bool\n  help: C's `_Bool` is one byte and a `ptr[bool]`'s element 8"),
+        (field("char"), "11:5", "not char\n  help: C's `char` is one byte"),
+        (field("str"), "11:5", "a field of a `@c_layout` class is an int, a float, a number of a fixed width"),
+        (field("list[int]"), "11:5", "not list[int]"),
+        (field("float16"), "11:5", "not float16"),
+        (field("array[bool, 3]"), "11:5", "not bool"),
+        (field("Option[int]"), "11:5", "not Option[int]"),
+        (field("E"), "11:5", "`E` holds itself: a `ptr[E]` is the address of another one"),
+        (field("array[E, 2]"), "11:5", "`E` holds itself"),
+        (field("array[uint8, size_of(E)]"), "11:29", "the layout of `E` depends on itself"),
+        (field("Nothing"), "11:5", "unknown type `Nothing`"),
+        (field("ptr[Nothing]"), "11:5", "unknown type `Nothing`"),
+        (field("int = 3"), "11:5", "has no default"),
+        (field("array[int]"), "11:5", "an array field is `array[T, N]`"),
+        (field("array[int, 0]"), "11:5", "length is at least 1, not 0"),
+        (field("array[int, M]"), "11:5", "length is a constant expression"),
+        (format!("var M = 4\n{}", field("array[int, M]")), "12:5", "length is a constant expression"),
+        (field("array[int, 1 << 40]"), "11:5", "`E` is larger than 1073741824 bytes (1 GB)"),
+        (format!("{}\n    def m(self):\n        \"\"\"One.\"\"\"\n        pass\n", field("int")), "13:5", "has fields only"),
+        (class("@c_layout\n@copy", "E", "int"), "6:1", "takes no other decorator"),
+        (class("@c_layout", "E[T]", "int"), "5:1", "has no type parameters"),
+        (class("@c_layout(align = 3)", "E", "int"), "5:1", "alignment is a power of two, not 3"),
+        (class("@c_layout(align = 4)", "E", "int"), "5:1", "alignment is at least 8, its fields' own, not 4"),
+        (class("@c_layout(align = 1 << 22)", "E", "int"), "5:1", "alignment is at most 2097152 (2 MB), not 4194304"),
+        (class("@c_layout(size = 3)", "E", "int"), "5:11", "`@c_layout` has no option `size`"),
+        (class("@c_layout(packed = 1)", "E", "int"), "5:20", "`packed` is `true` or `false`"),
+        ("@c_layout\ndef f():\n    \"\"\"One.\"\"\"\n    pass\n".to_string(), "5:1", "`@c_layout` is a class's decorator, not a function's"),
+        (body("q = p[0]"), "28:13", whole),
+        (body("print(p[0])"), "28:15", whole),
+        (body("var l = []\nl.append(p[0])"), "29:18", whole),
+        (body("p[0] = 3"), "28:9", whole),
+        (body("p[0].f = d[0].f"), "28:18", whole),
+        (body("p[0] = d[0]"), "28:16", "type mismatch: expected C, found D"),
+        (body("q = p[0].x"), "28:13", "read and write its elements in place (`p[0].x[i]`)"),
+        (body("p[0].x[4] = 1"), "28:16", "the index is outside `array[int32, 4]`: 0 to 3"),
+        (body("p[0].z = 1"), "28:9", "`C` has no attribute or method `z`"),
+        (body("c = C(1)"), "28:13", "a `@c_layout` class is memory, not a value to make"),
+        (body("c = C"), "28:13", "`C` is a `@c_layout` class, which is no value"),
+        (body("p.read_volatile(0)"), "28:9", "a field's, not a whole `C`'s\n  help: `var f: ptr[uint32] = ptr_at(p.addr() + offset_of(C, \"field\"))`"),
+        (body("print(size_of(int))"), "28:15", "`size_of` takes a `@c_layout` class"),
+        (body("print(offset_of(C, \"z\"))"), "28:28", "`C` has no field `z`"),
+        (body("print(offset_of(C))"), "28:15", "`offset_of` takes a class and a field's name"),
+        (format!("{}\ndef g(c: C):\n    \"\"\"One.\n\n    c: one.\n    \"\"\"\n    pass\n", c), "13:1", held),
+        (format!("{}\ndef g(c: list[C]):\n    \"\"\"One.\n\n    c: one.\n    \"\"\"\n    pass\n", c), "13:1", held),
+        (format!("{}\n{}", c, class("", "K", "C")), "19:5", held),
+        ("X: array[int, 3] = 3\n".to_string(), "5:20", "unknown type `array`\n  help: `array[T, N]` is the type of a `@c_layout` class's field"),
+        // an instance that takes the value
+        (format!("{}\ndef g[T](p: ptr[T]):\n    \"\"\"One.\n\n    p: where.\n    \"\"\"\n    unsafe:\n        var x = [p[0]]\n        print(len(x))\n\ndef use():\n    \"\"\"One.\"\"\"\n    unsafe:\n        p: ptr[C] = alloc(1)\n        g(p)\n", c), "19:18", whole),
+    ];
+    let (pat, patc) = (env!("CARGO_BIN_EXE_pat"), env!("CARGO_BIN_EXE_patc"));
+    let mut wrong = Vec::new();
+    for (i, (src, at, want)) in cases.iter().enumerate() {
+        let call = if src.contains("def use") { "use()" } else { "print(1)" };
+        std::fs::write(dir.join("t.pat"), format!("\"\"\"Errors.\"\"\"\n\nfrom std.ptr import alloc, offset_of, size_of\n\n{}\ndef main():\n    \"\"\"Run.\"\"\"\n    {}\n", src, call)).unwrap();
+        let modes = [(pat, &["run", "t.pat"][..]), (pat, &["run", "--interp", "t.pat"]), (patc, &["--release", "t.pat", "-o", "t"])];
+        for (bin, mode) in &modes[i % 3..=i % 3] {
+            let o = Command::new(bin).args(*mode).current_dir(&dir).output().unwrap();
+            let err = String::from_utf8_lossy(&o.stderr).to_string();
+            if o.status.success() || !err.contains(&format!("t.pat:{}: error: ", at)) || !err.contains(want) {
+                wrong.push(format!("{} {:?}, {} {}: {}", src, mode, at, want, err));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    let _ = std::fs::remove_dir_all(&dir);
+}

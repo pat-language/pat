@@ -441,6 +441,7 @@ fn fmt_type(t: &TypeExpr) -> String {
         }
         TypeExpr::Name(n) => n.clone(),
         TypeExpr::Const(v) => v.to_string(),
+        TypeExpr::Expr(e) => crate::ast::const_text(e),
         TypeExpr::Generic { name, args } => {
             format!("{}[{}]", name, args.iter().map(fmt_type).collect::<Vec<_>>().join(", "))
         }
@@ -1266,6 +1267,11 @@ impl Printer {
     }
 
     fn decorator(&self, d: &Decorator) -> String {
+        if d.name == crate::c_layout::DECORATOR {
+            let packed = d.meta.iter().map(|(k, v)| format!("{} = {}", k, v));
+            let options: Vec<String> = packed.chain(d.arg.iter().map(|a| format!("align = {}", fmt_type(a)))).collect();
+            return if options.is_empty() { "@c_layout".to_string() } else { format!("@c_layout({})", options.join(", ")) };
+        }
         if !d.meta.is_empty() {
             return format!("@{}({})", d.name, d.meta.iter().map(|(k, v)| format!("{}={}", k, json_as_pat(v))).collect::<Vec<_>>().join(", "));
         }
@@ -1876,6 +1882,14 @@ mod tests {
     #[test]
     fn explicit_type_arguments_round_trip() {
         let src = "\"\"\"D.\"\"\"\n\ndef main():\n    \"\"\"M.\"\"\"\n    var g = Graph[CellVal]({}, {}, 0, [])\n    var p = Pair[str, list[int]](\"a\", [])\n    var e = empty[dict[str, int]]()\n";
+        assert_eq!(format_source(src).unwrap(), src);
+    }
+
+    /// A `@c_layout` class prints back with its options, and its arrays with
+    /// their length as an expression.
+    #[test]
+    fn layout_classes_round_trip() {
+        let src = "\"\"\"D.\"\"\"\n\nN = 4\n\n@c_layout(packed = true, align = 1 << N)\nclass Frame:\n    \"\"\"F.\n\n    x: x.\n    m: m.\n    \"\"\"\n    x: array[uint64, N * 2 + 1]\n    m: array[array[int32, 3], size_of(Point)]\n\n@c_layout\nclass Point:\n    \"\"\"P.\n\n    a: a.\n    \"\"\"\n    a: int16\n";
         assert_eq!(format_source(src).unwrap(), src);
     }
 

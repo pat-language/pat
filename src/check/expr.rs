@@ -119,10 +119,14 @@ impl Checker {
     }
 
     pub(crate) fn check_expr(&mut self, expr: &HirExpr) -> CResult<Type> {
+        let place = std::mem::take(&mut self.layout_place);
         let t = match self.check_expr_inner(expr) {
             Ok(t) => t,
             Err(e) => return Err(quote_help(expr, e)),
         };
+        if !place {
+            self.refuse_whole(expr, &t)?;
+        }
         self.expr_types.record(expr, &t);
         Ok(t)
     }
@@ -168,6 +172,9 @@ impl Checker {
                     .rev()
                     .find_map(|s| s.get(name))
                     .is_some_and(|sch| !matches!(self.resolve(&sch.ty), Type::Type));
+                if !shadowed && self.is_layout_class(name) {
+                    return Err(self.err(format!("`{0}` is a `@c_layout` class, which is no value: `ptr[{0}]`, `size_of({0})` and `offset_of({0}, \"field\")` name it", name), expr.span));
+                }
                 let __t: CResult<Type> = (|| {
                 if let Some(kind) = self.constructors.get(name).cloned().filter(|_| !shadowed) {
                     // a unit variant used as a value has the enum's type
@@ -629,7 +636,10 @@ impl Checker {
                     if raw_memory && self.in_unsafe == 0 {
                         return Err(self.err(format!("`{}` works on raw memory: call it inside an `unsafe` block", name), expr.span));
                     }
-                    if name == "static_alloc" && self.is_static_alloc() {
+                    if self.is_layout_constant(&name) {
+                        return self.check_layout_constant(&name, expr, func, args, keywords);
+                    }
+                    if name == "static_alloc" && self.is_std_ptr(&name) {
                         return self.check_static_alloc(expr, func, args, keywords);
                     }
                     if self.externs.contains(&name) && self.in_unsafe == 0 {
@@ -825,6 +835,7 @@ impl Checker {
                 // callee of (a builtin method's overload by arity)
                 let arity = self.call_arity.take();
                 let call_keywords = std::mem::take(&mut self.call_keywords);
+                self.layout_place = true;
                 let vt = self.check_expr(value)?;
                 self.method_arity = arity;
                 self.call_keywords = call_keywords;
@@ -834,8 +845,10 @@ impl Checker {
                 r
             }
             HirExprKind::Index { value, index } => {
+                self.layout_place = true;
                 let vt = self.check_expr(value)?;
                 let it = self.check_expr(index)?;
+                self.check_array_bound(&vt, index)?;
                 // a tuple at a constant index: that element's type
                 if let (Type::Tuple(ts), HirExprKind::Int(k)) = (self.resolve_unq(&vt), &index.kind) {
                     if *k >= 0 && (*k as usize) < ts.len() {
@@ -1994,10 +2007,9 @@ impl Checker {
         }
     }
 
-    /// Is `static_alloc` std.ptr's here (no local's nor function's of the
-    /// program)?
-    fn is_static_alloc(&self) -> bool {
-        self.prelude_builtin_params("static_alloc").is_some() && self.functions.contains_key("static_alloc")
+    /// Is `name` std.ptr's here (no local's nor function's of the program)?
+    pub(super) fn is_std_ptr(&self, name: &str) -> bool {
+        self.prelude_builtin_params(name).is_some() && self.functions.contains_key(name)
     }
 
     /// `static_alloc(n, align = N)` (std.ptr): the whole value of a
@@ -2343,6 +2355,10 @@ impl Checker {
                 })
             }
             ConstructorKind::ErrorType => Ok(Type::Error(name.to_string())),
+            ConstructorKind::Class if self.is_layout_class(name) => Err(self.err(
+                format!("a `@c_layout` class is memory, not a value to make: `alloc(1)` or `static_alloc(1)` give a `ptr[{}]`, whose fields are written in place", name),
+                span,
+            )),
             ConstructorKind::Class => {
                 let def = self
                     .classes
@@ -2486,6 +2502,9 @@ impl Checker {
         if matches!(&vt, Type::Class(n, _) if n == "GpuBuffer") && matches!(name, "read_into" | "write_from" | "read_range_into" | "write_range_from") && self.in_unsafe == 0 {
             return Err(self.err(format!("`{}` works on raw memory: call it inside an `unsafe` block", name), span));
         }
+        if let Some((_, t, _)) = self.layouts.class(&vt).and_then(|l| l.fields.iter().find(|(n, ..)| n == name)) {
+            return Ok(t.clone());
+        }
         // class field
         if let Type::Class(sname, args) = &vt {
             if let Some(def) = self.classes.get(sname) {
@@ -2542,6 +2561,16 @@ impl Checker {
             }
             // (a type parameter's element: at each instance, src/mir.rs)
             if let (Type::Ptr(t), "read_volatile" | "write_volatile") = (&vt, name) {
+                if self.is_layout(t) {
+                    return Err(self.err(
+                        format!(
+                            "`{0}` is one access of 1, 2, 4 or 8 bytes: a field's, not a whole `{1}`'s\n  help: `var f: ptr[uint32] = ptr_at(p.addr() + offset_of({1}, \"field\"))`, then `f.{0}(...)`",
+                            name,
+                            self.fmt(t)
+                        ),
+                        span,
+                    ));
+                }
                 let t = self.resolve_deep(t);
                 if !matches!(t, Type::TypeParam(_) | Type::Var(_) | Type::Any) {
                     if let Some(why) = crate::check::volatile_refusal(name, &t) {
@@ -2747,6 +2776,11 @@ impl Checker {
             }
             self.unify(&Type::Int, &it, span)?;
             return Ok((**elem).clone());
+        }
+        // an element of a `@c_layout` class's array field
+        if let Some((elem, _)) = self.layouts.array(&vt) {
+            self.unify(&Type::Int, &it, span)?;
+            return Ok(elem.clone());
         }
         // `T[args]` on a type is a generic instantiation
         if matches!(vt, Type::Type) {

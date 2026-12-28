@@ -198,6 +198,7 @@ fn type_text(t: &TypeExpr) -> String {
         }
         TypeExpr::Name(n) => n.clone(),
         TypeExpr::Const(v) => v.to_string(),
+        TypeExpr::Expr(e) => crate::ast::const_text(e),
         TypeExpr::Generic { name, args } => {
             format!("{}[{}]", name, args.iter().map(type_text).collect::<Vec<_>>().join(", "))
         }

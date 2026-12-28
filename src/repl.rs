@@ -89,7 +89,8 @@ pub fn run(backend: Backend) -> ExitCode {
         }
         buffer.push_str(&line);
         buffer.push('\n');
-        if buffer.lines().count() == 1 {
+        // (the line after the decorators opens the block)
+        if !in_block && buffer.lines().rev().skip(1).all(|l| l.starts_with('@')) {
             base_indent = indent;
             in_block = ends_with_colon(trimmed);
         }
@@ -547,9 +548,10 @@ fn ends_with_colon(line: &str) -> bool {
 /// Is the buffer an incomplete statement? In pat, lines continue only
 /// inside brackets (implicit joining) or after a trailing `\` (explicit
 /// continuation). A trailing operator is an immediate syntax error, as in
-/// Python — there is no operator-continuation.
+/// Python — there is no operator-continuation. A decorator is followed by
+/// what it decorates.
 fn is_incomplete(buf: &str) -> bool {
-    if buf.trim_end().ends_with('\\') {
+    if buf.trim_end().ends_with('\\') || buf.trim_end().lines().last().is_some_and(|l| l.starts_with('@')) {
         return true;
     }
     let Some(tokens) = lex_tokens(buf) else { return false };
@@ -640,6 +642,8 @@ mod tests {
         assert!(is_incomplete("x = [1,"));
         assert!(is_incomplete("x = (1 +"));
         assert!(is_incomplete("x = 1 + \\"));
+        assert!(is_incomplete("@copy"));
+        assert!(!is_incomplete("@copy\nclass C:"));
         assert!(!is_incomplete("x = 1 + 2"));
         assert!(!is_incomplete("x = 1 +")); // trailing operator: immediate error in pat
         assert!(!is_incomplete("def f():\n    return 1\n"));

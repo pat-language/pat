@@ -1014,7 +1014,7 @@ pub(crate) fn std_module_table() -> &'static std::collections::HashMap<String, s
             ("future", &["spawn_blocking"]),
             ("task", &["Channel", "yield_now"]),
             ("gpu", &["coop_load", "coop_load_t", "coop_mat", "coop_mul_add", "coop_store", "CoopMat", "kernel"]),
-            ("ptr", &["alloc", "ptr_at", "static_alloc"]),
+            ("ptr", &["alloc", "offset_of", "ptr_at", "size_of", "static_alloc"]),
             ("dataframe", &["read_parquet", "write_parquet"]),
             ("plot", &["newick"]),
             // `http_get` is std.http's, and std.net's as before
@@ -1880,7 +1880,7 @@ fn type_formatters(hir: &crate::hir::HirModule, formats: bool) -> Result<crate::
     let mut src = String::from("\"\"\"The program's types, formatted and copied.\"\"\"\n");
     for stmt in hir.stmts.iter().filter(|_| formats) {
         let (name, tps, body) = match &stmt.kind {
-            K::ClassDef(c) if !has_display(&c.methods) => {
+            K::ClassDef(c) if !has_display(&c.methods) && !crate::check::is_c_layout(c) => {
                 let mut lines = Vec::new();
                 for (i, f) in c.fields.iter().enumerate() {
                     let sep = if i == 0 { "" } else { ", " };
@@ -1929,7 +1929,7 @@ fn type_formatters(hir: &crate::hir::HirModule, formats: bool) -> Result<crate::
     let has_clone = |methods: &[crate::hir::HirStmt]| methods.iter().any(|m| matches!(&m.kind, K::FuncDef(f) if f.name == "clone"));
     for stmt in &hir.stmts {
         let (name, tps, body) = match &stmt.kind {
-            K::ClassDef(c) if !has_clone(&c.methods) && !c.name.contains('.') => {
+            K::ClassDef(c) if !has_clone(&c.methods) && !crate::check::is_c_layout(c) && !c.name.contains('.') => {
                 let fields: Vec<String> = c.fields.iter().map(|f| format!("__clone(v.{})", f.name)).collect();
                 (&c.name, &c.type_params, vec![format!("    return {}({})", c.name, fields.join(", "))])
             }
@@ -2371,11 +2371,13 @@ pub(crate) struct BuildCtx {
     /// top-level statements (`pat_top`); `pat_main` is `main` alone, and
     /// an exported function its body
     pub(crate) boot_code: bool,
+    /// the program's `@c_layout` classes, as its MIR was lowered
+    layouts: Option<std::sync::Arc<crate::c_layout::CLayouts>>,
 }
 
 impl BuildCtx {
     /// A build for the host with the default options.
-    const HOST: BuildCtx = BuildCtx { target: None, cc: None, overflow_checks: true, cflags: Vec::new(), library: false, boot_code: false };
+    const HOST: BuildCtx = BuildCtx { target: None, cc: None, overflow_checks: true, cflags: Vec::new(), library: false, boot_code: false, layouts: None };
 }
 
 thread_local! {
@@ -2394,7 +2396,22 @@ pub(crate) fn install_build_ctx(ctx: BuildCtx) {
 
 /// A build starts on this thread with `opts`' settings.
 fn enter_build(opts: &BuildOptions) {
-    install_build_ctx(BuildCtx { target: opts.target.clone(), cc: None, overflow_checks: !opts.no_overflow_checks, cflags: opts.cflags.clone(), library: opts.lib || opts.pymodule, boot_code: opts.freestanding.is_some() });
+    install_build_ctx(BuildCtx { target: opts.target.clone(), cc: None, overflow_checks: !opts.no_overflow_checks, cflags: opts.cflags.clone(), library: opts.lib || opts.pymodule, boot_code: opts.freestanding.is_some(), layouts: build_ctx().layouts });
+}
+
+/// The `@c_layout` classes of the program this thread lowers.
+pub(crate) fn set_c_layouts(layouts: &crate::c_layout::CLayouts) {
+    let layouts = (!layouts.classes.is_empty()).then(|| std::sync::Arc::new(layouts.clone()));
+    BUILD.with(|b| b.borrow_mut().layouts = layouts);
+}
+
+/// The size and the alignment of memory with C's layout (a `@c_layout`
+/// class, an array field); None for any other type.
+pub(crate) fn c_layout_size(t: &crate::check::Type) -> Option<(i64, i64)> {
+    if !matches!(t, crate::check::Type::Class(..)) {
+        return None;
+    }
+    BUILD.with(|b| b.borrow().layouts.as_ref().and_then(|l| l.size_align(t)))
 }
 
 /// The release build's host compiler (`ir_cc`'s choice).
@@ -3762,10 +3779,11 @@ fn static_elem(t: &crate::check::Type) -> Result<(i64, i64), String> {
             (Ok((_, align)), Ok((_, width))) => Ok((width, align)),
             _ => Err(format!("`static_alloc` of a `ptr[{}]`: its width is not known", fmt_type(t))),
         },
+        t if c_layout_size(t).is_some() => Ok(c_layout_size(t).unwrap_or_default()),
         Type::Var(_) | Type::Any => Err("the element type of this `static_alloc` is not known: annotate the binding (`NAME: ptr[uint64] = static_alloc(512)`)".to_string()),
         Type::Num(_) | Type::Simd(..) => Err(format!("a `ptr[{}]` is not supported in the compiled modes yet", fmt_type(t))),
         t => Err(format!(
-            "`static_alloc` starts as zeros, which are no `{}`: T is int, float, bool, char, float32, an integer of a fixed width, a ptr or a simd\n  help: `alloc(n)`, inside `unsafe`, makes memory for any type while the program runs",
+            "`static_alloc` starts as zeros, which are no `{}`: T is int, float, bool, char, float32, an integer of a fixed width, a ptr, a simd or a `@c_layout` class\n  help: `alloc(n)`, inside `unsafe`, makes memory for any type while the program runs",
             fmt_type(t)
         )),
     }
@@ -4572,6 +4590,10 @@ pub(crate) fn ptr_elem(t: &crate::check::Type) -> Result<(Repr, i64), String> {
             _ => Err("a ptr[simd[T, N]] needs T a number type and N known".to_string()),
         },
         t => {
+            // (a `@c_layout` class's: its fields are read, never itself)
+            if let Some((size, _)) = c_layout_size(t) {
+                return Ok((Repr::Boxed, size));
+            }
             let r = value_repr_of_type(t);
             Ok((if r.is_raw() { r } else { Repr::Boxed }, 8))
         }

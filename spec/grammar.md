@@ -173,12 +173,12 @@ A **tuple assignment** assigns several targets at once, as in Python:
 ```pat
 var a = 0
 var b = 1
-a, b = b, a + b             # the right-hand side first, then a, then b
-(a, (b, c)) = (1, (2, 3))   # nested; c binds a new name
-name, count = entry         # any tuple value: entry[0], entry[1]
+a, b = b, a + b  # the right-hand side first, then a, then b
+(a, (b, c)) = (1, (2, 3))  # nested; c binds a new name
+name, count = entry  # any tuple value: entry[0], entry[1]
 self.x, self.y = self.y, self.x
 xs[i], xs[j] = xs[j], xs[i]
-var lo, hi = 0, len(xs)     # two new mutable bindings
+var lo, hi = 0, len(xs)  # two new mutable bindings
 ```
 
 The right-hand side is evaluated completely first (every element of a
@@ -240,14 +240,20 @@ type_param    = IDENT [":" type { "+" type }] ["=" type] ;
                    is the default type (spec/types.md, Generics); the
                    parameters with a default come after those without *)
 type_arg      = type | ["-"] INT ;               (* an integer: a value
-                                                     parameter's value *)
+                                                     parameter's value;
+                                                     `array[T, expr]` takes a
+                                                     constant expression
+                                                     (spec/stdlib.md,
+                                                     std.ptr) *)
 
 decorator     = "@" IDENT ["(" type ")"] NEWLINE ;
                 (* `@constructor(C)` on a module-level `def` marks a factory
                    for class `C` — see ownership.md#privacy-and-construction *)
                 (* the decorators, by what they decorate:
                    a class: `@clone`, `@copy`, `@send`, `@schema(key=literal,
-                   ...)` (spec/types.md);
+                   ...)` (spec/types.md), `@c_layout` with the options
+                   `packed = true` and `align = expr` (spec/stdlib.md,
+                   std.ptr);
                    an enum: `@schema(...)`;
                    a module-level `def`: `@constructor(C)`, `@kernel` or
                    `@kernel(WorkgroupSize[X, Y, Z])` (spec/stdlib.md, std.gpu);

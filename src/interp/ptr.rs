@@ -29,6 +29,9 @@ pub enum PtrElem {
     Ptr(&'static PtrElem),
     /// a `simd[T, N]`: N lanes of T packed (T's scalar element, N)
     Simd(SimdLane, u32),
+    /// a `@c_layout` class (its bytes): its fields' accesses are made
+    /// through pointers of their types (src/c_layout.rs)
+    Layout(u32),
 }
 
 /// A simd lane's scalar element.
@@ -65,6 +68,7 @@ impl PtrElem {
                     (Type::Num(k), Type::Const(n)) => PtrElem::Simd(SimdLane::Num(*k), *n as u32),
                     _ => PtrElem::Boxed,
                 },
+                t if crate::codegen::c_layout_size(t).is_some() => PtrElem::Layout(crate::codegen::c_layout_size(t).map_or(0, |(size, _)| size as u32)),
                 t @ Type::Ptr(_) => PtrElem::of(t).map_or(PtrElem::Boxed, PtrElem::pointer),
                 _ => PtrElem::Boxed,
             }),
@@ -90,6 +94,7 @@ impl PtrElem {
         match self {
             PtrElem::Num(k) => k.bytes() as usize,
             PtrElem::Simd(lane, n) => lane.elem().width() * n as usize,
+            PtrElem::Layout(size) => size as usize,
             _ => 8,
         }
     }
@@ -213,6 +218,16 @@ impl Interp {
         Ok(unsafe {
             match elem {
                 PtrElem::Simd(..) => unreachable!("read lane by lane above"),
+                PtrElem::Layout(_) => return Err(type_error("a whole @c_layout class read through a pointer".to_string())),
+                PtrElem::Ptr(of) if !take => {
+                    let to = (a as *const usize).read_unaligned();
+                    // the pointer stored there, unless C has written
+                    // another one since (a freed one is null)
+                    match self.ptr_boxes.get(&at) {
+                        Some(Value::Ptr(q)) if q.addr() == to || q.addr() == 0 => Value::Ptr(q.clone()),
+                        _ => Value::Ptr(PtrVal::new(to, false, Some(*of))),
+                    }
+                }
                 PtrElem::Boxed | PtrElem::Ptr(_) => {
                     let v = if take { self.ptr_boxes.remove(&at) } else { self.ptr_boxes.get(&at).cloned() };
                     match (v, elem) {
@@ -289,6 +304,25 @@ impl Interp {
             }
         }
         Ok(())
+    }
+
+    /// `__ptr_field(p, i, offset)`: the pointer to the values of type `t`
+    /// at a byte of `p[i]`.
+    pub(crate) fn ptr_field(&mut self, t: Option<&Type>, p: &PtrVal, i: i64, offset: i64) -> InterpResult<Value> {
+        let (at, _) = Self::slot(p, i)?;
+        self.ptr_new(t, offset_addr(at, offset, 1)?)
+    }
+
+    /// `__ptr_copy(q, p, n)`: n bytes, and the values their pointers' slots
+    /// hold in the table.
+    pub(crate) fn ptr_copy(&mut self, to: &PtrVal, from: &PtrVal, n: usize) {
+        let (to, from) = (to.addr(), from.addr());
+        // SAFETY: as for an access, the program promises the memory; the
+        // two addresses are fields' (ptr_field), not null
+        unsafe { std::ptr::copy(from as *const u8, to as *mut u8, n) };
+        let held: Vec<(usize, Value)> = self.ptr_boxes.range(from..from.saturating_add(n)).map(|(k, v)| (k - from, v.clone())).collect();
+        self.ptr_boxes_purge(to, n);
+        self.ptr_boxes.extend(held.into_iter().map(|(k, v)| (to + k, v)));
     }
 
     /// The address of a volatile access: a multiple of the element's width.
@@ -399,7 +433,7 @@ impl Interp {
         // the box elements' table entries follow their values; those
         // past the new end go, and the new room holds none
         let old = self.ptr_blocks.remove(&addr).unwrap_or(if addr == 0 { 0 } else { bytes });
-        if matches!(elem, PtrElem::Boxed | PtrElem::Ptr(_)) && addr != 0 {
+        if matches!(elem, PtrElem::Boxed | PtrElem::Ptr(_) | PtrElem::Layout(_)) && addr != 0 {
             let moved: Vec<(usize, Value)> = {
                 let keys: Vec<usize> = self.ptr_boxes.range(addr..addr.saturating_add(old)).map(|(k, _)| *k).collect();
                 keys.into_iter().filter_map(|k| self.ptr_boxes.remove(&k).map(|v| (k - addr, v))).collect()
