@@ -553,8 +553,58 @@ struct Ranges<'a> {
     preds: Vec<Vec<(usize, bool)>>,
     /// the edges to a block that no execution reaches
     never: HashSet<usize>,
-    /// the blocks a loop comes back to
-    heads: HashSet<usize>,
+    /// the blocks a loop comes back to, each with its loop
+    heads: HashMap<usize, Loop>,
+}
+
+/// A loop's blocks, and what they compute: a variable that is not there
+/// holds the same thing all along the loop.
+#[derive(Default)]
+struct Loop {
+    blocks: HashSet<usize>,
+    vars: HashSet<u32>,
+    vals: HashSet<u32>,
+}
+
+impl Loop {
+    /// The loop of a head, given the blocks that come back to it: those
+    /// that lead there without the head.
+    fn of(f: &Func, head: usize, back: Vec<usize>, preds: &[Vec<(usize, bool)>]) -> Loop {
+        let mut l = Loop { blocks: HashSet::from([head]), ..Default::default() };
+        let mut pending = back;
+        while let Some(b) = pending.pop() {
+            if l.blocks.insert(b) {
+                pending.extend(preds[b].iter().map(|(p, _)| *p));
+            }
+        }
+        for b in &l.blocks {
+            let block = &f.blocks[*b];
+            l.vals.extend(block.params.iter().map(|v| v.0));
+            for i in &block.insts {
+                l.vals.extend(i.results.iter().map(|v| v.0));
+                if let Inst::DefVar(x, _) = &i.inst {
+                    l.vars.insert(x.0);
+                }
+            }
+        }
+        l
+    }
+
+    /// Whether the loop leaves what `k` holds as it is.
+    fn keeps(&self, k: &Key) -> bool {
+        match k {
+            Key::Var(x) => !self.vars.contains(x),
+            Key::Val(v) => !self.vals.contains(v),
+        }
+    }
+
+    /// Whether `s` names one integer all along the loop.
+    fn fixed(&self, s: &Sym) -> bool {
+        match s {
+            Sym::Val(v) => !self.vals.contains(v),
+            Sym::Met(b, _) => !self.blocks.contains(&(*b as usize)),
+        }
+    }
 }
 
 impl<'a> Ranges<'a> {
@@ -599,7 +649,13 @@ impl<'a> Ranges<'a> {
         }
         order.reverse();
         let place: HashMap<usize, usize> = order.iter().enumerate().map(|(i, b)| (*b, i)).collect();
-        let heads = order.iter().copied().filter(|b| preds[*b].iter().any(|(p, _)| place.get(p).is_some_and(|p| *p >= place[b]))).collect();
+        let mut heads = HashMap::new();
+        for &b in &order {
+            let back: Vec<usize> = preds[b].iter().map(|(p, _)| *p).filter(|p| place.get(p).is_some_and(|p| *p >= place[&b])).collect();
+            if !back.is_empty() {
+                heads.insert(b, Loop::of(f, b, back, &preds));
+            }
+        }
         let mut known: HashMap<(usize, usize), Vec<&TypeNote>> = HashMap::new();
         for k in &f.notes.known {
             known.entry((k.block as usize, k.index as usize)).or_default().push(k);
@@ -618,10 +674,12 @@ impl<'a> Ranges<'a> {
         let n = self.f.blocks.len();
         let mut ins: Vec<Option<State>> = vec![None; n];
         // up to a fixed point, the bounds that a loop keeps moving taken to
-        // the width's
+        // the width's: from its own third pass on, once every way into it
+        // is there (the end of a loop before it, or within it, comes late)
         let mut round = 0;
+        let mut passes = vec![(0, 0); n];
         let mut edges: HashMap<(usize, bool), State> = HashMap::new();
-        while self.sweep(&mut ins, &mut edges, (round >= 2).then_some(round)) {
+        while self.sweep(&mut ins, &mut edges, Some(&mut passes)) {
             round += 1;
             if round > 100 {
                 // (none known) every block may be reached
@@ -664,9 +722,10 @@ impl<'a> Ranges<'a> {
         out
     }
 
-    /// One pass over the blocks: whether a state changed. `widen`: the
-    /// loops' moving bounds go to the width's.
-    fn sweep(&self, ins: &mut [Option<State>], edges: &mut HashMap<(usize, bool), State>, widen: Option<usize>) -> bool {
+    /// One pass over the blocks: whether a state changed. `passes`: for
+    /// each block, the edges into it that are reached, and how many passes
+    /// have found them, for the loops' moving bounds to go to the width's.
+    fn sweep(&self, ins: &mut [Option<State>], edges: &mut HashMap<(usize, bool), State>, mut passes: Option<&mut Vec<(usize, usize)>>) -> bool {
         let mut changed = false;
         for &b in &self.order {
             let mut st = if b == 0 && self.preds[0].is_empty() { Some(State::default()) } else { self.meet(b, edges) };
@@ -674,8 +733,16 @@ impl<'a> Ranges<'a> {
                 // a loop back to the entry: nothing is known there
                 st = Some(State::default());
             }
-            if let (Some(round), Some(new), Some(old), true) = (widen, &mut st, &ins[b], self.heads.contains(&b)) {
-                for (s, r) in &mut new.ranges {
+            let pass = passes.as_deref_mut().filter(|_| st.is_some()).map_or(0, |p| {
+                let ways = self.preds[b].iter().filter(|e| edges.contains_key(e)).count();
+                p[b] = (ways, if p[b].0 == ways { p[b].1 + 1 } else { 1 });
+                p[b].1
+            });
+            if let (3.., Some(new), Some(old), true) = (pass, &mut st, &ins[b], self.heads.contains_key(&b)) {
+                // what the loop itself changes has this block's name; the
+                // rest moves with the loops around it, which come to rest
+                let mine = |s: &Sym| matches!(s, Sym::Met(x, _) if *x as usize == b);
+                for (s, r) in new.ranges.iter_mut().filter(|(s, _)| pass >= 12 || mine(s)) {
                     match old.ranges.get(s) {
                         Some(o) => *r = r.widened(o),
                         None => *r = Range::full(r.w),
@@ -683,7 +750,7 @@ impl<'a> Ranges<'a> {
                 }
                 new.ranges.retain(|_, r| !r.is_full());
                 // (what follows from a flag is not worth more rounds)
-                if round >= 4 {
+                if pass >= 5 {
                     new.conds.clear();
                 }
             }
@@ -732,6 +799,9 @@ impl<'a> Ranges<'a> {
     fn meet(&self, b: usize, edges: &HashMap<(usize, bool), State>) -> Option<State> {
         let params = &self.f.blocks[b].params;
         let mut from: Vec<State> = Vec::new();
+        // the edges that enter the loop of this block
+        let mut enter: Vec<bool> = Vec::new();
+        let round = self.heads.get(&b);
         for &(p, second) in &self.preds[b] {
             let Some(st) = edges.get(&(p, second)) else { continue };
             let mut st = st.clone();
@@ -761,6 +831,7 @@ impl<'a> Ranges<'a> {
                 }
             }
             from.push(st);
+            enter.push(round.is_some_and(|l| !l.blocks.contains(&p)));
         }
         if from.len() < 2 {
             return from.pop();
@@ -771,7 +842,27 @@ impl<'a> Ranges<'a> {
         let first = &from[0];
         let mut out = State::default();
         let mut met: Vec<(Key, Vec<Sym>)> = Vec::new();
-        for (k, s) in &first.held {
+        // what the loop does not change is what it was where the loop was
+        // entered (its own end may still say what an earlier entry had)
+        let entered: Vec<&State> = from.iter().zip(&enter).filter(|(_, e)| **e).map(|(f, _)| f).collect();
+        let mut settled: HashSet<Key> = HashSet::new();
+        if let (Some(l), Some((one, more))) = (round, entered.split_first()) {
+            for k in from.iter().flat_map(|f| f.held.keys()).filter(|k| l.keeps(k)) {
+                let s = one.held.get(k);
+                if more.iter().all(|f| f.held.get(k) == s) && s.is_none_or(|s| l.fixed(s)) {
+                    settled.insert(*k);
+                    if let Some(s) = s {
+                        out.held.insert(*k, *s);
+                    }
+                }
+            }
+            for (s, r) in one.ranges.iter().filter(|(s, _)| l.fixed(s)) {
+                if let Some(r) = more.iter().try_fold(*r, |r, f| f.ranges.get(s).map(|x| r.hull(x))) {
+                    out.ranges.insert(*s, r);
+                }
+            }
+        }
+        for (k, s) in first.held.iter().filter(|(k, _)| !settled.contains(k)) {
             let all: Vec<Option<Sym>> = from.iter().map(|f| f.held.get(k).copied()).collect();
             if all.iter().all(|x| *x == Some(*s)) && !mine(s) {
                 out.held.insert(*k, *s);
@@ -785,7 +876,7 @@ impl<'a> Ranges<'a> {
             }
         }
         for f in &from[1..] {
-            for k in f.held.keys() {
+            for k in f.held.keys().filter(|k| !settled.contains(k)) {
                 if let (Key::Val(v), false) = (k, first.held.contains_key(k)) {
                     if !out.held.contains_key(k) {
                         out.held.insert(*k, Sym::Met(b as u32, *k));
@@ -795,7 +886,7 @@ impl<'a> Ranges<'a> {
             }
         }
         for (s, r) in &first.ranges {
-            if mine(s) {
+            if mine(s) || (!entered.is_empty() && round.is_some_and(|l| l.fixed(s))) {
                 continue;
             }
             if let Some(r) = from[1..].iter().try_fold(*r, |r, f| f.ranges.get(s).map(|x| r.hull(x))) {
