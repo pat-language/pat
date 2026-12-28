@@ -388,7 +388,7 @@ test failed. A file that does not load or check, or that defines a
 interpreter.
 
 `patc file.pat [-o out] [--release] [--no-overflow-checks] [--lib] [--pymodule] [--link name]
-[--target wasm|x86_64-linux|aarch64-linux|x86_64-freebsd|aarch64-none|x86_64-none]` compiles one entry (spec/ownership.md §9 for the
+[--target wasm|x86_64-linux|aarch64-linux|x86_64-freebsd|aarch64-none|x86_64-none|aarch64-edios]` compiles one entry (spec/ownership.md §9 for the
 library and Python outputs); `patfmt` formats files (spec/style.md); `pat-lsp` is the
 language server (used by the VS Code extension in `editors/vscode/`):
 diagnostics as the code is edited (edits arrive incrementally), hover,
@@ -1115,6 +1115,50 @@ not apply.
 with `program.txt`, both ways, holds objects to `object.txt`, checks the
 refusals, links a kernel with its own definitions, and compares the C
 library functions and the float functions with the host's.
+
+## A program of edios
+
+`--target aarch64-edios` compiles a program of edios, a small operating
+system whose programs pat compiles. It is `aarch64-none`, the outputs, the
+code generated and the functions the program is linked with included, and
+the sections of std that the system has. `pat build --target aarch64-edios`
+writes `target/aarch64-edios/release/<name>.a`. The kernel keeps
+`aarch64-none`.
+
+The library leaves undefined the functions of "What the kernel gives" and
+those of the sections the program uses, and no other
+(`runtime/c/freestanding/sections.txt`):
+
+| Section | What it gives a program | Function | What it does |
+|---|---|---|---|
+| args | `argv()` | `int64_t pat_sys_args(char *to, int64_t n)` | copies up to `n` bytes of the arguments, each a text ended by a zero, the program's own name first; gives how many bytes there are in all |
+| stdin | `stdin()`, `read_line()` | `int64_t pat_sys_stdin(char *to, int64_t n)` | waits for standard input and copies up to `n` bytes of it, one line at most when it is typed; gives how many, 0 at the end, or an error |
+| clock | `perf_counter()` | `int64_t pat_sys_clock(void)` | nanoseconds since some start; never goes back |
+
+An error is a negative number, Linux's errno negated: -5 reaches the program
+as `IoError("read stdin: Input/output error (os error 5)")`. The texts are
+the library's (`strerror`, a weak definition), and a number it has no text
+for is an `Unknown error`.
+
+- `argv()` leaves the program's name out, as everywhere (spec/stdlib.md).
+- A `File` reads standard input into a buffer of its own: a read may end
+  anywhere, in the middle of a line or of a character. The lines are those
+  of the other systems. `stdin().write` and `stdin().fileno()` are refused.
+- A read that fails is the `Err` of `read_line()`, `lines()` and `read()`,
+  and a panic in `for line in stdin()`, which has no other way to say it
+  (`RuntimeError: Input/output error (os error 5)`). The next call reads
+  again.
+- `flush()` has nothing to do: `print` hands its text over at once.
+
+What the system does not have is refused at its place, as above; the
+message names it:
+
+```
+prog.pat:8:11: error: the aarch64-edios target does not support std.time (`time_ns`)
+```
+
+An `export def` of one of these functions is the function the library calls,
+as for `program.txt`'s.
 
 ## Build flags
 

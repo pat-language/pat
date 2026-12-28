@@ -3045,6 +3045,14 @@ int64_t *pat_stdin_cell(void) {
     return &cell;
 }
 
+/* what a File of runtime/std/fs.pat reads next: how many bytes, 0 at the
+ * end or after a failed read (a negative number would be its errno,
+ * negated) */
+int64_t pat_stream_read(int64_t fd, uint8_t *to, int64_t n) {
+    ssize_t r = read((int)fd, to, (size_t)n);
+    return r < 0 ? 0 : (int64_t)r;
+}
+
 
 /* An array's extents as text in buf (cap bytes, NUL-terminated), each
  * followed by `sep`: "2, 3, " — less the last separator unless `keep`

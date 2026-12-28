@@ -156,7 +156,7 @@ numerics, pystone…).
 | `pat check` | type-check without running |
 | `pat test [--interp] [files]` | run the `test_*` functions |
 | `pat fmt` | format with `patfmt` |
-| `patc <file.pat> -o <out> [--release] [--lib] [--pymodule] [--link <name>] [--target wasm\|x86_64-linux\|aarch64-linux\|x86_64-freebsd\|aarch64-none\|x86_64-none]` | compile a single file (`-none`: a static library for a machine without an operating system) |
+| `patc <file.pat> -o <out> [--release] [--lib] [--pymodule] [--link <name>] [--target wasm\|x86_64-linux\|aarch64-linux\|x86_64-freebsd\|aarch64-none\|x86_64-none\|aarch64-edios]` | compile a single file (`-none`: a static library for a machine without an operating system) |
 
 ## Projects
 

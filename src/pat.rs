@@ -362,7 +362,7 @@ fn cmd_build(args: &[String]) -> ExitCode {
         out_dir = out_dir.join(&t.triple);
     }
     if let Some(t) = &opts.freestanding {
-        out_dir = out_dir.join(t.triple);
+        out_dir = out_dir.join(t.dir);
         release = true;
     }
     let out_dir = out_dir.join(if release { "release" } else { "debug" });

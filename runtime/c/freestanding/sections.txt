@@ -1,0 +1,30 @@
+# What a system gives the programs of its target besides program.txt's
+# functions: the sections of std it has, each with the C functions the
+# program is linked with for it. A program's static library leaves
+# undefined those of the sections it uses and no other. The targets'
+# sections are listed in src/codegen/freestanding.rs; a section's C source
+# is the file of its name here. tests/freestanding_target.rs compares each
+# section's functions with what its programs leave undefined, both ways.
+#
+# A negative result is an error: Linux's errno, negated (-2: No such file or
+# directory). streams.c has their texts.
+
+# argv()
+[args]
+# int64_t pat_sys_args(char *to, int64_t n): copies up to n bytes of the
+# program's arguments, each a text ended by a zero, the program's own name
+# first. Gives how many bytes there are in all.
+pat_sys_args
+
+# stdin(), read_line()
+[stdin]
+# int64_t pat_sys_stdin(char *to, int64_t n): waits for bytes of standard
+# input and copies up to n of them, one line at most when they are typed.
+# Gives how many, 0 at the end of the input, or an error.
+pat_sys_stdin
+
+# perf_counter()
+[clock]
+# int64_t pat_sys_clock(void): nanoseconds since some start, which never go
+# back.
+pat_sys_clock

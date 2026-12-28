@@ -33,6 +33,7 @@ extern "C":
     fn __c_access(path: str, mode: int32) -> int32
     fn __c_remove(path: str) -> int32
     fn __c_pat_stdin_cell() -> ptr[int]
+    fn __c_pat_stream_read(fd: int, to: ptr[uint8], n: int) -> int
     fn __c_pat_stdio(which: int) -> ptr[uint8]
     fn __c_pat_utf8_valid(p: ptr[uint8], n: int) -> int
     fn __c_pat_fs_stat(path: str, out: ptr[int]) -> int
@@ -57,8 +58,9 @@ class File:
     """An open file. Its words: the stdio stream (0 once closed), the
     read buffer, its capacity, the first byte not yet read and the end
     of the bytes in it, the file descriptor, where the last line read
-    starts, and 1 for standard input's (`stdin()`: the reader
-    `read_line` reads too, kept for the program's life).
+    starts, 1 for standard input's (`stdin()`: the reader
+    `read_line` reads too, kept for the program's life), and the errno of
+    a read that failed, until it is reported.
 
     __d: the address of the words.
     """
@@ -73,7 +75,7 @@ class File:
             var d: ptr[int] = ptr_at(self.__d)
             if d[0] == 0:
                 panic("RuntimeError: file is closed")
-            return Ok(__read_line(d))
+            return __line_or_error(d, "")
 
     def write(self, s: str) -> Result[none, IoError]:
         """Write a string.
@@ -104,6 +106,8 @@ class File:
                 panic("RuntimeError: file is closed")
             while __fill(d) > 0:
                 pass
+            if d[8] != 0:
+                return Err(IoError(__read_failed(d)))
             var buf: ptr[uint8] = ptr_at(d[1])
             var s = __str_make_lossy(buf.offset(d[3]), d[4] - d[3])
             d[3] = d[4]
@@ -125,11 +129,14 @@ class File:
                     break
                 var buf: ptr[uint8] = ptr_at(d[1])
                 out.append(__str_make_lossy(buf.offset(d[6]), n))
+            if d[8] != 0:
+                return Err(IoError(__read_failed(d)))
             return Ok(out)
 
     def next(var self) -> Option[str]:
         """`for line in f`: the next line without its newline, None at
-        the end (a RuntimeError panic once closed).
+        the end (a RuntimeError panic once closed, or when a read fails:
+        a loop has no other way to say it).
 
         returns: the line.
         """
@@ -139,6 +146,8 @@ class File:
                 panic("RuntimeError: file is closed")
             var n = __next_line(d)
             if n < 0:
+                if d[8] != 0:
+                    panic("RuntimeError: " + __read_failed(d))
                 return None
             var buf: ptr[uint8] = ptr_at(d[1])
             return Some(__str_make_lossy(buf.offset(d[6]), n))
@@ -155,6 +164,8 @@ class File:
             if d[0] == 0:
                 panic("RuntimeError: file is closed")
             if __next_line(d) < 0:
+                if d[8] != 0:
+                    panic("RuntimeError: " + __read_failed(d))
                 return None
             var buf: ptr[uint8] = ptr_at(d[1])
             return Some(__str_make_lossy(buf.offset(d[6]), d[3] - d[6]))
@@ -227,7 +238,7 @@ def __read_words(fd: int) -> ptr[int]:
     returns: the words (the stream word is left 0).
     """
     unsafe:
-        var d: ptr[int] = alloc(8)
+        var d: ptr[int] = alloc(9)
         var buf: ptr[uint8] = alloc(65536)
         d[1] = buf.addr()
         d[2] = 65536
@@ -239,9 +250,12 @@ def __fill(d: ptr[int]) -> int:
     its start first, growing it when they fill it.
 
     d: the reader's words.
-    returns: the bytes read, 0 at the end of the file (or on an error).
+    returns: the bytes read, 0 at the end of the file or on an error,
+        whose errno is then the last word.
     """
     unsafe:
+        if d[8] != 0:
+            return 0
         var buf: ptr[uint8] = ptr_at(d[1])
         if d[3] > 0:
             __c_memmove(buf, buf.offset(d[3]), d[4] - d[3])
@@ -252,10 +266,9 @@ def __fill(d: ptr[int]) -> int:
             d[1] = buf.addr()
             d[2] = d[2] * 2
         var want = d[2] - d[4]
-        var got = __c_read(int32(d[5]), buf.offset(d[4]), want)
-        # an error is -1; on wasm32 (a 32-bit ssize_t) it reads as more
-        # than was asked for
-        if got <= 0 or got > want:
+        var got = __c_pat_stream_read(d[5], buf.offset(d[4]), want)
+        if got <= 0:
+            d[8] = -got
             return 0
         d[4] = d[4] + got
         return got
@@ -290,18 +303,35 @@ def __next_line(d: ptr[int]) -> int:
                 return d[4] - d[6]
             scanned = scanned + d[3]
 
-def __read_line(d: ptr[int]) -> str:
+def __read_failed(d: ptr[int]) -> str:
+    """The reason of a reader's failed read, reported once.
+
+    d: the reader's words (the last is the errno).
+    returns: `Input/output error (os error 5)`.
+    """
+    unsafe:
+        var e = d[8]
+        d[8] = 0
+        var m = __c_strerror(int32(e))
+        var reason = __str_make_lossy(m, __c_strlen(m))
+        return f"{reason} (os error {e})"
+
+def __line_or_error(d: ptr[int], what: str) -> Result[str, IoError]:
     """A reader's next line, "" at its end.
 
     d: the reader's words.
-    returns: the line.
+    what: how the error's text starts.
+    returns: the line, or the IoError of a read that failed after the
+        last whole line.
     """
     unsafe:
         var n = __next_line(d)
         if n < 0:
-            return ""
+            if d[8] != 0:
+                return Err(IoError(what + __read_failed(d)))
+            return Ok("")
         var buf: ptr[uint8] = ptr_at(d[1])
-        return __str_make_lossy(buf.offset(d[6]), n)
+        return Ok(__str_make_lossy(buf.offset(d[6]), n))
 
 def __read_all(f: ptr[uint8]) -> str:
     """The rest of a stream as one string.
@@ -739,7 +769,7 @@ def __io_read_line() -> Result[str, IoError]:
     returns: the line.
     """
     __files_settle()
-    return Ok(__read_line(__io_stdin_words()))
+    return __line_or_error(__io_stdin_words(), "read stdin: ")
 
 def __fs_c_text(p: ptr[uint8]) -> str:
     """A malloc'd C string as a str, freed.

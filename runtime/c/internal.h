@@ -896,6 +896,7 @@ int64_t pat_sock_wait_for(int64_t fd, int64_t write, double seconds);
 int64_t pat_sock_connect_for(const char *host, int64_t port, double seconds);
 void *pat_spawn_async(void *tramp, Slot *args, int64_t nargs, const char *site);
 int64_t *pat_stdin_cell(void);
+int64_t pat_stream_read(int64_t fd, uint8_t *to, int64_t n);
 int64_t pat_utf8_valid(const uint8_t *p, int64_t n);
 int64_t pat_utf8_count_valid(const uint8_t *p, int64_t n);
 int64_t pat_utf8_lossy(const uint8_t *p, int64_t n, uint8_t *dst);

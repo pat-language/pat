@@ -2238,13 +2238,14 @@ pub struct BuildOptions {
     /// compilation); None builds for the host
     pub target: Option<CrossTarget>,
     /// `--target aarch64-none`: a static library or an object for a
-    /// machine without an operating system (LLVM backend)
+    /// machine without an operating system, or for a program of edios
+    /// (`aarch64-edios`; LLVM backend)
     pub freestanding: Option<Freestanding>,
 }
 
 impl BuildOptions {
     /// The options of `--target name`: wasm, a target without an operating
-    /// system, another system, or the host.
+    /// system (or edios), another system, or the host.
     pub fn set_target(&mut self, name: &str) -> Result<(), String> {
         self.wasm = matches!(name, "wasm" | "wasm32-wasip1");
         self.freestanding = freestanding_target(name);
@@ -2348,8 +2349,8 @@ pub fn resolve_target(name: &str) -> Result<Option<CrossTarget>, String> {
         .map(|(_, full)| full.to_string())
         .ok_or_else(|| {
             let names: Vec<String> = CROSS_TRIPLES.iter().map(|(s, f)| format!("{} ({})", s, f)).collect();
-            let bare: Vec<&str> = FREESTANDING.iter().map(|t| t.name).collect();
-            format!("unknown target '{}' (the targets: the host, by default, wasm, {}; without an operating system: {})", name, names.join(", "), bare.join(", "))
+            let of = |bare: bool| FREESTANDING.iter().filter(|t| t.sections.is_empty() == bare).map(|t| t.name).collect::<Vec<_>>().join(", ");
+            format!("unknown target '{}' (the targets: the host, by default, wasm, {}; without an operating system: {}; a program of edios: {})", name, names.join(", "), of(true), of(false))
         })?;
     let host = host_triple().unwrap_or_default();
     if host == triple || host.replace("-unknown", "") == triple.replace("-unknown", "") {

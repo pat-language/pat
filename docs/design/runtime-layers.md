@@ -34,6 +34,14 @@ call sites are followed from the entry points, and each call that leads
 to a function neither the library nor an `extern` block has is reported
 at its place in the source.
 
+`aarch64-edios` adds sections of std, each a file of
+`freestanding/` with the entry points of `platform.c` it stands for
+(`stdin.c`: `pat_stdin_cell`, `pat_stream_read`), over the functions that
+`freestanding/sections.txt` asks of the system. `streams.c` has what several
+share. The archive holds the sections its program uses. A new section is an
+entry of the target's `sections`, its lines in `sections.txt` and
+`SIGNATURES`, and its file.
+
 An exported function's wrapper runs no initialization on this target: the
 boot code does. The top-level statements are a function apart, `pat_top`,
 which `pat_ensure_init` calls last; `pat_main` is `main` alone (the

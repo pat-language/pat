@@ -104,7 +104,7 @@ def check_len(xs: list[int]) -> int:
 /// The functions a list of runtime/c/freestanding names.
 fn listed(file: &str) -> BTreeSet<String> {
     let text = std::fs::read_to_string(root().join("runtime/c/freestanding").join(file)).unwrap();
-    text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')).map(String::from).collect()
+    text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with(['#', '['])).map(String::from).collect()
 }
 
 /// What one object defines and needs; it is an ELF object for the
@@ -363,7 +363,7 @@ fn an_output_the_target_does_not_write_is_refused() {
         assert!(e.contains("links nothing"), "{:?}: {}", more, e);
     }
     let e = patc("riscv64-none", &src, &dir.0.join("p.a"), &[]).unwrap_err();
-    assert!(e.contains("unknown target") && e.contains("aarch64-none, x86_64-none"), "{}", e);
+    assert!(e.contains("unknown target") && e.contains("aarch64-none, x86_64-none; a program of edios: aarch64-edios)"), "{}", e);
 }
 
 /// support.c's conversions, float functions and functions on text and
@@ -1545,4 +1545,215 @@ fn an_assigned_pointer_is_read_at_its_width() {
             assert!(ir(&text, &format!("{}__pat", f)).contains("load atomic i8"), "{} for {}", f, target);
         }
     }
+}
+
+/// A program that uses one section of runtime/c/freestanding/sections.txt:
+/// its name, its import, its main's lines.
+const USES: &[(&str, &str, &str)] = &[
+    ("args", "", "print(argv())"),
+    ("stdin", "", "print(read_line())\nfor line in stdin():\n    print(line)\nflush()"),
+    ("clock", "from std.time import perf_counter", "print(perf_counter() >= 0.0)"),
+];
+
+/// A program of `main`'s lines.
+fn main_of(imports: &str, body: &str) -> String {
+    let body: String = body.lines().map(|l| format!("    {}\n", l)).collect();
+    format!("\"\"\"One.\"\"\"\n\n{}\n\ndef main():\n    \"\"\"Run.\"\"\"\n{}", imports, body)
+}
+
+/// The functions of each section of sections.txt.
+fn sections() -> std::collections::BTreeMap<String, BTreeSet<String>> {
+    let text = std::fs::read_to_string(root().join("runtime/c/freestanding/sections.txt")).unwrap();
+    let (mut all, mut at) = (std::collections::BTreeMap::new(), String::new());
+    for l in text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')) {
+        match l.strip_prefix('[') {
+            Some(name) => at = name.trim_end_matches(']').to_string(),
+            None => {
+                all.entry(at.clone()).or_insert_with(BTreeSet::new).insert(l.to_string());
+            }
+        }
+    }
+    all
+}
+
+/// A library for aarch64-edios leaves undefined program.txt's functions and
+/// those of the sections its program uses, each alone, all together, and
+/// none; it holds no object of a section it does not use.
+#[test]
+fn the_edios_library_needs_the_sections_it_uses() {
+    let dir = Dir::new("sections");
+    let given = sections();
+    assert_eq!(given.keys().map(String::as_str).collect::<BTreeSet<_>>(), USES.iter().map(|(n, _, _)| *n).collect());
+    let imports: BTreeSet<&str> = USES.iter().map(|(_, i, _)| *i).filter(|i| !i.is_empty()).collect();
+    let all_imports = imports.into_iter().collect::<Vec<_>>().join("\n");
+    let all_lines = USES.iter().map(|(_, _, b)| *b).collect::<Vec<_>>().join("\n");
+    let mut programs: Vec<(Vec<&str>, String)> = USES.iter().map(|(n, i, b)| (vec![*n], main_of(i, b))).collect();
+    programs.push((USES.iter().map(|(n, _, _)| *n).collect(), main_of(&all_imports, &all_lines)));
+    programs.push((vec![], PROGRAM.to_string()));
+    for (used, src) in programs {
+        let (file, lib) = (dir.0.join("s.pat"), dir.0.join("s.a"));
+        std::fs::write(&file, src).unwrap();
+        patc("aarch64-edios", &file, &lib, &[]).unwrap();
+        let bytes = std::fs::read(&lib).unwrap();
+        let (members, index) = read_archive(&bytes);
+        let (mut defined, mut undefined, mut places) = (BTreeSet::new(), BTreeSet::new(), BTreeSet::new());
+        for (name, o) in &members {
+            let (d, u) = read_object(name, o, object::Architecture::Aarch64);
+            places.extend(d.iter().map(|s| (s.clone(), name.clone())));
+            defined.extend(d);
+            undefined.extend(u);
+        }
+        let needed: BTreeSet<String> = undefined.difference(&defined).cloned().collect();
+        let mut want = listed("program.txt");
+        want.extend(used.iter().flat_map(|s| given[*s].clone()));
+        assert_eq!(needed, want, "the sections {:?}", used);
+        assert_eq!(index.into_iter().collect::<BTreeSet<_>>(), places);
+        for s in given.keys() {
+            assert_eq!(members.iter().any(|(m, _)| *m == format!("{}.o", s)), used.contains(&s.as_str()), "{} for {:?}", s, used);
+        }
+    }
+}
+
+/// What edios does not have is refused by its name, without the reason of
+/// the targets that have no operating system; those refuse each section.
+#[test]
+fn what_edios_lacks_is_refused_by_its_name() {
+    let dir = Dir::new("edios_refused");
+    let (file, lib) = (dir.0.join("r.pat"), dir.0.join("r.a"));
+    let refused = |target: &str, imports: &str, line: &str| {
+        std::fs::write(&file, main_of(imports, line)).unwrap();
+        patc(target, &file, &lib, &[]).expect_err(line)
+    };
+    for (imports, line, what) in [
+        ("from std.time import time_ns", "print(time_ns())", "std.time (`time_ns`)"),
+        ("import std.time as t", "print(t.time_ns())", "std.time (`time_ns`)"),
+        ("from std.time import sleep", "sleep(0.1)", "std.time (`sleep`)"),
+        ("", "print(read_file(\"x\"))", "std.fs (`read_file`)"),
+        ("", "print(open(\"x\"))", "std.fs (`open`)"),
+        ("", "print(stdin().write(\"x\"))", "std.fs"),
+        ("", "print(stdin().fileno())", "std.fs"),
+        ("from std.process import run_process", "print(run_process([\"ls\"]).is_ok())", "std.process (`run_process`)"),
+        ("from std.process import start_process", "print(start_process([\"ls\"]).is_ok())", "std.process (`start_process`"),
+        ("from std.process import env_var", "print(env_var(\"HOME\"))", "std.process (`env_var`)"),
+        ("from std.process import read_fd", "print(read_fd(0, 10))", "std.process (`read_fd`)"),
+        ("from std.net import listen", "print(listen(\"a\", 3).is_ok())", "std.net (`listen`)"),
+        ("from std.sync import Arc", "var a = Arc([1, 2])", "std.sync (`Arc`)"),
+    ] {
+        let e = refused("aarch64-edios", imports, line);
+        let e = e.rsplit("/").next().unwrap();
+        assert!(e.starts_with("r.pat:7:") && e.contains(&format!("error: the aarch64-edios target does not support {}", what)), "{}: {}", line, e);
+        assert!(!e.contains("operating system") && !e.contains("pat_"), "{}: {}", line, e);
+    }
+    for target in ["aarch64-none", "x86_64-none"] {
+        for (_, imports, body) in USES {
+            let e = refused(target, imports, body);
+            assert!(e.contains(": it has no operating system"), "{}: {}", body, e);
+        }
+    }
+}
+
+/// A program for aarch64-edios as the host runs it: its LLVM IR and the
+/// library's C sources compiled for the host, linked with
+/// tests/data/freestanding_sections.c.
+fn for_the_host(dir: &Path, src: &str) -> PathBuf {
+    let (file, lib, bin) = (dir.join("p.pat"), dir.join("p.a"), dir.join("p"));
+    std::fs::write(&file, src).unwrap();
+    patc("aarch64-edios", &file, &lib, &[]).unwrap();
+    // the processor's attributes are the target's
+    let text = std::fs::read_to_string(dir.join("p.a.ll")).unwrap();
+    let mut ir = String::new();
+    for l in text.lines().filter(|l| !l.starts_with("target triple")) {
+        let kept = l.split(' ').filter(|w| !w.starts_with("\"target-") && !w.starts_with("\"tune-cpu"));
+        ir += &format!("{}\n", if l.starts_with("attributes") { kept.collect::<Vec<_>>().join(" ") } else { l.to_string() });
+    }
+    let ll = dir.join("host.ll");
+    // (the library's own strerror, whichever the host's linker prefers)
+    std::fs::write(&ll, ir.replace("@strerror(", "@strerror_of_pat(")).unwrap();
+    let c = root().join("runtime/c");
+    let mut sources: Vec<PathBuf> = ["core.c", "math.c", "erfinv.c"].iter().map(|f| c.join(f)).collect();
+    sources.extend(std::fs::read_dir(c.join("freestanding")).unwrap().map(|e| e.unwrap().path()).filter(|p| p.extension().is_some_and(|x| x == "c")));
+    let mut dirs = vec![root().join("runtime/vendor/core-math/src")];
+    while let Some(d) = dirs.pop() {
+        for p in std::fs::read_dir(d).unwrap().map(|e| e.unwrap().path()) {
+            if p.is_dir() {
+                dirs.push(p);
+            } else if p.extension().is_some_and(|x| x == "c") {
+                sources.push(p);
+            }
+        }
+    }
+    let objects = dir.join("objects");
+    if !objects.exists() {
+        std::fs::create_dir_all(&objects).unwrap();
+        run(freestanding_cc(&clang()).current_dir(&objects).args(["-Dstrerror=strerror_of_pat", "-c"]).args(&sources));
+    }
+    run(Command::new(clang()).args(["-O1", "-w", "-c"]).arg(&ll).arg("-o").arg(dir.join("prog.o")));
+    let objects = std::fs::read_dir(&objects).unwrap().map(|e| e.unwrap().path());
+    run(Command::new(clang()).args(["-O1", "-w"]).arg(root().join("tests/data/freestanding_sections.c")).arg(dir.join("prog.o")).args(objects).arg("-o").arg(&bin).arg("-lm"));
+    bin
+}
+
+/// What a command prints, given `input`.
+fn answer(c: &mut Command, input: &[u8]) -> (String, String, Option<i32>) {
+    use std::io::Write;
+    use std::process::Stdio;
+    let mut p = c.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    let (mut to, bytes) = (p.stdin.take().unwrap(), input.to_vec());
+    let writer = std::thread::spawn(move || {
+        let _ = to.write_all(&bytes);
+    });
+    let o = p.wait_with_output().unwrap();
+    writer.join().unwrap();
+    (String::from_utf8_lossy(&o.stdout).to_string(), String::from_utf8_lossy(&o.stderr).to_string(), o.status.code())
+}
+
+/// Arguments, standard input and the clock answer as on the host: a line
+/// longer than the reader's buffer, one cut anywhere between two reads, a
+/// last one without its end, a NUL inside; a failed read is an IoError.
+#[test]
+fn the_edios_sections_answer_as_the_hosts() {
+    let dir = Dir::new("edios_runs");
+    let src = main_of(
+        "from std.time import perf_counter",
+        "print(argv(), len(argv()))\nprint([read_line().unwrap()])\nvar n = 0\nfor line in stdin():\n    n += 1\n    print(n, len(line), [line] if len(line) < 100 else [line[len(line) - 3:len(line)]])\nprint([read_line().unwrap()], stdin().lines().unwrap())\nvar a = perf_counter()\nprint(perf_counter() >= a)",
+    );
+    let edios = for_the_host(&dir.0, &src);
+    let (file, host) = (dir.0.join("p.pat"), dir.0.join("on_the_host"));
+    let o = Command::new(env!("CARGO_BIN_EXE_patc")).arg(&file).arg("-o").arg(&host).output().unwrap();
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let long = "é".repeat(100_000);
+    let inputs = ["", "\n", "one", "one\n", "a\n\nb\r\nc", "h\u{e9}llo \u{1f600}\nn\0ul\0\n\0", &format!("first\n{}xyz\nlast {}", long, long)];
+    let arguments: [&[&str]; 4] = [&[], &["a", "", "b c", "\u{e9}"], &[&"x".repeat(5000), "end"], &["", ""]];
+    for (i, input) in inputs.iter().enumerate() {
+        let args = arguments[i % arguments.len()];
+        let want = answer(Command::new(&host).args(args), input.as_bytes());
+        assert_eq!(want.2, Some(0), "{:?}", want);
+        for most in ["1", "3", "4096", "1000000"] {
+            if most == "1" && input.len() > 1000 {
+                continue;
+            }
+            let got = answer(Command::new(&edios).args(args).env("READ_MOST", most), input.as_bytes());
+            assert_eq!(got, want, "the input {}, {} bytes a read", i, most);
+        }
+    }
+
+    let src = main_of(
+        "",
+        "print(read_line())\nprint(read_line())\nprint(read_line())\nprint(stdin().read())\nprint(stdin().read_line(), stdin().lines(), read_line())\nfor line in stdin():\n    print([line])",
+    );
+    let edios = for_the_host(&dir.0, &src);
+    let failing = |at: &str, errno: &str| answer(Command::new(&edios).env("READ_MOST", "4").env("READ_FAILS_AT", at).env("READ_FAILS", errno), b"one\ntwo");
+    let input = |rest: &str| (format!("Ok(one)\n{}", rest), String::new(), Some(0));
+    // the third read fails: the text before it is a line, then the error
+    // comes, then the end
+    let third = |text: &str| input(&format!("Ok(two)\nErr(IoError(\"read stdin: {}\"))\nOk()\nOk() Ok([]) Ok()\n", text));
+    assert_eq!(failing("3", "5"), third("Input/output error (os error 5)"));
+    assert_eq!(failing("3", "777"), third("Unknown error (os error 777)"));
+    // of a File: the end is read once for each call before
+    assert_eq!(failing("5", "5"), input("Ok(two)\nOk()\nErr(IoError(\"Input/output error (os error 5)\"))\nOk() Ok([]) Ok()\n"));
+    assert_eq!(failing("6", "13"), input("Ok(two)\nOk()\nOk()\nErr(IoError(\"Permission denied (os error 13)\")) Ok([]) Ok()\n"));
+    assert_eq!(failing("7", "5"), input("Ok(two)\nOk()\nOk()\nOk() Err(IoError(\"Input/output error (os error 5)\")) Ok()\n"));
+    let (out, err, code) = failing("9", "5");
+    assert_eq!((out, code), (input("Ok(two)\nOk()\nOk()\nOk() Ok([]) Ok()\n").0, Some(1)));
+    assert_eq!(err, "panic: RuntimeError: Input/output error (os error 5)\n");
 }
