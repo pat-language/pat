@@ -1023,6 +1023,7 @@ struct RuntimeFns {
     index_set_i: FuncId,
     div_int: FuncId,
     int_overflow: FuncId,
+    never_returned: FuncId,
     panic_msg: FuncId,
     ptr_debug_flag: FuncId,
     box_num: FuncId,
@@ -1263,6 +1264,7 @@ fn declare_runtime_fns<M: Module>(module: &mut M) -> Result<RuntimeFns, String> 
         index_set_i: declare_rt(module, "pat_index_set_i", &[p, types::I64, p], None)?,
         div_int: declare_rt(module, "pat_div_int", &[types::I64, types::I64], Some(types::I64))?,
         int_overflow: declare_rt(module, "pat_int_overflow", &[], None)?,
+        never_returned: declare_rt(module, "pat_never_returned", &[], None)?,
         panic_msg: declare_rt(module, "pat_panic_msg", &[p], None)?,
         ptr_debug_flag: declare_rt(module, "pat_ptr_debug_flag", &[], Some(types::I32))?,
         box_num: declare_rt(module, "pat_box_num", &[types::I64, types::I64], Some(p))?,
@@ -1713,6 +1715,7 @@ impl DropTypes {
                     "str" => T::Str,
                     "char" => T::Char,
                     "none" => T::None,
+                    "Never" if !self.enums.contains_key("Never") && !self.classes.contains_key("Never") => T::None,
                     "type" => T::Type,
                     w if crate::num::Num::from_name(w).is_some() => T::Num(crate::num::Num::from_name(w).unwrap()),
                     w if self.enums.contains_key(w) => T::Enum(w.to_string(), vec![]),
@@ -5525,6 +5528,13 @@ impl<M: Module> Codegen<M> {
             }
         }
         match &e.kind {
+            MirExprKind::Call { func, args, .. } if args.len() == 1 && matches!(&func.kind, MirExprKind::Name(n) if n == crate::mir::NEVER_FN) => {
+                self.lower_never(builder, &args[0], vars)?;
+                let slot = self.agg_slot(builder, id);
+                let addr = builder.ins().stack_addr(self.pointer_type, slot, 0);
+                self.agg_zero(builder, id, addr);
+                return Ok((addr, true));
+            }
             // a match expression's value until an arm sets it: an empty
             // aggregate
             MirExprKind::Call { func, args, .. } if args.is_empty() && matches!(&func.kind, MirExprKind::Name(n) if n == "__zero") => {
@@ -8445,6 +8455,11 @@ impl<M: Module> Codegen<M> {
                 self.return_err(builder, v)?;
                 *terminated = true;
             }
+            // after a call that does not return
+            MirStmtKind::Panic { msg: Some(m) } if matches!(&m.kind, MirExprKind::Str(t) if t == crate::mir::RETURNED) => {
+                self.end_never(builder)?;
+                *terminated = true;
+            }
             MirStmtKind::Panic { msg } => {
                 self.lower_panic(builder, msg.as_ref(), "", vars)?;
                 // the panic never returns (it exits, or unwinds a task):
@@ -10392,6 +10407,28 @@ impl<M: Module> Codegen<M> {
         }
     }
 
+    /// The end of the block after a call that does not return: a panic if
+    /// it did (an `extern "C"` function that breaks its declaration), a
+    /// trap in the code of a bare target without the runtime.
+    fn end_never(&mut self, builder: &mut FunctionBuilder) -> Result<(), String> {
+        if !crate::codegen::build_ctx().boot_code {
+            self.call_rt(builder, self.rt.never_returned, &[])?;
+        }
+        builder.ins().trap(crate::lir::compat::TrapCode::unwrap_user(1));
+        Ok(())
+    }
+
+    /// A call that does not return, in a branch: the block ends after it,
+    /// and the branch's value is made in one no path reaches.
+    fn lower_never(&mut self, builder: &mut FunctionBuilder, call: &crate::mir::MirExpr, vars: &Vars) -> Result<(), String> {
+        self.lower_expr(builder, call, vars)?;
+        self.end_never(builder)?;
+        let after = builder.create_block();
+        builder.switch_to_block(after);
+        builder.seal_block(after);
+        Ok(())
+    }
+
     fn lower_intrinsic(
         &mut self,
         builder: &mut FunctionBuilder,
@@ -10591,6 +10628,15 @@ impl<M: Module> Codegen<M> {
             }
             // a match expression's value until an arm sets it: the zero of
             // its representation (a box: none)
+            // a branch that does not end: nothing runs after the call
+            (crate::mir::NEVER_FN, [x]) => {
+                self.lower_never(builder, x, vars)?;
+                match self.expr_repr(expr) {
+                    // (an aggregate comes boxed)
+                    Repr::Boxed | Repr::Enum(_) | Repr::Addr(_) => Self::boxed(builder.ins().iconst(types::I64, 0)),
+                    r => TV { v: Self::zero_of(builder, r), repr: r },
+                }
+            }
             ("__zero", []) => match self.expr_repr(expr) {
                 Repr::Boxed => Self::boxed(self.call_rt1(builder, self.rt.box_none, &[])?),
                 r => TV { v: Self::zero_of(builder, r), repr: r },

@@ -246,6 +246,11 @@ impl Walk<'_> {
         if self.trusted.contains(name) && !ALLOCATORS.contains(&name) {
             return None;
         }
+        // the report of an `extern "C"` function that broke its `-> Never`
+        // (what C declares is the program's to answer for)
+        if name == "pat_never_returned" {
+            return None;
+        }
         // an unset module variable's report, which does not return
         let unset = name == "pat_global_get" && ends;
         let (counts, panics) = (COUNTS.contains(&name), PANICS.contains(&name) || unset);

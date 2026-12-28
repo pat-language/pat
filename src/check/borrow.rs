@@ -1129,8 +1129,8 @@ struct LoopJumps {
 /// `return`, `raise`, `panic`, `break` or `continue` (spec/ownership.md
 /// §3: a branch that does not go on moves nothing for the code after
 /// it)? A `break` or `continue` leaves its state to its loop.
-fn never_go_on(stmts: &[HirStmt]) -> bool {
-    super::flow::open_path(stmts, Span::default()).is_none()
+fn never_go_on(c: &Checker, stmts: &[HirStmt]) -> bool {
+    super::flow::open_path(&c.expr_types, stmts, Span::default()).is_none()
 }
 
 /// A borrower as an error names it: a tuple assignment's hidden
@@ -1479,7 +1479,7 @@ impl<'a> BorrowChecker<'a> {
         let result = self.check_stmts(stmts);
         self.pop_scope();
         result?;
-        Ok(if never_go_on(stmts) { None } else { Some(self.bindings.clone()) })
+        Ok(if never_go_on(self.c, stmts) { None } else { Some(self.bindings.clone()) })
     }
 
     /// Check a branch/loop body (its own scope; outer state merged after).
@@ -2302,7 +2302,7 @@ impl<'a> BorrowChecker<'a> {
                     let result = self.check_stmts(&case.body);
                     self.pop_scope();
                     result?;
-                    if !never_go_on(&case.body) {
+                    if !never_go_on(self.c, &case.body) {
                         ends.push(self.bindings.clone());
                     }
                     if let Some(g) = after_guard {

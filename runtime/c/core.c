@@ -3138,6 +3138,10 @@ void simd_display(Obj *x, Out *f) {
  * from its inline checks */
 void pat_int_overflow(void) { pat_panic_msg("RuntimeError: integer overflow"); }
 
+/* after a call of a `-> Never` function: only an extern "C" one that
+ * breaks its declaration comes back (src/mir.rs RETURNED) */
+void pat_never_returned(void) { pat_panic_msg("RuntimeError: a function declared `-> Never` returned"); }
+
 static void *add_int_int(int64_t a, int64_t b) {
     int64_t r;
     if (__builtin_add_overflow(a, b, &r)) pat_int_overflow();

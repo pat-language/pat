@@ -491,6 +491,11 @@ impl<'a> Ck<'a> {
                 }
                 self.state = None;
             }
+            HirStmtKind::Expr { expr } if self.c.expr_types.is_never(expr) => {
+                self.expr(expr)?;
+                self.feed_tries();
+                self.state = None;
+            }
             HirStmtKind::Expr { expr } => {
                 self.expr(expr)?;
                 if let Some((kind, _)) = self.owned_handle(expr) {

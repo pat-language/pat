@@ -344,7 +344,7 @@ sqrt` is allowed and redundant); a program's own definition of the name
   `read_line` cannot tell an empty line from the end. It reads the
   buffer `read_line` reads, so the two mix; its `close()` closes
   standard input, and dropping it does not
-- `exit(code: int)` — end the program at once with that exit status,
+- `exit(code: int) -> Never` — end the program at once with that exit status,
   from any function: stdout, stderr and open files are flushed first; no
   `finally` block and no drop runs (C's `exit`, Python's `os._exit`
   after a flush). Ending normally, a program's status is `main`'s `int`

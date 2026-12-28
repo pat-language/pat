@@ -137,6 +137,15 @@ pub struct MirHandler<E = MirExpr> {
 /// The panic after a `match`'s cases.
 const NO_CASE: &str = "RuntimeError: non-exhaustive match";
 
+/// The panic after a call that does not return (`-> Never`): the end of the
+/// path, which only an `extern "C"` function that breaks its declaration
+/// runs (src/lir/lower.rs end_never).
+pub(crate) const RETURNED: &str = "RuntimeError: a function declared `-> Never` returned";
+
+/// A branch's call that does not return, as a value of the other branch's
+/// type.
+pub(crate) const NEVER_FN: &str = "__never";
+
 /// Whether an `if` is the one after a `match`'s cases: the checker has seen
 /// that they cover every value, so its body does not run.
 pub(crate) fn is_no_case(cond: &MirExpr, body: &MirBlock) -> bool {
@@ -1757,6 +1766,30 @@ fn param_owned(ty: &Option<TypeExpr>) -> bool {
 }
 
 impl Lowerer<'_> {
+    /// Does the expression not end (a call of a `-> Never` function)?
+    fn is_never(&self, e: &HirExpr) -> bool {
+        self.types.is_some_and(|t| t.is_never(e))
+    }
+
+    /// The declared result a function has here: none for `-> Never`.
+    fn result_type(&self, ret: &Option<TypeExpr>) -> Option<TypeExpr> {
+        match ret {
+            Some(t) if self.types.is_some_and(|x| x.is_never_type(t)) => Some(TypeExpr::Name("none".to_string())),
+            t => t.clone(),
+        }
+    }
+
+    /// A branch of a conditional expression: one that does not end stands
+    /// for a value of the other's type.
+    fn lower_branch(&mut self, out: &mut Vec<MirStmt<HirExpr>>, e: &HirExpr) -> Result<HirExpr, Unsupported> {
+        let x = self.lower_expr(out, e, false)?;
+        if !self.is_never(e) {
+            return Ok(x);
+        }
+        let func = Box::new(name_expr(NEVER_FN, e.span));
+        Ok(HirExpr { kind: HirExprKind::Call { func, args: vec![x], keywords: vec![] }, span: e.span })
+    }
+
     fn lower_block(&mut self, stmts: &[HirStmt]) -> Result<MirBlock<HirExpr>, Unsupported> {
         self.lower_block_in(stmts, Scope::default(), false)
     }
@@ -1858,6 +1891,10 @@ impl Lowerer<'_> {
                     }
                 }
             }
+            // a match expression's arm, a try expression's branch
+            HirStmtKind::Assign { value, .. } if self.is_never(value) => {
+                return self.lower_stmt(out, &HirStmt { kind: HirStmtKind::Expr { expr: value.clone() }, span: stmt.span }, false);
+            }
             HirStmtKind::Assign { target, value } => {
                 let target = self.lower_expr(out, target, true)?;
                 let value = self.lower_expr(out, value, true)?;
@@ -1934,6 +1971,10 @@ impl Lowerer<'_> {
                 };
                 MirStmtKind::Assert { test, msg }
             }
+            // `return exit(1)`
+            HirStmtKind::Return { value: Some(e) } if self.is_never(e) => {
+                return self.lower_stmt(out, &HirStmt { kind: HirStmtKind::Expr { expr: e.clone() }, span: stmt.span }, false);
+            }
             HirStmtKind::Return { value } => {
                 let value = match value {
                     Some(e) => Some(self.lower_expr(out, e, true)?),
@@ -1960,6 +2001,12 @@ impl Lowerer<'_> {
             }
             HirStmtKind::ImportFrom { path, names } => {
                 MirStmtKind::ImportFrom { path: path.clone(), names: names.clone() }
+            }
+            HirStmtKind::Expr { expr } if self.is_never(expr) => {
+                let expr = self.lower_expr(out, expr, true)?;
+                out.push(mir_stmt(MirStmtKind::Expr { expr }, stmt.span));
+                let msg = HirExpr { kind: HirExprKind::Str(RETURNED.to_string()), span: stmt.span };
+                MirStmtKind::Panic { msg: Some(msg) }
             }
             HirStmtKind::Expr { expr } => {
                 let expr = self.lower_expr(out, expr, true)?;
@@ -2005,7 +2052,7 @@ impl Lowerer<'_> {
                         name: f.name.clone(),
                         type_params: f.type_params.clone(),
                         params: f.params.clone(),
-                        ret: f.ret.clone(),
+                        ret: self.result_type(&f.ret),
                         throws: f.throws.clone(),
                         doc: f.doc.clone(),
                         body,
@@ -2032,7 +2079,7 @@ impl Lowerer<'_> {
                     name: nested_name.clone(),
                     type_params: vec![],
                     params: fparams,
-                    ret: f.ret.clone(),
+                    ret: self.result_type(&f.ret),
                     throws: f.throws.clone(),
                     doc: None,
                     body,
@@ -3472,7 +3519,7 @@ impl Lowerer<'_> {
             name: f.name.clone(),
             type_params: f.type_params.clone(),
             params: f.params.clone(),
-            ret: f.ret.clone(),
+            ret: self.result_type(&f.ret),
             throws: f.throws.clone(),
             doc: f.doc.clone(),
             body,
@@ -4165,8 +4212,8 @@ impl Lowerer<'_> {
             HirExprKind::Cond { test, body, orelse } => HirExprKind::Cond {
                 test: Box::new(self.lower_expr(out, test, hoist)?),
                 // branches are conditional: no hoisting
-                body: Box::new(self.lower_expr(out, body, false)?),
-                orelse: Box::new(self.lower_expr(out, orelse, false)?),
+                body: Box::new(self.lower_branch(out, body)?),
+                orelse: Box::new(self.lower_branch(out, orelse)?),
             },
             // calling an instance with a `Call` impl: its `__call` method
             HirExprKind::Call { func, args, keywords } if self.calls_instance(func) => {

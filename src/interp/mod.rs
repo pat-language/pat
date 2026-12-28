@@ -1633,6 +1633,7 @@ impl Interp {
         def("__file_of", Value::Builtin("__file_of".into(), builtins::bi_file_of));
         def("format", Value::Builtin("format".into(), builtins::bi_format));
         def("__format", Value::Builtin("__format".into(), builtins::bi_format));
+        def(crate::mir::NEVER_FN, Value::Builtin(crate::mir::NEVER_FN.into(), builtins::bi_never));
         def("__zero", Value::Builtin("__zero".into(), builtins::bi_zero));
         for f in crate::stdlib::RT_FNS {
             if let Some(b) = table_builtin(f.name) {

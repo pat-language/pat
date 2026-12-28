@@ -47,7 +47,7 @@ impl DocShape {
             .collect();
         let returns = match ret {
             None => false,
-            Some(t) => !matches!(type_expr_name(t).as_str(), "none"),
+            Some(t) => !matches!(type_expr_name(t).as_str(), "none" | "Never"),
         };
         DocShape { names, returns, throws: throws.iter().map(type_expr_name).collect() }
     }

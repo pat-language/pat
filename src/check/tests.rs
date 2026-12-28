@@ -2441,6 +2441,49 @@ fn float_bits_are_typed_by_width() {
     }
 }
 
+/// `-> Never`: the end of the body is proved unreachable; a call is a
+/// statement or a branch, and ends the caller's path; the name is a
+/// result's alone.
+#[test]
+fn never_is_the_result_of_what_does_not_return() {
+    const DIE: &str = "def die() -> Never:\n    exit(1)\n\n\n";
+    for body in [
+        "def f() -> Never:\n    while true:\n        pass\n",
+        "def f(n: int) -> Never throws ValueError:\n    if n > 0:\n        raise ValueError(\"n\")\n    die()\n",
+        "def f(n: int) -> int:\n    if n > 0:\n        return n\n    die()\n",
+        "def f(n: int) -> int:\n    return n if n > 0 else die()\n",
+        "def f(n: int) -> int:\n    exit(1) if n > 0 else die()\n",
+        "def f(n: int) -> int:\n    return try int(\"1\") except die()\n",
+        "def f(n: int):\n    return die()\n",
+        "def f(n: int) -> int:\n    def g() -> Never:\n        exit(n)\n    g()\n",
+        "def f(s: own str, c: bool) -> str:\n    if c:\n        t = move s\n        die()\n    return s\n",
+        "def ap(g: fn() -> none):\n    g()\n\n\ndef f():\n    ap(die)\n    ap(lambda: die())\n",
+        "class Never:\n    x: int\n\n\ndef f() -> Never:\n    return Never(x=1)\n",
+        "trait Stop:\n    def stop(self) -> Never\n\n\ndef f[T: Stop](a: T) -> int:\n    a.stop()\n",
+    ] {
+        // (a class of that name is another type: without `die`)
+        let src = if body.starts_with("class Never") { body.to_string() } else { format!("{}{}", DIE, body) };
+        assert!(check_src(&src).is_ok(), "{}: {:?}", body, check_src(&src));
+    }
+    for (body, want) in [
+        ("def f():\n    x = die()\n", "`die(...)` does not return (`-> Never`): there is no value to use here"),
+        ("def f():\n    print(exit(1))\n", "`exit(...)` does not return"),
+        ("def f():\n    t = spawn die()\n", "`die(...)` does not return"),
+        ("def f(n: int) -> Never:\n    if n > 0:\n        die()\n", "`f` is declared `-> Never` and can reach its end: the `if` at line 6 has no `else`"),
+        ("def f() -> Never:\n    print(1)\n", "can reach its end: the path goes on after the statement at line 6"),
+        ("def f() -> Never:\n    return\n", "`return` in a function declared `-> Never`"),
+        ("async def f() -> Never:\n    die()\n", "`f` is async"),
+        ("def f(x: list[Never]):\n    pass\n", "`Never` is the result of a function that does not return"),
+        ("def f(g: fn() -> Never):\n    pass\n", "`Never` is the result of a function that does not return"),
+        ("def f():\n    var x: Never = 1\n", "`Never` is the result of a function that does not return"),
+        ("def f() -> int:\n    var g = die\n    g()\n", "`f` can reach its end without a `return`"),
+        ("trait Stop:\n    def stop(self) -> Never\n\n\nclass A:\n    x: int\n\n    @trait(Stop)\n    def stop(self):\n        pass\n", "`A.stop` implements `Stop.stop`, which does not return: declare it `-> Never`"),
+    ] {
+        let err = check_src(&format!("{}{}", DIE, body)).unwrap_err();
+        assert!(err.contains(want), "{}: {}", body, err);
+    }
+}
+
 /// `K.wrapping(x)` takes one integer, of any type, and is on the integer
 /// types only; `ptr_at` takes an int or a uint64.
 #[test]

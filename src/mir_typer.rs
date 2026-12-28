@@ -355,6 +355,18 @@ impl<'a> Typer<'a> {
         }
         let mut out = MirExpr::from_hir_shallow(e, &mut |c| self.expr(c));
         out.ty = self.types.and_then(|t| t.get(e)).cloned().or_else(|| self.infer(&out)).map(|t| self.sub(t));
+        // a branch that does not end: of the expression's type
+        if let MirExprKind::Cond { body, orelse, .. } = &mut out.kind {
+            for b in [body, orelse] {
+                if let MirExprKind::Call { func, args, .. } = &mut b.kind {
+                    if matches!(&func.kind, MirExprKind::Name(n) if n == crate::mir::NEVER_FN) {
+                        let t = out.ty.clone().unwrap_or(Type::Any);
+                        func.ty = Some(Type::Function(args.iter().map(|_| Type::None).collect(), Box::new(t.clone())));
+                        b.ty = Some(t);
+                    }
+                }
+            }
+        }
         // a callee naming a constructor (`list()` of a comprehension's
         // desugaring) is the type, whatever entry its span key shares
         if let MirExprKind::Call { func, .. } = &mut out.kind {

@@ -1,0 +1,14 @@
+8 5 6 box 7
+8 8.0 t8 10 10 5 1.5 2.5
+drop own
+own
+forward 3
+ValueError("refused 1") caught
+finally
+drop caught
+7 12
+2
+drop kept
+kept
+9
+halt 3

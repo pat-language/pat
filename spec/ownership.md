@@ -152,7 +152,7 @@ iteration would use the moved value).
 
 A move counts for the code its path reaches. A branch of an `if` or an
 arm of a `match` whose every path ends in a `return`, a `raise`, a
-`panic`, a `break` or a `continue` (directly, or through an inner `if`
+`panic`, a call of a `-> Never` function, a `break` or a `continue` (directly, or through an inner `if`
 with an `else` or an inner `match` whose branches all end so) moves
 nothing for the code after the statement; a branch that goes on leaves
 the name moved after it. A move before a `break` reaches the code after

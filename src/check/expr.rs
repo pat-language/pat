@@ -124,9 +124,34 @@ impl Checker {
 
     pub(crate) fn check_expr(&mut self, expr: &HirExpr) -> CResult<Type> {
         let place = std::mem::take(&mut self.layout_place);
+        let never_ok = std::mem::take(&mut self.never_ok);
+        let callee = std::mem::take(&mut self.callee);
         let t = match self.check_expr_inner(expr) {
             Ok(t) => t,
             Err(e) => return Err(quote_help(expr, e)),
+        };
+        let t = match t {
+            Type::Never if never_ok => {
+                self.expr_types.note_never(expr);
+                Type::Never
+            }
+            Type::Never => {
+                let what = match &expr.kind {
+                    HirExprKind::Call { func, .. } => match &func.kind {
+                        HirExprKind::Name(n) | HirExprKind::Attr { name: n, .. } => format!("`{}(...)`", n),
+                        _ => "this call".to_string(),
+                    },
+                    _ => "this expression".to_string(),
+                };
+                return Err(self.err(
+                    format!("{} does not return (`-> Never`): there is no value to use here\n  help: such a call is a statement, or a branch of an `x if c else y`, of a `match` or of a `try ... except`", what),
+                    expr.span,
+                ));
+            }
+            // a function that does not return, as a value: one without a
+            // result
+            Type::Function(..) if !callee => super::never_as_none(&t),
+            t => t,
         };
         if !place {
             self.refuse_whole(expr, &t)?;
@@ -468,17 +493,21 @@ impl Checker {
                     None => CatchSet::All,
                 };
                 self.catch_stack.push(catch);
+                self.never_ok = true;
                 let bt = self.check_expr(body);
                 self.catch_stack.pop();
                 let bt = bt?;
+                self.never_ok = true;
                 let ft = self.check_expr(fallback)?;
-                self.join(&[(&**body, bt), (&**fallback, ft)], expr.span, false)
+                self.join_branches(&[(&**body, bt), (&**fallback, ft)], expr.span, false)
             }
             HirExprKind::Cond { test, body, orelse } => {
                 self.check_expr(test)?;
+                self.never_ok = true;
                 let bt = self.check_expr(body)?;
+                self.never_ok = true;
                 let ot = self.check_expr(orelse)?;
-                self.join(&[(&**body, bt), (&**orelse, ot)], expr.span, false)
+                self.join_branches(&[(&**body, bt), (&**orelse, ot)], expr.span, false)
             }
             HirExprKind::Lambda { params, var_params, body, .. } => self.check_lambda(params, var_params, body, None, expr.span),
             // `f[8](x)`: a function with value parameters, given them
@@ -819,6 +848,7 @@ impl Checker {
                 }
                 // the callee is called here, not given to a builtin
                 let saved_builtin = std::mem::replace(&mut self.args_to_builtin, false);
+                self.callee = true;
                 let ft = self.check_expr(func);
                 self.args_to_builtin = saved_builtin;
                 let ft = ft?;
@@ -983,7 +1013,10 @@ impl Checker {
                 self.check_stmts(stmts)?;
                 let t = self.check_expr(value)?;
                 self.pop_scope();
-                Ok(t)
+                // a match expression whose arms do not end
+                let ends = |c: &HirCase| matches!(&c.body[..], [HirStmt { kind: HirStmtKind::Assign { value, .. }, .. }] if self.expr_types.is_never(value));
+                let never = matches!((&value.kind, stmts.last().map(|s| &s.kind)), (HirExprKind::Name(n), Some(HirStmtKind::Match { cases, .. })) if n.starts_with("__matchv") && cases.iter().all(ends));
+                Ok(if never { Type::Never } else { t })
             }
             // produced by match desugaring (post-checker — unreachable
             // here, but the match must be exhaustive)
@@ -1289,7 +1322,7 @@ impl Checker {
             let param_types = self.trait_item_params(&tdef, trait_args, tp, &params);
             self.check_trait_item_throws(&tdef, trait_args, tp, &throws, &format!("call to `{}.{}`", tp, name), span)?;
             let ret_t = self.trait_item_ret(&tdef, trait_args, tp, &ret);
-            self.validate_type(&ret_t, span)?;
+            self.validate_ret(&ret_t, span)?;
             return Ok(Type::Function(param_types.iter().map(unwrap_qualifier).collect(), Box::new(unwrap_qualifier(&ret_t))));
         }
         let names: Vec<String> = bounds.iter().map(|(n, _)| n.clone()).collect();
@@ -1337,7 +1370,7 @@ impl Checker {
                     .collect::<Vec<_>>();
                 self.check_trait_item_throws(&tdef, trait_args, tp, &throws, &format!("call to method `{}`", name), span)?;
                 let ret_t = self.trait_item_ret(&tdef, trait_args, tp, &ret);
-                self.validate_type(&ret_t, span)?;
+                self.validate_ret(&ret_t, span)?;
                 return Ok(Some(Type::Function(param_types, Box::new(unwrap_qualifier(&ret_t)))));
             }
         }
@@ -1582,6 +1615,13 @@ impl Checker {
     /// variables are unified with the expected param types BEFORE the
     /// body is checked, so a body that constrains a param (`lambda x:
     /// x * 2` passed to `list[int].map`) resolves.
+    /// The type of a two-branch expression: a branch that does not end
+    /// takes the other's.
+    fn join_branches(&mut self, items: &[(&HirExpr, Type)], span: Span, item_spans: bool) -> CResult<Type> {
+        let ends: Vec<_> = items.iter().filter(|(_, t)| !matches!(t, Type::Never)).cloned().collect();
+        if ends.is_empty() { Ok(Type::Never) } else { self.join(&ends, span, item_spans) }
+    }
+
     pub(crate) fn check_lambda(
         &mut self,
         params: &[String],
@@ -1640,7 +1680,8 @@ impl Checker {
         // a lambda is not an error boundary: its raises roll up to
         // the enclosing function — collect its inferred throws set
         self.lambda_throws_stack.push(Vec::new());
-        let body_type = self.check_expr(body)?;
+        self.never_ok = true;
+        let body_type = super::never_as_none(&self.check_expr(body)?);
         borrow::check_lambda_body(self, body, params, var_params)?;
         self.pop_scope();
         let throws = self.lambda_throws_stack.pop().unwrap_or_default();
@@ -1691,7 +1732,8 @@ impl Checker {
         // a lambda is not an error boundary: its raises roll up to the
         // enclosing function — collect its inferred throws set
         self.lambda_throws_stack.push(Vec::new());
-        let body_type = self.check_expr(&d.body)?;
+        self.never_ok = true;
+        let body_type = super::never_as_none(&self.check_expr(&d.body)?);
         borrow::check_lambda_body(self, &d.body, &d.params, &d.var_params)?;
         self.pop_scope();
         let throws = self.lambda_throws_stack.pop().unwrap_or_default();

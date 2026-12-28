@@ -171,7 +171,7 @@ pub fn fmt_type(t: &Type) -> String {
         Type::Type => "type".into(),
         Type::Any => "_".into(),
         Type::Var(id) => format!("?{}", id),
-        Type::Never => "!".into(),
+        Type::Never => "Never".into(),
     }
 }
 
@@ -386,6 +386,11 @@ pub struct Checker {
     /// a method call's argument count, from the call to its callee
     /// attribute (`xs.pop()` and `xs.pop(i)` are two list methods)
     pub(crate) call_arity: Option<usize>,
+    /// the next expression may be a call that does not return: a
+    /// statement, a branch
+    pub(crate) never_ok: bool,
+    /// the next expression is a call's callee
+    pub(crate) callee: bool,
     /// the argument count `check_attr` resolves a builtin method with
     pub(crate) method_arity: Option<usize>,
     /// that call has keyword arguments (which `method_arity` leaves out)
@@ -527,6 +532,20 @@ pub struct ExprTypes {
     /// `size_of` and `offset_of` by their span (src/c_layout.rs)
     pub(crate) c_layouts: crate::c_layout::CLayouts,
     pub(crate) layout_consts: HashMap<Span, i64>,
+    /// the expressions that do not end (a call of a `-> Never` function):
+    /// the MIR ends the path after each
+    nevers: HashSet<(Span, u8, usize)>,
+    /// a class or an enum of the program is named `Never`
+    pub(crate) own_never: bool,
+}
+
+/// A type as the MIR reads it: what does not return gives none.
+fn never_as_none(t: &Type) -> Type {
+    match t {
+        Type::Never => Type::None,
+        Type::Function(ps, r) if matches!(**r, Type::Never) => Type::Function(ps.clone(), Box::new(Type::None)),
+        t => t.clone(),
+    }
 }
 
 impl ExprTypes {
@@ -553,7 +572,23 @@ impl ExprTypes {
         (e.span, crate::hir::expr_kind_tag(e), extra)
     }
 
+    /// Mark an expression that does not end.
+    pub(crate) fn note_never(&mut self, e: &HirExpr) {
+        self.nevers.insert(Self::key(e));
+    }
+
+    /// Does the expression not end (a call of a `-> Never` function)?
+    pub fn is_never(&self, e: &HirExpr) -> bool {
+        !self.nevers.is_empty() && self.nevers.contains(&Self::key(e))
+    }
+
+    /// Is `-> t` the result of a function that does not return?
+    pub fn is_never_type(&self, t: &TypeExpr) -> bool {
+        matches!(t, TypeExpr::Name(n) if n == "Never") && !self.own_never
+    }
+
     pub(crate) fn record(&mut self, e: &HirExpr, t: &Type) {
+        let t = &never_as_none(t);
         let key = Self::key(e);
         match self.map.get(&key) {
             None => {
@@ -795,6 +830,8 @@ impl Checker {
             in_unsafe: 0,
             in_kernel: 0,
             call_arity: None,
+            never_ok: false,
+            callee: false,
             method_arity: None,
             call_keywords: false,
             kernels: std::collections::HashSet::new(),
@@ -953,7 +990,7 @@ impl Checker {
         def("format", Type::Function(vec![Type::Any, Type::Str], Box::new(Type::Str)));
         def("__format", Type::Function(vec![Type::Any, Type::Str], Box::new(Type::Str)));
         // `exit(code)`: the program ends at once with that status
-        def("exit", Type::Function(vec![Type::Int], Box::new(Type::None)));
+        def("exit", Type::Function(vec![Type::Int], Box::new(Type::Never)));
         // std.time
         def("perf_counter", Type::Function(vec![], Box::new(Type::Float)));
         // `lo:hi` in a multi-axis subscript (hir: `__slice(lo, hi)`)
@@ -2113,6 +2150,11 @@ impl Checker {
 
     /// Validate a resolved type: dict/set keys must be `Hash + Eq`
     /// (spec/stdlib.md). Recurses into compound types.
+    /// A declared result: a type, or `Never`.
+    pub(crate) fn validate_ret(&self, t: &Type, span: Span) -> CResult<()> {
+        if matches!(t, Type::Never) { Ok(()) } else { self.validate_type(t, span) }
+    }
+
     pub(crate) fn validate_type(&self, t: &Type, span: Span) -> CResult<()> {
         // a class's type arguments: as many as its parameters (when given),
         // an integer for a value parameter, a type for a type parameter
@@ -2257,6 +2299,12 @@ impl Checker {
                     self.validate_type(p, span)?;
                 }
                 self.validate_type(&r, span)?;
+            }
+            Type::Never => {
+                return Err(self.err(
+                    "`Never` is the result of a function that does not return (`def stop() -> Never`): it has no value, so no variable, parameter, container or function type names it".to_string(),
+                    span,
+                ))
             }
             // an unknown name resolves to an opaque error type; only the
             // builtin error types are names a type expression may use
@@ -2415,6 +2463,7 @@ impl Checker {
                         // std.sync's
                         "Atomic" => Type::Class("Atomic".into(), vec![]),
                         w if crate::num::Num::from_name(w).is_some() => Type::Num(crate::num::Num::from_name(w).unwrap()),
+                        "Never" if !self.classes.contains_key(n) && !self.enums.contains_key(n) => Type::Never,
                         _ => {
                             if self.classes.contains_key(n) {
                                 Type::Class(n.clone(), self.with_type_defaults(n, vec![]))
@@ -3240,13 +3289,14 @@ impl Checker {
     fn module_tables(&self, types: &mut ExprTypes) {
         // the module-level names: the global scope, then the functions'
         // signatures, then the constructors (a class or a type as a callee)
+        types.own_never = self.classes.contains_key("Never") || self.enums.contains_key("Never");
         for (n, sch) in self.scopes.first().into_iter().flatten() {
-            types.names.insert(n.clone(), self.resolve_deep(&sch.ty));
+            types.names.insert(n.clone(), never_as_none(&self.resolve_deep(&sch.ty)));
     }
     for (n, sig) in &self.functions {
         let t = Type::Function(sig.params.clone(), Box::new(sig.ret.clone()));
         if !sig.type_params.is_empty() {
-            types.generic_sigs.insert(n.clone(), t.clone());
+            types.generic_sigs.insert(n.clone(), never_as_none(&t));
         }
         types.names.entry(n.clone()).or_insert(t);
     }
@@ -3749,6 +3799,25 @@ impl Checker {
         Ok(())
     }
 
+    /// A trait's function declared `-> Never` is so in every type that
+    /// implements it: generic code runs nothing after its call.
+    fn check_never_impl(&self, t: &str, owner: &str, m: &str, ret: &Type, span: Span) -> CResult<()> {
+        let declared = self.trait_defs.get(t).and_then(|td| {
+            td.items.iter().find_map(|it| match it {
+                crate::ast::TraitItem::FuncSig { name, ret, .. } if name == m => ret.as_ref(),
+                _ => None,
+            })
+        });
+        let never = declared.is_some_and(|r| matches!(self.resolve_type(r, &[]), Type::Never));
+        if never && !matches!(ret, Type::Never) {
+            return Err(self.err(
+                format!("`{0}.{1}` implements `{2}.{1}`, which does not return: declare it `-> Never`", owner, m, t),
+                span,
+            ));
+        }
+        Ok(())
+    }
+
     /// A static method `owner.m` under `@trait(t)`: `Default`'s is
     /// `@staticmethod def default() -> C`; a program's trait declares a
     /// function `m` without `self` with as many parameters.
@@ -3780,6 +3849,7 @@ impl Checker {
                 None => return Err(self.err(format!("trait `{}` declares no function `{}`", t, m), span)),
             }
         }
+        self.check_never_impl(t, owner, m, &sig.ret, span)?;
         self.trait_impls.entry((t.to_string(), owner.to_string())).or_default();
         Ok(())
     }
@@ -3880,6 +3950,7 @@ impl Checker {
                                     }
                                 }
                             }
+                            self.check_never_impl(&t, type_name, &f.name, &sig.ret, method.span)?;
                             self.trait_impls
                                 .entry((t, type_name.to_string()))
                                 .or_default()
@@ -4264,7 +4335,13 @@ impl Checker {
             Some(t) => (unwrap_qualifier(&self.resolve_type(t, &sig_names)), false),
             None => (self.fresh_var(), false),
         };
-        self.validate_type(&ret, span)?;
+        self.validate_ret(&ret, span)?;
+        if f.is_async && matches!(ret, Type::Never) {
+            return Err(self.err(
+                format!("`{}` is async: its result is what `await` gives, and `-> Never` is for a function called directly\n  help: declare `-> none`", f.name),
+                span,
+            ));
+        }
         if f.is_export {
             if !f.throws.is_empty() {
                 return Err(self.err(
@@ -4352,7 +4429,7 @@ impl Checker {
             Some(t) => (self.resolve_type(t, &all_names), false),
             None => (self.fresh_var(), false),
         };
-        self.validate_type(&ret, span)?;
+        self.validate_ret(&ret, span)?;
         let throws = self.resolve_throws(&f.throws, &all_names, span)?;
         self.reject_fault_param_throws(&f.params, span)?;
         Ok(MethodSig { type_params, bounds, params, param_quals, receiver, ret, throws, returns_ref })
@@ -4434,7 +4511,7 @@ impl Checker {
         for t in &params {
             self.validate_type(t, span)?;
         }
-        self.validate_type(&ret, span)?;
+        self.validate_ret(&ret, span)?;
         let param_quals = Self::param_quals_of(&f.params);
         Ok(FuncSig { value_params: vec![], type_params: vec![], bounds: HashMap::new(), params, param_quals, ret, throws: vec![], is_async: false, returns_ref: false })
     }
@@ -4482,8 +4559,16 @@ impl Checker {
         if matches!(ret, Type::None) {
             return Ok(());
         }
-        match flow::open_path(body, at) {
+        match flow::open_path(&self.expr_types, body, at) {
             None => Ok(()),
+            Some(p) if matches!(ret, Type::Never) => Err(self.err(
+                format!(
+                    "{} is declared `-> Never` and can reach its end: {}\n  help: every path ends in a `panic(...)`, a `raise`, a `while true` loop no `break` leaves, or a call of a function that does not return (`exit`, a `-> Never` one)",
+                    name,
+                    p.how.replace("nothing returns after", "the path goes on after")
+                ),
+                p.span,
+            )),
             Some(p) => Err(self.err(
                 format!(
                     "{} can reach its end without a `return`: {}\n  help: every path of a function with a result (`-> {}`) ends in a `return` of its value, a `raise` or a `panic(...)`",
@@ -5211,7 +5296,13 @@ impl Checker {
             }
             // a function's assignment to the module's binding
             HirStmtKind::Assign { target: HirExpr { kind: HirExprKind::Name(name), span }, value } => {
+                // (an arm of a match expression: src/hir.rs)
+                self.never_ok = name.starts_with("__matchv");
                 let v = self.check_binding_value(false, value)?;
+                self.never_ok = false;
+                if matches!(v, Type::Never) {
+                    return Ok(());
+                }
                 let Some(existing) = self.lookup(name) else {
                     return Err(self.err(format!("undefined name `{}`", name), *span));
                 };
@@ -5258,6 +5349,9 @@ impl Checker {
                 }
                 Ok(())
             }
+            HirStmtKind::Return { .. } if matches!(self.current_ret, Some(Type::Never)) => {
+                Err(self.err("`return` in a function declared `-> Never`, which does not return".to_string(), stmt.span))
+            }
             HirStmtKind::Return { value } => {
                 if let (Some(e), true) = (value, self.current_yield.is_some()) {
                     return Err(self.err("a generator's `return` takes no value: it ends the generator (its values are the ones it yields)".to_string(), e.span));
@@ -5272,8 +5366,14 @@ impl Checker {
                                 self.expr_types.record(e, &t);
                                 t
                             }
-                            _ => self.check_expr(e)?,
+                            _ => {
+                                self.never_ok = true;
+                                self.check_expr(e)?
+                            }
                         };
+                        if matches!(v, Type::Never) {
+                            return Ok(());
+                        }
                         // a raising lambda cannot escape its defining
                         // function (the error would surface at a call site
                         // that cannot see it) — use a named function
@@ -5358,6 +5458,7 @@ impl Checker {
             }
             HirStmtKind::Import { .. } | HirStmtKind::ImportFrom { .. } => Ok(()),
             HirStmtKind::Expr { expr } => {
+                self.never_ok = true;
                 self.check_expr(expr)?;
                 Ok(())
             }
@@ -5367,7 +5468,7 @@ impl Checker {
                 // captures are visible via the scope chain
                 let sig = self.func_sig(f, stmt.span)?;
                 let ft = fn_value_type(&sig.params, &sig.param_quals, &sig.ret);
-                self.expr_types.defs.insert(stmt.span, ft.clone());
+                self.expr_types.defs.insert(stmt.span, never_as_none(&ft));
                 self.define_mono(&f.name, ft);
                 let mut reads = Vec::new();
                 self.closure_body_reads(crate::module_vars::free_names(f), &mut reads);
@@ -5910,7 +6011,7 @@ pub(crate) fn binop_trait(op: BinOp) -> (&'static str, &'static str) {
 pub(crate) fn is_ffi_safe(t: &Type) -> bool {
     matches!(
         unwrap_qualifier(t),
-        Type::Int | Type::Float | Type::Bool | Type::Str | Type::Ptr(_) | Type::None | Type::Any
+        Type::Int | Type::Float | Type::Bool | Type::Str | Type::Ptr(_) | Type::None | Type::Never | Type::Any
     ) || matches!(unwrap_qualifier(t), Type::Num(k) if !matches!(k, crate::num::Num::F16 | crate::num::Num::BF16))
 }
 

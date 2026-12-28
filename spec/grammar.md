@@ -305,8 +305,10 @@ leaves a `while true`, a branch's last statement). A path ends at a
 `return`, a `raise`, a `panic(...)`, a `while true` loop no `break`
 leaves, an `if` with an `else` whose every branch ends, a `match` whose
 every case ends, a `try` whose body (with its `else`) and handlers all
-end or whose `finally` ends, a `with` whose body ends. A function
-without a result, or `-> none`, may end its body; so may a generator
+end or whose `finally` ends, a `with` whose body ends, or a call of a
+function that does not return (`exit`, a `-> Never` one, spec/types.md
+§Functions that do not return). A function without a result, or
+`-> none`, may end its body; so may a generator
 (its end ends it, spec/types.md).
 
 ### Control flow

@@ -68,7 +68,7 @@ panic: RuntimeError: division by zero
 $
 ```
 
-NB: on ne peut pas générer ces erreurs soit-même. Par contre il est possible de déclencher une panique avec l'instruction `panic("Hello panicking world!")`. Une fonction qui ne doit jamais arrêter le programme (un gestionnaire d'interruption, une boucle temps réel) le dit avec le décorateur `@no_panic`, et le compilateur refuse ce qui peut paniquer en elle ou dans tout ce qu'elle appelle, comme un `+` dont il ne peut pas prouver qu'il tient (spec/effects.md ; `@no_alloc` fait de même pour la mémoire).
+NB: on ne peut pas générer ces erreurs soit-même. Par contre il est possible de déclencher une panique avec l'instruction `panic("Hello panicking world!")`. Une fonction qui se termine toujours ainsi, ou par `exit(code)`, se déclare `-> Never` : le compilateur sait alors que rien ne s'exécute après son appel. Une fonction qui ne doit jamais arrêter le programme (un gestionnaire d'interruption, une boucle temps réel) le dit avec le décorateur `@no_panic`, et le compilateur refuse ce qui peut paniquer en elle ou dans tout ce qu'elle appelle, comme un `+` dont il ne peut pas prouver qu'il tient (spec/effects.md ; `@no_alloc` fait de même pour la mémoire).
 
 Voici la liste des erreurs ni gérables ni générables : `RuntimeError`, `IndexError`, `KeyError`, `AssertError`, `TypeError`, `NameError`, `AttributeError`, `PoisonError`, et `ImportError`.
 

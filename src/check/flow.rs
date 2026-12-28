@@ -6,9 +6,10 @@
 //! ends, a `match` whose every arm ends (the checker holds every `match`
 //! exhaustive), a `try` whose body (with its `else`) and handlers all
 //! end or whose `finally` ends, a `with` (or `unsafe`) block whose body
-//! ends. A `break` or a `continue` leaves its loop, which is the loop's
-//! question.
+//! ends, or a call of a function that does not return (`-> Never`). A
+//! `break` or a `continue` leaves its loop, which is the loop's question.
 
+use super::ExprTypes;
 use crate::hir::*;
 use crate::lexer::Span;
 
@@ -22,10 +23,10 @@ pub(crate) struct OpenPath {
 /// The path along which control can leave `stmts` at their end, or None
 /// when every path ends inside them. `at` is the position of the block
 /// (its statement, or its function), for an empty one.
-pub(crate) fn open_path(stmts: &[HirStmt], at: Span) -> Option<OpenPath> {
+pub(crate) fn open_path(types: &ExprTypes, stmts: &[HirStmt], at: Span) -> Option<OpenPath> {
     let mut last = None;
     for st in stmts {
-        match stmt_open(st) {
+        match stmt_open(types, st) {
             None => return None,
             Some(p) => last = Some(p),
         }
@@ -34,10 +35,11 @@ pub(crate) fn open_path(stmts: &[HirStmt], at: Span) -> Option<OpenPath> {
 }
 
 /// How control can leave the statement after it, or None when it cannot.
-fn stmt_open(st: &HirStmt) -> Option<OpenPath> {
+fn stmt_open(types: &ExprTypes, st: &HirStmt) -> Option<OpenPath> {
     let line = st.span.line;
     match &st.kind {
         HirStmtKind::Return { .. } | HirStmtKind::Raise { .. } | HirStmtKind::Panic { .. } => None,
+        HirStmtKind::Expr { expr } if types.is_never(expr) => None,
         // they leave their loop (the loop's question, at the loop)
         HirStmtKind::Break | HirStmtKind::Continue => None,
         HirStmtKind::If { body, elifs, orelse, .. } => {
@@ -48,9 +50,9 @@ fn stmt_open(st: &HirStmt) -> Option<OpenPath> {
                     how: format!("the `if` at line {} has no `else` (when {}, the path goes on to the end)", line, when),
                 });
             };
-            open_path(body, st.span)
-                .or_else(|| elifs.iter().find_map(|(c, b)| open_path(b, c.span)))
-                .or_else(|| open_path(orelse, st.span))
+            open_path(types, body, st.span)
+                .or_else(|| elifs.iter().find_map(|(c, b)| open_path(types, b, c.span)))
+                .or_else(|| open_path(types, orelse, st.span))
         }
         HirStmtKind::While { cond, body } => {
             if matches!(cond.kind, HirExprKind::Bool(true)) {
@@ -65,20 +67,20 @@ fn stmt_open(st: &HirStmt) -> Option<OpenPath> {
         HirStmtKind::For { .. } => {
             Some(OpenPath { span: st.span, how: format!("the `for` loop at line {} ends when its items run out", line) })
         }
-        HirStmtKind::Match { cases, .. } => cases.iter().find_map(|c| open_path(&c.body, st.span)),
+        HirStmtKind::Match { cases, .. } => cases.iter().find_map(|c| open_path(types, &c.body, st.span)),
         HirStmtKind::Try { body, handlers, orelse, finally } => {
             // a `finally` that ends ends every path through the `try`
             if let Some(f) = finally {
-                open_path(f, st.span)?;
+                open_path(types, f, st.span)?;
             }
             let after_body = match orelse {
-                Some(o) => open_path(body, st.span).and_then(|_| open_path(o, st.span)),
-                None => open_path(body, st.span),
+                Some(o) => open_path(types, body, st.span).and_then(|_| open_path(types, o, st.span)),
+                None => open_path(types, body, st.span),
             };
-            after_body.or_else(|| handlers.iter().find_map(|h| open_path(&h.body, st.span)))
+            after_body.or_else(|| handlers.iter().find_map(|h| open_path(types, &h.body, st.span)))
         }
-        HirStmtKind::Block { stmts, .. } => open_path(stmts, st.span),
-        HirStmtKind::Unsafe { body } => open_path(body, st.span),
+        HirStmtKind::Block { stmts, .. } => open_path(types, stmts, st.span),
+        HirStmtKind::Unsafe { body } => open_path(types, body, st.span),
         _ => Some(OpenPath { span: st.span, how: format!("nothing returns after the statement at line {}", line) }),
     }
 }

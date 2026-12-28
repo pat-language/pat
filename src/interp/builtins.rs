@@ -596,6 +596,11 @@ pub(crate) fn bi_embed_bytes(_interp: &mut Interp, args: Vec<Value>) -> InterpRe
     Ok(Value::List(Rc::new(RefCell::new(items))))
 }
 
+/// `__never(call)`: after a branch's call that does not return (src/mir.rs).
+pub(crate) fn bi_never(_interp: &mut Interp, _args: Vec<Value>) -> InterpResult<Value> {
+    Err(Signal::Panic(exception("Panic", crate::mir::RETURNED)))
+}
+
 /// `__zero()`: a match expression's value until its arm sets it (src/hir.rs).
 pub(crate) fn bi_zero(_interp: &mut Interp, _args: Vec<Value>) -> InterpResult<Value> {
     Ok(Value::None)

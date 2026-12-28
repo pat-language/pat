@@ -444,7 +444,9 @@ or `?` whose type the function neither declares nor catches is a
 compile error. *Panics* (`IndexError`, `KeyError`, overflow, division by
 zero, `unwrap()` on `None`/`Err`, `assert`, `panic("msg")`) cannot be
 caught by any `try`: avoid them with `get`, `parse_int`, `checked_*`,
-`in`.
+`in`. A function that never returns (it ends in `exit(code)`, `panic` or
+an endless loop) is declared `-> Never`: after a call to it no `return`
+is needed, and `n = x if ok else fail("...")` has x's type.
 
 ```pat
 """Errors: a custom type, raise, try/except, the try-expression."""

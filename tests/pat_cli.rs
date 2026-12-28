@@ -14053,6 +14053,21 @@ fn generator_close_panic_in_every_mode() {
     data_program_in_every_mode("try", "close_panic", Some("panic: closing failed"));
 }
 
+/// tests/data/never/calls.pat: the functions declared `-> Never` and what
+/// follows their calls (branches of every representation, a match, a try,
+/// a move, a bound), up to the `exit(3)` of the last, in every mode.
+#[test]
+fn never_functions_in_every_mode() {
+    data_program_in_every_mode("never", "calls", Some(""));
+}
+
+/// tests/data/never/broken.pat: a C function declared `-> Never` that
+/// returns ends the program there, in every mode.
+#[test]
+fn a_broken_never_promise_panics_in_every_mode() {
+    data_program_in_every_mode("never", "broken", Some("panic: RuntimeError: a function declared `-> Never` returned"));
+}
+
 /// tests/data/num/swap_bytes.pat: the bytes in the other order, on every
 /// integer type and on a simd's lanes, in every mode.
 #[test]

@@ -357,7 +357,7 @@ pub fn ffi_kind_of(ty: &Option<TypeExpr>) -> Option<FfiKind> {
                 "float32" => Some(FfiKind::Float32),
                 "bool" => Some(FfiKind::Bool),
                 "str" => Some(FfiKind::Str),
-                "none" => Some(FfiKind::None),
+                "none" | "Never" => Some(FfiKind::None),
                 "ptr" => Some(FfiKind::Ptr { owned }),
                 _ => None,
             },

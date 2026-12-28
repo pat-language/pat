@@ -189,7 +189,7 @@ fn ptr_elem_of_type_expr(t: &Option<crate::ast::TypeExpr>) -> Option<super::PtrE
                 "float" => Some(PtrElem::Float),
                 "bool" => Some(PtrElem::Bool),
                 "char" => Some(PtrElem::Char),
-                "none" => None,
+                "none" | "Never" => None,
                 n => Some(match (crate::num::Num::from_name(n), crate::codegen::c_layout_size(&crate::check::Type::Class(n.to_string(), vec![]))) {
                     (Some(k), _) => PtrElem::Num(k),
                     (_, Some((size, _))) => PtrElem::Layout(size as u32),

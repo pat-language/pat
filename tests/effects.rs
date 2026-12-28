@@ -131,6 +131,11 @@ class Money:
         """
         return self.cents == other.cents
 
+def halt() -> Never:
+    """Wait for ever."""
+    while true:
+        pass
+
 trait Area:
     """What has an area."""
     def area(self) -> int
@@ -152,6 +157,7 @@ class Square:
 
 extern "C":
     fn getpid() -> int32
+    fn abort() -> Never
 
 def next_of(n: int) -> int:
     """The next integer.
@@ -385,6 +391,9 @@ const CASES: &[(&str, &str, &str, &str)] = &[
     ("total", "return sum(xs)", "this call changes a reference count", "this call allocates memory (the runtime's `pat_iter_next`), which can fail"),
     ("sort", "xs.sort()\n    return 0", "`alloc(...)` allocates memory (the runtime's `calloc`)", "`alloc(...)` allocates memory (the runtime's `calloc`), which can fail"),
     ("no_case", "if a > 3:\n        panic(\"RuntimeError: non-exhaustive match\")\n    return 0", "", "`panic(\"RuntimeError: non-exhaustive match\")` can be reached"),
+    ("never", "if a > 0:\n        return 1\n    halt()", "", ""),
+    ("never_branch", "n = a if a > 0 else halt()\n    return n - 1", "", ""),
+    ("never_c", "if a > 0:\n        return 1\n    unsafe:\n        abort()", "", ""),
     ("exit", "exit(3)\n    return 0", "`exit(...)` ends the program", "`exit(...)` ends the program"),
 ];
 
@@ -646,7 +655,7 @@ fn the_objects_refer_to_nothing_that_allocates_counts_or_panics() {
                     }
                 }
             }
-            let allowed = ["getpid", "cr_sin"];
+            let allowed = ["abort", "getpid", "cr_sin"];
             let not: Vec<&String> = outside.iter().filter(|n| !allowed.contains(&n.as_str())).collect();
             assert!(not.is_empty(), "{}: c_{} refers to {:?}", target, name, not);
             assert!(!seen.iter().any(|n| n.contains("pat_ptr_dbg")), "{}: c_{} looks at PAT_DEBUG_PTR's flag", target, name);

@@ -17,6 +17,7 @@ polymorphism goes through traits.
   Literal: `'a'` (single-quoted, one character); `s[0]` on a `str` yields a `char`, and so does `for c in s`. `char + char` concatenates into a `str`.
 | `str` | UTF-8 string (owned, immutable, `Copy`: a copy shares the text) |
 | `none` | the type of the `none` value, spelled like it (unit: `-> none`, `Result[none, E]`) |
+| `Never` | the result of a function that does not return (`def stop() -> Never`, §Functions that do not return) |
 
 ## Compound types (stdlib)
 
@@ -951,6 +952,62 @@ carries the error's report, and nothing catches it.
   continues, in the REPL). User `try`/`except` cannot catch panics.
 - The legitimate "catch a fault" cases use the value channel: the stdlib
   provides `get` → `Option`/`Result` accessors instead of index → panic.
+
+### Functions that do not return
+
+`-> Never` declares that a function does not return: it ends the program,
+stops the machine or loops for ever. `exit` is `(code: int) -> Never`.
+
+```pat
+def fail(what: str) -> Never:
+    """End the program with a message.
+
+    what: the message
+    """
+    eprint(what)
+    exit(2)
+
+def port(text: str) -> int:
+    """A port number, or the end of the program.
+
+    text: the number's text
+    returns: the port
+    """
+    n = match text.parse_int():
+        case Some(v): v
+        case None: fail(f"not a number: {text}")
+    if 0 < n < 65536:
+        return n
+    fail(f"no such port: {n}")
+```
+
+- The compiler proves it: a body whose end a path can reach is a compile
+  error, and so is a `return` in it. A path ends as in any function
+  (spec/grammar.md): a `panic(...)`, a `raise`, a `while true` loop that
+  no `break` leaves, a call of a function that does not return.
+- Nothing runs after such a call: a function with a result needs no
+  `return` there, and what the path moved stays usable on the others
+  (spec/ownership.md §3).
+- The call is a statement, the value of a `return`, a lambda's body, or a
+  branch of a `x if c else y`, of a `match` expression or of a
+  `try ... except`: the expression has the type of its other branches.
+  Elsewhere it is a compile error, as it gives no value.
+- `Never` is the result of a named function alone: a `def`, a method, a
+  trait's function (each implementation declares it too), a nested
+  function. Variables, parameters, containers, type arguments and
+  function types do not name it. A function that does not return, taken
+  as a value, is one of result `none`.
+- `throws E` beside it: the function may raise, and does not return
+  otherwise. The caller handles or declares E as usual.
+- An `async def`, a generator, an operator and a @kernel function declare
+  another result.
+- The caller's values are dropped as the end that the callee chooses says:
+  none for `exit` or an endless loop, all of them for a panic or a raise.
+- In an `extern "C"` block `-> Never` is the program's word, C's
+  `_Noreturn void` (`abort`, `_exit`): if the function does return, the
+  program panics there, and the code of a bare target without the runtime
+  stops on a trap instruction.
+- A class or an enum of the program named `Never` takes the name.
 
 ### Propagation across concurrency
 
