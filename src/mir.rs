@@ -3566,6 +3566,22 @@ impl Lowerer<'_> {
                 }
             }
         }
+        // `uint8.wrapping(x)`: the library's function of the type
+        if let HirExprKind::Call { func, args, .. } = &expr.kind {
+            if let (HirExprKind::Attr { value, name }, [_]) = (&func.kind, &args[..]) {
+                if let HirExprKind::Name(k) = &value.kind {
+                    let is_type = !matches!(self.types.and_then(|t| t.get(value)), Some(t) if *t != crate::check::Type::Type) && !self.in_any_scope(k);
+                    let f = format!("{}{}", crate::num::WRAPPING, k);
+                    if name == "wrapping" && is_type && crate::num::wrapping_target(&f).is_some() {
+                        let call = HirExpr {
+                            kind: HirExprKind::Call { func: Box::new(HirExpr { kind: HirExprKind::Name(f), span: func.span }), args: args.clone(), keywords: vec![] },
+                            span: expr.span,
+                        };
+                        return self.lower_expr(out, &call, hoist);
+                    }
+                }
+            }
+        }
         // `mul(a, b)` of a function with value parameters the checker
         // inferred from the arguments' types: the call of that instance
         if let HirExprKind::Call { func, args, keywords } = &expr.kind {

@@ -555,6 +555,14 @@ pub fn wrapping(k: Num, op: crate::ast::BinOp, a: i64, b: i64) -> i64 {
     }
 }
 
+/// The function `K.wrapping(x)` becomes (src/mir.rs), and its kind: None
+/// for `int`.
+pub const WRAPPING: &str = "__wrapping_";
+pub fn wrapping_target(name: &str) -> Option<Option<Num>> {
+    let k = name.strip_prefix(WRAPPING)?;
+    if k == "int" { Some(None) } else { Num::from_name(k).filter(|k| k.is_int()).map(Some) }
+}
+
 /// `a op b` for two values of one float kind: computed in f64, rounded
 /// once to the kind; None for an operator floats do not have.
 pub fn float_op(k: Num, op: crate::ast::BinOp, a: f64, b: f64) -> Option<f64> {

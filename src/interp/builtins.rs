@@ -1198,6 +1198,19 @@ pub(crate) fn m_swap_bytes(_i: &mut Interp, recv: Value, _args: Vec<Value>) -> I
     })
 }
 
+/// `K.wrapping(x)`: an integer's low bits at the kind (None: `int`).
+pub(crate) fn wrapping_of(to: Option<crate::num::Num>, x: &Value) -> InterpResult<Value> {
+    let v = match x {
+        Value::IntN(k, b) => k.value(*b),
+        Value::Int(i) => *i as i128,
+        _ => return Err(type_error("wrapping: expected an integer".to_string())),
+    };
+    Ok(match to {
+        Some(k) => Value::IntN(k, k.wrap(v)),
+        None => Value::Int(v as i64),
+    })
+}
+
 /// `v.rotate_left(n)` of a simd of integers: every lane rotated.
 pub(crate) fn m_simd_rotate_left(_i: &mut Interp, recv: Value, args: Vec<Value>) -> InterpResult<Value> {
     let Value::Simd(a) = recv else { unreachable!() };

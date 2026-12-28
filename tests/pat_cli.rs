@@ -14060,6 +14060,13 @@ fn swap_bytes_in_every_mode() {
     data_program_in_every_mode("num", "swap_bytes", None);
 }
 
+/// tests/data/num/wrapping.pat: `K.wrapping(x)` gives the low bits of an
+/// integer of any type, and `ptr_at` takes a uint64, in every mode.
+#[test]
+fn wrapping_conversions_in_every_mode() {
+    data_program_in_every_mode("num", "wrapping", None);
+}
+
 /// tests/data/num/big_counts.pat: an int exponent or shift count past
 /// 32 bits is taken whole in every mode (`0 ** 2**32` is 0, `1 << 2**32`
 /// a shift overflow; both read the count modulo 2**32 before).

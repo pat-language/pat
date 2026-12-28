@@ -2441,6 +2441,30 @@ fn float_bits_are_typed_by_width() {
     }
 }
 
+/// `K.wrapping(x)` takes one integer, of any type, and is on the integer
+/// types only; `ptr_at` takes an int or a uint64.
+#[test]
+fn a_wrapping_conversion_takes_an_integer() {
+    for body in ["var u: uint8 = uint8.wrapping(300)", "var n: int = int.wrapping(0xffffffffffffffff)", "var u: uint64 = uint64.wrapping(int8(-1))"] {
+        let src = format!("def main():\n    {}\n", body);
+        assert!(check_src(&src).is_ok(), "{}: {:?}", body, check_src(&src));
+    }
+    for (body, want) in [
+        ("print(uint8.wrapping(1.5))", "2:26: `uint8.wrapping` takes an integer, not float"),
+        ("print(uint8.wrapping(true))", "2:26: `uint8.wrapping` takes an integer, not bool"),
+        ("print(uint8.wrapping())", "2:11: `uint8.wrapping` takes one argument, the integer whose low bits it gives: `uint8.wrapping(x)`"),
+        ("print(float32.wrapping(1))", "2:11: `type` has no attribute or method `wrapping`"),
+        ("print((1.5).swap_bytes())", "2:11: `float` has no attribute or method `swap_bytes`"),
+    ] {
+        assert_eq!(check_src(&format!("def main():\n    {}\n", body)).unwrap_err(), want);
+    }
+    let at = |a: &str| check_src(&format!("from std.ptr import ptr_at\n\n\ndef main():\n    unsafe:\n        p: ptr[int] = ptr_at({})\n        print(p.addr())\n", a));
+    for a in ["4096", "uint64(4096)", "0xfffffffffffff000"] {
+        assert!(at(a).is_ok(), "{}: {:?}", a, at(a));
+    }
+    assert!(at("int32(4096)").is_err() && at("1.5").is_err());
+}
+
 /// `p.parse_float(i, j)` reads raw memory: a `ptr[uint8]`'s, inside
 /// `unsafe` only.
 #[test]

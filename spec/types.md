@@ -598,7 +598,9 @@ def mul[R: int, K: int, C: int](a: Matrix[R, K], b: Matrix[K, C]) -> Matrix[R, C
   is `-inf`. An `int` operand of a float power converts to float first.
 - **Wrapping is explicit**: `a.wrapping_add(b)`, `wrapping_sub`,
   `wrapping_mul`, `wrapping_neg()` keep the low bits (hashes, rolling
-  k-mers), on `int` and every integer type.
+  k-mers), on `int` and every integer type. `K.wrapping(x)` converts an
+  integer to the integer type K keeping the low bits, where `K(x)` panics
+  for a value that does not fit.
 - **Checked arithmetic is a value**: `a.checked_add(b)`, `checked_sub`,
   `checked_mul`, `checked_div`, `checked_mod` give `Some(result)` where
   the operator gives the result and `None` where it would panic

@@ -10529,6 +10529,29 @@ impl<M: Module> Codegen<M> {
                 let b = self.lower_as(builder, b, Repr::Int, vars)?;
                 TV { v: Self::bits_to_raw(builder, b, want), repr: want }
             }
+            // `uint8.wrapping(x)`: the low bits, extended as the type's
+            (f, [x]) if crate::num::wrapping_target(f).is_some() => {
+                let to = crate::num::wrapping_target(f).flatten();
+                let from = match self.expr_repr(x) {
+                    Repr::Fix(k) => Repr::Fix(k),
+                    _ => Repr::Int,
+                };
+                let v = self.lower_as(builder, x, from, vars)?;
+                match to {
+                    None => TV { v, repr: Repr::Int },
+                    Some(k) if k.bytes() == 8 => TV { v, repr: Repr::Fix(k) },
+                    Some(k) => {
+                        let t = match k.bytes() {
+                            1 => types::I8,
+                            2 => types::I16,
+                            _ => types::I32,
+                        };
+                        let v = builder.ins().ireduce(t, v);
+                        let v = if k.is_signed() { builder.ins().sextend(types::I64, v) } else { builder.ins().uextend(types::I64, v) };
+                        TV { v, repr: Repr::Fix(k) }
+                    }
+                }
+            }
             // a float of its IEEE 754 encoding
             ("float_from_bits", [u]) => {
                 let u = self.lower_as(builder, u, Repr::Fix(crate::num::Num::U64), vars)?;
@@ -11725,7 +11748,10 @@ impl<M: Module> Codegen<M> {
                     // std.ptr: the pointer's elements are the call's type's
                     if (name == "alloc" || name == "ptr_at") && args.len() == 1 {
                         let (_, w) = crate::codegen::ptr_elem_of(expr).ok_or("the element type of this pointer is not known: annotate it")??;
-                        let n = self.lower_as(builder, &args[0], Repr::Int, vars)?;
+                        // an address: an int, or a uint64's bits
+                        let u64_ = Repr::Fix(crate::num::Num::U64);
+                        let r = if name == "ptr_at" && self.expr_repr(&args[0]) == u64_ { u64_ } else { Repr::Int };
+                        let n = self.lower_as(builder, &args[0], r, vars)?;
                         if name == "ptr_at" {
                             return Ok(TV { v: n, repr: Repr::Ptr });
                         }

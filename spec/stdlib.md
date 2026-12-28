@@ -107,6 +107,11 @@ allowed but redundant (it aliases the prelude name).
 - Wrapping arithmetic on `int` and the integer types — `a.wrapping_add(b)`,
   `a.wrapping_sub(b)`, `a.wrapping_mul(b)`, `a.wrapping_neg()`: the low
   bits of the exact result (the operators panic on overflow).
+- `K.wrapping(x) -> K` for `int` and each integer type K: the low bits of
+  an integer x of any type, where the conversion `K(x)` panics if x does
+  not fit (`uint8.wrapping(300)` is 44, `int8.wrapping(200)` is -56,
+  `uint64.wrapping(-1)` the largest `uint64`, `int.wrapping` of it -1).
+  It never panics; a float is converted first (`uint8.wrapping(int(f))`).
 - `a.rem(b)` on `int` and the integer types: the remainder of the
   truncating `/`, with the dividend's sign (`(-7).rem(2)` is `-1`;
   `-7 % 2` is `1`, the floored remainder). A zero divisor panics.
@@ -2001,7 +2006,9 @@ resize and SIGINT when ^C is typed.
     blank anywhere, `NA`, `1_000`, `0x10` — where `str.parse_float`
     takes Python's `float()` grammar, blanks around included
   - `p.addr() -> int` — the address; `ptr_at(a: int) -> ptr[T]` — the
-    pointer at an address (`T` the expected type's)
+    pointer at an address (`T` the expected type's). The address may be a
+    `uint64`, the ones above 2^63 included; `uint64.wrapping(p.addr())` is
+    a pointer's
   - `p.meta(i) -> T`, `p.data(i) -> T`, `p.set_data(i, x)` — `p[i]` and
     `p[i] = x` with a memory class, a promise the compilers act on: a
     `meta` read (a word of a runtime structure, such as an array's

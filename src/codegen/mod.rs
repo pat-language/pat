@@ -4023,8 +4023,21 @@ fn fold<'a>(e: &crate::mir::MirExpr, known: &dyn Fn(&str) -> Option<&'a crate::m
             _ => Some(e.clone()),
         };
     }
+    // an integer constant's value, and one at the type `ty`
+    let whole = |k: &K| match k {
+        K::Int(i) => Some(*i),
+        K::NumLit(k, b) if k.is_int() => Some(k.value(*b)),
+        _ => None,
+    };
     match &e.kind {
         K::Name(n) => known(n).filter(|v| v.ty.as_ref().map(strip_qual) == Some(ty)).and_then(|v| made(v.kind.clone())),
+        K::Call { func, args, .. } if matches!((&func.kind, &args[..]), (K::Name(f), [_]) if num::wrapping_target(f).is_some()) => {
+            let v = whole(&fold(&args[0], known)?.kind)?;
+            match ty {
+                Type::Num(k) if k.is_int() => made(K::NumLit(*k, k.wrap(v))),
+                _ => int(num::Num::U64.wrap(v)),
+            }
+        }
         K::Call { func, args, .. } if matches!(&func.kind, K::Attr { name, .. } if name == "swap_bytes") && args.is_empty() => {
             let K::Attr { value, .. } = &func.kind else { unreachable!() };
             match fold(value, known)?.kind {

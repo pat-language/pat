@@ -1027,6 +1027,13 @@ impl Interp {
                 }
             }
             MirExprKind::Call { func, args, keywords } => {
+                // `K.wrapping(x)`
+                if let (MirExprKind::Name(n), [x]) = (&func.kind, args.as_slice()) {
+                    if let Some(to) = crate::num::wrapping_target(n) {
+                        let x = self.eval_mir_expr(env, x)?;
+                        return super::builtins::wrapping_of(to, &x);
+                    }
+                }
                 // the receiver's place, its parts evaluated once
                 let mut held = HeldParts::default();
                 let callee = match &func.kind {
@@ -1102,7 +1109,7 @@ impl Interp {
                         let n = self.eval_mir_expr(env, &args[0])?;
                         return match (name.as_str(), &n) {
                             ("alloc", _) => self.ptr_alloc(expr.ty.as_ref(), &n),
-                            (_, Value::Int(a)) => self.ptr_new(expr.ty.as_ref(), *a as usize),
+                            (_, Value::Int(a) | Value::IntN(_, a)) => self.ptr_new(expr.ty.as_ref(), *a as usize),
                             _ => Err(type_error("ptr_at: expected an int address".to_string())),
                         };
                     }

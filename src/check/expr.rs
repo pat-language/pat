@@ -557,6 +557,12 @@ impl Checker {
                         return Ok(ret);
                     }
                 }
+                // `uint8.wrapping(x)`: the low bits of an integer
+                if let HirExprKind::Attr { value, name } = &func.kind {
+                    if let Some(k) = self.wrapping_type(value, name) {
+                        return self.check_wrapping(k, func, args, keywords, expr.span);
+                    }
+                }
                 // a one-argument std.math function of a float or float32
                 // ndarray: element by element (NumPy's ufuncs), an array of
                 // its type
@@ -713,6 +719,12 @@ impl Checker {
                         } else {
                             ret
                         };
+                        // `ptr_at` takes a uint64 as well (an address
+                        // above 2^63)
+                        let mut params = params;
+                        if raw_memory && name == "ptr_at" && args.len() == 1 && self.is_uint64(&args[0])? {
+                            params = vec![Type::Num(crate::num::Num::U64)];
+                        }
                         let ft = Type::Function(params, Box::new(ret));
                         // the callee, at this call's instantiation
                         self.expr_types.record(func, &ft);
@@ -2042,6 +2054,54 @@ impl Checker {
     /// Is `name` std.ptr's here (no local's nor function's of the program)?
     pub(super) fn is_std_ptr(&self, name: &str) -> bool {
         self.prelude_builtin_params(name).is_some() && self.functions.contains_key(name)
+    }
+
+    /// The integer type `value` names in `value.wrapping`.
+    fn wrapping_type(&self, value: &HirExpr, name: &str) -> Option<Type> {
+        let HirExprKind::Name(n) = &value.kind else { return None };
+        if name != "wrapping" || !matches!(self.lookup_type(n), Some(Type::Type)) {
+            return None;
+        }
+        match crate::num::Num::from_name(n) {
+            Some(k) if k.is_int() => Some(Type::Num(k)),
+            None if n == "int" => Some(Type::Int),
+            _ => None,
+        }
+    }
+
+    /// `K.wrapping(x)`: an integer of any type (a literal too large for an
+    /// int is a uint64).
+    fn check_wrapping(&mut self, k: Type, func: &HirExpr, args: &[HirExpr], keywords: &[(String, HirExpr)], span: Span) -> CResult<Type> {
+        let shown = self.fmt(&k);
+        let [x] = args else {
+            return Err(self.err(format!("`{0}.wrapping` takes one argument, the integer whose low bits it gives: `{0}.wrapping(x)`", shown), span));
+        };
+        if let Some((_, v)) = keywords.first() {
+            return Err(self.err(format!("`{0}.wrapping` takes its argument by place: `{0}.wrapping(x)`", shown), v.span));
+        }
+        let t = self.check_expr(x)?;
+        if matches!(x.kind, HirExprKind::Int(v) if v > i64::MAX as i128) {
+            self.adapt_literal(&t, &Type::Num(crate::num::Num::U64));
+        }
+        let t = self.resolve(&t);
+        if !matches!(t, Type::Int) && !matches!(t, Type::Num(n) if n.is_int()) {
+            return Err(self.err(format!("`{}.wrapping` takes an integer, not {}", shown, self.fmt(&t)), x.span));
+        }
+        self.expr_types.record(func, &Type::Function(vec![t], Box::new(k.clone())));
+        Ok(k)
+    }
+
+    /// Is an argument a uint64 (a literal no int holds is one)? A look at
+    /// its type: the call checks the argument.
+    fn is_uint64(&mut self, e: &HirExpr) -> CResult<bool> {
+        if let HirExprKind::Int(v) = &e.kind {
+            return Ok(*v > i64::MAX as i128);
+        }
+        let saved = std::mem::take(&mut self.expr_types);
+        let t = self.check_expr(e);
+        self.expr_types = saved;
+        let t = t?;
+        Ok(matches!(self.resolve(&t), Type::Num(crate::num::Num::U64)))
     }
 
     /// `static_alloc(n, align = N)` (std.ptr): the whole value of a

@@ -164,6 +164,8 @@ print(a, b, k, v)
 - Every integer operation is checked: overflow and division by zero
   panic. `a.wrapping_add(b)`, `wrapping_sub`, `wrapping_mul`,
   `wrapping_neg()` keep the low 64 bits (hashes);
+  `uint8.wrapping(x)` converts keeping the low bits (`uint8(x)` panics if
+  x does not fit);
   `a.checked_add(b)`, `checked_sub`, `checked_mul`, `checked_div`,
   `checked_mod` return `Option[int]`.
 - Floats follow IEEE 754 and never panic (`1.0 / 0.0` is `inf`).
