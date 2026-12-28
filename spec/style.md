@@ -33,9 +33,11 @@ parse check of its examples.
   `f(x = 1)`.
 - Parentheses the programmer wrote are kept; parentheses the grammar
   needs are added: `(a + b) * c`, `not (x and y)`, `spawn (f() + 1)`.
-- Strings are double-quoted (`"..."`, `f"..."`, `r"..."`, escapes
-  re-emitted as `\n`, `\t`, `\"`, `\\`, `\xHH`); chars are
-  single-quoted (`'a'`, `'\n'`). Int and float literals keep their
+- Strings are double-quoted (`"..."`, `f"..."`, `r"..."`); chars are
+  single-quoted (`'a'`, `'\n'`). Each escape stays as written (`"\u200b"`,
+  `"\x41"`), and so does a character written as itself; in new quotes, a
+  double quote becomes `\"` and a line break `\n`. A raw string that holds
+  either keeps its own quotes (`r'a"b'`). Int and float literals keep their
   spelling (`0xFF`, `1_000`, `1e-9`).
 - Comments are kept: an own-line comment stays on its own line, before
   the next statement, at the block's indentation; a comment after code

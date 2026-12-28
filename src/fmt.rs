@@ -2,8 +2,8 @@
 //! parsed and printed back from the AST in one fixed layout; comments
 //! are re-attached by line (own-line comments before the next statement
 //! at the block's indentation, trailing comments after the statement),
-//! int/float literals keep their spelling, strings are re-escaped in
-//! double quotes, chars in single quotes, docstrings normalized to
+//! int/float literals keep their spelling, strings go in double quotes and
+//! chars in single quotes, their escapes as written, docstrings normalized to
 //! triple quotes and completed against the signature (the docstring
 //! template, `docstr`). Semantics are untouched: a formatted file runs
 //! byte-identical to its source.
@@ -283,10 +283,81 @@ pub(crate) fn escape_str(s: &str, triple: bool) -> String {
     out
 }
 
-/// An f-string's source: its literal text re-escaped, its replacement
-/// fields as written (they are code: their strings may use any quote),
-/// on one line.
-fn fstring_source(value: &str) -> String {
+/// A string or char literal as the source writes it.
+struct Literal<'a> {
+    /// the whole of it, from its prefix through its closing quote
+    text: &'a str,
+    /// between the quotes
+    body: &'a str,
+    quote: char,
+    triple: bool,
+}
+
+/// The literal whose text is `text`, if it is one.
+fn literal_of(text: &str, raw: bool, fstring: bool) -> Option<Literal<'_>> {
+    let at = text.find(['"', '\''])?;
+    let prefix = &text[..at];
+    if prefix.contains(|c| !matches!(c, 'r' | 'R' | 'f' | 'F')) || prefix.contains(['r', 'R']) != raw || prefix.contains(['f', 'F']) != fstring {
+        return None;
+    }
+    let lit = &text[at..];
+    let quote = lit.chars().next()?;
+    let triple = lit.len() >= 6 && lit.chars().take(3).all(|c| c == quote);
+    let n = if triple { 3 } else { 1 };
+    (lit.len() >= 2 * n && lit.ends_with(quote)).then(|| Literal { text, body: &lit[n..lit.len() - n], quote, triple })
+}
+
+/// The text of a literal written between `quote`s, for a double-quoted one
+/// on one line: each escape as written (`\'` is a plain quote there), a line
+/// break as `\n`, a line continued with a backslash joined.
+fn respell(text: &str, quote: char) -> String {
+    let mut out = String::new();
+    // an octal escape of fewer than three digits, and where it starts
+    let mut octal: Option<usize> = None;
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        match (c, chars.peek().copied()) {
+            ('\\', Some('\n')) => {
+                chars.next();
+                // the digits after the join are no part of the escape
+                if let (Some(at), Some('0'..='7')) = (octal, chars.peek()) {
+                    octal = None;
+                    let digits = out.split_off(at + 1);
+                    let _ = write!(out, "{:0>3}", digits);
+                }
+                continue;
+            }
+            ('\\', Some('\'')) if quote == '\'' => {
+                out.push('\'');
+                chars.next();
+            }
+            ('\\', Some(e)) => {
+                let at = out.len();
+                out.push(c);
+                out.push(e);
+                chars.next();
+                if e.is_digit(8) {
+                    while out.len() < at + 4 && chars.peek().is_some_and(|d| d.is_digit(8)) {
+                        out.extend(chars.next());
+                    }
+                    octal = Some(at).filter(|_| out.len() < at + 4);
+                    continue;
+                }
+            }
+            ('"', _) => out.push_str("\\\""),
+            ('\n', _) => out.push_str("\\n"),
+            _ => out.push(c),
+        }
+        octal = None;
+    }
+    out
+}
+
+/// An f-string: its text respelled, its replacement fields as written
+/// (they are code: their strings may use any quote), on one line.
+fn fstring_source(lit: &Literal) -> String {
+    let value = lit.body;
+    let outer = Some((lit.quote, lit.triple));
     let mut pieces: Vec<(bool, &str)> = Vec::new();
     let mut i = 0;
     let mut lit_start = 0;
@@ -294,8 +365,10 @@ fn fstring_source(value: &str) -> String {
         let rest = &value[i..];
         if rest.starts_with("{{") || rest.starts_with("}}") {
             i += 2;
+        } else if rest.starts_with('\\') && !rest[1..].starts_with('{') {
+            i += 1 + rest[1..].chars().next().map_or(0, |c| c.len_utf8());
         } else if rest.starts_with('{') {
-            match crate::lexer::scan_fstring_field(rest, None) {
+            match crate::lexer::scan_fstring_field(rest, outer) {
                 Ok(field) => {
                     pieces.push((false, &value[lit_start..i]));
                     pieces.push((true, &rest[..field.len]));
@@ -319,7 +392,7 @@ fn fstring_source(value: &str) -> String {
     let mut out = format!("f{}", quote);
     for (code, text) in pieces {
         if !code {
-            out.push_str(&escape_str(text, false));
+            out.push_str(&respell(text, lit.quote));
         } else if triple {
             out.push_str(text);
         } else {
@@ -328,6 +401,15 @@ fn fstring_source(value: &str) -> String {
     }
     out.push_str(quote);
     out
+}
+
+/// A raw string: double-quoted, or as written where its text has a double
+/// quote or a line break, which no escape can spell.
+fn raw_source(lit: &Literal, prefix: &str) -> String {
+    if lit.body.contains(['"', '\n']) {
+        return lit.text.to_string();
+    }
+    format!("{}\"{}\"", prefix, lit.body)
 }
 
 /// A replacement field spanning lines, on one line: each line break and
@@ -1457,6 +1539,11 @@ impl Printer {
         }
     }
 
+    /// The string or char literal `e` in the source.
+    fn literal(&self, e: &Expr, raw: bool, fstring: bool) -> Option<Literal<'_>> {
+        literal_of(self.src.get(e.span.start..e.span.end)?, raw, fstring)
+    }
+
     fn expr_raw(&mut self, e: &Expr) -> String {
         match &e.kind {
             ExprKind::Int(i) => self.literals.get(&e.span.start).cloned().unwrap_or_else(|| i.to_string()),
@@ -1470,15 +1557,17 @@ impl Printer {
             }),
             ExprKind::Str { value, fstring, raw } => {
                 let prefix = format!("{}{}", if *raw { "r" } else { "" }, if *fstring { "f" } else { "" });
-                if *raw {
-                    format!("{}\"{}\"", prefix, value)
-                } else if *fstring {
-                    fstring_source(value)
-                } else {
-                    format!("{}\"{}\"", prefix, escape_str(value, false))
+                match self.literal(e, *raw, *fstring) {
+                    Some(lit) if *raw => raw_source(&lit, &prefix),
+                    Some(lit) if *fstring => fstring_source(&lit),
+                    Some(lit) => format!("\"{}\"", respell(lit.body, lit.quote)),
+                    None => format!("{}\"{}\"", prefix, if *raw { value.clone() } else { escape_str(value, false) }),
                 }
             }
-            ExprKind::Char(c) => format!("'{}'", escape_char(*c)),
+            ExprKind::Char(c) => match self.literal(e, false, false) {
+                Some(lit) if !lit.body.contains('\n') => format!("'{}'", lit.body),
+                _ => format!("'{}'", escape_char(*c)),
+            },
             ExprKind::Bool(b) => if *b { "true" } else { "false" }.to_string(),
             ExprKind::None => "none".to_string(),
             ExprKind::Name(n) => n.clone(),
@@ -1701,19 +1790,79 @@ mod tests {
         assert!(format_source("\"\"\"P\n\nthrows V:\"\"\"\n").unwrap().contains("throws V: [not declared]\n"));
     }
 
-    /// The control characters come back as their escapes (`\v`, `\f`,
-    /// `\a`, `\b`), and a NUL before an octal digit as `\x00`, which the
-    /// lexer reads back to the same text.
+    /// The escapes of the control characters stay, an unknown one too.
     #[test]
     fn escapes_round_trip() {
         let src = "\"\"\"D.\"\"\"\n\ndef f():\n    \"\"\"F.\"\"\"\n    var s = \"\\a\\b\\v\\f\\x001\\0\\q\"\n    var c = '\\v'\n    var t = f\"\\b{s}\\x007\"\n";
-        let want = "\"\"\"D.\"\"\"\n\ndef f():\n    \"\"\"F.\"\"\"\n    var s = \"\\a\\b\\v\\f\\x001\\0\\\\q\"\n    var c = '\\v'\n    var t = f\"\\b{s}\\x007\"\n";
+        let want = "\"\"\"D.\"\"\"\n\ndef f():\n    \"\"\"F.\"\"\"\n    var s = \"\\a\\b\\v\\f\\x001\\0\\q\"\n    var c = '\\v'\n    var t = f\"\\b{s}\\x007\"\n";
         let out = format_source(src).unwrap();
         assert_eq!(out, want);
         let strs = |src: &str| -> Vec<crate::lexer::TokenKind> {
             crate::lexer::lex(src).unwrap().into_iter().map(|t| t.kind).filter(|k| matches!(k, crate::lexer::TokenKind::StrLit { .. } | crate::lexer::TokenKind::CharLit(_))).collect()
         };
         assert_eq!(strs(src), strs(&out));
+    }
+
+    fn literals(src: &str) -> Vec<crate::lexer::TokenKind> {
+        use crate::lexer::TokenKind as T;
+        crate::lexer::lex(src).unwrap().into_iter().map(|t| t.kind).filter(|k| matches!(k, T::StrLit { .. } | T::CharLit(_))).collect()
+    }
+
+    /// Each escape is kept as written, and so is a character written as
+    /// itself, whatever the quotes were: formatting never puts an invisible
+    /// character where the source spells it.
+    #[test]
+    fn escapes_are_kept_as_written() {
+        let one = |lit: &str| {
+            let out = format_source(&format!("\"\"\"D.\"\"\"\n\nX = {}\n", lit)).unwrap();
+            out.strip_prefix("\"\"\"D.\"\"\"\n\nX = ").unwrap().trim_end_matches('\n').to_string()
+        };
+        let codes = r"\u202e \u200b \u0080 \ue000 \x7f \u00a0 \ufeff \u2028 \U0001F600 \x41 \101 \t \q";
+        let kept = [
+            format!("\"{}\"", codes),
+            format!("f\"{} {{x}} {{{{}}}}\"", codes),
+            r"'\u202e'".to_string(),
+            r"'\x41'".to_string(),
+            "'\u{200b}'".to_string(),
+            "\"\u{202e} a\tb \u{e9}\"".to_string(),
+            // a raw string that holds a double quote keeps its own
+            r#"r'a"b\'"#.to_string(),
+        ];
+        for lit in &kept {
+            assert_eq!(&one(lit), lit);
+        }
+        assert_eq!(one(&format!("'''{}'''", codes)), format!("\"{}\"", codes));
+        assert_eq!(one("\"\"\"a\nb \\u200b \"c\" \\\"\"\"\""), r#""a\nb \u200b \"c\" \"""#);
+        assert_eq!(one(r#"f'{d["k"]} \u200b \' "'"#), r#"f"{d["k"]} \u200b ' \"""#);
+        assert_eq!(one("\"\\1\\\n2\""), r#""\0012""#);
+        assert_eq!(one(r"r'a\'"), "r\"a\\\"");
+    }
+
+    /// Literals of random pieces, in every kind of quotes: the formatted
+    /// source reads as the same tokens, and formats to itself.
+    #[test]
+    fn random_literals_keep_their_text() {
+        let pieces = [
+            "a", " ", "1", "7", "\"", "'", r"\n", r"\u202e", r"\x07", r"\0", r"\12", r"\\", r"\'", "\\\"", r"\q", "\\\n", "\n", "\t", "\u{200b}", "\u{e9}", "{{", "}}", "{x}",
+            "{d[\"k\"]:>4}",
+        ];
+        let mut seed = 7u64;
+        let mut next = |n: usize| {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(11634580027462260723);
+            (seed >> 33) as usize % n
+        };
+        let mut read = 0;
+        for _ in 0..20000 {
+            let prefix = ["", "", "f", "r", "rf"][next(5)];
+            let quote = ["\"", "'", "\"\"\"", "'''"][next(4)];
+            let body: String = (0..next(7)).map(|_| pieces[next(pieces.len())]).collect();
+            let src = format!("\"\"\"D.\"\"\"\n\nX = {}{}{}{}\n", prefix, quote, body, quote);
+            let Ok(once) = format_source(&src) else { continue };
+            read += 1;
+            assert_eq!(literals(&src), literals(&once), "{:?} -> {:?}", src, once);
+            assert_eq!(format_source(&once).unwrap(), once, "from {:?}", src);
+        }
+        assert!(read > 5000, "{}", read);
     }
 
     #[test]
