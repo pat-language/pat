@@ -4894,9 +4894,6 @@ impl Checker {
         }
     }
 
-    /// The element type of an iterable type (what `for x in it` binds,
-    /// what `list(it)` holds): a list's or set's element, a dict's key,
-    /// a string's `char`, a tuple's common type, a File's lines.
     /// The errors the `next()` of an iterator class or enum declares.
     fn next_throws(&self, it: &Type) -> Vec<Type> {
         match self.resolve_unq(it) {
@@ -4923,6 +4920,9 @@ impl Checker {
         }
     }
 
+    /// The element type of an iterable type (what `for x in it` binds,
+    /// what `list(it)` holds): a list's or set's element, a dict's key,
+    /// a string's `char`, a tuple's common type, a File's lines.
     pub(crate) fn iter_elem(&mut self, it: &Type, span: Span) -> CResult<Type> {
         let it = self.resolve_unq(it);
         // std.sync deref: iterate the value behind an Arc/guard
