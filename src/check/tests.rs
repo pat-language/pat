@@ -1128,6 +1128,35 @@ fn spawned_work_and_var_globals() {
     let r = run("def work(n: int) -> int:\n    var g = shared.lock()\n    var v = g.get()\n    g.set(v + n)\n    return n\n\ndef main():\n    var t = spawn work(1)\n    print(t.join())\n");
     assert!(r.is_ok(), "{:?}", r);
     assert!(run("def work(n: int) -> int:\n    var log: list[int] = []\n    log.append(n)\n    return n\n\ndef main():\n    var t = spawn work(1)\n    print(t.join())\n").is_ok());
+    // a nested function and a lambda read the module's bindings when they
+    // run, in the task
+    let refused = |body: &str, through: &str| {
+        let err = run(body).unwrap_err();
+        assert!(err.contains(&format!("the `var` global `log` (through `{}`)", through)), "{}", err);
+    };
+    refused("def main():\n    def h() -> int:\n        return len(log)\n    t = spawn h()\n    print(t.join())\n", "h");
+    refused("def main():\n    h: fn() -> int = lambda: len(log)\n    t = spawn h()\n    print(t.join())\n", "h");
+    refused("def work() -> int:\n    def put():\n        log = [1]\n    put()\n    return 1\n\ndef main():\n    t = spawn work()\n    print(t.join())\n", "work");
+    refused("def main():\n    var h: fn() -> int = lambda: len(log)\n    if limit > 1:\n        h = lambda: 1\n    k = h\n    t = spawn k()\n    print(t.join())\n", "k");
+    refused("def count() -> int:\n    return len(log)\n\ndef main():\n    h = count\n    t = spawn h()\n    print(t.join())\n", "h");
+    // what no one changes, and a local of a global's name
+    let r = run("def main():\n    k = 2\n    def h() -> int:\n        return limit + k\n    t = spawn h()\n    print(t.join())\n");
+    assert!(r.is_ok(), "{:?}", r);
+    let r = run("def work(n: int) -> int:\n    return n\n\ndef main():\n    var log = 3\n    t = spawn work(log)\n    print(t.join())\n");
+    assert!(r.is_ok(), "{:?}", r);
+}
+
+/// A block's local hides a module-level binding to the end of the block:
+/// the binding is immutable again after it. An annotated name is a local.
+#[test]
+fn a_local_hides_a_module_binding_to_its_blocks_end() {
+    let run = |body: &str| check_src(&format!("T = [1]\n\ndef main():\n{}", body));
+    let err = run("    if len(T) > 0:\n        var T = [3]\n        T.append(4)\n    T.append(2)\n").unwrap_err();
+    assert!(err.contains("cannot call mutating method `append` on immutable binding `T`"), "{}", err);
+    let r = run("    T: int = 2\n    print(T + 1)\n");
+    assert!(r.is_ok(), "{:?}", r);
+    let err = check_src("def main():\n    T = [2]\n\nT = [1]\n").unwrap_err();
+    assert!(err.contains("cannot assign to immutable binding `T` (bound at line 4)"), "{}", err);
 }
 
 /// Compile-time value parameters: a call gives them as constants of

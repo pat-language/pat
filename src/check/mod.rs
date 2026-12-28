@@ -327,11 +327,12 @@ pub struct Checker {
     pub(crate) fn_sig_param_throws: HashMap<String, Vec<Option<Vec<Type>>>>,
     /// the top-level functions (the globals spawned work can reach)
     pub(crate) fn_bodies: HashMap<String, Rc<HirFunc>>,
+    /// what the closures in reach (nested functions, lambdas bound to a
+    /// name) read of the module when they run: per name, whether it is a
+    /// module-level one, and the names
+    closure_reads: HashMap<String, (bool, Vec<String>)>,
     /// the top-level `var` bindings
     pub(crate) var_globals: HashSet<String>,
-    /// per `var` binding, the files of the modules linked before its own:
-    /// they cannot name it, a function's `x = ...` there is a local
-    var_unseen: HashMap<String, HashSet<usize>>,
     /// the top-level bindings without `var`, with where each was bound:
     /// a function body may read them, never change them (the borrow
     /// pass, spec/ownership.md §2)
@@ -769,8 +770,8 @@ impl Checker {
             last_lambda_throws: None,
             fn_sig_param_throws: HashMap::new(),
             fn_bodies: HashMap::new(),
+            closure_reads: HashMap::new(),
             var_globals: HashSet::new(),
-            var_unseen: HashMap::new(),
             imm_globals: HashMap::new(),
             static_sites: HashSet::new(),
             layouts: Default::default(),
@@ -2537,19 +2538,19 @@ impl Checker {
         None
     }
 
-    /// Is `name` bound in a scope a rebind `x = ...` assigns to? At module
-    /// level, any scope (the global one included); in a function body, any
-    /// but the global scope, and there the module's `var` bindings
-    /// (spec/modules.md: `x = ...` assigns it; a builtin's name is
-    /// shadowed, and an immutable binding is the borrow checker's error).
-    /// The runtime library's functions (`file`), and those of a module that
-    /// cannot name it, assign no program's binding.
-    fn bound_for_assign(&self, name: &str, file: usize) -> bool {
-        let global = self.current_ret.is_none()
-            || (self.var_globals.contains(name)
-                && crate::codegen::library_file_name(file).is_none()
-                && !self.var_unseen.get(name).is_some_and(|files| files.contains(&file)));
-        self.scopes.iter().enumerate().any(|(i, s)| s.contains_key(name) && (global || i > 0))
+    /// Is `name` bound in a scope a binding `x = ...` assigns to? At
+    /// module level, any scope (the global one included); in a function
+    /// body, any but the global scope: an assignment to the module's `x`
+    /// is an `Assign` there (src/module_vars.rs), a builtin's name is
+    /// shadowed.
+    fn bound_for_assign(&self, name: &str) -> bool {
+        let first = usize::from(self.current_ret.is_some());
+        self.scopes.iter().skip(first).any(|s| s.contains_key(name))
+    }
+
+    /// The module-level bindings checked so far (a REPL's earlier inputs').
+    pub fn module_bindings(&self) -> HashSet<String> {
+        self.var_globals.iter().chain(self.imm_globals.keys()).cloned().collect()
     }
 
     /// Is `name` defined among pat's builtins (what `from std.X import
@@ -2695,6 +2696,41 @@ impl Checker {
         }
     }
 
+    /// What a closure whose body uses the names `uses` reads of the module
+    /// when it runs, added to `reads`.
+    fn closure_body_reads(&self, uses: impl IntoIterator<Item = String>, reads: &mut Vec<String>) {
+        for n in uses {
+            let local = self.scopes.iter().skip(1).any(|sc| sc.contains_key(&n));
+            if let Some((_, inner)) = self.closure_reads.get(&n).filter(|(top, _)| *top != local) {
+                reads.extend(inner.iter().cloned());
+            }
+            if !local {
+                reads.push(n);
+            }
+        }
+    }
+
+    /// What the value `e` reads of the module when it is called, if it is a
+    /// closure: a lambda, a name bound to one, a choice between them.
+    fn closure_value_reads(&self, e: &HirExpr, reads: &mut Vec<String>) {
+        match &e.kind {
+            HirExprKind::Lambda { params, body, .. } => self.closure_body_reads(borrow::lambda_captures(body, params, &|_| true), reads),
+            HirExprKind::Name(n) | HirExprKind::Move { name: n } => {
+                let local = self.scopes.iter().skip(1).any(|sc| sc.contains_key(n));
+                if let Some((_, inner)) = self.closure_reads.get(n).filter(|(top, _)| *top != local) {
+                    reads.extend(inner.iter().cloned());
+                } else if !local && self.fn_bodies.contains_key(n) {
+                    reads.push(n.clone());
+                }
+            }
+            HirExprKind::Cond { body, orelse, .. } => {
+                self.closure_value_reads(body, reads);
+                self.closure_value_reads(orelse, reads);
+            }
+            _ => {}
+        }
+    }
+
     /// Spawned work may reach a global — directly or through the
     /// functions it calls — only if the global is not `var`, or
     /// synchronizes itself (Arc, Mutex, RwLock, Channel, Atomic): a task mutating a `var`
@@ -2708,33 +2744,29 @@ impl Checker {
         });
         let mut visited: HashSet<String> = HashSet::new();
         while let Some((n, via)) = names.pop() {
+            // a name the expression writes may be a local's
+            let local = via.is_none() && self.scopes.iter().skip(1).any(|sc| sc.contains_key(&n));
+            // a closure reads the module's bindings when the work runs
+            if let Some((_, reads)) = self.closure_reads.get(&n).filter(|(top, _)| *top != local) {
+                if visited.insert(n.clone()) {
+                    names.extend(reads.iter().map(|r| (r.clone(), Some(via.clone().unwrap_or_else(|| n.clone())))));
+                }
+            }
+            if local {
+                continue;
+            }
             if let Some(f) = self.fn_bodies.get(&n) {
                 if !visited.insert(n.clone()) {
                     continue;
                 }
-                // the names its body uses, but its own locals
-                let mut uses = HashMap::new();
-                borrow::collect_uses_stmts(&f.body, &mut uses);
-                let mut locals: HashSet<String> = f
-                    .params
-                    .iter()
-                    .filter_map(|p| match &p.kind {
-                        ParamKind::Normal { name, .. } => Some(name.clone()),
-                        _ => None,
-                    })
-                    .collect();
-                bound_in(&f.body, &mut locals);
-                for (u, _) in uses {
-                    if !locals.contains(&u) {
-                        names.push((u, Some(via.clone().unwrap_or_else(|| n.clone()))));
-                    }
+                for u in crate::module_vars::free_names(f) {
+                    names.push((u, Some(via.clone().unwrap_or_else(|| n.clone()))));
                 }
                 continue;
             }
             // a global the work reads is shared with every thread
             if !self.var_globals.contains(&n) && !self.fn_bodies.contains_key(&n) {
-                let shadowed = via.is_none() && self.scopes.iter().skip(1).any(|sc| sc.contains_key(&n));
-                let global = if shadowed { None } else { self.scopes.first().and_then(|sc| sc.get(&n)).map(|sc| self.resolve(&sc.ty)) };
+                let global = self.scopes.first().and_then(|sc| sc.get(&n)).map(|sc| self.resolve(&sc.ty));
                 if let Some(t) = global {
                     if !self.is_sync(&t, &mut HashSet::new()) {
                         let route = match &via {
@@ -3014,17 +3046,13 @@ impl Checker {
         self.check_finite_types(&module.stmts)?;
         // what spawned work can reach: the functions' bodies, the `var`
         // globals
-        let mut files: HashSet<usize> = HashSet::new();
         for stmt in &module.stmts {
-            files.insert(stmt.span.file);
             match &stmt.kind {
                 HirStmtKind::FuncDef(f) => {
                     self.fn_bodies.insert(f.name.clone(), Rc::new(f.clone()));
                 }
                 HirStmtKind::Binding { mutable: true, name, .. } => {
-                    if self.var_globals.insert(name.clone()) {
-                        self.var_unseen.insert(name.clone(), files.iter().copied().filter(|f| *f != stmt.span.file).collect());
-                    }
+                    self.var_globals.insert(name.clone());
                 }
                 _ => {}
             }
@@ -4405,6 +4433,7 @@ impl Checker {
     }
 
     fn check_top_stmt(&mut self, stmt: &HirStmt) -> CResult<()> {
+        self.closure_reads.retain(|_, (top, _)| *top);
         if let HirStmtKind::FuncDef(HirFunc { type_params, .. }) | HirStmtKind::ClassDef(HirClass { type_params, .. }) | HirStmtKind::EnumDef(HirEnum { type_params, .. }) = &stmt.kind {
             self.check_type_param_defaults(type_params, stmt.span)?;
         }
@@ -4979,6 +5008,13 @@ impl Checker {
     pub(crate) fn check_stmt(&mut self, stmt: &HirStmt) -> CResult<()> {
         match &stmt.kind {
             HirStmtKind::Binding { mutable, name, ty, value, .. } => {
+                // (a name bound again may hold either closure)
+                let again = !*mutable && self.bound_for_assign(name);
+                let mut reads = self.closure_reads.remove(name).filter(|_| again).map(|(_, r)| r).unwrap_or_default();
+                self.closure_value_reads(value, &mut reads);
+                if !reads.is_empty() {
+                    self.closure_reads.insert(name.clone(), (self.scopes.len() == 1, reads));
+                }
                 // `x = ...` with `x` already bound rebinds it — the MIR
                 // lowering emits an Assign to the nearest enclosing
                 // binding and the borrow checker treats it as a rebind —
@@ -4986,7 +5022,7 @@ impl Checker {
                 // and no new binding shadows it (a shadow would give the
                 // uses in the block a different type than the runtime
                 // value, e.g. `p = alloc(4)` on a `var p: ptr[int]`)
-                if !*mutable && self.bound_for_assign(name, stmt.span.file) {
+                if !*mutable && self.bound_for_assign(name) {
                     let v = self.check_binding_value(*mutable, value)?;
                     let existing = self.lookup(name).unwrap();
                     if let Some(t) = ty {
@@ -5035,6 +5071,15 @@ impl Checker {
                 } else {
                     self.define(name, v);
                 }
+                Ok(())
+            }
+            // a function's assignment to the module's binding
+            HirStmtKind::Assign { target: HirExpr { kind: HirExprKind::Name(name), span }, value } => {
+                let v = self.check_binding_value(false, value)?;
+                let Some(existing) = self.lookup(name) else {
+                    return Err(self.err(format!("undefined name `{}`", name), *span));
+                };
+                self.coerce(&existing, value, &v, value.span)?;
                 Ok(())
             }
             HirStmtKind::Assign { target, value } => {
@@ -5188,6 +5233,9 @@ impl Checker {
                 let ft = fn_value_type(&sig.params, &sig.param_quals, &sig.ret);
                 self.expr_types.defs.insert(stmt.span, ft.clone());
                 self.define_mono(&f.name, ft);
+                let mut reads = Vec::new();
+                self.closure_body_reads(crate::module_vars::free_names(f), &mut reads);
+                self.closure_reads.insert(f.name.clone(), (self.scopes.len() == 1, reads));
                 self.push_scope();
                 for (p, t) in f.params.iter().zip(sig.params.iter()) {
                     if let ParamKind::Normal { name, .. } = &p.kind {

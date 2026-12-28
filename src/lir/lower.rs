@@ -9891,7 +9891,6 @@ impl<M: Module> Codegen<M> {
         Ok(builder.ins().iadd(base, off))
     }
 
-    /// PAT_DEBUG_PTR's check of a pointer about to be read or written.
     /// The call of a panic with a message, or with `default`. Without an
     /// operating system a constant message is its bytes: the str of a
     /// literal is made by the initialization, and `malloc`, which runs
@@ -9913,6 +9912,7 @@ impl<M: Module> Codegen<M> {
         self.call_rt(builder, self.rt.panic_obj, &[v]).map(|_| ())
     }
 
+    /// PAT_DEBUG_PTR's check of a pointer about to be read or written.
     fn ptr_null_check(&mut self, builder: &mut FunctionBuilder, base: Value) -> Result<(), String> {
         // PAT_DEBUG_PTR=1: panic on a null pointer instead of faulting
         // (the interpreter always checks; runtime/c's pat_ptr_debug)

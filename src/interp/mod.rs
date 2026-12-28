@@ -1350,11 +1350,11 @@ impl Interp {
             .map_err(|e| Signal::Raise(exception("ParseError", &e.message)))?;
         let module = crate::parser::parse(tokens)
             .map_err(|e| Signal::Raise(exception("ParseError", &e.message)))?;
-        let mut hir = crate::hir::lower_snippet(&module)
-            .map_err(|e| Signal::Raise(exception("ParseError", &e.message)))?;
         // check the snippet in the persistent checker (commits only on
         // success: a failed snippet leaves no partial state)
         let checker = self.checker.get_or_insert_with(crate::check::Checker::new);
+        let mut hir = crate::hir::lower_snippet(&module, &checker.module_bindings())
+            .map_err(|e| Signal::Raise(exception("ParseError", &e.message)))?;
         // a pattern may name a variant of an earlier snippet's enum
         crate::hir::resolve_patterns(&mut hir, &checker.known_variants());
         // `C.make` of an earlier snippet's static method

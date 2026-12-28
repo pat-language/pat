@@ -243,7 +243,7 @@ impl JitSession {
         self.snippets.set(self.snippets.get() + 1);
         let tokens = crate::lexer::lex_file(src, self.snippets.get()).map_err(|e| e.message)?;
         let ast = crate::parser::parse(tokens).map_err(|e| format!("{}:{}: {}", e.span.line, e.span.col, e.message))?;
-        let mut hir = crate::hir::lower_snippet(&ast).map_err(|e| e.message)?;
+        let mut hir = crate::hir::lower_snippet(&ast, &self.checker.module_bindings()).map_err(|e| e.message)?;
         // a pattern may name a variant of an earlier snippet's enum
         crate::hir::resolve_patterns(&mut hir, &self.checker.known_variants());
         // `C.make` of an earlier snippet's static method

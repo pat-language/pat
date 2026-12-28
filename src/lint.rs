@@ -170,13 +170,14 @@ impl ShadowWalk<'_> {
     fn stmt(&mut self, s: &Stmt) {
         let (line, col) = (s.span.line, s.span.col);
         match &s.kind {
-            StmtKind::Binding { mutable, target, value, .. } => {
+            StmtKind::Binding { mutable, target, value, ty, .. } => {
                 self.expr(value);
                 for n in target_names(target) {
                     // `x = v` of a module-level binding assigns it; `var
-                    // x = v` (or `x = v` of another name) declares a local
+                    // x = v`, `x: T = v` (or `x = v` of another name)
+                    // declares a local
                     let module_binding = matches!(self.defs.get(&n), Some(("constant" | "global", _)));
-                    if *mutable || !module_binding {
+                    if *mutable || ty.is_some() || !module_binding {
                         self.local("local", &n, line, col);
                     }
                 }

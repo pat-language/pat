@@ -114,8 +114,8 @@ match polar.quadrant(p):
   where Python raises its `NameError`. (On a target without an operating
   system a binding that is initialised data has its value from the start:
   spec/tooling.md, "Start and end".)
-- Inside a function, a parameter, a `var` local, a loop variable or a
-  pattern's binding of the same name shadows a module-level name from
+- Inside a function, a parameter, a `var` local, an annotated one (`x: T
+  = ...`), a loop variable or a pattern's binding of the same name shadows a module-level name from
   where it is bound to the end of its block. When the module-level name
   is a definition of the function's own module (a constant, a global, a
   function, a class, an enum, a trait or a type), the shadowing is a
@@ -123,7 +123,12 @@ match polar.quadrant(p):
   an imported name is shadowed silently (std grows without breaking a
   program). `x = ...` where `x` is a
   module-level binding assigns it: a `var` one changes, an immutable
-  one is a compile error (spec/ownership.md §2). Another module's
+  one is a compile error (spec/ownership.md §2). It does so wherever the
+  module writes the binding, above the function or below it, and from a
+  method, a nested function or a lambda alike. The module-level bindings
+  of a function are its module's own and those `from m import x` names:
+  a name only another module defines is the function's to take, and `x =
+  ...` binds a local. Another module's
   bindings are immutable alike: `m.T.append(x)` and, after `from m
   import T`, `T[0] = x` are errors unless `m` declares `var T`.
 

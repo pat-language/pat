@@ -446,6 +446,10 @@ with var f = open("data.txt", "r"):   # f: File; an IoError raises here
 
 ## 7. Closures
 
+- A closure captures the locals it names. A module-level binding is read
+  where it is, when the closure runs (spec/modules.md): after `n = 2` the
+  closure reads 2. A task may run a closure that names a `var` one only
+  as §10 allows any function.
 - `lambda x: ...` captures by shared borrow by default. Its result is
   its caller's: a lambda whose result is a module-level binding of a
   non-`Copy` type (`lambda: TABLE`, at the top level or in a function)

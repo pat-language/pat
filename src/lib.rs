@@ -30,6 +30,7 @@ pub mod mir_lib;
 pub mod mir_wgsl;
 pub mod notebook;
 pub mod num;
+pub mod module_vars;
 pub mod modules;
 pub mod parser;
 pub mod project;

@@ -928,6 +928,7 @@ pub fn check_top(c: &Checker, top: &[HirStmt]) -> CResult<()> {
         top: true,
         decl_at: HashMap::new(),
         jumps: Vec::new(),
+        hidden: HashMap::new(),
     };
     bc.check_stmts(top)?;
     super::handles::check_body(c, top, &[], true)
@@ -965,6 +966,7 @@ pub fn check_body(c: &Checker, body: &[HirStmt], params: &[Param], returns_ref: 
         top: false,
         decl_at: HashMap::new(),
         jumps: Vec::new(),
+        hidden: HashMap::new(),
     };
     bc.check_stmts(body)?;
     super::handles::check_body(c, body, params, false)
@@ -1005,6 +1007,7 @@ pub fn check_method_body(c: &Checker, body: &[HirStmt], params: &[Param], return
         top: false,
         decl_at: HashMap::new(),
         jumps: Vec::new(),
+        hidden: HashMap::new(),
     };
     bc.check_stmts(body)?;
     super::handles::check_body(c, body, params, false)
@@ -1035,6 +1038,7 @@ pub fn check_lambda_body(c: &Checker, body: &HirExpr, params: &[String], var_par
         top: false,
         decl_at: HashMap::new(),
         jumps: Vec::new(),
+        hidden: HashMap::new(),
     };
     bc.check_expr(body)
 }
@@ -1110,6 +1114,8 @@ struct BorrowChecker<'a> {
     /// (they reach the code after the loop) and at its `continue`s (they
     /// reach the next pass)
     jumps: Vec<LoopJumps>,
+    /// the module's bindings whose names the locals in reach hide
+    hidden: HashMap<String, Binding>,
 }
 
 /// The binding states a loop's `break`s and `continue`s leave with.
@@ -1146,6 +1152,10 @@ impl<'a> BorrowChecker<'a> {
         if let Some(names) = self.scopes.pop() {
             for n in &names {
                 self.bindings.remove(n);
+                // the module's binding of the name is in reach again
+                if let Some(g) = self.hidden.remove(n) {
+                    self.bindings.insert(n.clone(), g);
+                }
             }
             // borrows held by popped bindings end
             for bs in self.borrows.values_mut() {
@@ -1188,7 +1198,9 @@ impl<'a> BorrowChecker<'a> {
     }
 
     fn declare(&mut self, name: &str, b: Binding) {
-        self.bindings.insert(name.to_string(), b);
+        if let Some(g) = self.bindings.insert(name.to_string(), b).filter(|g| matches!(g.origin, Origin::Global(_))) {
+            self.hidden.insert(name.to_string(), g);
+        }
         if let Some(top) = self.scopes.last_mut() {
             top.insert(name.to_string());
         }
@@ -1956,7 +1968,7 @@ impl<'a> BorrowChecker<'a> {
                     // `var x = ...` declares a new mutable binding
                     self.clear_borrows_of(name);
                     self.declare_new(name, Binding { mutable: true, borrow, moved: false, origin: Origin::Let(stmt.span.line) }, stmt.span)?;
-                } else if let Some(b) = self.bindings.get(name).cloned() {
+                } else if let Some(b) = self.bindings.get(name).filter(|b| !matches!(b.origin, Origin::Global(_))).cloned() {
                     // `x = ...` rebinds an existing binding; a `var`
                     // parameter's assignment writes the caller's place
                     // (spec/ownership.md §4); a parameter without `var` is
@@ -2053,6 +2065,7 @@ impl<'a> BorrowChecker<'a> {
                         self.check_kernel_buffer_write(buf, target.span)?;
                     } else {
                         match &target.kind {
+                            HirExprKind::Name(_) => self.check_mutate(root, target.span, "assign to immutable binding", "assign to")?,
                             HirExprKind::Attr { .. } => self.check_mutate(
                                 root,
                                 target.span,
@@ -3004,6 +3017,7 @@ pub fn cell_effects(c: &Checker, stmts: &[HirStmt]) -> CellEffects {
         top: false,
         decl_at: HashMap::new(),
         jumps: Vec::new(),
+        hidden: HashMap::new(),
     };
     let mut uses = HashMap::new();
     collect_uses_stmts(stmts, &mut uses);

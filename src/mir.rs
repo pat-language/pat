@@ -275,6 +275,7 @@ pub fn lower_typed_with_globals(module: &HirModule, types: Option<&crate::check:
     let mut l = Lowerer {
         copy_classes,
         scopes: vec![Scope::default()],
+        function: false,
         counter: first,
         lifted: Vec::new(),
         lambda_counter: 0,
@@ -1155,6 +1156,8 @@ struct Lowerer<'t> {
     /// detection (`x = ...`) looks through all of them, matching the
     /// interpreter's environment chain.
     scopes: Vec<Scope>,
+    /// in a function's body (a lambda's too)
+    function: bool,
     /// Fresh-name counter (match subject temps, pattern payload temps).
     counter: usize,
     /// Lambdas lifted to top-level functions (`__lambda_N`), appended
@@ -1774,6 +1777,13 @@ impl Lowerer<'_> {
         self.scopes.last().map(|s| s.order.iter().any(|n| n == name)).unwrap_or(false)
     }
 
+    /// Is `name` a local of the function being lowered, or of one around
+    /// it (of a block, at the top level)? The module's own bindings are
+    /// not: a closure reads them when it runs.
+    fn is_local(&self, name: &str) -> bool {
+        self.scopes.iter().skip(1).any(|s| s.order.iter().any(|n| n == name))
+    }
+
     /// Is `name` bound in any scope on the stack (current or enclosing)?
     fn in_any_scope(&self, name: &str) -> bool {
         self.scopes.iter().any(|s| s.order.iter().any(|n| n == name))
@@ -1807,9 +1817,10 @@ impl Lowerer<'_> {
                     // a Result (an Err raises at the `with`)
                     self.declare(name, true);
                     MirStmtKind::LetUnwrap { mutable: *mutable, name: name.clone(), value }
-                } else if !*mutable && self.in_any_scope(name) {
-                    // `x = ...` assigns to the nearest enclosing binding
-                    // (mutability checked at runtime)
+                } else if !*mutable && (if self.function { self.is_local(name) } else { self.in_any_scope(name) }) {
+                    // `x = ...` assigns to the nearest enclosing binding;
+                    // in a function one to the module's is an `Assign`
+                    // already (src/module_vars.rs)
                     self.set_owned(name, !matches!(&value.kind, HirExprKind::Name(_)));
                     MirStmtKind::Assign { target: name_expr(name, span), value }
                 } else if *mutable && self.in_current_scope(name) {
@@ -1985,7 +1996,7 @@ impl Lowerer<'_> {
                 let fname = f.name.clone();
                 let (reads, _rebinds) = capture_analysis(&body, &|n| {
                     n == fname
-                        || (!param_names.iter().any(|p| p == n) && self.in_any_scope(n))
+                        || (!param_names.iter().any(|p| p == n) && self.is_local(n))
                 });
                 if reads.iter().any(|n| n == &f.name) {
                     // recursive: pass through (the interpreter handles it
@@ -3490,7 +3501,10 @@ impl Lowerer<'_> {
                 }
             }
         }
-        self.lower_block_in(body, scope, false)
+        let outer = std::mem::replace(&mut self.function, true);
+        let block = self.lower_block_in(body, scope, false);
+        self.function = outer;
+        block
     }
 
     /// Lower an expression. `hoist` says whether a comprehension block
@@ -3916,14 +3930,16 @@ impl Lowerer<'_> {
                     scope.declare(p, true);
                 }
                 self.scopes.push(scope);
+                let outer = std::mem::replace(&mut self.function, true);
                 let value = self.lower_expr(&mut fstmts, body, true)?;
+                self.function = outer;
                 let scope = self.scopes.pop().unwrap();
                 fstmts.push(mir_stmt(MirStmtKind::Return { value: Some(value) }, expr.span));
                 let block = MirBlock { stmts: fstmts, drops: scope.drops() };
                 // capture analysis over the lowered body: names read that
                 // are bound in an enclosing scope (body-locals are Let
                 // stmts — not captured)
-                let (reads, _rebinds) = capture_analysis(&block, &|n| self.in_any_scope(n));
+                let (reads, _rebinds) = capture_analysis(&block, &|n| self.is_local(n));
                 let mut fparams = Vec::new();
                 for c in &reads {
                     fparams.push(Param {

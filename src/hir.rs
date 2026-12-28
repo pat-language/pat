@@ -636,9 +636,12 @@ pub fn lower(module: &Module) -> Result<HirModule, HirError> {
 }
 
 /// An input of the REPL: its `_` is the REPL's last value, which each
-/// `_ = v` declares again; a function's is its own.
-pub fn lower_snippet(module: &Module) -> Result<HirModule, HirError> {
+/// `_ = v` declares again; a function's is its own. `earlier`: the
+/// earlier inputs' bindings, which its functions assign as their own
+/// module's.
+pub fn lower_snippet(module: &Module, earlier: &std::collections::HashSet<String>) -> Result<HirModule, HirError> {
     let mut m = lower_alone(module, &["_".to_string()].into_iter().collect())?;
+    crate::module_vars::resolve(&mut m.stmts, earlier);
     for s in &mut m.stmts {
         if let HirStmtKind::Binding { mutable, name, .. } = &mut s.kind {
             *mutable |= name == "_" || name.starts_with(crate::discard::DISCARD);
@@ -770,6 +773,7 @@ pub fn lower_with_imports_shadowed(
         }
     }
     crate::discard::name_discards(&mut stmts, &ctx.module_key, ctx.globals.contains("_"));
+    crate::module_vars::resolve(&mut stmts, &assignable_names(module, ctx));
     let hidden = hidden_names(module, ctx);
     let mut shadowed = std::collections::HashSet::new();
     if !l.names.is_empty() || !l.dotted.is_empty() || !l.module_aliases.is_empty() || !imported_aliases.is_empty() || !hidden.is_empty() {
@@ -782,6 +786,7 @@ pub fn lower_with_imports_shadowed(
             shadowed: std::cell::RefCell::new(std::collections::HashSet::new()),
             hidden: &hidden,
             unseen: None,
+            function: false,
         };
         r.stmts(&mut stmts);
         if let Some((n, k, span)) = r.unseen {
@@ -798,6 +803,30 @@ pub fn lower_with_imports_shadowed(
     let known = variant_names(&out);
     resolve_patterns(&mut out, &known);
     Ok((out, shadowed))
+}
+
+/// The module-level bindings a function of the module assigns with
+/// `x = ...`, as the module names them: its own, and those `from m import
+/// x` brings.
+fn assignable_names(module: &Module, ctx: &ImportContext) -> std::collections::HashSet<String> {
+    let mut out = std::collections::HashSet::new();
+    for s in &module.stmts {
+        match &s.kind {
+            StmtKind::Binding { target, .. } => out.extend(crate::ast::target_names(target)),
+            StmtKind::ImportFrom { path, names } if path.first().map(|p| p.as_str()) != Some("std") => {
+                let written = path.join(".");
+                let key = ctx.imports.get(&written).unwrap_or(&written);
+                for n in names {
+                    let linked = ctx.linked.get(key).and_then(|m| m.get(&n.name)).unwrap_or(&n.name);
+                    if ctx.globals.contains(linked) {
+                        out.insert(n.alias.clone().unwrap_or_else(|| n.name.clone()));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    out
 }
 
 /// The module-level names of the program's other modules that a module
@@ -2250,6 +2279,9 @@ struct Renamer<'a> {
     hidden: &'a std::collections::HashMap<String, String>,
     /// the first use of a hidden name: the name, its module, the place
     unseen: Option<(String, String, Span)>,
+    /// in a function's body: a binding there is a local's
+    /// (src/module_vars.rs)
+    function: bool,
 }
 
 impl Renamer<'_> {
@@ -2378,7 +2410,14 @@ impl Renamer<'_> {
         self.type_params(&mut f.type_params);
         self.decorators(&mut f.decorators);
         self.signature(&mut f.params, &mut f.ret, &mut f.throws);
-        self.stmts(&mut f.body);
+        self.body(&mut f.body);
+    }
+
+    /// The body of a function whose parameters are the innermost scope.
+    fn body(&mut self, body: &mut [HirStmt]) {
+        let outer = std::mem::replace(&mut self.function, true);
+        self.stmts(body);
+        self.function = outer;
         self.scopes.pop();
     }
 
@@ -2390,8 +2429,7 @@ impl Renamer<'_> {
                 HirStmtKind::OperatorDef { params, ret, throws, body, decorators, .. } => {
                     self.decorators(decorators);
                     self.signature(params, ret, throws);
-                    self.stmts(body);
-                    self.scopes.pop();
+                    self.body(body);
                 }
                 _ => self.stmt(m),
             }
@@ -2420,7 +2458,7 @@ impl Renamer<'_> {
                 }
                 if top {
                     self.def(name);
-                } else if !self.local(name) && self.names.get(name.as_str()).map(|t| self.globals.contains(t)).unwrap_or(false) {
+                } else if !self.function && !self.local(name) && self.names.get(name.as_str()).map(|t| self.globals.contains(t)).unwrap_or(false) {
                     self.value(name);
                 } else {
                     self.bind(name);
@@ -2482,8 +2520,7 @@ impl Renamer<'_> {
             HirStmtKind::OperatorDef { params, ret, throws, body, decorators, .. } => {
                 self.decorators(decorators);
                 self.signature(params, ret, throws);
-                self.stmts(body);
-                self.scopes.pop();
+                self.body(body);
             }
             HirStmtKind::If { cond, body, elifs, orelse } => {
                 self.expr(cond);
@@ -2622,9 +2659,11 @@ impl Renamer<'_> {
                 self.expr(fallback);
             }
             HirExprKind::Lambda { params, body, .. } => {
+                let outer = std::mem::replace(&mut self.function, true);
                 self.scopes.push(params.iter().cloned().collect());
                 self.expr(body);
                 self.scopes.pop();
+                self.function = outer;
             }
             HirExprKind::Call { func, args, keywords } => {
                 self.expr(func);

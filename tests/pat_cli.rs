@@ -9491,6 +9491,61 @@ fn list_of_simd_values() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// `x = ...` in a function assigns the module's `x` (spec/modules.md,
+/// Namespaces). tests/data/globals/assigned.pat: from a function above the
+/// binding, a method, a nested function, a generator, a try's blocks and a
+/// tuple's targets, twice in one function; the function's own names (a
+/// parameter, a `var` local, an annotated one, a loop variable, a pattern's)
+/// stay its own. closures.pat: the closures of the top level read the
+/// module's bindings when they run, a loop's variable as each was made with.
+/// tests/data/globals/modules: a function's locals named as another module's
+/// bindings, three modules with a `g`.
+#[test]
+fn module_level_bindings_assigned_in_functions() {
+    let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/globals");
+    let src = |f: &str| std::fs::read_to_string(data.join(f)).unwrap();
+    let want = "within 300\nlook 2\n12 [early]\n3 [B, c, d] Point(x = 42, y = 2)\n42 [m2]\n211 101 [m2, n100]\n3\n22 2.5 [t]\n51 22 2.5 [t] Point(x = 18, y = 0) {}\n77 22\n23\n{k: 2} 8\n0 0\n1 100\n2 200\n111 [ValueError(\"no\")]\n";
+    runs_in_every_mode("assigned_globals", &src("assigned.pat"), want);
+    let want = "[0, 100, 200]\n3 [100, 200, 300] [[101, 102, 103], [101, 102, 103], [101, 102, 103]]\n400 600\n11\n";
+    runs_in_every_mode("closure_globals", &src("closures.pat"), want);
+    let dir = std::env::temp_dir().join(format!("pat_cli_three_modules_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    for f in ["main.pat", "other.pat", "third.pat"] {
+        std::fs::copy(data.join("modules").join(f), dir.join(f)).unwrap();
+    }
+    for (mode, mut c) in every_mode_commands(&dir, "main.pat") {
+        let o = c.output().unwrap();
+        let want = "34 1 [o] 5\n52 entry\n7 [o, p]\nchanged [1.5] 6 70 changed\n0 [] changed entry\n";
+        assert_eq!(String::from_utf8_lossy(&o.stdout), want, "{}: {}", mode, String::from_utf8_lossy(&o.stderr));
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A REPL's function assigns the bindings of the earlier inputs, from a
+/// nested function too; one without `var` is refused.
+#[test]
+fn repl_functions_assign_earlier_bindings() {
+    let dir = std::env::temp_dir();
+    let input = "var n = 1\nT = [1]\ndef f():\n    n = 5\n    n += 1\n\nf()\nn\ndef g():\n    def h():\n        n = 50\n    h()\n\ng()\nn\ndef bad():\n    T = [2]\n\n";
+    for args in [&["repl"][..], &["repl", "--interp"][..]] {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_pat"))
+            .args(args)
+            .current_dir(&dir)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        std::io::Write::write_all(&mut c.stdin.take().unwrap(), input.as_bytes()).unwrap();
+        let o = c.wait_with_output().unwrap();
+        let text = format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+        for want in [">>> 6\n", ">>> 50\n", "cannot assign to immutable binding `T`"] {
+            assert!(text.contains(want), "{:?}: {}", args, text);
+        }
+    }
+}
+
 /// A module-level binding without `var` is immutable in a function body
 /// as at the top level (spec/ownership.md §2). tests/data/globals/reads.pat
 /// reads them from functions, a method, lambdas and a nested function,
