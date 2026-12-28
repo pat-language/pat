@@ -22,7 +22,7 @@
 //! - `match` exhaustiveness is not checked
 
 pub(crate) mod borrow;
-pub(crate) mod decorators;
+pub mod decorators;
 mod expr;
 pub(crate) mod flow;
 pub(crate) mod handles;

@@ -682,7 +682,8 @@ binding).
 - **Tests.** `pat test [files]` runs every module-level `def test_...()`
   (no parameters), each in its own process; an `assert cond, "msg"`
   that fails, a panic or an escaping error fails the test and shows what
-  it printed. It works on a single file too: `pat test sol_test.pat`.
+  it printed. `@panics("out of bounds")` above a test makes that panic its
+  success: one whose message contains the text. It works on a single file too: `pat test sol_test.pat`.
 - `patc file.pat --check` type-checks without building;
   `patfmt -w file.pat` formats in place (`patfmt --check` lists the
   unformatted files).

@@ -813,7 +813,7 @@ fn an_unknown_decorator_is_an_error() {
         Ok(_) => check_src(src).unwrap_err(),
     };
     let on_class = "(a class takes `@c_layout`, `@clone`, `@copy`, `@schema(...)`, `@send`)";
-    let on_function = "(a function takes `@constructor(C)`, `@kernel`, `@no_alloc`, `@no_panic`)";
+    let on_function = "(a function takes `@constructor(C)`, `@kernel`, `@no_alloc`, `@no_panic`, `@panics(\"...\")`)";
     let on_method = "(a method takes `@no_alloc`, `@no_panic`, `@staticmethod`, `@trait(T)`)";
     for (src, line, want) in [
         ("def g():\n    pass\n\n@naked\ndef f():\n    pass\n", 4, format!("unknown decorator `@naked` {}", on_function)),
@@ -2481,6 +2481,36 @@ fn never_is_the_result_of_what_does_not_return() {
     ] {
         let err = check_src(&format!("{}{}", DIE, body)).unwrap_err();
         assert!(err.contains(want), "{}: {}", body, err);
+    }
+}
+
+/// `@panics("text")`: on a test of the module, once, with its text.
+#[test]
+fn panics_goes_on_a_test() {
+    assert!(check_src("@panics(\"boom\")\ndef test_a():\n    panic(\"boom\")\n").is_ok());
+    let misplaced = "`@panics` goes on a test, a module's function that `pat test` runs";
+    let text = "`@panics` takes a part of the panic's message, a string literal";
+    for (src, want) in [
+        ("@panics(\"a\")\ndef f():\n    pass\n", misplaced),
+        ("@panics(\"a\")\ndef test_a(n: int):\n    pass\n", misplaced),
+        ("def f():\n    @panics(\"a\")\n    def test_a():\n        pass\n    test_a()\n", misplaced),
+        ("if true:\n    @panics(\"a\")\n    def test_a():\n        pass\n", misplaced),
+        ("class C:\n    n: int\n\n    @panics(\"a\")\n    def test_a(self):\n        pass\n", misplaced),
+        ("class C:\n    n: int\n\n    @staticmethod\n    @panics(\"a\")\n    def test_a():\n        pass\n", misplaced),
+        ("@panics(\"a\")\nclass C:\n    n: int\n", misplaced),
+        ("@panics(\"a\")\n@panics(\"b\")\ndef test_a():\n    pass\n", "`@panics` is given twice"),
+    ] {
+        let err = check_src(src).unwrap_err();
+        assert!(err.contains(want), "{}: {}", src, err);
+    }
+    for (src, want) in [
+        ("@panics\ndef test_a():\n    pass\n", text),
+        ("@panics(3)\ndef test_a():\n    pass\n", text),
+        ("@panics(f\"{1}\")\ndef test_a():\n    pass\n", text),
+        ("@panics(\"a\")\nexport def test_a():\n    pass\n", "an exported function takes"),
+    ] {
+        let err = parser::parse(lexer::lex(src).unwrap()).unwrap_err();
+        assert!(err.message.contains(want), "{}: {}", src, err.message);
     }
 }
 

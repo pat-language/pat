@@ -1353,6 +1353,14 @@ impl Printer {
             let options: Vec<String> = packed.chain(d.arg.iter().map(|a| format!("align = {}", fmt_type(a)))).collect();
             return if options.is_empty() { "@c_layout".to_string() } else { format!("@c_layout({})", options.join(", ")) };
         }
+        if let (crate::check::decorators::PANICS, [(_, text)]) = (d.name.as_str(), d.meta.as_slice()) {
+            let written = self.src.get(d.span.start..d.span.end).and_then(|s| Some(s.split_once('(')?.1.trim_start()));
+            let text = written.and_then(|w| match literal_of(w, false, false) {
+                Some(lit) => Some(format!("\"{}\"", respell(lit.body, lit.quote))),
+                None => literal_of(w, true, false).map(|lit| raw_source(&lit, "r")),
+            }).unwrap_or_else(|| format!("\"{}\"", escape_str(text, false)));
+            return format!("@{}({})", d.name, text);
+        }
         if !d.meta.is_empty() {
             return format!("@{}({})", d.name, d.meta.iter().map(|(k, v)| format!("{}={}", k, json_as_pat(v))).collect::<Vec<_>>().join(", "));
         }
@@ -2095,6 +2103,15 @@ mod tests {
     fn explicit_type_arguments_round_trip() {
         let src = "\"\"\"D.\"\"\"\n\ndef main():\n    \"\"\"M.\"\"\"\n    var g = Graph[CellVal]({}, {}, 0, [])\n    var p = Pair[str, list[int]](\"a\", [])\n    var e = empty[dict[str, int]]()\n";
         assert_eq!(format_source(src).unwrap(), src);
+    }
+
+    /// `@panics` prints back its text as written, in double quotes.
+    #[test]
+    fn panics_prints_back() {
+        let src = |text: &str| format!("\"\"\"D.\"\"\"\n\n@panics({})\ndef test_a():\n    \"\"\"A.\"\"\"\n    panic(\"a\")\n", text);
+        for (text, want) in [("\"a \\\"b\\\" \\u200b)\"", "\"a \\\"b\\\" \\u200b)\""), ("'it'", "\"it\""), ("r\"\\d\"", "r\"\\d\"")] {
+            assert_eq!(format_source(&src(text)).unwrap(), src(want));
+        }
     }
 
     /// `@no_alloc` and `@no_panic` print back above an exported function, a

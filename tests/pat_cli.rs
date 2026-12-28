@@ -14053,6 +14053,48 @@ fn generator_close_panic_in_every_mode() {
     data_program_in_every_mode("try", "close_panic", Some("panic: closing failed"));
 }
 
+/// `@panics("text")` tests: from one compile, from a compile each (the file
+/// has a `main`), and in the interpreter.
+#[test]
+fn pat_test_expects_a_panic() {
+    let dir = std::env::temp_dir().join(format!("pat_cli_panics_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let src = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/panics/ends.pat")).unwrap();
+    std::fs::write(dir.join("ends.pat"), &src).unwrap();
+    std::fs::write(dir.join("with_main.pat"), format!("{}\ndef main():\n    \"\"\"Its own.\"\"\"\n    print(1)\n", src)).unwrap();
+    for args in [&["test", "ends.pat"][..], &["test", "with_main.pat"][..], &["test", "--interp", "ends.pat"][..]] {
+        let (ok, out, err) = pat(&dir, args);
+        assert!(!ok, "{:?}: {}{}", args, out, err);
+        let f = args.last().unwrap();
+        for (name, end) in [
+            ("whole", None),
+            ("part", None),
+            ("fault", None),
+            ("any", None),
+            ("never", None),
+            ("joined", None),
+            ("quiet", Some("quiet\nexpected a panic whose message contains \"boom\": the test ended without it")),
+            ("exits", Some("expected a panic whose message contains \"boom\": the test ended without it")),
+            ("raises", Some("error: ValueError: boom\nexpected a panic whose message contains \"boom\": the test ended without it")),
+            ("other", Some("panic: bang\nexpected a panic whose message contains \"boom\": the panic says something else")),
+        ] {
+            let line = format!("{}::test_{} ... {}\n", f, name, if end.is_some() { "FAILED" } else { "ok" });
+            assert!(out.contains(&line), "{:?}: no {:?} in {}", args, line, out);
+            if let Some(end) = end {
+                let shown = format!("---- {}::test_{} ----\n{}\n", f, name, end);
+                assert!(out.contains(&shown), "{:?}: no {:?} in {}", args, shown, out);
+            }
+        }
+        assert!(out.contains("6 passed, 4 failed"), "{:?}: {}", args, out);
+    }
+    // a program that imports the file: a function like another there
+    std::fs::write(dir.join("uses.pat"), "\"\"\"Uses it.\"\"\"\n\nimport ends\n\ndef main():\n    \"\"\"One test, called.\"\"\"\n    ends.test_quiet()\n").unwrap();
+    let (ok, out, err) = pat(&dir, &["run", "uses.pat"]);
+    assert!(ok && out == "quiet\n", "{}{}", out, err);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// tests/data/ptr/ptr_of.pat: a table of every element type, a text, an
 /// empty one, read at the address `ptr_of` gives, in every mode.
 #[test]

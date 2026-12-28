@@ -246,7 +246,7 @@ type_arg      = type | ["-"] INT ;               (* an integer: a value
                                                      (spec/stdlib.md,
                                                      std.ptr) *)
 
-decorator     = "@" IDENT ["(" type ")"] NEWLINE ;
+decorator     = "@" IDENT ["(" (type | STRING) ")"] NEWLINE ;
                 (* `@constructor(C)` on a module-level `def` marks a factory
                    for class `C` — see ownership.md#privacy-and-construction *)
                 (* the decorators, by what they decorate:
@@ -257,7 +257,8 @@ decorator     = "@" IDENT ["(" type ")"] NEWLINE ;
                    an enum: `@schema(...)`;
                    a module-level `def`: `@constructor(C)`, `@kernel` or
                    `@kernel(WorkgroupSize[X, Y, Z])` (spec/stdlib.md, std.gpu),
-                   `@no_alloc`, `@no_panic` (spec/effects.md);
+                   `@no_alloc`, `@no_panic` (spec/effects.md),
+                   `@panics("text")` on a test (spec/tooling.md, `pat test`);
                    an `export def`: `@no_alloc`, `@no_panic`;
                    a method: `@trait(Name)`, `@no_alloc`, `@no_panic`, and
                    `@staticmethod` on one without `self`.

@@ -11,7 +11,7 @@ const TAKEN: [(&str, &[(&str, &str)]); 5] = [
     ("class", &[("c_layout", "@c_layout"), ("clone", "@clone"), ("copy", "@copy"), ("schema", "@schema(...)"), ("send", "@send")]),
     ("enum", &[("schema", "@schema(...)")]),
     ("trait", &[]),
-    ("function", &[("constructor", "@constructor(C)"), ("kernel", "@kernel"), ("no_alloc", "@no_alloc"), ("no_panic", "@no_panic")]),
+    ("function", &[("constructor", "@constructor(C)"), ("kernel", "@kernel"), ("no_alloc", "@no_alloc"), ("no_panic", "@no_panic"), (PANICS, "@panics(\"...\")")]),
     ("method", &[("no_alloc", "@no_alloc"), ("no_panic", "@no_panic"), ("staticmethod", "@staticmethod"), ("trait", "@trait(T)")]),
 ];
 
@@ -32,6 +32,27 @@ pub(crate) fn unknown(d: &Decorator, what: &str) -> Option<String> {
     };
     let here: Vec<String> = TAKEN.iter().filter(|(w, _)| what.is_empty() || *w == what).map(takes).collect();
     Some(format!("unknown decorator `@{}` ({})", d.name, here.join("; ")))
+}
+
+/// `@panics("part of the message")`: a test that passes by panicking.
+pub const PANICS: &str = "panics";
+
+/// The text of a function's `@panics("text")`.
+pub fn expected_panic(ds: &[Decorator]) -> Option<&str> {
+    let d = ds.iter().find(|d| d.name == PANICS)?;
+    d.meta.first().map(|(_, text)| text.as_str())
+}
+
+/// `@panics` on what `pat test` does not run: a function inside another, a
+/// method, a class, one of another name or with parameters.
+fn misplaced_panics(ds: &[Decorator], f: Option<&crate::hir::HirFunc>) -> Option<(String, Span)> {
+    let mut all = ds.iter().filter(|d| d.name == PANICS);
+    let d = all.next()?;
+    if let Some(d) = all.next() {
+        return Some(("`@panics` is given twice: a test ends by one panic".to_string(), d.span));
+    }
+    let test = f.is_some_and(|f| crate::interp::shown_name(&f.name).starts_with("test_") && f.params.is_empty() && f.type_params.is_empty());
+    (!test).then(|| ("`@panics` goes on a test, a module's function that `pat test` runs: its name starts with `test_`, and it takes no parameters".to_string(), d.span))
 }
 
 /// `@no_alloc` or `@no_panic` (src/lir/effects.rs).
@@ -81,7 +102,22 @@ fn inner_promise(stmts: &[HirStmt]) -> Option<(String, Span)> {
 /// The first unknown decorator of the statements, of what they define and
 /// of the definitions inside those.
 pub(crate) fn first_unknown(stmts: &[HirStmt]) -> Option<(String, Span)> {
-    in_stmts(stmts, false)
+    let top = |s: &HirStmt| matches!(&s.kind, HirStmtKind::FuncDef(f) if !crate::hir::is_static_method(f));
+    stmts.iter().find_map(|s| match &s.kind {
+        HirStmtKind::FuncDef(f) if top(s) => misplaced_panics(&f.decorators, Some(f)).or_else(|| in_stmt(s, false)),
+        _ => in_stmt(s, false).or_else(|| inner_panics(std::slice::from_ref(s))),
+    })
+}
+
+/// A `@panics` on a definition that is no function of the module's.
+fn inner_panics(stmts: &[HirStmt]) -> Option<(String, Span)> {
+    stmts.iter().find_map(|s| match &s.kind {
+        HirStmtKind::FuncDef(f) => misplaced_panics(&f.decorators, None),
+        HirStmtKind::OperatorDef { decorators, .. } => misplaced_panics(decorators, None),
+        HirStmtKind::ClassDef(c) => misplaced_panics(&c.decorators, None).or_else(|| inner_panics(&c.methods)),
+        HirStmtKind::EnumDef(e) => inner_panics(&e.methods),
+        _ => None,
+    })
 }
 
 fn in_stmts(stmts: &[HirStmt], methods: bool) -> Option<(String, Span)> {
@@ -94,7 +130,7 @@ fn of(ds: &[Decorator], what: &str) -> Option<(String, Span)> {
 
 fn in_stmt(s: &HirStmt, method: bool) -> Option<(String, Span)> {
     use HirStmtKind as K;
-    let block = |b: &Vec<HirStmt>| in_stmts(b, false).or_else(|| inner_promise(b));
+    let block = |b: &Vec<HirStmt>| in_stmts(b, false).or_else(|| inner_promise(b)).or_else(|| inner_panics(b));
     let maybe = |b: &Option<Vec<HirStmt>>| b.as_ref().and_then(block);
     match &s.kind {
         K::FuncDef(f) => {

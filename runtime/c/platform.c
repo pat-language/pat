@@ -179,6 +179,34 @@ PAT_TLS jmp_buf *t_panic_jmp = NULL;
 #endif
 PAT_TLS char *t_panic_msg = NULL;
 
+#ifdef PAT_JIT
+/* `pat test`: the text a `@panics("...")` test expects in the message of
+ * the panic that ends it (NULL: no such test). The process then succeeds
+ * by that panic alone: any other end is a failure that says so, an
+ * `exit(0)` too (atexit). */
+static char *g_expected_panic = NULL;
+static void unexpected_end(const char *what) {
+    fflush(stdout);
+    fprintf(stderr, "expected a panic whose message contains \"%s\": %s\n", g_expected_panic, what);
+    fflush(stderr);
+    _exit(1);
+}
+void pat_test_end(void) {
+    if (g_expected_panic) unexpected_end("the test ended without it");
+}
+/* the panic that ends the test, reported: does its message hold the text? */
+int pat_test_panicked(const char *message) {
+    if (!g_expected_panic) return 0;
+    if (!strstr(message, g_expected_panic)) unexpected_end("the panic says something else");
+    g_expected_panic = NULL;
+    return 1;
+}
+void pat_expect_panic(const char *text) {
+    g_expected_panic = strdup(text);
+    atexit(pat_test_end);
+}
+#endif
+
 void pat_panic_end(char *text) {
 #ifndef __wasi__
     if (t_panic_jmp) {
@@ -190,6 +218,9 @@ void pat_panic_end(char *text) {
 #endif
     fflush(stdout);
     fprintf(stderr, "panic: %s\n", text);
+#ifdef PAT_JIT
+    if (pat_test_panicked(text)) exit(0);
+#endif
     pat_panic_text_free(text);
     exit(1);
 }

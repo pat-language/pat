@@ -340,6 +340,28 @@ impl Parser {
         if name == crate::c_layout::DECORATOR && self.eat(&TokenKind::LParen) {
             return self.parse_layout_options(span);
         }
+        // `@panics("part of the message")`: the text, in the settings
+        if name == crate::check::decorators::PANICS {
+            let at = self.peek_span();
+            let text = if self.eat(&TokenKind::LParen) {
+                match self.peek().clone() {
+                    TokenKind::StrLit { value, fstring: false, .. } => Some(value),
+                    _ => None,
+                }
+            } else {
+                None
+            };
+            let Some(text) = text else {
+                return Err(ParseError { message: "`@panics` takes a part of the panic's message, a string literal: `@panics(\"out of bounds\")`".to_string(), span: at });
+            };
+            // (to the literal's end: patfmt prints it as written)
+            let span = Span { end: self.peek_span().end, ..span };
+            self.bump();
+            self.expect(&TokenKind::RParen, "')'")?;
+            self.expect_newline()?;
+            meta.push(("message".to_string(), text));
+            return Ok(Decorator { name, arg: None, meta, span });
+        }
         let arg = if self.eat(&TokenKind::LParen) {
             let t = self.parse_type().and_then(|t| self.expect(&TokenKind::RParen, "')'").map(|_| t));
             // an unknown decorator's argument may be anything: the

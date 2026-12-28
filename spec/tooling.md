@@ -373,7 +373,12 @@ in parallel as before; the report is the same. A package's native that
 says `fork_safe = "true"` is the exception: a file whose program loads
 no other foreign library is forked from. A test passes
 when it returns; a failed `assert`, a panic, an error escaping it, or a
-crash fails it, and the runner then shows what the test printed. The
+crash fails it, and the runner then shows what the test printed. A test
+under `@panics("part of the message")` passes when a panic ends it whose
+message contains the text, upper and lower case told apart; any other end
+fails it: its return, an `exit`, an error escaping it, a panic whose
+message, which the runner shows, does not contain the text. The message is
+what follows `panic: ` on the standard error (`@panics("")` takes any). The
 tests run in parallel, one process per core; the report lists them in
 file and source order (`file.pat::test_name ... ok`), then the output of
 each failure, then the count, and the exit status is non-zero when any

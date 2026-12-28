@@ -65,6 +65,12 @@ extern "C" {
     /// `pat test`: the number of the test a forked child runs
     /// (runtime/c/platform.c; the file's generated `main` reads it)
     fn pat_set_test_case(n: i64);
+    /// the test expects a panic whose message contains the text
+    /// (runtime/c/platform.c)
+    fn pat_expect_panic(text: *const std::os::raw::c_char);
+    fn pat_test_panicked(message: *const std::os::raw::c_char) -> i32;
+    /// the end of a test without a panic: a failure, if it expects one
+    fn pat_test_end();
     fn fork() -> i32;
     fn waitpid(pid: i32, status: *mut i32, options: i32) -> i32;
     fn dup2(from: i32, to: i32) -> i32;
@@ -873,6 +879,22 @@ fn test_functions(path: &Path) -> Result<(Vec<String>, bool, bool), String> {
     Ok((out, test_dispatcher(&entry.ast).is_some(), foreign))
 }
 
+/// The process runs a test that `@panics("text")`, if its decorators say so.
+fn expect_panic(f: Option<&[patc::ast::Decorator]>) {
+    if let Some(text) = f.and_then(patc::check::decorators::expected_panic) {
+        let text = std::ffi::CString::new(text).unwrap_or_default();
+        unsafe { pat_expect_panic(text.as_ptr()) };
+    }
+}
+
+/// The decorators of a module's functions, by their names.
+fn decorators_of<'a>(m: &'a patc::ast::Module, name: &str) -> Option<&'a [patc::ast::Decorator]> {
+    m.stmts.iter().find_map(|s| match &s.kind {
+        patc::ast::StmtKind::FuncDef(f) if f.name == name => Some(f.decorators.as_slice()),
+        _ => None,
+    })
+}
+
 /// The `main` that runs any one of a file's tests: appended to the file,
 /// it calls the test whose number `pat_test_case()` gives (set in each
 /// process `run_test_file` forks), and throws what the tests throw. With
@@ -897,7 +919,7 @@ fn test_dispatcher(m: &patc::ast::Module) -> Option<(Vec<String>, String)> {
         }
         match &f.ret {
             None => {}
-            Some(TypeExpr::Name(n)) if n == "none" => {}
+            Some(TypeExpr::Name(n)) if n == "none" || n == "Never" => {}
             Some(_) => return None,
         }
         for t in &f.throws {
@@ -1032,8 +1054,10 @@ fn run_test_file(path: &str, jobs: usize) -> ExitCode {
                     dup2(sink.as_raw_fd(), 1);
                     dup2(sink.as_raw_fd(), 2);
                     pat_set_test_case(k as i64);
+                    expect_panic(ast.as_ref().and_then(|m| decorators_of(m, &names[k])));
                     let code = pat_jit_run(program.init, program.main, program.main_throws as i64, 1, argv.as_ptr());
                     fflush(std::ptr::null_mut());
+                    pat_test_end();
                     _exit(code);
                 }
             }
@@ -1085,6 +1109,8 @@ fn enter_at(hir: &mut patc::hir::HirModule, name: &str) {
     hir.stmts.retain(|s| !matches!(&s.kind, HirStmtKind::FuncDef(f) if f.name == "main"));
     if let HirStmtKind::FuncDef(f) = &mut entry.kind {
         f.name = "main".to_string();
+        // (the runner's word: read from the source)
+        f.decorators.retain(|d| d.name != patc::check::decorators::PANICS);
     }
     hir.stmts.push(entry);
 }
@@ -1337,6 +1363,9 @@ fn run_file(path: Option<&String>, script_args: &[String], interp_mode: bool, en
         Ok(x) => x,
         Err(code) => return code,
     };
+    if let Some(name) = entry {
+        expect_panic(program.modules.iter().find(|m| m.key.is_empty()).and_then(|m| decorators_of(&m.ast, name)));
+    }
     if !interp_mode {
         return run_jit(path, &hir_module, &types, script_args, &jit_opts);
     }
@@ -1370,6 +1399,10 @@ fn run_file(path: Option<&String>, script_args: &[String], interp_mode: bool, en
             let msg = interp.signal_message(&sig);
             if matches!(sig, Signal::Panic(_)) {
                 eprintln!("{}", msg);
+                let text = std::ffi::CString::new(msg.strip_prefix("panic: ").unwrap_or(&msg)).unwrap_or_default();
+                if unsafe { pat_test_panicked(text.as_ptr()) } != 0 {
+                    return ExitCode::SUCCESS;
+                }
             } else {
                 eprintln!("error: {}", msg);
             }
