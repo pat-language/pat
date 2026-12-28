@@ -6434,6 +6434,63 @@ fn string_appends_in_place_show_through_no_alias() {
     }
 }
 
+/// `s += c` of a char is `s += str(c)`: every alias keeps its string, and
+/// a compiled program appends in place (a million appends that each copied
+/// the string would take minutes).
+#[test]
+fn a_char_is_appended_in_place_in_every_mode() {
+    let src = r#""""Appends of a char."""
+
+class Named:
+    """A holder.
+
+    text: its text.
+    """
+    text: str
+
+def grown(s: str, c: char) -> str:
+    """s and c, s left as it is.
+
+    s: the text.
+    c: the char.
+    returns: the text of both.
+    """
+    var t = s
+    t += c
+    t += c
+    return t
+
+def main():
+    """Append."""
+    var s = "a"
+    var before = s
+    for c in "bé\U0001F600":
+        s += c
+    var held = [s]
+    s += 'z'
+    s += s[0]
+    print(before, held[0], s, len(s), grown(s, '!'), s)
+    var n = Named("n")
+    n.text += 'x'
+    var row = ["r"]
+    row[0] += 'y'
+    print(n.text, row)
+    var many = ""
+    for i in range(COUNT):
+        many += 'x'
+        many += 'é'
+    print(len(many), many.ends_with("xé"))
+"#;
+    let want = |n: u32| format!("a abé\u{1F600} abé\u{1F600}za 6 abé\u{1F600}za!! abé\u{1F600}za\nnx [ry]\n{} true\n", 2 * n);
+    runs_in_every_mode("char_append", &src.replace("COUNT", "100"), &want(100));
+    let dir = std::env::temp_dir().join(format!("pat_cli_char_append_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("a.pat"), src.replace("COUNT", "500000")).unwrap();
+    let (ok, out, err) = pat_within(&dir, &["run", "a.pat"], 60);
+    assert!(ok && out == want(500000), "{}{}", out, err);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 const WASM_CORO: &str = r#""""Coroutines on wasm."""
 
 from std.future import gather, sleep

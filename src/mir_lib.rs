@@ -1442,6 +1442,12 @@ impl Rewriter<'_> {
             }
             K::AugAssign { target, op, value } => {
                 self.expr(value);
+                // `s += c` of a char: of the string of it
+                if *op == crate::ast::BinOp::Add && is_str(target) && is_char(value) {
+                    if let Some(c) = self.call_named("__char_str".to_string(), vec![value.clone()], Some(Type::Str), span) {
+                        *value = c;
+                    }
+                }
                 // `s += t` of strings: `s = s + t` (in place for a local)
                 if *op == crate::ast::BinOp::Add && is_str(target) && is_str(value) && matches!(target.kind, MirExprKind::Name(_)) {
                     let f = if self.appendable(target) { "__str_append" } else { "__str_concat" };
