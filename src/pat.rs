@@ -558,7 +558,7 @@ fn check_program(entry: &Path, seen: &mut HashSet<PathBuf>) -> Option<usize> {
             return None;
         }
     };
-    if let Err(e) = patc::check::check(&hir) {
+    if let Err(e) = patc::codegen::check_program(&hir) {
         let file = patc::codegen::library_file_name(e.span.file).or_else(|| program.modules.get(e.span.file).map(|m| m.path.to_string_lossy().to_string())).unwrap_or_default();
         eprintln!("{}:{}:{}: error: {}", file, e.span.line, e.span.col, e.message);
         return None;
@@ -847,7 +847,7 @@ fn test_functions(path: &Path) -> Result<(Vec<String>, bool, bool), String> {
     // std module's methods are pat definitions there)
     let hir = patc::modules::link(&program).map_err(|e| e.to_string())?;
     let hir = patc::codegen::with_runtime_library(&hir).map_err(|e| format!("{}: error: {}", path.display(), e))?;
-    if let Err(e) = patc::check::check(&hir) {
+    if let Err(e) = patc::codegen::check_program(&hir) {
         let file = patc::codegen::library_file_name(e.span.file).or_else(|| program.modules.get(e.span.file).map(|m| m.path.to_string_lossy().to_string())).unwrap_or_default();
         return Err(format!("{}:{}:{}: error: {}", file, e.span.line, e.span.col, e.message));
     }
@@ -1261,6 +1261,19 @@ fn checked(path: &str, program: &patc::modules::Program, interp_mode: bool, entr
     // are pat definitions the check and both run modes need. The
     // interpreter has native builtins for the intrinsic-based modules, so
     // it gets only the pure-pat ones (they must not call __ intrinsics)
+    let report = |e: patc::check::TypeError| {
+        let file = patc::codegen::library_file_name(e.span.file).or_else(|| program.modules.get(e.span.file).map(|m| m.path.to_string_lossy().to_string())).unwrap_or_else(|| path.to_string());
+        eprintln!("{}:{}:{}: error: {}", file, e.span.line, e.span.col, e.message);
+        ExitCode::FAILURE
+    };
+    if interp_mode && patc::codegen::has_promises(&hir_module) {
+        // checked on what the compiled modes run, for the same answer
+        let full = patc::codegen::with_runtime_library(&hir_module).map_err(|e| {
+            eprintln!("{}: error: {}", path, e);
+            ExitCode::FAILURE
+        })?;
+        patc::codegen::check_program(&full).map_err(report)?;
+    }
     let hir_module = if interp_mode {
         match patc::codegen::with_interp_std_modules(&hir_module) {
             Ok(h) => h,
@@ -1282,11 +1295,7 @@ fn checked(path: &str, program: &patc::modules::Program, interp_mode: bool, entr
     let t0 = std::time::Instant::now();
     let types = match patc::check::check_typed(&hir_module) {
         Ok(t) => t,
-        Err(e) => {
-            let file = patc::codegen::library_file_name(e.span.file).or_else(|| program.modules.get(e.span.file).map(|m| m.path.to_string_lossy().to_string())).unwrap_or_else(|| path.to_string());
-            eprintln!("{}:{}:{}: error: {}", file, e.span.line, e.span.col, e.message);
-            return Err(ExitCode::FAILURE);
-        }
+        Err(e) => return Err(report(e)),
     };
     patc::phase_time("check", t0);
     // std.parquet: its shim, loaded into the process for the JIT and the

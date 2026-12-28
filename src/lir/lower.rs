@@ -243,6 +243,7 @@ use crate::lir::compat::{types, AbiParam, Block, BlockArg, Context, DataDescript
 
 use crate::ast::{BinOp, BoolOp, CompOp, ParamKind, UnOp};
 use crate::mir::MirExprKind;
+use crate::lir::effects;
 use crate::mir::{MirBlock, MirFunc, MirModule, MirStmt, MirStmtKind};
 
 /// The symbol of a program's top-level function: its name with `$pat`
@@ -261,12 +262,83 @@ fn program_symbol(name: &str) -> String {
 /// Lower a MIR module to the LIR, and whether `main` throws. A REPL
 /// snippet names the globals earlier snippets bound.
 pub fn lower_module(module: &MirModule, repl_globals: Option<&[String]>) -> Result<(crate::lir::Module, bool), String> {
-    let (cg, main_throws) = build_program(LirModule::default(), module, repl_globals, None)?;
-    let mut m = cg.module.finish();
+    let (mut m, main_throws) = if repl_globals.is_none() && has_promises(module) {
+        check_promises(module).map_err(|r| r.report())?;
+        promised(module)?
+    } else {
+        let (cg, main_throws) = build_program(LirModule::default(), module, repl_globals, None)?;
+        (cg.module.finish(), main_throws)
+    };
     for f in &mut m.funcs {
         crate::lir::promote_globals(f, &Default::default(), None);
     }
     Ok((m, main_throws))
+}
+
+/// Whether a program has a function marked `@no_alloc` or `@no_panic`.
+fn has_promises(module: &MirModule) -> bool {
+    let marked = |s: &MirStmt| match &s.kind {
+        MirStmtKind::FuncDef(f) => f.decorators.iter().any(crate::check::decorators::is_promise),
+        MirStmtKind::OperatorDef { decorators, .. } => decorators.iter().any(crate::check::decorators::is_promise),
+        _ => false,
+    };
+    module.stmts.iter().any(|s| match &s.kind {
+        MirStmtKind::ClassDef(c) => c.methods.iter().any(marked),
+        MirStmtKind::EnumDef(e) => e.methods.iter().any(marked),
+        _ => marked(s),
+    })
+}
+
+/// The `@no_alloc` and `@no_panic` functions of a program keep their
+/// promise (effects.rs), or where one does not. The answer is that of the
+/// default build, whatever this one's options are.
+pub fn check_promises(module: &MirModule) -> Result<(), effects::Refusal> {
+    let (mut m, trusted) = judged(module).map_err(|message| effects::Refusal { span: Default::default(), message })?;
+    effects::check(&mut m, &trusted)
+}
+
+/// The LIR that the promises of a program are judged on, and the C
+/// functions it declares.
+pub fn judged(module: &MirModule) -> Result<(crate::lir::Module, HashSet<String>), String> {
+    let here = crate::codegen::build_ctx();
+    crate::codegen::install_build_ctx(here.default_build());
+    let r = lower_noted(module);
+    crate::codegen::install_build_ctx(here);
+    Ok((r?.0, trusted_externs(module)))
+}
+
+/// The LIR of a program whose promises hold, without the checks that they
+/// prove useless.
+fn promised(module: &MirModule) -> Result<(crate::lir::Module, bool), String> {
+    crate::codegen::set_promises(true);
+    let r = lower_noted(module);
+    crate::codegen::set_promises(false);
+    let (mut m, main_throws) = r?;
+    effects::check(&mut m, &trusted_externs(module)).map_err(|r| r.report())?;
+    Ok((m, main_throws))
+}
+
+/// A module's LIR with the notes that effects.rs reads.
+pub(crate) fn lower_noted(module: &MirModule) -> Result<(crate::lir::Module, bool), String> {
+    let was = crate::lir::records_sites();
+    crate::lir::record_sites(true);
+    let r = build_program(LirModule::default(), module, None, None);
+    crate::lir::record_sites(was);
+    let (cg, main_throws) = r?;
+    Ok((cg.module.finish(), main_throws))
+}
+
+/// The C functions a program declares itself.
+pub(crate) fn trusted_externs(module: &MirModule) -> HashSet<String> {
+    let mut out = HashSet::new();
+    for s in &module.stmts {
+        if let MirStmtKind::Extern { fns, .. } = &s.kind {
+            if !crate::lexer::is_internal_file(s.span.file) {
+                out.extend(fns.iter().map(|f| crate::codegen::extern_symbol(&f.name).to_string()));
+            }
+        }
+    }
+    out
 }
 
 /// What a REPL session compiled before: each function's fingerprint (its
@@ -410,6 +482,7 @@ fn build_program<M: Module>(
         global_index: std::collections::HashMap::new(),
         global_repr: std::collections::HashMap::new(),
         global_static: std::collections::HashMap::new(),
+        global_set: HashSet::new(),
             global_consts: std::collections::HashMap::new(),
         global_tables: std::collections::HashMap::new(),
         table_data: std::collections::HashMap::new(),
@@ -431,6 +504,7 @@ fn build_program<M: Module>(
         current_out: None,
         lifted_indirect_reprs: HashMap::new(),
         method_fids: HashMap::new(),
+        defining: String::new(),
         var_params: HashMap::new(),
         wb_counter: 0,
         operator_fids: HashMap::new(),
@@ -633,6 +707,11 @@ fn build_program<M: Module>(
         cg.global_tables = crate::codegen::global_tables(&module.stmts, &top_stmts);
         cg.global_static = crate::codegen::static_globals(&top_stmts);
         cg.global_static.retain(|n, _| cg.global_repr.get(n).is_some_and(|r| r.is_raw()));
+        let ctx = crate::codegen::build_ctx();
+        if ctx.promises && !ctx.boot_code {
+            cg.global_set = crate::codegen::always_set(&module.stmts, &top_stmts);
+            cg.global_set.retain(|n| cg.global_repr.get(n).is_some_and(|r| r.is_raw()));
+        }
         let mut names: Vec<String> = cg.global_repr.keys().cloned().collect();
         names.sort();
         for name in names {
@@ -795,6 +874,80 @@ fn build_program<M: Module>(
     cg.module.define_data(data_id, &dd).map_err(|e| e.to_string())?;
 
     Ok((cg, main_throws))
+}
+
+/// The function being lowered, as effects.rs reads it: its marks and its
+/// name in the program (a method's symbol is `Type__name`).
+fn note_function(builder: &mut FunctionBuilder, f: &MirFunc, symbol: &str) {
+    if !crate::lir::records_sites() {
+        return;
+    }
+    let owner = symbol.strip_suffix(f.name.as_str()).and_then(|s| s.strip_suffix("__"));
+    let notes = builder.notes();
+    notes.label = match owner {
+        Some(o) if !o.is_empty() => format!("{}.{}", o, f.name),
+        _ => match f.name.split_once("__operator_") {
+            Some((o, op)) => {
+                use crate::ast::OpSig;
+                let all = [OpSig::Add, OpSig::Sub, OpSig::Mul, OpSig::Div, OpSig::FloorDiv, OpSig::Mod, OpSig::Pow, OpSig::BitXor, OpSig::BitAnd, OpSig::BitOr, OpSig::Shl, OpSig::Shr];
+                let all = all.iter().chain(&[OpSig::Lt, OpSig::Gt, OpSig::LtEq, OpSig::GtEq, OpSig::Eq, OpSig::NotEq, OpSig::Index, OpSig::BitNot]);
+                let symbol = all.into_iter().find(|s| op.rsplit('_').next() == Some(&format!("{:?}", s))).map_or("", |s| s.symbol());
+                format!("{}.operator {}", o, symbol)
+            }
+            None => f.name.clone(),
+        },
+    };
+    notes.no_alloc = f.decorators.iter().any(|d| d.name == effects::NO_ALLOC);
+    notes.no_panic = f.decorators.iter().any(|d| d.name == effects::NO_PANIC);
+}
+
+/// An integer of a fixed-width type is one of the type's.
+fn note_type(builder: &mut FunctionBuilder, tv: TV) {
+    if let Repr::Fix(k) = tv.repr {
+        if k.is_int() {
+            let (lo, hi) = k.range();
+            builder.known(tv.v, lo, hi);
+        }
+    }
+}
+
+/// An expression as a message of effects.rs names it.
+fn described(e: &crate::mir::MirExpr) -> std::sync::Arc<str> {
+    use MirExprKind as K;
+    match &e.kind {
+        K::BinOp { op, .. } => format!("`{}`", op.symbol()).into(),
+        K::UnaryOp { op: UnOp::Neg, .. } => "the negation".into(),
+        K::Call { func, .. } => match &func.kind {
+            K::Name(n) if !n.starts_with("__") => format!("`{}(...)`", n).into(),
+            K::Attr { name, .. } => format!("`.{}(...)`", name).into(),
+            _ => "this call".into(),
+        },
+        K::Index { .. } => "this index".into(),
+        K::Slice { .. } => "this slice".into(),
+        K::List(_) => "a list".into(),
+        K::Dict(_) => "a dict".into(),
+        K::Set(_) => "a set".into(),
+        K::Str(_) => "a str".into(),
+        K::Name(n) if !n.starts_with("__") => format!("`{}`", n).into(),
+        K::Attr { name, .. } => format!("`.{}`", name).into(),
+        K::ClosureNew { .. } | K::Lambda { .. } => "a function value".into(),
+        K::Display { .. } => "the text of a value".into(),
+        _ => "this expression".into(),
+    }
+}
+
+/// A statement as a message of effects.rs names it.
+fn described_stmt(s: &MirStmt) -> std::sync::Arc<str> {
+    match &s.kind {
+        MirStmtKind::AugAssign { op, .. } => format!("`{}=`", op.symbol()).into(),
+        MirStmtKind::Assert { .. } => "`assert`".into(),
+        MirStmtKind::Panic { msg: Some(crate::mir::MirExpr { kind: MirExprKind::Str(t), .. }) } => format!("`panic(\"{}\")`", t).into(),
+        MirStmtKind::Panic { .. } => "`panic`".into(),
+        MirStmtKind::Raise { .. } => "`raise`".into(),
+        MirStmtKind::For { .. } => "this loop".into(),
+        MirStmtKind::Return { .. } => "this `return`".into(),
+        _ => "this statement".into(),
+    }
 }
 
 /// Ids of the runtime helper functions (declared as imports).
@@ -1202,6 +1355,8 @@ fn declare_runtime_fns<M: Module>(module: &mut M) -> Result<RuntimeFns, String> 
 }
 
 struct Codegen<M: Module> {
+    /// the symbol of the function being defined
+    defining: String,
     module: M,
     /// a REPL snippet: the functions compiled before (see `Reuse`)
     reuse: Option<Reuse>,
@@ -1412,6 +1567,8 @@ struct Codegen<M: Module> {
     /// declaration's place in the top-level statements, the value's bits
     /// (codegen::static_globals)
     global_static: std::collections::HashMap<String, (usize, crate::codegen::StaticValue)>,
+    /// those whose value is there at every read (codegen::always_set)
+    global_set: HashSet<String>,
     /// the globals bound once to a literal: a read is the literal
     global_consts: std::collections::HashMap<String, crate::mir::MirExpr>,
     /// the top-level tables (codegen::global_tables): an element read is
@@ -5339,7 +5496,11 @@ impl<M: Module> Codegen<M> {
     /// value taken apart.
     fn lower_agg(&mut self, builder: &mut FunctionBuilder, e: &crate::mir::MirExpr, id: u32, vars: &Vars) -> Result<(Value, bool), String> {
         let was = builder.at(e.span);
+        let doing = crate::lir::records_sites().then(|| builder.doing(described(e)));
         let r = self.lower_agg_kind(builder, e, id, vars)?;
+        if let Some(d) = doing {
+            builder.doing(d);
+        }
         builder.back(was);
         Ok(r)
     }
@@ -6293,10 +6454,11 @@ impl<M: Module> Codegen<M> {
         mut_ref_by_addr: bool,
         abi: &(Vec<Repr>, Repr),
     ) -> Result<(), String> {
-        let _ = clif_name;
+        let saved_name = std::mem::replace(&mut self.defining, clif_name.to_string());
         let saved_void = std::mem::replace(&mut self.void_fn, is_library_fn(&f.name) && f.ret.is_none() && !returns_result || self.func_void.contains(&f.name));
         let r = self.define_function_body(f, func_id, returns_result, mut_ref_by_addr, abi).map_err(|e| format!("{} (in {})", e, f.name));
         self.void_fn = saved_void;
+        self.defining = saved_name;
         r
     }
 
@@ -6317,6 +6479,7 @@ impl<M: Module> Codegen<M> {
         builder.append_block_params_for_function_params(entry);
         builder.switch_to_block(entry);
         builder.seal_block(entry);
+        note_function(&mut builder, f, &self.defining);
         let mut params: Vec<Value> = builder.block_params(entry).to_vec();
         // an enum result: the caller's aggregate, written by `return`
         let saved_out = self.current_out;
@@ -7433,6 +7596,7 @@ impl<M: Module> Codegen<M> {
         builder.switch_to_block(entry);
         builder.seal_block(entry);
         let cparams: Vec<Value> = builder.block_params(entry).to_vec();
+        note_function(&mut builder, f, &f.name);
         let boot_code = crate::codegen::build_ctx().boot_code;
         if !boot_code {
             self.call_rt(&mut builder, self.rt.ensure_init, &[])?;
@@ -7737,7 +7901,11 @@ impl<M: Module> Codegen<M> {
     ) -> Result<(), String> {
         let temps = self.temps.live.len();
         let was = builder.at(stmt.span);
+        let doing = crate::lir::records_sites().then(|| builder.doing(described_stmt(stmt)));
         self.lower_stmt_kind(builder, stmt, vars, terminated, loops)?;
+        if let Some(d) = doing {
+            builder.doing(d);
+        }
         builder.back(was);
         self.end_temps(temps);
         Ok(())
@@ -8089,6 +8257,9 @@ impl<M: Module> Codegen<M> {
             MirStmtKind::AugAssign { target, op, value } => match &target.kind {
                 MirExprKind::Name(n) => {
                     let cur = self.load_var(builder, n, vars)?;
+                    if crate::lir::records_sites() {
+                        note_type(builder, cur);
+                    }
                     // a global loads retained; a local slot keeps its own
                     let cur_owned = cur.repr == Repr::Boxed && !(vars.contains_key(n) || self.indirect.contains_key(n));
                     let cur_static = self.expr_repr(target);
@@ -8295,6 +8466,9 @@ impl<M: Module> Codegen<M> {
                 let else_b = builder.create_block();
                 builder.ins().brif(t, then_b, &[], else_b, &[]);
                 builder.switch_to_block(then_b);
+                if crate::lir::records_sites() && crate::mir::is_no_case(cond, body) {
+                    builder.notes().never.push(then_b);
+                }
                 let mut child_vars = vars.clone();
                 self.lower_block(builder, body, &mut child_vars, terminated, loops)?;
                 if !*terminated {
@@ -9015,7 +9189,7 @@ impl<M: Module> Codegen<M> {
         }
         // a top-level binding: a runtime-managed global
         if let (Some(addr), Some(&repr)) = (self.global_addr(builder, name), self.global_repr.get(name)) {
-            if self.global_static.contains_key(name) {
+            if self.global_static.contains_key(name) || self.global_set.contains(name) {
                 let bits = builder.ins().load(types::I64, MemFlagsData::new(), addr, 0);
                 return Ok(TV { v: Self::bits_to_raw(builder, bits, repr), repr });
             }
@@ -11106,7 +11280,15 @@ impl<M: Module> Codegen<M> {
         vars: &Vars,
     ) -> Result<TV, String> {
         let was = builder.at(expr.span);
+        if !crate::lir::records_sites() {
+            let tv = self.lower_expr_kind(builder, expr, vars)?;
+            builder.back(was);
+            return Ok(tv);
+        }
+        let doing = builder.doing(described(expr));
         let tv = self.lower_expr_kind(builder, expr, vars)?;
+        note_type(builder, tv);
+        builder.doing(doing);
         builder.back(was);
         Ok(tv)
     }

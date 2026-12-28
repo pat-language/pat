@@ -256,9 +256,11 @@ decorator     = "@" IDENT ["(" type ")"] NEWLINE ;
                    std.ptr);
                    an enum: `@schema(...)`;
                    a module-level `def`: `@constructor(C)`, `@kernel` or
-                   `@kernel(WorkgroupSize[X, Y, Z])` (spec/stdlib.md, std.gpu);
-                   a method: `@trait(Name)`, and `@staticmethod` on one
-                   without `self`.
+                   `@kernel(WorkgroupSize[X, Y, Z])` (spec/stdlib.md, std.gpu),
+                   `@no_alloc`, `@no_panic` (spec/effects.md);
+                   an `export def`: `@no_alloc`, `@no_panic`;
+                   a method: `@trait(Name)`, `@no_alloc`, `@no_panic`, and
+                   `@staticmethod` on one without `self`.
                    Any other name is a compile error at the decorator, which
                    lists the ones known there *)
 
@@ -289,7 +291,7 @@ op            = "+" | "-" | "*" | "/" | "//" | "%" | "**" | "^" | "&" | "|" | "<
               | ">>" | "<" | ">" | "<=" | ">=" | "==" | "!=" | "[]" | "~" | "()" ;
                 (* `operator -(self)`, with self alone, is the unary `Neg` *)
 
-export_def    = "export" func_def ;
+export_def    = { decorator } "export" func_def ;
 ```
 
 A trait is implemented inside the type's own body: a `def` or an

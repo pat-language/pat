@@ -912,7 +912,8 @@ are C's to define, and every other function of the runtime (`pat_retain`,
 `pat_main`) keeps its name to itself: an export that takes it is refused.
 
 - **The body of `malloc`, `calloc`, `realloc` or `free` allocates
-  nothing**, or it calls itself without end. patc does not check it. The
+  nothing**, or it calls itself without end: `@no_alloc` above its
+  `export def` makes patc check it (spec/effects.md). The
   code that is safe is that of a function called before the initialization
   ("Start and end"), and `malloc` is one: `pat_ensure_init` calls it before
   the top-level statements run. The allocator keeps its state in module
@@ -1023,7 +1024,10 @@ program); a panic in one runs the drops of the values in use, then
 
 The generated code uses the floating-point registers: an interrupt handler
 saves those too. One core runs pat code at a time, and an interrupt
-handler that calls pat runs while no other pat code is halfway.
+handler that calls pat runs while no other pat code is halfway, but for a
+function that is `@no_alloc` and `@no_panic` (spec/effects.md): it uses
+nothing of the runtime's, and may run at any point, if the module variables
+and the memory that it shares with the interrupted code are written for it.
 
 ### Memory and device registers
 

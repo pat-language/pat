@@ -68,7 +68,7 @@ panic: RuntimeError: division by zero
 $
 ```
 
-NB: you cannot raise these errors yourself. On the other hand it is possible to trigger a panic with the `panic("Hello panicking world!")` instruction.
+NB: you cannot raise these errors yourself. On the other hand it is possible to trigger a panic with the `panic("Hello panicking world!")` instruction. A function that must never stop the program (an interrupt handler, a real-time loop) says so with the `@no_panic` decorator, and the compiler refuses what may panic in it or in anything it calls, such as a `+` that it cannot prove to fit (spec/effects.md; `@no_alloc` does the same for memory).
 
 Here is the list of errors that can neither be caught nor raised: `RuntimeError`, `IndexError`, `KeyError`, `AssertError`, `TypeError`, `NameError`, `AttributeError`, `PoisonError`, and `ImportError`.
 

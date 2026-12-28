@@ -375,6 +375,17 @@ impl Parser {
                 }
                 return Ok(stmt);
             }
+            if self.at_kw(Keyword::Export) {
+                if let Some(d) = decorators.iter().find(|d| !crate::check::decorators::is_promise(d)) {
+                    let message = crate::check::decorators::unknown(d, "function").unwrap_or_else(|| format!("an exported function takes `@no_alloc`, `@no_panic`, not `@{}`", d.name));
+                    return Err(ParseError { message, span: d.span });
+                }
+                let mut stmt = self.parse_stmt()?;
+                if let StmtKind::FuncDef(f) = &mut stmt.kind {
+                    f.decorators = decorators;
+                }
+                return Ok(stmt);
+            }
             if self.at_kw(Keyword::Enum) && decorators.iter().all(|d| d.name == "schema") {
                 let mut stmt = self.parse_enum_def(span)?;
                 if let StmtKind::EnumDef(e) = &mut stmt.kind {

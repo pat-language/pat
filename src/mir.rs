@@ -134,6 +134,16 @@ pub struct MirHandler<E = MirExpr> {
     pub body: MirBlock<E>,
 }
 
+/// The panic after a `match`'s cases.
+const NO_CASE: &str = "RuntimeError: non-exhaustive match";
+
+/// Whether an `if` is the one after a `match`'s cases: the checker has seen
+/// that they cover every value, so its body does not run.
+pub(crate) fn is_no_case(cond: &MirExpr, body: &MirBlock) -> bool {
+    let flag = matches!(&cond.kind, MirExprKind::Not(f) if matches!(&f.kind, MirExprKind::Name(n) if n.starts_with("__matched")));
+    flag && matches!(body.stmts.as_slice(), [MirStmt { kind: MirStmtKind::Panic { msg: Some(m) }, .. }] if matches!(&m.kind, MirExprKind::Str(t) if t == NO_CASE))
+}
+
 #[derive(Debug, Clone)]
 pub struct MirFunc<E = MirExpr> {
     pub name: String,
@@ -2256,7 +2266,7 @@ impl Lowerer<'_> {
                             stmts: vec![mir_stmt(
                                 MirStmtKind::Panic {
                                     msg: Some(HirExpr {
-                                        kind: HirExprKind::Str("RuntimeError: non-exhaustive match".to_string()),
+                                        kind: HirExprKind::Str(NO_CASE.to_string()),
                                         span: tmp_span,
                                     }),
                                 },

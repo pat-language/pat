@@ -198,7 +198,7 @@ fn main() -> ExitCode {
                 return ExitCode::FAILURE;
             }
         };
-        return match check::check(&hir_module) {
+        return match patc::codegen::check_program(&hir_module) {
             Ok(()) => {
                 println!("{}: checked OK", path);
                 ExitCode::SUCCESS

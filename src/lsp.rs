@@ -147,7 +147,7 @@ pub fn analyze(entry: &Path, read: Reader) -> Analysis {
             linked
         }
     };
-    match crate::check::check_with_types(&hir) {
+    match crate::check::check_with_types(&hir).and_then(|types| crate::codegen::check_promises(&hir, None).map(|_| types)) {
         Ok(types) => Analysis { diagnostics, program: Some(program), hir: Some(hir), types },
         Err(e) => {
             let (path, len) = match crate::codegen::library_index_of_file(e.span.file) {
@@ -1197,6 +1197,23 @@ mod tests {
     }
 
     const FORMS: &str = "\"\"\"Forms.\"\"\"\n\nclass P:\n    \"\"\"A point.\n\n    x: abscissa.\n    \"\"\"\n    x: int\n\n    @staticmethod\n    def origin() -> P:\n        \"\"\"The origin.\n\n        returns: it.\n        \"\"\"\n        return P(0)\n\n    def bump(var self):\n        \"\"\"Move right.\"\"\"\n        self.x += 1\n\nclass Box[T = int]:\n    \"\"\"A box.\n\n    item: its item.\n    \"\"\"\n    item: T\n\ndef main():\n    \"\"\"Run.\"\"\"\n    var b: Box = Box(1)\n    var c = Box[str](\"s\")\n    var o = P.origin()\n    var f: fn(var P) -> none = lambda var p: p.bump()\n    f(o)\n    print(o.x, b.item, c.item)\n";
+
+    /// A function that does not keep its `@no_panic` is an error at the
+    /// line that breaks it.
+    #[test]
+    fn a_broken_promise_is_a_diagnostic() {
+        let dir = std::env::temp_dir().join(format!("pat_lsp_promise_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let entry = dir.join("p.pat");
+        let src = "\"\"\"P.\"\"\"\n\ndef next(n: int) -> int:\n    return n + 1\n\n@no_panic\ndef f(n: int) -> int:\n    return next(n)\n";
+        for (src, want) in [(src.to_string(), Some((4, 12))), (src.replace("n + 1", "n % 4"), None)] {
+            std::fs::write(&entry, src).unwrap();
+            let a = analyze(&entry, &|_| None);
+            let error = a.diagnostics.iter().find(|d| d.message.contains("`f` is `@no_panic`, but `+` can overflow"));
+            assert_eq!(error.map(|d| (d.line, d.col)), want, "{:?}", a.diagnostics.iter().map(|d| &d.message).collect::<Vec<_>>());
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn import_errors_point_at_the_name() {

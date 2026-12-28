@@ -1885,6 +1885,14 @@ mod tests {
         assert_eq!(format_source(src).unwrap(), src);
     }
 
+    /// `@no_alloc` and `@no_panic` print back above an exported function, a
+    /// method and an operator.
+    #[test]
+    fn no_alloc_and_no_panic_print_back() {
+        let src = "\"\"\"D.\"\"\"\n\nclass P:\n    \"\"\"P.\n\n    n: n.\n    \"\"\"\n    n: int\n\n    @no_alloc\n    @no_panic\n    @trait(Eq)\n    operator ==(self, o: P) -> bool:\n        \"\"\"Same.\n\n        o: o.\n        returns: it.\n        \"\"\"\n        return self.n == o.n\n\n@no_alloc\n@no_panic\nexport def f() -> none:\n    \"\"\"F.\"\"\"\n    pass\n";
+        assert_eq!(format_source(src).unwrap(), src);
+    }
+
     /// A `@c_layout` class prints back with its options, and its arrays with
     /// their length as an expression.
     #[test]

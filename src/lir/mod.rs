@@ -6,6 +6,7 @@
 //! and calls by symbol. A pointer is an `I64`.
 
 pub mod compat;
+pub mod effects;
 pub mod lower;
 pub mod to_clif;
 pub mod to_llvm;
@@ -398,6 +399,47 @@ pub struct Func {
     /// names the place
     pub sites: Vec<(String, Span)>,
     pub place: Span,
+    /// what the check of `@no_alloc` and `@no_panic` reads (effects.rs),
+    /// kept with the sites
+    pub notes: Notes,
+}
+
+/// A function as the check of `@no_alloc` and `@no_panic` names it, and
+/// what the source says that the instructions do not.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Notes {
+    pub no_alloc: bool,
+    pub no_panic: bool,
+    /// its name in the program (`Ring.push`)
+    pub label: String,
+    /// each call, in the order they are made
+    pub calls: Vec<CallNote>,
+    /// the blocks that the checker has seen no execution reaches (after a
+    /// `match`'s cases)
+    pub never: Vec<Block>,
+    pub known: Vec<TypeNote>,
+}
+
+/// From this place on (before the block's instruction `index`), the value
+/// is an integer of a type: from `lo` to `hi`. A conversion's is the same
+/// value before the check that it fits.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TypeNote {
+    pub block: u32,
+    pub index: u32,
+    pub value: Value,
+    pub lo: i128,
+    pub hi: i128,
+}
+
+/// A call instruction (its block and its place in it), where the source
+/// has it, and the expression it is made for (`+`, `uint8(...)`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct CallNote {
+    pub block: u32,
+    pub index: u32,
+    pub span: Span,
+    pub what: std::sync::Arc<str>,
 }
 
 impl Func {
@@ -528,6 +570,8 @@ pub struct FuncBuilder {
     current: Block,
     /// the place being lowered, and whether places are kept
     here: Span,
+    /// the expression being lowered, as a message names it
+    what: std::sync::Arc<str>,
     record: bool,
 }
 
@@ -541,17 +585,22 @@ pub fn record_sites(on: bool) {
     RECORD_SITES.set(on);
 }
 
+/// Whether the places of the calls are kept.
+pub fn records_sites() -> bool {
+    RECORD_SITES.get()
+}
+
 impl FuncBuilder {
     /// A function with its entry block current, its parameters the
     /// entry's.
     pub fn new(name: &str, sig: Sig, linkage: Linkage) -> FuncBuilder {
-        let mut func = Func { name: name.to_string(), sig: sig.clone(), linkage, blocks: vec![BlockData::default()], value_types: Vec::new(), var_types: Vec::new(), slots: Vec::new(), inline: false, sites: Vec::new(), place: Span::default() };
+        let mut func = Func { name: name.to_string(), sig: sig.clone(), linkage, blocks: vec![BlockData::default()], value_types: Vec::new(), var_types: Vec::new(), slots: Vec::new(), inline: false, sites: Vec::new(), place: Span::default(), notes: Notes::default() };
         for (t, _) in &sig.params {
             let v = Value(func.value_types.len() as u32);
             func.value_types.push(*t);
             func.blocks[0].params.push(v);
         }
-        FuncBuilder { func, current: Block(0), here: Span::default(), record: RECORD_SITES.get() }
+        FuncBuilder { func, current: Block(0), here: Span::default(), what: "".into(), record: RECORD_SITES.get() }
     }
 
     /// The source being lowered is at `span`: gives the place before it,
@@ -572,6 +621,18 @@ impl FuncBuilder {
 
     pub fn back(&mut self, was: Span) {
         self.here = was;
+    }
+
+    /// The expression being lowered, as a message names it: gives the one
+    /// before it.
+    pub fn doing(&mut self, what: std::sync::Arc<str>) -> std::sync::Arc<str> {
+        std::mem::replace(&mut self.what, what)
+    }
+
+    /// `value` is an integer from `lo` to `hi` from here on, by its type.
+    pub fn known(&mut self, value: Value, lo: i128, hi: i128) {
+        let (block, index) = (self.current.0, self.func.blocks[self.current.0 as usize].insts.len() as u32);
+        self.func.notes.known.push(TypeNote { block, index, value, lo, hi });
     }
 
     fn site(&mut self, name: &str) {
@@ -761,6 +822,10 @@ impl FuncBuilder {
 
     fn call_callee(&mut self, callee: Callee, sig: &Sig, args: &[Value]) -> Option<Value> {
         assert_eq!(sig.params.len(), args.len(), "a call's arguments against its signature");
+        if self.record {
+            let (block, index) = (self.current.0, self.func.blocks[self.current.0 as usize].insts.len() as u32);
+            self.func.notes.calls.push(CallNote { block, index, span: self.here, what: self.what.clone() });
+        }
         match sig.ret {
             Some((t, _)) => Some(self.push1(Inst::Call(callee, args.to_vec()), t)),
             None => {

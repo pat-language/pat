@@ -2036,6 +2036,46 @@ pub fn hir_to_mir_checked(hir: &crate::hir::HirModule, types: &crate::check::Exp
     Ok(Lowered { mir })
 }
 
+/// The checks that need the lowered program: its `@no_alloc` and
+/// `@no_panic` functions keep their promise (src/lir/effects.rs). `hir`:
+/// the checked program with the whole runtime library, whatever runs it.
+/// The builds make this check themselves.
+pub fn check_promises(hir: &crate::hir::HirModule, types: Option<&crate::check::ExprTypes>) -> Result<(), crate::check::TypeError> {
+    if !has_promises(hir) {
+        return Ok(());
+    }
+    let error = |message| crate::check::TypeError { message, span: Default::default() };
+    let own;
+    let types = match types {
+        Some(t) => t,
+        None => {
+            own = crate::check::check_typed(hir)?;
+            &own
+        }
+    };
+    let lowered = hir_to_mir_checked(hir, types).map_err(error)?;
+    crate::lir::lower::check_promises(&lowered.mir).map_err(|r| crate::check::TypeError { message: r.message, span: r.span })
+}
+
+/// The LIR of a program with its library, as `check_promises` reads it, and
+/// the C functions the program declares (for the tests).
+pub fn judged_lir(hir: &crate::hir::HirModule) -> Result<(crate::lir::Module, std::collections::HashSet<String>), String> {
+    let types = crate::check::check_typed(hir).map_err(|e| format!("{}:{}: {}", e.span.line, e.span.col, e.message))?;
+    crate::lir::lower::judged(&hir_to_mir_checked(hir, &types)?.mir)
+}
+
+/// Whether a function of the program is marked `@no_alloc` or `@no_panic`.
+pub fn has_promises(hir: &crate::hir::HirModule) -> bool {
+    crate::check::decorators::has_promise(&hir.stmts)
+}
+
+/// Check a program that has the whole runtime library, as every command
+/// does that does not build it.
+pub fn check_program(hir: &crate::hir::HirModule) -> Result<(), crate::check::TypeError> {
+    crate::check::check(hir)?;
+    check_promises(hir, None)
+}
+
 /// The pipeline from an entry FILE: the module loader resolves the
 /// program's `import`s (spec/modules.md) and links them into one HIR.
 fn lower_path_to_mir(entry: &Path) -> Result<Lowered, String> {
@@ -2118,7 +2158,7 @@ pub(crate) fn operator_func(type_name: &str, s: &crate::mir::MirStmt) -> Option<
         body: body.clone(),
         is_async: false,
         is_export: false,
-        decorators: vec![],
+        decorators: decorators.iter().filter(|d| crate::check::decorators::is_promise(d)).cloned().collect(),
         sig: None,
     };
     Some((f, trait_name, op.symbol().to_string()))
@@ -2373,11 +2413,23 @@ pub(crate) struct BuildCtx {
     pub(crate) boot_code: bool,
     /// the program's `@c_layout` classes, as its MIR was lowered
     layouts: Option<std::sync::Arc<crate::c_layout::CLayouts>>,
+    /// the program has `@no_alloc` or `@no_panic` functions: a module's
+    /// `ptr[T]` is a word of its data, as its scalars are, and a read of a
+    /// variable that always has its value by then does not test it
+    /// (`always_set`)
+    pub(crate) promises: bool,
+    /// the LIR is for the check of those (lir::effects), not for a backend
+    judged: bool,
 }
 
 impl BuildCtx {
     /// A build for the host with the default options.
-    const HOST: BuildCtx = BuildCtx { target: None, cc: None, overflow_checks: true, cflags: Vec::new(), library: false, boot_code: false, layouts: None };
+    const HOST: BuildCtx = BuildCtx { target: None, cc: None, overflow_checks: true, cflags: Vec::new(), library: false, boot_code: false, layouts: None, promises: false, judged: false };
+
+    /// The default build of the same program.
+    pub(crate) fn default_build(&self) -> BuildCtx {
+        BuildCtx { layouts: self.layouts.clone(), promises: true, judged: true, ..Self::HOST }
+    }
 }
 
 thread_local! {
@@ -2396,7 +2448,13 @@ pub(crate) fn install_build_ctx(ctx: BuildCtx) {
 
 /// A build starts on this thread with `opts`' settings.
 fn enter_build(opts: &BuildOptions) {
-    install_build_ctx(BuildCtx { target: opts.target.clone(), cc: None, overflow_checks: !opts.no_overflow_checks, cflags: opts.cflags.clone(), library: opts.lib || opts.pymodule, boot_code: opts.freestanding.is_some(), layouts: build_ctx().layouts });
+    install_build_ctx(BuildCtx { target: opts.target.clone(), cc: None, overflow_checks: !opts.no_overflow_checks, cflags: opts.cflags.clone(), library: opts.lib || opts.pymodule, boot_code: opts.freestanding.is_some(), layouts: build_ctx().layouts, promises: false, judged: false });
+}
+
+/// Whether the program being lowered has `@no_alloc` or `@no_panic`
+/// functions.
+pub(crate) fn set_promises(on: bool) {
+    BUILD.with(|b| b.borrow_mut().promises = on);
 }
 
 /// The `@c_layout` classes of the program this thread lowers.
@@ -2771,10 +2829,12 @@ pub(crate) fn export_symbol(name: &str) -> &str {
 /// the runtime and the compiled program call (`malloc`, `memset`): the two
 /// meet as one symbol in the object, and a call keeps the C signature it is
 /// written with, whatever fitting types the program chose. LLVM writes a
-/// name after \u{1} as it is.
+/// name after \u{1} as it is. (The check of `@no_alloc` tells them apart
+/// for every target.)
 pub(crate) fn own_symbol(name: &str) -> String {
     let symbol = export_symbol(name);
-    if build_ctx().boot_code { format!("\u{1}{}", symbol) } else { symbol.to_string() }
+    let ctx = build_ctx();
+    if ctx.boot_code || ctx.judged { format!("\u{1}{}", symbol) } else { symbol.to_string() }
 }
 
 /// `ndarray[T, N]` as written, from an export's storage kind and rank.
@@ -3576,6 +3636,12 @@ pub(crate) fn scalar_type_of(r: Repr) -> Option<crate::check::Type> {
     })
 }
 
+/// Whether a module's `ptr[T]` is a word of its data.
+fn ptr_words() -> bool {
+    let ctx = build_ctx();
+    ctx.boot_code || ctx.promises
+}
+
 /// The globals of a scalar type (`int`, `float`, `bool`, `char`, a
 /// fixed-width type but float16 and bfloat16): every top-level binding
 /// of the name has that representation (a global the top level binds by
@@ -3592,11 +3658,11 @@ pub(crate) fn global_reprs(
         let (name, r) = match &s.kind {
             // a scalar's raw word, or a box (an enum's aggregate stays the
             // runtime's table: boxed there)
-            MirStmtKind::Let { name, value, .. } => (name, Some(repr_of(value)).filter(|r| r.field_raw() || *r == Repr::Boxed || (*r == Repr::Ptr && build_ctx().boot_code))),
+            MirStmtKind::Let { name, value, .. } => (name, Some(repr_of(value)).filter(|r| r.field_raw() || *r == Repr::Boxed || (*r == Repr::Ptr && ptr_words()))),
             // a global bound from another (a comprehension's `__outN`): a
             // box when that one is (without an operating system, what that
             // one is)
-            MirStmtKind::BorrowRef { from, to, .. } | MirStmtKind::Move { from, to, .. } => (to, seen.get(from).cloned().flatten().filter(|r| *r == Repr::Boxed || build_ctx().boot_code)),
+            MirStmtKind::BorrowRef { from, to, .. } | MirStmtKind::Move { from, to, .. } => (to, seen.get(from).cloned().flatten().filter(|r| *r == Repr::Boxed || ptr_words())),
             _ => continue,
         };
         let e = seen.entry(name.clone()).or_insert(r);
@@ -3615,13 +3681,23 @@ pub(crate) fn global_reprs(
 /// (spec/modules.md). Without an operating system it has its value from
 /// the start (static_globals).
 pub(crate) fn global_consts(stmts: &[crate::mir::MirStmt], top: &[crate::mir::MirStmt]) -> std::collections::HashMap<String, crate::mir::MirExpr> {
-    use crate::mir::{MirExprKind as K, MirStmtKind};
-    use std::collections::{HashMap, HashSet};
     let known = constants(top);
-    let mut consts: HashMap<String, crate::mir::MirExpr> = known.iter().map(|(n, (_, e))| (n.clone(), e.clone())).collect();
+    let mut consts: std::collections::HashMap<String, crate::mir::MirExpr> = known.iter().map(|(n, (_, e))| (n.clone(), e.clone())).collect();
     if consts.is_empty() || build_ctx().boot_code {
         return consts;
     }
+    for name in bound_early(stmts, top, &known, false) {
+        consts.remove(&name);
+    }
+    consts
+}
+
+/// The top-level names that code run before their binding may read. `known`:
+/// the constants. `exports`: the exported functions are among that code,
+/// which a C function may call.
+fn bound_early(stmts: &[crate::mir::MirStmt], top: &[crate::mir::MirStmt], known: &std::collections::HashMap<String, (usize, crate::mir::MirExpr)>, exports: bool) -> std::collections::HashSet<String> {
+    use crate::mir::{MirExprKind as K, MirStmtKind};
+    use std::collections::{HashMap, HashSet};
     // the names the code run so far may read (early_reads): what the
     // top-level statements name, once one of them runs code (a call, an
     // operation a class may define), every method's and operator's,
@@ -3641,12 +3717,13 @@ pub(crate) fn global_consts(stmts: &[crate::mir::MirStmt], top: &[crate::mir::Mi
         .collect();
     let texts = TextFuncs::new(stmts);
     let mut early_reads: HashSet<String> = HashSet::new();
+    let mut early: HashSet<String> = HashSet::new();
     let mut pending: Vec<String> = Vec::new();
     let mut runs = false;
     for (at, s) in top.iter().enumerate() {
         if let MirStmtKind::Let { name, .. } | MirStmtKind::BorrowRef { to: name, .. } | MirStmtKind::Move { to: name, .. } = &s.kind {
             if early_reads.contains(name) {
-                consts.remove(name);
+                early.insert(name.clone());
             }
             // a constant's statement runs no code
             if known.get(name).is_some_and(|(i, _)| *i == at) {
@@ -3663,6 +3740,11 @@ pub(crate) fn global_consts(stmts: &[crate::mir::MirStmt], top: &[crate::mir::Mi
                 if matches!(m.kind, MirStmtKind::ClassDef(_) | MirStmtKind::EnumDef(_) | MirStmtKind::OperatorDef { .. }) {
                     names(m, &mut pending);
                 }
+                if let MirStmtKind::FuncDef(f) = &m.kind {
+                    if exports && f.is_export {
+                        pending.push(f.name.clone());
+                    }
+                }
             }
         }
         while let Some(n) = pending.pop() {
@@ -3673,7 +3755,7 @@ pub(crate) fn global_consts(stmts: &[crate::mir::MirStmt], top: &[crate::mir::Mi
             }
         }
     }
-    consts
+    early
 }
 
 /// The functions among `none` (top-level ones that return none) whose
@@ -3877,12 +3959,20 @@ pub(crate) enum StaticValue {
 /// stored (`malloc`, which the initialization calls ahead of the top-level
 /// statements). A later binding of the name is an assignment.
 pub(crate) fn static_globals(top: &[crate::mir::MirStmt]) -> std::collections::HashMap<String, (usize, StaticValue)> {
+    if build_ctx().boot_code { constant_globals(top) } else { Default::default() }
+}
+
+/// With an operating system: the names among those whose binding has run
+/// before any code that reads them, whatever that code is.
+pub(crate) fn always_set(stmts: &[crate::mir::MirStmt], top: &[crate::mir::MirStmt]) -> std::collections::HashSet<String> {
+    let early = bound_early(stmts, top, &constants(top), true);
+    constant_globals(top).into_keys().filter(|n| !early.contains(n)).collect()
+}
+
+fn constant_globals(top: &[crate::mir::MirStmt]) -> std::collections::HashMap<String, (usize, StaticValue)> {
     use crate::check::Type;
     use crate::mir::{MirExprKind as K, MirStmtKind};
     let mut out = std::collections::HashMap::new();
-    if !build_ctx().boot_code {
-        return out;
-    }
     let known = constants(top);
     let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
     for (at, s) in top.iter().enumerate() {
@@ -4220,6 +4310,7 @@ pub(crate) fn global_tables(stmts: &[crate::mir::MirStmt], top: &[crate::mir::Mi
     // method exists yet either. Without an operating system the elements
     // are there from the start (static_globals).
     let mut out = HashMap::new();
+    let early = build_ctx().promises.then(|| bound_early(stmts, top, &known, true));
     for (n, (at, mut t)) in cands {
         t.early = !build_ctx().boot_code && top[..at].iter().enumerate().any(|(i, s)| {
             if quiet.contains(&i) {
@@ -4229,6 +4320,9 @@ pub(crate) fn global_tables(stmts: &[crate::mir::MirStmt], top: &[crate::mir::Mi
             crate::mir_expr::each_stmt_expr(s, &mut |e| runs |= !runs_no_code(e, &texts));
             runs
         });
+        if let Some(early) = &early {
+            t.early &= early.contains(&n);
+        }
         out.insert(n, t);
     }
     out

@@ -728,8 +728,8 @@ fn an_unknown_decorator_is_an_error() {
         Ok(_) => check_src(src).unwrap_err(),
     };
     let on_class = "(a class takes `@c_layout`, `@clone`, `@copy`, `@schema(...)`, `@send`)";
-    let on_function = "(a function takes `@constructor(C)`, `@kernel`)";
-    let on_method = "(a method takes `@staticmethod`, `@trait(T)`)";
+    let on_function = "(a function takes `@constructor(C)`, `@kernel`, `@no_alloc`, `@no_panic`)";
+    let on_method = "(a method takes `@no_alloc`, `@no_panic`, `@staticmethod`, `@trait(T)`)";
     for (src, line, want) in [
         ("def g():\n    pass\n\n@naked\ndef f():\n    pass\n", 4, format!("unknown decorator `@naked` {}", on_function)),
         ("@inline\nexport def f() -> none:\n    pass\n", 1, format!("unknown decorator `@inline` {}", on_function)),
@@ -748,6 +748,28 @@ fn an_unknown_decorator_is_an_error() {
         assert!(err.contains(&want) && err.starts_with(&format!("{}:", line)), "{}: {}", src, err);
     }
     check_src("@copy\ndef f():\n    pass\n\n@clone\n@send\n@schema(title=\"c\")\nclass C:\n    a: int\n").unwrap();
+}
+
+/// `@no_alloc` and `@no_panic` go on a function of a module or a method,
+/// an exported function among them, without an argument.
+#[test]
+fn where_no_alloc_and_no_panic_go() {
+    let err_of = |src: &str| match parser::parse(lexer::lex(src).unwrap()) {
+        Err(e) => format!("{}:{}: {}", e.span.line, e.span.col, e.message),
+        Ok(_) => check_src(src).expect_err(src),
+    };
+    for (src, want) in [
+        ("def f():\n    @no_alloc\n    def g():\n        pass\n    g()\n", "2:5: `@no_alloc` goes on a function of a module or on a method"),
+        ("if true:\n    @no_panic\n    def g():\n        pass\n", "2:5: `@no_panic` goes on a function of a module or on a method"),
+        ("@no_alloc(int)\ndef f():\n    pass\n", "1:1: `@no_alloc` takes no argument"),
+        ("@copy\nexport def f() -> none:\n    pass\n", "1:1: "),
+        ("@kernel\nexport def f() -> none:\n    pass\n", "1:1: "),
+        ("@no_panic\nclass C:\n    a: int\n", "1:1: `@no_panic` goes on a function of a module or on a method"),
+    ] {
+        let err = err_of(src);
+        assert!(err.starts_with(want), "{}: {}", src, err);
+    }
+    check_src("@no_alloc\n@no_panic\nexport def f() -> none:\n    pass\n\nclass C:\n    a: int\n\n    @no_panic\n    @staticmethod\n    def g() -> int:\n        return 1\n\n    @no_alloc\n    def h(self) -> int:\n        return self.a\n").unwrap();
 }
 
 /// An exported function declares its result: without one the error asks

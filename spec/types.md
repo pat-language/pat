@@ -89,6 +89,8 @@ In an annotation (`var x: T = ...`, a field), a bare `T` is owned.
 
           return P(0)
   ```
+- `@no_alloc` and `@no_panic`, on a function or a method: the compiler
+  checks that nothing it reaches allocates, or panics (spec/effects.md).
 - Class decorators: `@copy` (all fields `Copy` → the class is `Copy`),
   `@clone` (generates a `Clone` impl), `@send` (its pointer fields
   cross threads: spec/ownership.md §10), `@c_layout` (memory with C's

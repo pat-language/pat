@@ -468,6 +468,17 @@ impl<'a> FunctionBuilder<'a> {
         self.b().back(was)
     }
 
+    /// `FuncBuilder::doing` and `known`, and the notes themselves.
+    pub fn doing(&mut self, what: std::sync::Arc<str>) -> std::sync::Arc<str> {
+        self.b().doing(what)
+    }
+    pub fn known(&mut self, v: Value, lo: i128, hi: i128) {
+        self.b().known(v, lo, hi)
+    }
+    pub fn notes(&mut self) -> &mut lir::Notes {
+        &mut self.b().func.notes
+    }
+
     /// A block; the first is the entry (Cranelift's first block is,
     /// once it takes the function's parameters).
     pub fn create_block(&mut self) -> Block {
@@ -500,7 +511,17 @@ impl<'a> FunctionBuilder<'a> {
         let blocks = &mut self.b().func.blocks;
         assert_eq!(b.0 as usize + 1, blocks.len(), "a block spliced into the entry is the last one");
         let insts = blocks.pop().unwrap().insts;
+        let (made, at32) = (insts.len() as u32, at as u32);
         blocks[0].insts.splice(at..at, insts);
+        let notes = &mut self.b().func.notes;
+        let calls = notes.calls.iter_mut().map(|c| (&mut c.block, &mut c.index));
+        for (block, index) in calls.chain(notes.known.iter_mut().map(|k| (&mut k.block, &mut k.index))) {
+            if *block == b.0 {
+                (*block, *index) = (0, *index + at32);
+            } else if *block == 0 && *index >= at32 {
+                *index += made;
+            }
+        }
     }
 
     pub fn seal_all_blocks(&mut self) {}

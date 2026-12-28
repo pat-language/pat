@@ -11,8 +11,8 @@ const TAKEN: [(&str, &[(&str, &str)]); 5] = [
     ("class", &[("c_layout", "@c_layout"), ("clone", "@clone"), ("copy", "@copy"), ("schema", "@schema(...)"), ("send", "@send")]),
     ("enum", &[("schema", "@schema(...)")]),
     ("trait", &[]),
-    ("function", &[("constructor", "@constructor(C)"), ("kernel", "@kernel")]),
-    ("method", &[("staticmethod", "@staticmethod"), ("trait", "@trait(T)")]),
+    ("function", &[("constructor", "@constructor(C)"), ("kernel", "@kernel"), ("no_alloc", "@no_alloc"), ("no_panic", "@no_panic")]),
+    ("method", &[("no_alloc", "@no_alloc"), ("no_panic", "@no_panic"), ("staticmethod", "@staticmethod"), ("trait", "@trait(T)")]),
 ];
 
 /// The error for an unknown decorator on a `what` (one of `TAKEN`'s, or
@@ -34,6 +34,50 @@ pub(crate) fn unknown(d: &Decorator, what: &str) -> Option<String> {
     Some(format!("unknown decorator `@{}` ({})", d.name, here.join("; ")))
 }
 
+/// `@no_alloc` or `@no_panic` (src/lir/effects.rs).
+pub(crate) fn is_promise(d: &Decorator) -> bool {
+    d.name == crate::lir::effects::NO_ALLOC || d.name == crate::lir::effects::NO_PANIC
+}
+
+/// What a `@no_alloc` or `@no_panic` cannot be written with.
+fn misplaced_promise(ds: &[Decorator]) -> Option<(String, Span)> {
+    let d = ds.iter().find(|d| is_promise(d))?;
+    if let Some(d) = ds.iter().find(|d| is_promise(d) && d.arg.is_some()) {
+        return Some((format!("`@{}` takes no argument", d.name), d.span));
+    }
+    ds.iter().any(|d| d.name == "kernel").then(|| (format!("`@{}` is of the functions the processor runs, not of a `@kernel`'s", d.name), d.span))
+}
+
+/// Whether a function or a method of the program is marked `@no_alloc` or
+/// `@no_panic`.
+pub(crate) fn has_promise(stmts: &[HirStmt]) -> bool {
+    stmts.iter().any(|s| match &s.kind {
+        HirStmtKind::FuncDef(f) => f.decorators.iter().any(is_promise),
+        HirStmtKind::OperatorDef { decorators, .. } => decorators.iter().any(is_promise),
+        HirStmtKind::ClassDef(c) => has_promise(&c.methods),
+        HirStmtKind::EnumDef(e) => has_promise(&e.methods),
+        _ => false,
+    })
+}
+
+/// One of the two where it does not go.
+fn marked(ds: &[Decorator]) -> Option<(String, Span)> {
+    let d = ds.iter().find(|d| is_promise(d))?;
+    Some((format!("`@{}` goes on a function of a module or on a method", d.name), d.span))
+}
+
+/// A definition inside a function or a statement that has one of the two: it
+/// is a value of the function, not one of the program's functions.
+fn inner_promise(stmts: &[HirStmt]) -> Option<(String, Span)> {
+    stmts.iter().find_map(|s| match &s.kind {
+        HirStmtKind::FuncDef(f) => marked(&f.decorators),
+        HirStmtKind::OperatorDef { decorators, .. } => marked(decorators),
+        HirStmtKind::ClassDef(c) => inner_promise(&c.methods),
+        HirStmtKind::EnumDef(e) => inner_promise(&e.methods),
+        _ => None,
+    })
+}
+
 /// The first unknown decorator of the statements, of what they define and
 /// of the definitions inside those.
 pub(crate) fn first_unknown(stmts: &[HirStmt]) -> Option<(String, Span)> {
@@ -50,7 +94,7 @@ fn of(ds: &[Decorator], what: &str) -> Option<(String, Span)> {
 
 fn in_stmt(s: &HirStmt, method: bool) -> Option<(String, Span)> {
     use HirStmtKind as K;
-    let block = |b: &Vec<HirStmt>| in_stmts(b, false);
+    let block = |b: &Vec<HirStmt>| in_stmts(b, false).or_else(|| inner_promise(b));
     let maybe = |b: &Option<Vec<HirStmt>>| b.as_ref().and_then(block);
     match &s.kind {
         K::FuncDef(f) => {
@@ -58,10 +102,10 @@ fn in_stmt(s: &HirStmt, method: bool) -> Option<(String, Span)> {
             let method = method || crate::hir::is_static_method(f);
             // `@classmethod` on a method without `self` has its own message
             let ds: Vec<Decorator> = f.decorators.iter().filter(|d| !(method && d.name == "classmethod" && !has_self(f))).cloned().collect();
-            of(&ds, if method { "method" } else { "function" }).or_else(|| block(&f.body))
+            of(&ds, if method { "method" } else { "function" }).or_else(|| misplaced_promise(&f.decorators)).or_else(|| block(&f.body))
         }
-        K::OperatorDef { decorators, body, .. } => of(decorators, "method").or_else(|| block(body)),
-        K::ClassDef(c) => of(&c.decorators, "class").or_else(|| in_stmts(&c.methods, true)),
+        K::OperatorDef { decorators, body, .. } => of(decorators, "method").or_else(|| misplaced_promise(decorators)).or_else(|| block(body)),
+        K::ClassDef(c) => of(&c.decorators, "class").or_else(|| marked(&c.decorators)).or_else(|| in_stmts(&c.methods, true)),
         K::EnumDef(e) => of(&e.decorators, "enum").or_else(|| in_stmts(&e.methods, true)),
         K::If { body, elifs, orelse, .. } => block(body).or_else(|| elifs.iter().find_map(|(_, b)| block(b))).or_else(|| maybe(orelse)),
         K::While { body, .. } | K::For { body, .. } | K::Unsafe { body } => block(body),
