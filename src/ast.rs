@@ -160,6 +160,8 @@ pub struct EnumDef {
 pub struct Variant {
     pub name: String,
     pub payload: Vec<TypeExpr>,
+    /// where it is declared
+    pub span: Span,
 }
 
 #[derive(Debug, Clone)]
@@ -172,8 +174,17 @@ pub struct TraitDef {
 
 #[derive(Debug, Clone)]
 pub enum TraitItem {
-    FuncSig { name: String, params: Vec<Param>, ret: Option<TypeExpr>, throws: Vec<TypeExpr> },
-    OperatorSig { op: OpSig, params: Vec<Param>, ret: Option<TypeExpr>, throws: Vec<TypeExpr> },
+    FuncSig { name: String, params: Vec<Param>, ret: Option<TypeExpr>, throws: Vec<TypeExpr>, span: Span },
+    OperatorSig { op: OpSig, params: Vec<Param>, ret: Option<TypeExpr>, throws: Vec<TypeExpr>, span: Span },
+}
+
+impl TraitItem {
+    /// Where it is declared: its `def` or `operator`.
+    pub fn span(&self) -> Span {
+        match self {
+            TraitItem::FuncSig { span, .. } | TraitItem::OperatorSig { span, .. } => *span,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -464,6 +475,8 @@ pub struct ExternFn {
     pub name: String,
     pub params: Vec<Param>,
     pub ret: Option<TypeExpr>,
+    /// where it is declared (its `fn`)
+    pub span: Span,
 }
 
 #[derive(Debug, Clone)]

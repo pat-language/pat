@@ -40,7 +40,8 @@ parse check of its examples.
   either keeps its own quotes (`r'a"b'`). Int and float literals keep their
   spelling (`0xFF`, `1_000`, `1e-9`).
 - Comments are kept: an own-line comment stays on its own line, before
-  the next statement, at the block's indentation; a comment after code
+  the next statement, field, variant or signature (of a trait or an
+  `extern` block), at the block's indentation; a comment after code
   stays on that line, two spaces after the code. Comments directly above
   a definition (no blank line between) stay attached to it: the blank
   line that separates definitions goes above them.

@@ -122,6 +122,7 @@ fn format_with(src: &str, complete_docs: bool) -> Result<String, String> {
         after_doc: false,
         complete_docs,
         blank: src.lines().map(|l| l.trim().is_empty()).collect(),
+        own_line: src.lines().map(|l| l.trim_start().starts_with('#')).collect(),
     };
     p.print_module(&module);
     Ok(p.out)
@@ -148,6 +149,8 @@ struct Printer {
     complete_docs: bool,
     /// per source line (0-based): blank?
     blank: Vec<bool>,
+    /// per source line (0-based): a comment alone?
+    own_line: Vec<bool>,
 }
 
 const INDENT: &str = "    ";
@@ -803,17 +806,11 @@ impl Printer {
     fn stmt_end(&self, src_line: usize, next_line: usize) -> usize {
         // the last statement of a block has no next line: the file's end
         let mut end = next_line.saturating_sub(1).min(self.blank.len()).max(src_line);
-        let comment_only = |l: usize| self.comments.iter().any(|c| c.line == l && c.col == 1 + self.indent_of(l));
+        let comment_only = |l: usize| self.own_line.get(l - 1).copied().unwrap_or(false);
         while end > src_line && (self.blank.get(end - 1).copied().unwrap_or(true) || comment_only(end)) {
             end -= 1;
         }
         end
-    }
-
-    /// The column (0-based) where a comment-only line's text starts, as
-    /// recorded by the lexer: the comment's own column minus one.
-    fn indent_of(&self, line: usize) -> usize {
-        self.comments.iter().find(|c| c.line == line).map(|c| c.col - 1).unwrap_or(usize::MAX)
     }
 
     /// A statement whose value can be exploded: one line when it fits
@@ -1334,13 +1331,15 @@ impl Printer {
             StmtKind::Extern { abi, fns } => {
                 let header = format!("extern \"{}\":", escape_str(abi, false));
                 self.stmt_line(indent, line, &header);
-                for f in fns {
+                for (i, f) in fns.iter().enumerate() {
                     let mut t = format!("fn {}({})", f.name, self.params(&f.params));
                     if let Some(r) = &f.ret {
                         let _ = write!(t, " -> {}", fmt_type(r));
                     }
-                    self.line(indent + 1, &t);
+                    let next = fns.get(i + 1).map_or(end_line, |n| n.span.line);
+                    self.member_line(indent + 1, f.span.line, next, &t);
                 }
+                self.flush_comments(end_line, (indent + 1) * 4 + 1, indent + 1);
             }
             StmtKind::Unsafe { body } => {
                 self.header_then_block(indent, line, "unsafe:", body, end_line);
@@ -1422,14 +1421,13 @@ impl Printer {
     }
 
     fn print_class(&mut self, c: &ClassDef, indent: usize, line: usize, end_line: usize) {
-        for d in &c.decorators {
-            self.stmt_line(indent, line, &self.decorator(d));
-        }
+        let line = self.decorators(&c.decorators, indent, line, "class");
         let header = format!("class {}{}:", c.name, fmt_type_params(&c.type_params));
         self.stmt_line(indent, line, &header);
         let shape = DocShape::of_names(c.fields.iter().map(|f| f.name.clone()).collect());
         self.doc_for(indent + 1, &c.doc, &shape, NameKind::Field);
-        for f in &c.fields {
+        let after = c.methods.first().map_or(end_line, |m| m.span.line);
+        for (i, f) in c.fields.iter().enumerate() {
             let mut s = String::new();
             if f.private {
                 s.push_str("private ");
@@ -1441,57 +1439,92 @@ impl Printer {
                 s.push_str(" = ");
                 s.push_str(&self.expr(d, Prec::Lambda));
             }
-            self.line(indent + 1, &s);
+            let next = c.fields.get(i + 1).map_or(after, |n| n.span.line);
+            self.member_line(indent + 1, f.span.line, next, &s);
         }
         self.print_members(&c.methods, indent + 1, end_line);
     }
 
     fn print_enum(&mut self, e: &EnumDef, indent: usize, line: usize, end_line: usize) {
-        for d in &e.decorators {
-            self.stmt_line(indent, line, &self.decorator(d));
-        }
+        let line = self.decorators(&e.decorators, indent, line, "enum");
         let header = format!("enum {}{}:", e.name, fmt_type_params(&e.type_params));
         self.stmt_line(indent, line, &header);
         let shape = DocShape::of_names(e.variants.iter().map(|v| v.name.clone()).collect());
         self.doc_for(indent + 1, &e.doc, &shape, NameKind::Variant);
-        for v in &e.variants {
-            if v.payload.is_empty() {
-                self.line(indent + 1, &v.name);
+        let after = e.methods.first().map_or(end_line, |m| m.span.line);
+        for (i, v) in e.variants.iter().enumerate() {
+            let t = if v.payload.is_empty() {
+                v.name.clone()
             } else {
-                let t = format!("{}({})", v.name, v.payload.iter().map(fmt_type).collect::<Vec<_>>().join(", "));
-                self.line(indent + 1, &t);
-            }
+                format!("{}({})", v.name, v.payload.iter().map(fmt_type).collect::<Vec<_>>().join(", "))
+            };
+            let next = e.variants.get(i + 1).map_or(after, |n| n.span.line);
+            self.member_line(indent + 1, v.span.line, next, &t);
         }
         self.print_members(&e.methods, indent + 1, end_line);
+    }
+
+    /// A class's or enum's decorators; the line of its header, which
+    /// starts with `keyword`.
+    fn decorators(&mut self, decorators: &[Decorator], indent: usize, line: usize, keyword: &str) -> usize {
+        for d in decorators {
+            self.stmt_line(indent, d.span.line, &self.decorator(d));
+        }
+        let Some(last) = decorators.last() else { return line };
+        let header = |l: &str| l.trim_start().strip_prefix(keyword).is_some_and(|r| r.starts_with([' ', '\t']));
+        self.src.lines().skip(last.span.line).position(header).map_or(line, |i| last.span.line + i + 1)
+    }
+
+    /// A member of a class, enum, trait or extern block written on one
+    /// line: a field, a variant, a signature. Its comments stay at it, the
+    /// one after its last source line too.
+    fn member_line(&mut self, indent: usize, line: usize, next_line: usize, text: &str) {
+        let end = self.stmt_end(line, next_line);
+        let shown = |c: &Comment| if c.text.is_empty() { "#".to_string() } else { format!("#{}", c.text) };
+        let at = |l: usize| self.comments[self.next_comment..].iter().find(|c| c.line == l);
+        let last = if end > line && at(line).is_none() { at(end).map(shown) } else { None };
+        match &last {
+            Some(c) => self.stmt_line(indent, line, &format!("{}  {}", text, c)),
+            None => self.stmt_line(indent, line, text),
+        }
+        // the comments inside a joined signature follow it
+        while let Some(c) = self.comments.get(self.next_comment).filter(|c| c.line <= end).cloned() {
+            self.next_comment += 1;
+            if c.line < end || last.is_none() {
+                self.line(indent, &shown(&c));
+            }
+        }
+        self.last_src_line = end;
     }
 
     /// Methods of a class/enum body: one blank line before each.
     fn print_members(&mut self, methods: &[Stmt], indent: usize, end_line: usize) {
         for (i, m) in methods.iter().enumerate() {
             let next_line = methods.get(i + 1).map(|n| n.span.line).unwrap_or(end_line);
-            self.flush_comments(m.span.line, indent * 4 + 1, indent);
-            self.blank();
+            self.separate_item(m.span.line, indent * 4 + 1, indent);
             self.print_stmt(m, indent, next_line);
         }
         self.flush_comments(end_line, indent * 4 + 1, indent);
     }
 
-    fn print_trait(&mut self, t: &TraitDef, indent: usize, line: usize, _end_line: usize) {
+    fn print_trait(&mut self, t: &TraitDef, indent: usize, line: usize, end_line: usize) {
         let header = format!("trait {}{}:", t.name, fmt_type_params(&t.type_params));
         self.stmt_line(indent, line, &header);
         let shape = DocShape::default();
         self.doc_for(indent + 1, &t.doc, &shape, NameKind::Param);
-        for item in &t.items {
+        for (i, item) in t.items.iter().enumerate() {
             let text = match item {
-                TraitItem::FuncSig { name, params, ret, throws } => {
+                TraitItem::FuncSig { name, params, ret, throws, .. } => {
                     format!("def {}({}){}", name, self.params(params), self.ret_throws(ret, throws))
                 }
-                TraitItem::OperatorSig { op, params, ret, throws } => {
+                TraitItem::OperatorSig { op, params, ret, throws, .. } => {
                     format!("operator {}({}){}", op.symbol(), self.params(params), self.ret_throws(ret, throws))
                 }
             };
-            self.line(indent + 1, &text);
+            let next = t.items.get(i + 1).map_or(end_line, |n| n.span().line);
+            self.member_line(indent + 1, item.span().line, next, &text);
         }
+        self.flush_comments(end_line, (indent + 1) * 4 + 1, indent + 1);
     }
 
     fn pattern(&mut self, p: &Pattern) -> String {
@@ -1919,6 +1952,36 @@ mod tests {
         assert_eq!(format_source(src).unwrap(), src);
         let src = "\"\"\"M.\"\"\"\n\nfrom std.task import par_map\n# a note\n\ndef f():\n    \"\"\"F.\"\"\"\n    pass\n";
         assert_eq!(format_source(src).unwrap(), src);
+    }
+
+    /// A comment in a class, enum, trait or extern block stays at its
+    /// field, variant or signature, a second formatting changes nothing.
+    #[test]
+    fn comments_stay_at_the_members_of_a_block() {
+        // the module docstring is its own, whatever another's text
+        let head = "# a file's header\n\n\"\"\"M.\"\"\"\n\n";
+        let method = "    def m(self) -> int:  # on m\n        \"\"\"M.\n\n        returns: one.\n        \"\"\"\n        return 1\n        # the end of m\n";
+        let block = |open: &str, doc: &str, a: &str, b: &str, tail: &str| {
+            format!(
+                "{head}# above\n{open}  # on the block\n{doc}    # the first's\n    # and more\n    {a}  # on a\n\n    # a group's\n\n    # before b\n    {b}\n    # after b\n{tail}    # the end\n\n# above x\nx = 1\n"
+            )
+        };
+        let methods = format!("\n    # above m\n{}", method);
+        for src in [
+            block("trait T:", "    \"\"\"T.\"\"\"\n", "def f(self) -> int throws ValueError", "operator +(self, o: int) -> Self", ""),
+            block("extern \"C\":", "", "fn abs(x: int32) -> int32", "fn labs(x: int) -> int", ""),
+            block("class C:", "    \"\"\"C.\n\n    a: the first.\n    b: the second.\n    \"\"\"\n", "a: int", "private b: int = 2", &methods),
+            block("@clone\nclass C:", "    \"\"\"C.\n\n    a: the first.\n    b: the second.\n    \"\"\"\n", "a: int", "b: int", ""),
+            block("enum E:", "    \"\"\"E.\n\n    A: the first.\n    B: the second.\n    \"\"\"\n", "A", "B(int)", &methods),
+        ] {
+            assert_eq!(format_source(&src).unwrap(), src);
+        }
+        // a signature written on several lines is joined, the comments
+        // inside it after it
+        let src = "\"\"\"M.\"\"\"\n\ntrait T:\n    \"\"\"T.\"\"\"\n    def f(\n        self,\n        a: int,  # inside\n    ) -> int\n    # before g\n    def g(\n        # its self\n        self,\n    )  # on g\n";
+        let want = "\"\"\"M.\"\"\"\n\ntrait T:\n    \"\"\"T.\"\"\"\n    def f(self, a: int) -> int\n    # inside\n    # before g\n    def g(self)  # on g\n    # its self\n";
+        assert_eq!(format_source(src).unwrap(), want);
+        assert_eq!(format_source(want).unwrap(), want);
     }
 
     /// The ```pat blocks of a Markdown file are formatted as snippets

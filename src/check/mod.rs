@@ -1276,6 +1276,7 @@ impl Checker {
                     ],
                     ret: Some(TypeExpr::Name("Self".into())),
                     throws: vec![],
+                    span: Span::default(),
                 }],
             });
             self.traits.push(trait_name.to_string());
@@ -1292,6 +1293,7 @@ impl Checker {
                     params: vec![Param { kind: ParamKind::SelfRef }],
                     ret: Some(TypeExpr::Name("Self".into())),
                     throws: vec![],
+                    span: Span::default(),
                 }],
             });
             self.traits.push(trait_name.to_string());

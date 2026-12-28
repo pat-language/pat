@@ -108,7 +108,8 @@ fn extract_doc(body: &mut Vec<Stmt>, docs: &mut std::collections::HashMap<String
         if let StmtKind::Expr { expr } = &first.kind {
             if let ExprKind::Str { value, .. } = &expr.kind {
                 let doc = value.clone();
-                docs.insert(doc.clone(), (expr.span.start, expr.span.end));
+                // the first of a text: the module docstring is its own
+                docs.entry(doc.clone()).or_insert((expr.span.start, expr.span.end));
                 body.remove(0);
                 return Some(doc);
             }
@@ -290,7 +291,7 @@ impl Parser {
     fn parse_docstring(&mut self) -> PResult<Option<String>> {
         if let TokenKind::StrLit { value, .. } = self.peek().clone() {
             let span = self.peek_span();
-            self.docs.insert(value.clone(), (span.start, span.end));
+            self.docs.entry(value.clone()).or_insert((span.start, span.end));
             self.bump();
             self.expect_newline()?;
             Ok(Some(value))
@@ -1090,6 +1091,7 @@ impl Parser {
                 methods.push(self.parse_method(span)?);
                 continue;
             }
+            let vspan = self.peek_span();
             let vname = self.expect_ident()?;
             let payload = if self.eat(&TokenKind::LParen) {
                 let mut types = Vec::new();
@@ -1110,7 +1112,7 @@ impl Parser {
                 Vec::new()
             };
             self.expect_newline()?;
-            variants.push(Variant { name: vname, payload });
+            variants.push(Variant { name: vname, payload, span: vspan });
         }
         self.expect(&TokenKind::Dedent, "end of block")?;
         Ok(Stmt {
@@ -1129,6 +1131,7 @@ impl Parser {
         let doc = self.parse_docstring()?;
         let mut items = Vec::new();
         while !self.at(&TokenKind::Dedent) && !self.at_eof() {
+            let ispan = self.peek_span();
             if self.at_kw(Keyword::Def) {
                 self.bump();
                 let iname = self.expect_ident()?;
@@ -1138,7 +1141,7 @@ impl Parser {
                 let ret = if self.eat(&TokenKind::Arrow) { Some(self.parse_return_type()?) } else { None };
                 let throws = self.parse_throws_clause()?;
                 self.expect_newline()?;
-                items.push(TraitItem::FuncSig { name: iname, params, ret, throws });
+                items.push(TraitItem::FuncSig { name: iname, params, ret, throws, span: ispan });
             } else if self.at_kw(Keyword::Operator) {
                 self.bump();
                 let op = self.parse_operator()?;
@@ -1148,7 +1151,7 @@ impl Parser {
                 let ret = if self.eat(&TokenKind::Arrow) { Some(self.parse_return_type()?) } else { None };
                 let throws = self.parse_throws_clause()?;
                 self.expect_newline()?;
-                items.push(TraitItem::OperatorSig { op, params, ret, throws });
+                items.push(TraitItem::OperatorSig { op, params, ret, throws, span: ispan });
             } else {
                 return Err(self.err("expected a method or operator signature in trait"));
             }
@@ -1478,6 +1481,7 @@ impl Parser {
         self.expect(&TokenKind::Indent, "indented block")?;
         let mut fns = Vec::new();
         while !self.at(&TokenKind::Dedent) && !self.at_eof() {
+            let fspan = self.peek_span();
             // `fn` is reserved here (an identifier elsewhere)
             match self.peek() {
                 TokenKind::Ident(n) if n == "fn" => {
@@ -1503,7 +1507,7 @@ impl Parser {
             self.expect(&TokenKind::RParen, "')'")?;
             let ret = if self.eat(&TokenKind::Arrow) { Some(self.parse_return_type()?) } else { None };
             self.expect_newline()?;
-            fns.push(ExternFn { name, params, ret });
+            fns.push(ExternFn { name, params, ret, span: fspan });
         }
         self.expect(&TokenKind::Dedent, "end of block")?;
         Ok(Stmt { kind: StmtKind::Extern { abi, fns }, span })
