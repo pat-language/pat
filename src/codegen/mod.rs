@@ -1014,7 +1014,7 @@ pub(crate) fn std_module_table() -> &'static std::collections::HashMap<String, s
             ("future", &["spawn_blocking"]),
             ("task", &["Channel", "yield_now"]),
             ("gpu", &["coop_load", "coop_load_t", "coop_mat", "coop_mul_add", "coop_store", "CoopMat", "kernel"]),
-            ("ptr", &["alloc", "offset_of", "ptr_at", "size_of", "static_alloc"]),
+            ("ptr", &["alloc", "offset_of", "ptr_at", "ptr_of", "size_of", "static_alloc"]),
             ("dataframe", &["read_parquet", "write_parquet"]),
             ("plot", &["newick"]),
             // `http_get` is std.http's, and std.net's as before
@@ -4250,28 +4250,8 @@ pub(crate) fn global_tables(stmts: &[crate::mir::MirStmt], top: &[crate::mir::Mi
     }
     let known = constants(top);
     let texts = TextFuncs::new(stmts);
-    let mut strs: HashMap<&str, &str> = HashMap::new();
-    let mut cands: HashMap<String, (usize, GlobalTable)> = HashMap::new();
-    for (at, s) in top.iter().enumerate() {
-        match &s.kind {
-            MirStmtKind::Let { mutable: false, name, value } if bound.get(name) == Some(&1) => {
-                if let crate::mir::MirExprKind::Str(text) = &value.kind {
-                    strs.insert(name, text);
-                }
-                let table = table_of(value, &|n| known.get(n).filter(|(i, _)| *i < at).map(|(_, e)| e));
-                if let Some(t) = table.or_else(|| texts.table(value, &strs)) {
-                    cands.insert(name.clone(), (at, t));
-                }
-            }
-            // a text's constant by another name (`TITLE = NAME`)
-            MirStmtKind::BorrowRef { mutable: false, from, to } | MirStmtKind::Move { mutable: false, from, to } if bound.get(to) == Some(&1) => {
-                if let Some(text) = strs.get(from.as_str()).copied() {
-                    strs.insert(to, text);
-                }
-            }
-            _ => {}
-        }
-    }
+    let mut cands = table_candidates(top, &bound, &known, &texts, TABLE_MAX_BYTES).0;
+    cands.retain(|_, (_, t)| t.len > 0);
     if cands.is_empty() {
         return HashMap::new();
     }
@@ -4351,6 +4331,110 @@ pub(crate) fn global_tables(stmts: &[crate::mir::MirStmt], top: &[crate::mir::Mi
     out
 }
 
+/// The top level's bindings to a constant table (global_tables) of at most
+/// `most` bytes, an empty one among them, each with its statement's place;
+/// and its constant texts.
+fn table_candidates<'a>(
+    top: &'a [crate::mir::MirStmt],
+    bound: &std::collections::HashMap<String, usize>,
+    known: &std::collections::HashMap<String, (usize, crate::mir::MirExpr)>,
+    texts: &TextFuncs,
+    most: usize,
+) -> (std::collections::HashMap<String, (usize, GlobalTable)>, std::collections::HashMap<&'a str, &'a str>) {
+    use crate::mir::MirStmtKind;
+    use std::collections::HashMap;
+    let mut strs: HashMap<&str, &str> = HashMap::new();
+    let mut cands: HashMap<String, (usize, GlobalTable)> = HashMap::new();
+    for (at, s) in top.iter().enumerate() {
+        match &s.kind {
+            MirStmtKind::Let { mutable: false, name, value } if bound.get(name) == Some(&1) => {
+                if let crate::mir::MirExprKind::Str(text) = &value.kind {
+                    strs.insert(name, text);
+                }
+                let table = table_of(value, &|n| known.get(n).filter(|(i, _)| *i < at).map(|(_, e)| e), most);
+                if let Some(t) = table.or_else(|| texts.table(value, &strs, most)) {
+                    cands.insert(name.clone(), (at, t));
+                }
+            }
+            // a text's constant by another name (`TITLE = NAME`)
+            MirStmtKind::BorrowRef { mutable: false, from, to } | MirStmtKind::Move { mutable: false, from, to } if bound.get(to) == Some(&1) => {
+                if let Some(text) = strs.get(from.as_str()).copied() {
+                    strs.insert(to, text);
+                }
+            }
+            _ => {}
+        }
+    }
+    (cands, strs)
+}
+
+/// The call `table_addresses` makes of a `ptr_of(NAME)`: the name, a string.
+pub(crate) const TABLE_PTR: &str = "__table_ptr";
+
+/// Every `ptr_of(NAME)` (std.ptr) of the program made the call of
+/// TABLE_PTR, and the memory of the table it names, whatever its size, noted
+/// in the module. An empty one has room for a value, zeros, for an address
+/// of its own. The checker keeps the argument to a binding without `var`
+/// of the top level: here its value is a constant one.
+pub(crate) fn table_addresses(m: &mut crate::mir::MirModule, types: Option<&crate::check::ExprTypes>) -> Result<(), (String, crate::lexer::Span)> {
+    use crate::check::Type;
+    use crate::mir::{MirExpr, MirExprKind as K};
+    let Some(calls) = types.map(|t| &t.table_ptrs).filter(|c| !c.is_empty()) else { return Ok(()) };
+    let named = |e: &MirExpr| match &e.kind {
+        K::Call { func, args, .. } if calls.contains(&e.span) && matches!(&func.kind, K::Name(f) if f == "ptr_of") => match args.as_slice() {
+            [MirExpr { kind: K::Name(n), .. }] => Some(n.clone()),
+            _ => None,
+        },
+        _ => None,
+    };
+    let mut asked: Vec<(String, crate::lexer::Span)> = Vec::new();
+    crate::mir_expr::each_expr(m, &mut |e| asked.extend(named(e).map(|n| (n, e.span))));
+    let mut tables: std::collections::HashMap<String, Vec<u8>> = Default::default();
+    {
+        let mut bound = std::collections::HashMap::new();
+        for s in &m.stmts {
+            top_bindings(s, &mut |n| *bound.entry(n.to_string()).or_default() += 1);
+        }
+        let (lists, strs) = table_candidates(&m.stmts, &bound, &constants(&m.stmts), &TextFuncs::or_builtin(&m.stmts), STATIC_BYTES_MAX as usize);
+        for (n, at) in asked {
+            let (mut bytes, width) = match (lists.get(&n), strs.get(n.as_str())) {
+                (Some((_, t)), _) => (t.bytes.clone(), t.width),
+                (None, Some(text)) => (text.as_bytes().to_vec(), 1),
+                (None, None) => {
+                    let shown = crate::interp::shown_name(&n);
+                    if !bound.contains_key(&n) {
+                        return Err((format!("`ptr_of({0})`: `{0}` is of an earlier input: take a table's address in the input that binds it", shown), at));
+                    }
+                    return Err((
+                        format!(
+                            "`ptr_of({0})`: `{0}` is no constant table, its value is made while the program runs\n  help: a table is bound once, by a statement of the module's top level itself, to a list of constant numbers, bools or chars (or one repeated: `[0] * 64`), a string literal, `list(\"...\")`, `encode_utf8(\"...\")`, `embed_str(\"path\")` or `embed_bytes(\"path\")`",
+                            shown
+                        ),
+                        at,
+                    ));
+                }
+            };
+            if bytes.is_empty() {
+                bytes = vec![0; width as usize];
+            }
+            tables.insert(n, bytes);
+        }
+    }
+    fn rewrite(e: &mut MirExpr, named: &dyn Fn(&MirExpr) -> Option<String>) {
+        if let Some(n) = named(e) {
+            let K::Call { func, args, .. } = &mut e.kind else { unreachable!() };
+            func.kind = K::Name(TABLE_PTR.to_string());
+            args[0].kind = K::Str(n);
+            args[0].ty = Some(Type::Str);
+            return;
+        }
+        e.children_mut().into_iter().for_each(|c| rewrite(c, named));
+    }
+    crate::mir_expr::each_expr_mut(m, &mut |e| rewrite(e, &named));
+    m.tables = tables;
+    Ok(())
+}
+
 /// Each name a top-level statement binds, in its nested blocks too.
 fn top_bindings(s: &crate::mir::MirStmt, f: &mut dyn FnMut(&str)) {
     use crate::mir::{MirExprKind as E, MirStmtKind as K};
@@ -4392,13 +4476,18 @@ fn top_bindings(s: &crate::mir::MirStmt, f: &mut dyn FnMut(&str)) {
 }
 
 /// A list literal's table, or a repeated one's (`[7] * 64`), when its
-/// elements are constant (global_tables).
-fn table_of<'a>(value: &crate::mir::MirExpr, known: &dyn Fn(&str) -> Option<&'a crate::mir::MirExpr>) -> Option<GlobalTable> {
+/// elements are constant and take at most `most` bytes (global_tables).
+fn table_of<'a>(value: &crate::mir::MirExpr, known: &dyn Fn(&str) -> Option<&'a crate::mir::MirExpr>, most: usize) -> Option<GlobalTable> {
     use crate::check::Type;
     use crate::mir::MirExprKind as K;
     let (elems, times) = match &value.kind {
         K::List(elems) => (elems, 1),
         K::Call { func, args, .. } if matches!(&func.kind, K::Name(f) if f.starts_with("__list_repeat__")) && args.len() == 2 => match (&args[0].kind, fold(&args[1], known)?.kind) {
+            (K::List(elems), K::Int(n)) => (elems, usize::try_from(n).ok()?),
+            _ => return None,
+        },
+        // (as the interpreter's MIR has it)
+        K::BinOp { op: crate::ast::BinOp::Mul, l, r } => match (&l.kind, fold(r, known)?.kind) {
             (K::List(elems), K::Int(n)) => (elems, usize::try_from(n).ok()?),
             _ => return None,
         },
@@ -4411,7 +4500,7 @@ fn table_of<'a>(value: &crate::mir::MirExpr, known: &dyn Fn(&str) -> Option<&'a 
     }
     let (repr, width) = ptr_elem(t).ok()?;
     let len = elems.len().checked_mul(times)?;
-    if len == 0 || len > TABLE_MAX_BYTES / width as usize {
+    if len > most / width as usize {
         return None;
     }
     let mut bytes = Vec::with_capacity(len * width as usize);
@@ -4443,6 +4532,21 @@ impl TextFuncs {
         TextFuncs(own)
     }
 
+    /// Those, and the interpreter's own functions of these names, where the
+    /// program has no library: the ones nothing of the program's hides.
+    fn or_builtin(stmts: &[crate::mir::MirStmt]) -> TextFuncs {
+        use crate::mir::MirStmtKind as S;
+        let mut own = vec!["__list_from__str_char", "list", "encode_utf8", "__embed_bytes"];
+        own.retain(|n| {
+            !stmts.iter().any(|s| match &s.kind {
+                S::FuncDef(f) => f.name == *n && !f.body.stmts.first().is_some_and(|b| library_index_of_file(b.span.file).is_some()),
+                S::Extern { fns, .. } => fns.iter().any(|f| f.name == *n),
+                _ => false,
+            })
+        });
+        TextFuncs(own)
+    }
+
     /// The function a call names and its argument, when it is one of them.
     fn of<'a>(&self, e: &'a crate::mir::MirExpr) -> Option<(&'static str, &'a crate::mir::MirExpr)> {
         use crate::mir::MirExprKind as K;
@@ -4453,7 +4557,7 @@ impl TextFuncs {
 
     /// The table of a text's elements (global_tables): the call's argument
     /// is a string literal, or a constant bound to one (`strs`).
-    fn table(&self, value: &crate::mir::MirExpr, strs: &std::collections::HashMap<&str, &str>) -> Option<GlobalTable> {
+    fn table(&self, value: &crate::mir::MirExpr, strs: &std::collections::HashMap<&str, &str>, most: usize) -> Option<GlobalTable> {
         use crate::check::Type;
         use crate::mir::MirExprKind as K;
         let (func, arg) = self.of(value)?;
@@ -4472,7 +4576,7 @@ impl TextFuncs {
             _ => (Type::Char, text.chars().flat_map(|c| (c as i64).to_le_bytes()).collect()),
         };
         let (repr, width) = ptr_elem(&elem).ok()?;
-        if bytes.len() > TABLE_MAX_BYTES {
+        if bytes.len() > most {
             return None;
         }
         let len = bytes.len() as i64 / width;

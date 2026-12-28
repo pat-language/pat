@@ -67,6 +67,9 @@ pub struct MirModule<E = MirExpr> {
     pub stmts: Vec<MirStmt<E>>,
     /// The `@kernel` functions' WGSL source, by name (src/mir_wgsl.rs).
     pub kernels: std::collections::HashMap<String, String>,
+    /// The memory of the constant tables whose address `ptr_of` takes, by
+    /// their names (codegen::table_addresses).
+    pub tables: std::collections::HashMap<String, Vec<u8>>,
 }
 
 /// A scope: statements plus the statically computed drop list (owned
@@ -189,7 +192,7 @@ pub struct MirEnum<E = MirExpr> {
 
 impl<E> Default for MirModule<E> {
     fn default() -> Self {
-        MirModule { doc: None, stmts: Vec::new(), kernels: Default::default() }
+        MirModule { doc: None, stmts: Vec::new(), kernels: Default::default(), tables: Default::default() }
     }
 }
 
@@ -387,7 +390,7 @@ pub fn lower_typed_with_globals(module: &HirModule, types: Option<&crate::check:
     }
     crate::phase_time("mir: statements", t0);
     let t0 = std::time::Instant::now();
-    let mut out = typed(MirModule { doc: module.doc.clone(), stmts, kernels: Default::default() }, types, &l.type_instances, &l.temp_types);
+    let mut out = typed(MirModule { doc: module.doc.clone(), stmts, kernels: Default::default(), tables: Default::default() }, types, &l.type_instances, &l.temp_types);
     crate::phase_time("mir: types", t0);
     if let Some(types) = types {
         crate::codegen::set_c_layouts(&types.c_layouts);
@@ -419,7 +422,7 @@ pub fn lower_typed_with_globals(module: &HirModule, types: Option<&crate::check:
         for f in std::mem::take(&mut l.lifted) {
             more.push(MirStmt { kind: MirStmtKind::FuncDef(f), span: Span::default() });
         }
-        out.stmts.extend(typed(MirModule { doc: None, stmts: more, kernels: Default::default() }, types, &l.type_instances, &l.temp_types).stmts);
+        out.stmts.extend(typed(MirModule { doc: None, stmts: more, kernels: Default::default(), tables: Default::default() }, types, &l.type_instances, &l.temp_types).stmts);
     }
     crate::phase_time("mir: library instances", t0);
     let t0 = std::time::Instant::now();
@@ -452,6 +455,7 @@ pub fn lower_typed_with_globals(module: &HirModule, types: Option<&crate::check:
     if let Some(t) = types {
         crate::type_desc::rewrite(&mut out, t);
     }
+    crate::codegen::table_addresses(&mut out, types).map_err(|(message, at)| Unsupported { message, at: Some(at) })?;
     // the @kernel functions become WGSL (their FuncDefs leave the module)
     crate::mir_wgsl::emit(&mut out)?;
     crate::phase_time("mir: library rewrite", t0);

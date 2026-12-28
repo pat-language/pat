@@ -77,7 +77,7 @@ definition may replace one, take the decorators and do not check them.
 | `print`; a `raise`, whose error is a box | the panics: what one does is outside the promise, the text it computes (`panic(f"…")`) is not |
 | keeping one more reference to a box (`b = a`, a field given to a variable), a text's literal | reading and writing scalar fields of a parameter, its methods, `len(xs)`, `xs[i]` of scalars |
 | `append` and what else may make a container larger; `xs[i] = v` in a list, which releases what was there | `TABLE[i]`, `len(TABLE)`, `for x in TABLE` of a constant table (spec/style.md, "Globals") |
-| `alloc`, `p.resize`, `p.free` of std.ptr | `p[i]`, `p.offset(n)`, the volatile accesses, the fields of a `@c_layout` class, the regions of `static_alloc` |
+| `alloc`, `p.resize`, `p.free` of std.ptr | `p[i]`, `p.offset(n)`, the volatile accesses, the fields of a `@c_layout` class, `ptr_of(TABLE)`, the regions of `static_alloc` |
 | a module variable that holds a box | a module variable of a scalar type or a `ptr[T]` |
 
 An allocator is `@no_alloc` alone, and may panic:

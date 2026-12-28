@@ -2050,6 +2050,38 @@ resize and SIGINT when ^C is typed.
     `RuntimeError` in the interpreter
   - without an operating system its address is the link's
     (spec/tooling.md)
+- `ptr_of(TABLE) -> ptr[T]`, inside `unsafe` — the address of a module's
+  constant table, where the program has it: nothing is copied, and every
+  call gives the same address.
+
+  ```pat
+  from std.ptr import ptr_of
+
+  FONT: list[uint8] = [0x18, 0x3C, 0x66, 0x7E]
+  HELLO = "hello\n"
+
+  def main():
+      """Print a byte of each table."""
+      unsafe:
+          print(ptr_of(FONT)[1], ptr_of(HELLO)[0])
+  ```
+
+  - `TABLE` is the name of a binding without `var`, made once by a
+    statement of a module's top level itself, to a constant value: a list of
+    constant expressions (spec/style.md, "Globals") or one repeated
+    (`[0] * 64`), a string literal, `list("…")`, `encode_utf8("…")`,
+    `embed_str("path")` or `embed_bytes("path")`, of any size, or another
+    name of such a string. Any other argument is a compile error that says
+    why
+  - `T` is the list's element type: `int`, `float`, `bool`, `char`,
+    `float32` or an integer of a fixed width, each at its width in memory
+    (above). A string gives a `ptr[uint8]` to its UTF-8 bytes,
+    `TABLE.byte_len()` of them
+  - the address is a multiple of 8. An empty table has one too, not null,
+    with nothing to read there
+  - the table is there from the start to the end of the program, ahead of
+    its own statement too. A write to it, `free` and `resize` are undefined
+    behaviour
 - `@c_layout class C` — a C structure in memory: its fields at the places
   the C compiler of the target gives them, each at a multiple of its own
   alignment, the size a multiple of the largest one. A `ptr[C]` reaches it,

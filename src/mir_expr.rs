@@ -255,6 +255,83 @@ pub fn untyped_census(m: &crate::mir::MirModule) -> std::collections::BTreeMap<S
     census(m, &mut |x| x.ty.is_none(), false)
 }
 
+/// Every expression a statement of the module holds, whole: its parts are
+/// `children_mut`'s.
+pub fn each_expr_mut(m: &mut crate::mir::MirModule, f: &mut dyn FnMut(&mut MirExpr)) {
+    for s in m.stmts.iter_mut() {
+        stmt_mut(s, f);
+    }
+}
+
+fn block_mut(b: &mut crate::mir::MirBlock, f: &mut dyn FnMut(&mut MirExpr)) {
+    for s in b.stmts.iter_mut() {
+        stmt_mut(s, f);
+    }
+}
+
+fn stmt_mut(s: &mut crate::mir::MirStmt, f: &mut dyn FnMut(&mut MirExpr)) {
+    use crate::mir::MirStmtKind as K;
+    match &mut s.kind {
+        K::Let { value, .. } | K::LetUnwrap { value, .. } | K::Raise { value } | K::Expr { expr: value } => f(value),
+        K::Assign { target, value } | K::AugAssign { target, value, .. } => {
+            f(target);
+            f(value);
+        }
+        K::Assert { test, msg } => {
+            f(test);
+            if let Some(m) = msg {
+                f(m);
+            }
+        }
+        K::Return { value } | K::Panic { msg: value } => {
+            if let Some(v) = value {
+                f(v);
+            }
+        }
+        K::If { cond, body, elifs, orelse } => {
+            f(cond);
+            block_mut(body, f);
+            for (c, b) in elifs.iter_mut() {
+                f(c);
+                block_mut(b, f);
+            }
+            if let Some(b) = orelse {
+                block_mut(b, f);
+            }
+        }
+        K::While { cond, body } | K::For { iter: cond, body, .. } => {
+            f(cond);
+            block_mut(body, f);
+        }
+        K::Try { body, handlers, orelse, finally } => {
+            block_mut(body, f);
+            for h in handlers.iter_mut() {
+                block_mut(&mut h.body, f);
+            }
+            if let Some(b) = orelse {
+                block_mut(b, f);
+            }
+            if let Some(b) = finally {
+                block_mut(b, f);
+            }
+        }
+        K::Block { block: b } | K::Unsafe { body: b } => block_mut(b, f),
+        K::FuncDef(d) => block_mut(&mut d.body, f),
+        K::OperatorDef { body, .. } => block_mut(body, f),
+        K::ClassDef(c) => {
+            for s in c.methods.iter_mut() {
+                stmt_mut(s, f);
+            }
+        }
+        K::EnumDef(e) => {
+            for s in e.methods.iter_mut() {
+                stmt_mut(s, f);
+            }
+        }
+        _ => {}
+    }
+}
+
 /// Every expression of a module (nested ones included), the generic
 /// definitions as written left out.
 pub fn each_expr(m: &crate::mir::MirModule, f: &mut dyn FnMut(&MirExpr)) {

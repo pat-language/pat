@@ -163,6 +163,7 @@ pub const BUILTIN_PARAMS: &[(&str, &[&str])] = &[
     ("py_eval_array", &["expr"]),
     ("alloc", &["n"]),
     ("ptr_at", &["a"]),
+    ("ptr_of", &["table"]),
     ("static_alloc", &["n", "align"]),
     ("size_of", &["cls"]),
     ("offset_of", &["cls", "field"]),

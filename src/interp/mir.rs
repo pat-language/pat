@@ -54,6 +54,7 @@ impl Interp {
     /// global environment, then call `main()` if defined. Globals are
     /// not dropped (they live for the whole program).
     pub fn run_mir(&mut self, module: &MirModule) -> InterpResult<()> {
+        self.tables = module.tables.clone();
         let globals = self.globals.clone();
         // the declarations first: the lifted lambdas, and (for a program
         // with a pure-pat std module appended, e.g. std.dataframe) the
@@ -130,6 +131,10 @@ impl Interp {
     /// statement. Globals are not dropped: snippet bindings persist for
     /// the whole session.
     pub fn run_mir_snippet(&mut self, module: &MirModule) -> InterpResult<Option<Value>> {
+        for (n, bytes) in &module.tables {
+            self.tables.insert(n.clone(), bytes.clone());
+            self.ptr_tables.remove(n);
+        }
         let globals = self.globals.clone();
         // define the snippet's functions first: a lifted lambda function
         // is appended after the snippet's statements but referenced by
@@ -1091,6 +1096,10 @@ impl Interp {
                     // a `static_alloc` (codegen::static_regions)
                     if let Some((bytes, align, _)) = crate::codegen::static_region(expr) {
                         return self.ptr_static(expr.ty.as_ref(), bytes as usize, align as usize);
+                    }
+                    // `ptr_of(NAME)` (codegen::table_addresses)
+                    if let (crate::codegen::TABLE_PTR, [crate::mir::MirExpr { kind: MirExprKind::Str(t), .. }]) = (name.as_str(), args.as_slice()) {
+                        return self.ptr_table(expr.ty.as_ref(), t);
                     }
                     // a `@c_layout` class's field, a copy of one (src/c_layout.rs)
                     if let (crate::c_layout::PTR_FIELD | crate::c_layout::PTR_FIELD_PACKED | crate::c_layout::PTR_COPY, [p, i, n]) = (name.as_str(), args.as_slice()) {

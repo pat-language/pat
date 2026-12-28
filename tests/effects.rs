@@ -66,9 +66,10 @@ fn judge(file: &PathBuf, functions: &[String]) -> Vec<(String, String)> {
 const HEAD: &str = r#""""Functions to judge."""
 
 from std.math import sin, sqrt
-from std.ptr import alloc, ptr_at, static_alloc
+from std.ptr import alloc, ptr_at, ptr_of, static_alloc
 
 TABLE: list[int] = [1, 2, 3, 4]
+TEXT = "text"
 REGION: ptr[uint8] = static_alloc(64)
 N = 10
 var count = 0
@@ -250,6 +251,8 @@ const CASES: &[(&str, &str, &str, &str)] = &[
     ("swap", "return a.swap_bytes()", "", ""),
     ("swap_x", "return int(x.swap_bytes()) + 1", "", ""),
     ("swap_range", "return (a & 1).swap_bytes() + 1", "", "`+` can overflow (`a.wrapping_add(b)` wraps, `a.checked_add(b)` gives an Option)"),
+    ("ptr_of", "unsafe:\n        return ptr_of(TABLE)[2] + int(ptr_of(TEXT)[0])", "", "`+` can overflow (`a.wrapping_add(b)` wraps, `a.checked_add(b)` gives an Option)"),
+    ("ptr_of_text", "unsafe:\n        return int(ptr_of(TEXT)[0]) + 1", "", ""),
     ("ptr_u64", "unsafe:\n        p2: ptr[int] = ptr_at(u)\n        return p2.read_volatile(0)", "", ""),
     ("u8bad", "return int(uint8(a))", "", "`uint8(...)` can overflow: its argument is not known to fit"),
     ("guard", "if a < 100:\n        return a + 1\n    return 0", "", ""),

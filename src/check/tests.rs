@@ -2484,6 +2484,31 @@ fn never_is_the_result_of_what_does_not_return() {
     }
 }
 
+/// `ptr_of(TABLE)`: a top-level binding without `var`, of a type laid out
+/// as data, inside `unsafe`.
+#[test]
+fn ptr_of_takes_a_table_of_the_module() {
+    const HEAD: &str = "from std.ptr import ptr_of\nXS = [1, 2]\nvar VS = [1]\nTEXTS = [\"a\"]\nN = 3\nHELLO = \"hello\"\nNONE = []\n";
+    let program = |body: &str| format!("{}def main():\n    unsafe:\n        {}\n", HEAD, body);
+    for body in ["p: ptr[int] = ptr_of(XS)", "p: ptr[uint8] = ptr_of(HELLO)", "p = ptr_of[int](XS)"] {
+        assert!(check_src(&program(body)).is_ok(), "{}: {:?}", body, check_src(&program(body)));
+    }
+    for (body, want) in [
+        ("p = ptr_of(VS)", "`VS` is a `var`, whose value changes while the program runs"),
+        ("p = ptr_of(TEXTS)", "a list of str is no table in memory"),
+        ("p = ptr_of(N)", "`N` is of type int, not a list or a str"),
+        ("ys = [1]\n        p = ptr_of(ys)", "`ys` is no binding of a module's top level"),
+        ("p = ptr_of([1])", "`ptr_of` takes the name of a constant table of a module"),
+        ("p = ptr_of(XS, 1)", "`ptr_of` takes one argument"),
+        ("p: ptr[uint8] = ptr_of(XS)", "expected uint8, found int"),
+    ] {
+        let err = check_src(&program(body)).unwrap_err();
+        assert!(err.contains(want), "{}: {}", body, err);
+    }
+    let err = check_src(&format!("{}def main():\n    p = ptr_of(XS)\n", HEAD)).unwrap_err();
+    assert!(err.contains("`ptr_of` works on raw memory: call it inside an `unsafe` block"), "{}", err);
+}
+
 /// `K.wrapping(x)` takes one integer, of any type, and is on the integer
 /// types only; `ptr_at` takes an int or a uint64.
 #[test]

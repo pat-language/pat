@@ -1204,6 +1204,10 @@ pub struct Interp {
     ptr_blocks: HashMap<usize, usize>,
     /// the addresses `static_alloc` gave: no `free` or `resize` takes one
     ptr_statics: std::collections::HashSet<usize>,
+    /// the tables whose address the program takes (codegen::table_addresses):
+    /// their data, and the address of the ones asked for
+    tables: HashMap<String, Vec<u8>>,
+    ptr_tables: HashMap<String, usize>,
     /// The `var T` params the last returning function rebound: the
     /// function, and each param's position and final value (written back
     /// to the call's argument place)
@@ -1257,6 +1261,8 @@ impl Interp {
             ptr_boxes: std::collections::BTreeMap::new(),
             ptr_blocks: HashMap::new(),
             ptr_statics: std::collections::HashSet::new(),
+            tables: HashMap::new(),
+            ptr_tables: HashMap::new(),
             var_out: None,
             gen_yielders: Vec::new(),
             id: NEXT_INTERP_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
@@ -1605,6 +1611,8 @@ impl Interp {
         def("alloc", Value::Builtin("alloc".into(), builtins::bi_ptr_untyped));
         def("ptr_at", Value::Builtin("ptr_at".into(), builtins::bi_ptr_untyped));
         def("static_alloc", Value::Builtin("static_alloc".into(), builtins::bi_ptr_untyped));
+        def("ptr_of", Value::Builtin("ptr_of".into(), builtins::bi_ptr_untyped));
+        def(crate::codegen::TABLE_PTR, Value::Builtin(crate::codegen::TABLE_PTR.into(), builtins::bi_ptr_untyped));
         for f in ["size_of", "offset_of", crate::c_layout::PTR_FIELD, crate::c_layout::PTR_FIELD_PACKED, crate::c_layout::PTR_COPY] {
             def(f, Value::Builtin(f.into(), builtins::bi_ptr_untyped));
         }

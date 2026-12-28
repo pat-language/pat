@@ -167,6 +167,21 @@ impl Interp {
         self.ptr_new(t, p as usize)
     }
 
+    /// `ptr_of`: a constant table's memory, made at the first call and kept
+    /// for the process, as `static_alloc`'s.
+    pub(crate) fn ptr_table(&mut self, t: Option<&Type>, name: &str) -> InterpResult<Value> {
+        if let Some(a) = self.ptr_tables.get(name) {
+            return self.ptr_new(t, *a);
+        }
+        let bytes = self.tables.get(name).cloned().unwrap_or_default();
+        let p = self.ptr_static(t, bytes.len().max(1), 8)?;
+        if let Value::Ptr(p) = &p {
+            unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), p.addr() as *mut u8, bytes.len()) };
+            self.ptr_tables.insert(name.to_string(), p.addr());
+        }
+        Ok(p)
+    }
+
     /// The box elements' table entries of a block dropped.
     fn ptr_boxes_purge(&mut self, addr: usize, bytes: usize) {
         let keys: Vec<usize> = self.ptr_boxes.range(addr..addr.saturating_add(bytes)).map(|(k, _)| *k).collect();
@@ -413,7 +428,7 @@ impl Interp {
     /// Memory of `static_alloc` is the program's to its end.
     fn ptr_not_static(&self, addr: usize, method: &str) -> InterpResult<()> {
         if self.ptr_statics.contains(&addr) {
-            return Err(Signal::Panic(exception("RuntimeError", &format!("ptr.{}: this memory is static_alloc's, never given back", method))));
+            return Err(Signal::Panic(exception("RuntimeError", &format!("ptr.{}: this memory is the program's (`static_alloc`, `ptr_of`), never given back", method))));
         }
         Ok(())
     }

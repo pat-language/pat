@@ -532,6 +532,8 @@ pub struct ExprTypes {
     /// `size_of` and `offset_of` by their span (src/c_layout.rs)
     pub(crate) c_layouts: crate::c_layout::CLayouts,
     pub(crate) layout_consts: HashMap<Span, i64>,
+    /// the calls of std.ptr's `ptr_of`
+    pub(crate) table_ptrs: HashSet<Span>,
     /// the expressions that do not end (a call of a `-> Never` function):
     /// the MIR ends the path after each
     nevers: HashSet<(Span, u8, usize)>,
@@ -689,6 +691,7 @@ impl ExprTypes {
         self.c_layouts.classes.extend(other.c_layouts.classes);
         self.c_layouts.own_array = other.c_layouts.own_array;
         self.layout_consts.extend(other.layout_consts);
+        self.table_ptrs.extend(other.table_ptrs);
         self.widened.extend(other.widened);
         self.moved.get_mut().extend(other.moved.into_inner());
     }
@@ -1096,6 +1099,8 @@ impl Checker {
             ("alloc", vec!["T"], vec![Type::Int], Type::Ptr(Box::new(tp("T")))),
             ("ptr_at", vec!["T"], vec![Type::Int], Type::Ptr(Box::new(tp("T")))),
             ("null", vec!["T"], vec![], Type::Ptr(Box::new(tp("T")))),
+            // (its call is checked by check_ptr_of)
+            ("ptr_of", vec!["T"], vec![Type::List(Box::new(tp("T")))], Type::Ptr(Box::new(tp("T")))),
             // (its call is checked by check_static_alloc)
             ("static_alloc", vec!["T"], vec![Type::Int, Type::Int], Type::Ptr(Box::new(tp("T")))),
             // (their calls are checked by check_layout_constant)

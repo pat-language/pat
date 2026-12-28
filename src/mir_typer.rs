@@ -125,7 +125,7 @@ impl<'a> Typer<'a> {
             }
         }
         let stmts = m.stmts.iter().zip(out).map(|(s, done)| done.unwrap_or_else(|| self.stmt(s))).collect();
-        MirModule { doc: m.doc.clone(), stmts, kernels: Default::default() }
+        MirModule { doc: m.doc.clone(), stmts, kernels: Default::default(), tables: Default::default() }
     }
 
     fn block(&mut self, b: &MirBlock<HirExpr>) -> MirBlock {

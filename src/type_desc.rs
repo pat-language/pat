@@ -250,78 +250,7 @@ fn named_type(n: &str, types: &ExprTypes) -> Option<Type> {
 
 /// Replace every `type_desc(x)` call of a typed module by its string.
 pub fn rewrite(m: &mut MirModule, types: &ExprTypes) {
-    for s in m.stmts.iter_mut() {
-        stmt(s, types);
-    }
-}
-
-fn block(b: &mut MirBlock, types: &ExprTypes) {
-    for s in b.stmts.iter_mut() {
-        stmt(s, types);
-    }
-}
-
-fn stmt(s: &mut MirStmt, types: &ExprTypes) {
-    use MirStmtKind as K;
-    match &mut s.kind {
-        K::Let { value, .. } | K::LetUnwrap { value, .. } | K::Raise { value } | K::Expr { expr: value } => expr(value, types),
-        K::Assign { target, value } | K::AugAssign { target, value, .. } => {
-            expr(target, types);
-            expr(value, types);
-        }
-        K::Assert { test, msg } => {
-            expr(test, types);
-            if let Some(m) = msg {
-                expr(m, types);
-            }
-        }
-        K::Return { value } | K::Panic { msg: value } => {
-            if let Some(v) = value {
-                expr(v, types);
-            }
-        }
-        K::If { cond, body, elifs, orelse } => {
-            expr(cond, types);
-            block(body, types);
-            for (c, b) in elifs.iter_mut() {
-                expr(c, types);
-                block(b, types);
-            }
-            if let Some(b) = orelse {
-                block(b, types);
-            }
-        }
-        K::While { cond, body } | K::For { iter: cond, body, .. } => {
-            expr(cond, types);
-            block(body, types);
-        }
-        K::Try { body, handlers, orelse, finally } => {
-            block(body, types);
-            for h in handlers.iter_mut() {
-                block(&mut h.body, types);
-            }
-            if let Some(b) = orelse {
-                block(b, types);
-            }
-            if let Some(b) = finally {
-                block(b, types);
-            }
-        }
-        K::Block { block: b } | K::Unsafe { body: b } => block(b, types),
-        K::FuncDef(f) => block(&mut f.body, types),
-        K::OperatorDef { body, .. } => block(body, types),
-        K::ClassDef(c) => {
-            for s in c.methods.iter_mut() {
-                stmt(s, types);
-            }
-        }
-        K::EnumDef(e) => {
-            for s in e.methods.iter_mut() {
-                stmt(s, types);
-            }
-        }
-        _ => {}
-    }
+    crate::mir_expr::each_expr_mut(m, &mut |e| expr(e, types));
 }
 
 fn expr(e: &mut MirExpr, types: &ExprTypes) {

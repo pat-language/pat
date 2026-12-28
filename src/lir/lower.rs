@@ -486,6 +486,7 @@ fn build_program<M: Module>(
             global_consts: std::collections::HashMap::new(),
         global_tables: std::collections::HashMap::new(),
         table_data: std::collections::HashMap::new(),
+        tables: std::collections::HashMap::new(),
         global_data: std::collections::HashMap::new(),
         global_cells: std::collections::HashMap::new(),
         cell_binds: Vec::new(),
@@ -704,6 +705,7 @@ fn build_program<M: Module>(
         let reprs = crate::codegen::global_reprs(&top_stmts, |e| cg.expr_repr(e));
         cg.global_repr = reprs;
         cg.global_consts = crate::codegen::global_consts(&module.stmts, &top_stmts);
+        cg.tables = module.tables.clone();
         cg.global_tables = crate::codegen::global_tables(&module.stmts, &top_stmts);
         cg.global_static = crate::codegen::static_globals(&top_stmts);
         cg.global_static.retain(|n, _| cg.global_repr.get(n).is_some_and(|r| r.is_raw()));
@@ -1578,6 +1580,9 @@ struct Codegen<M: Module> {
     global_tables: std::collections::HashMap<String, crate::codegen::GlobalTable>,
     /// a table's data, declared at its first read
     table_data: std::collections::HashMap<String, crate::lir::compat::DataId>,
+    /// the memory of the tables whose address the program takes
+    /// (codegen::table_addresses)
+    tables: std::collections::HashMap<String, Vec<u8>>,
     /// a scalar global's memory (module data: its value, and whether it
     /// is set): a read and a write are a load and a store
     global_data: std::collections::HashMap<String, crate::lir::compat::DataId>,
@@ -3051,23 +3056,29 @@ impl<M: Module> Codegen<M> {
         builder.ins().trap(crate::lir::compat::TrapCode::unwrap_user(1));
         builder.switch_to_block(ok_b);
         builder.seal_block(ok_b);
+        let base = self.table_address(builder, t)?;
+        let off = builder.ins().imul_imm(j, width);
+        let at = builder.ins().iadd(base, off);
+        Ok(Some(self.ptr_load(builder, at, repr, false)?))
+    }
+
+    /// The address of a top-level table's data, defined at its first use.
+    fn table_address(&mut self, builder: &mut FunctionBuilder, t: &str) -> Result<Value, String> {
         let id = match self.table_data.get(t) {
             Some(id) => *id,
             None => {
+                let bytes = self.tables.get(t).or(self.global_tables.get(t).map(|g| &g.bytes)).ok_or("a table without its data")?.clone();
                 let id = self.module.declare_data(&format!("pat_table_{}", self.data_counter), Linkage::Local, false, false).map_err(|e| e.to_string())?;
                 self.data_counter += 1;
                 let mut desc = DataDescription::new();
-                desc.define(self.global_tables[t].bytes.clone().into_boxed_slice());
+                desc.define(bytes.into_boxed_slice());
                 self.module.define_data(id, &desc).map_err(|e| e.to_string())?;
-                self.table_data.insert(t.clone(), id);
+                self.table_data.insert(t.to_string(), id);
                 id
             }
         };
         let gv = self.module.declare_data_in_func(id, builder.func);
-        let base = builder.ins().symbol_value(self.pointer_type, gv);
-        let off = builder.ins().imul_imm(j, width);
-        let at = builder.ins().iadd(base, off);
-        Ok(Some(self.ptr_load(builder, at, repr, false)?))
+        Ok(builder.ins().symbol_value(self.pointer_type, gv))
     }
 
     /// The representation an expression's static type calls for
@@ -10455,6 +10466,11 @@ impl<M: Module> Codegen<M> {
                     v = builder.ins().band(up, mask);
                 }
                 TV { v, repr: Repr::Ptr }
+            }
+            // `ptr_of(NAME)` (codegen::table_addresses): the table's data
+            (crate::codegen::TABLE_PTR, [table]) => {
+                let MirExprKind::Str(t) = &table.kind else { return Err("a ptr_of that is not lowered".to_string()) };
+                TV { v: self.table_address(builder, t)?, repr: Repr::Ptr }
             }
             // a `@c_layout` class's field: its address (src/c_layout.rs)
             (crate::c_layout::PTR_FIELD | crate::c_layout::PTR_FIELD_PACKED, [p, i, offset]) => {

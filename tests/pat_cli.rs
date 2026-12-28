@@ -14053,6 +14053,39 @@ fn generator_close_panic_in_every_mode() {
     data_program_in_every_mode("try", "close_panic", Some("panic: closing failed"));
 }
 
+/// tests/data/ptr/ptr_of.pat: a table of every element type, a text, an
+/// empty one, read at the address `ptr_of` gives, in every mode.
+#[test]
+fn the_address_of_a_table_in_every_mode() {
+    data_program_in_every_mode("ptr", "ptr_of", None);
+}
+
+/// `ptr_of` of a file's bytes, and of a value the program computes.
+#[test]
+fn ptr_of_takes_what_is_laid_out() {
+    let dir = std::env::temp_dir().join(format!("pat_cli_ptr_of_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let bytes: Vec<u8> = (0..700_000u32).map(|i| (i % 251) as u8).collect();
+    std::fs::write(dir.join("big.bin"), &bytes).unwrap();
+    let head = "\"\"\"T.\"\"\"\n\nfrom std.ptr import ptr_of\n\n";
+    let big = format!(
+        "{}BIG = embed_bytes(\"big.bin\")\n\ndef main():\n    \"\"\"M.\"\"\"\n    unsafe:\n        p = ptr_of(BIG)\n        print(p[0], p[250], p[251], p[699999], len(BIG))\n",
+        head
+    );
+    std::fs::write(dir.join("big.pat"), big).unwrap();
+    for args in [&["run", "big.pat"][..], &["run", "--interp", "big.pat"][..]] {
+        let (ok, out, err) = pat(&dir, args);
+        assert!(ok && out == "0 250 0 211 700000\n", "{:?}: {}{}", args, out, err);
+    }
+    let made = format!("{}def one() -> list[int]:\n    \"\"\"One.\n\n    returns: a list\n    \"\"\"\n    return [1]\n\nMADE = one()\n\ndef main():\n    \"\"\"M.\"\"\"\n    unsafe:\n        print(ptr_of(MADE)[0])\n", head);
+    std::fs::write(dir.join("made.pat"), made).unwrap();
+    for args in [&["run", "made.pat"][..], &["run", "--interp", "made.pat"][..]] {
+        let (ok, _, err) = pat(&dir, args);
+        assert!(!ok && err.contains("`ptr_of(MADE)`: `MADE` is no constant table"), "{:?}: {}", args, err);
+    }
+}
+
 /// tests/data/never/calls.pat: the functions declared `-> Never` and what
 /// follows their calls (branches of every representation, a match, a try,
 /// a move, a bound), up to the `exit(3)` of the last, in every mode.
@@ -14354,7 +14387,7 @@ fn static_memory_errors() {
     for m in ["free()", "resize(9)"] {
         std::fs::write(dir.join("t.pat"), format!("\"\"\"Given back.\"\"\"\n\nfrom std.ptr import static_alloc\n\nA: ptr[int] = static_alloc(4)\n\ndef main():\n    \"\"\"Run.\"\"\"\n    unsafe:\n        A.{}\n", m)).unwrap();
         let o = Command::new(pat).args(["run", "--interp", "t.pat"]).current_dir(&dir).output().unwrap();
-        assert!(String::from_utf8_lossy(&o.stderr).contains("this memory is static_alloc's, never given back"), "{}: {}", m, String::from_utf8_lossy(&o.stderr));
+        assert!(String::from_utf8_lossy(&o.stderr).contains("this memory is the program's (`static_alloc`, `ptr_of`), never given back"), "{}: {}", m, String::from_utf8_lossy(&o.stderr));
     }
     let _ = std::fs::remove_dir_all(&dir);
 }

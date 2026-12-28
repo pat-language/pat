@@ -694,6 +694,9 @@ impl Checker {
                     if name == "static_alloc" && self.is_std_ptr(&name) {
                         return self.check_static_alloc(expr, func, args, keywords);
                     }
+                    if name == "ptr_of" && self.is_std_ptr(&name) {
+                        return self.check_ptr_of(expr, func, args, keywords);
+                    }
                     if self.externs.contains(&name) && self.in_unsafe == 0 {
                         return Err(self.err(
                             format!("call to extern function `{}` requires an `unsafe` block", name),
@@ -2144,6 +2147,46 @@ impl Checker {
         self.expr_types = saved;
         let t = t?;
         Ok(matches!(self.resolve(&t), Type::Num(crate::num::Num::U64)))
+    }
+
+    /// `ptr_of(TABLE)` (std.ptr): the address of a binding of the module's
+    /// top level, of a type whose values are laid out as data. That its
+    /// value is a constant one is the MIR's to see (codegen::table_addresses).
+    fn check_ptr_of(&mut self, expr: &HirExpr, func: &HirExpr, args: &[HirExpr], keywords: &[(String, HirExpr)]) -> CResult<Type> {
+        let given = self.explicit_type_args.take();
+        if self.in_unsafe == 0 {
+            return Err(self.err("`ptr_of` works on raw memory: call it inside an `unsafe` block".to_string(), expr.span));
+        }
+        let ([table], []) = (args, keywords) else {
+            return Err(self.err("`ptr_of` takes one argument, a constant table's name: `ptr_of(TABLE)`".to_string(), expr.span));
+        };
+        let HirExprKind::Name(n) = &table.kind else {
+            return Err(self.err("`ptr_of` takes the name of a constant table of a module, not another expression: `ptr_of(TABLE)`".to_string(), table.span));
+        };
+        let shown = crate::interp::shown_name(n).to_string();
+        let t = self.check_expr(table)?;
+        let local = self.scopes.iter().skip(1).any(|s| s.contains_key(n));
+        if local || !self.imm_globals.contains_key(n) {
+            let what = if !local && self.var_globals.contains(n) { "a `var`, whose value changes while the program runs" } else { "no binding of a module's top level" };
+            return Err(self.err(format!("`ptr_of({0})`: `{0}` is {1}\n  help: `ptr_of` gives the address of a module's constant table (`{0} = [1, 2, 3]`, `{0} = \"text\"`)", shown, what), table.span));
+        }
+        let elem = match self.resolve(&t) {
+            Type::Str => Type::Num(crate::num::Num::U8),
+            Type::List(e) => match self.resolve(&e) {
+                e @ (Type::Int | Type::Float | Type::Bool | Type::Char) => e,
+                Type::Num(k) if !matches!(k, crate::num::Num::F16 | crate::num::Num::BF16) => Type::Num(k),
+                Type::Var(_) => return Err(self.err(format!("the element type of `{0}` is not known: annotate it (`{0}: list[int] = []`)", shown), table.span)),
+                e => return Err(self.err(format!("`ptr_of({0})`: a list of {1} is no table in memory: its elements are int, float, bool, char, float32 or an integer of a fixed width", shown, self.fmt(&e)), table.span)),
+            },
+            t => return Err(self.err(format!("`ptr_of({0})`: `{0}` is of type {1}, not a list or a str", shown, self.fmt(&t)), table.span)),
+        };
+        if let Some(g) = given.and_then(|g| g.into_iter().next()) {
+            self.unify(&elem, &g, expr.span)?;
+        }
+        let ret = Type::Ptr(Box::new(elem));
+        self.expr_types.table_ptrs.insert(expr.span);
+        self.expr_types.record(func, &Type::Function(vec![t], Box::new(ret.clone())));
+        Ok(ret)
     }
 
     /// `static_alloc(n, align = N)` (std.ptr): the whole value of a
