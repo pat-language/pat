@@ -1837,7 +1837,8 @@ runtime's C functions).
   the environment before starting threads that read it: the C library
   does not guard it against a concurrent change.
 - A program that starts a process ignores SIGPIPE: a write to a child
-  that ended is an `IoError`.
+  that ended is an `IoError`. The child has the signal's default (Python's
+  `restore_signals`): in `yes | head -1`, `yes` ends without a word.
 
 ## std.pty — a program on a pseudo-terminal
 

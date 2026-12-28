@@ -4713,7 +4713,7 @@ static void cloexec_all_but(const int64_t *keep, int64_t nkeep) {
  * first). With `group`, the child leads a process group of its own
  * (its pid), which pat_proc_communicate kills whole. 0, or the errno.
  * The program then ignores SIGPIPE: a write to a child that ended is an
- * error, not the end of the program. */
+ * error, not the end of the program. The child has its default. */
 static int64_t proc_spawn(const char *args, const char *cwd, const char *env, const int64_t *keep, int64_t nkeep, int64_t *out, int group) {
     signal(SIGPIPE, SIG_IGN);
     size_t n = 1;
@@ -4756,20 +4756,29 @@ static int64_t proc_spawn(const char *args, const char *cwd, const char *env, co
     posix_spawn_file_actions_addclose(&fa, e[1]);
     posix_spawnattr_t attr;
     posix_spawnattr_init(&attr);
+    /* the child ends by a write nobody reads, as from a shell */
+    sigset_t sigs;
+    sigemptyset(&sigs);
+    sigaddset(&sigs, SIGPIPE);
+    posix_spawnattr_setsigdefault(&attr, &sigs);
+    short flags = POSIX_SPAWN_SETSIGDEF;
+    /* process group 0: the child's own pid */
+    if (group) {
+        flags |= POSIX_SPAWN_SETPGROUP;
+        posix_spawnattr_setpgroup(&attr, 0);
+    }
 #if defined(__APPLE__)
     /* every descriptor closed in the child but the dup2 targets and the
      * inherited ones */
-    posix_spawnattr_setflags(&attr, POSIX_SPAWN_CLOEXEC_DEFAULT | (group ? POSIX_SPAWN_SETPGROUP : 0));
+    flags |= POSIX_SPAWN_CLOEXEC_DEFAULT;
     for (int64_t k = 0; k < nkeep; k++) posix_spawn_file_actions_addinherit_np(&fa, (int)keep[k]);
 #else
-    if (group) posix_spawnattr_setflags(&attr, POSIX_SPAWN_SETPGROUP);
     /* a descriptor duplicated onto itself loses its close-on-exec flag
      * in the child (POSIX.1-2024; glibc since 2.29, musl) */
     for (int64_t k = 0; k < nkeep; k++) posix_spawn_file_actions_adddup2(&fa, (int)keep[k], (int)keep[k]);
     cloexec_all_but(keep, nkeep);
 #endif
-    /* process group 0: the child's own pid */
-    if (group) posix_spawnattr_setpgroup(&attr, 0);
+    posix_spawnattr_setflags(&attr, flags);
     /* the _np name: macOS 26 deprecates it for posix_spawn_file_actions_addchdir,
      * which older macOS and glibc lack */
 #if defined(__clang__)

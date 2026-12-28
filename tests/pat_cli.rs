@@ -8759,6 +8759,61 @@ def main() throws IoError:
 
 const GAPS_PROCESS_OUT: &str = "2 a:b c\nNone\nSome(5) 5 5\n0 Some(0)\nSome(x y) x y\nNone\n";
 
+/// A child starts with SIGPIPE at its default: `yes` ends without a word
+/// when `head` has read enough, by every way to start it. The program
+/// ignores its own: a write to a child that ended does not end it.
+#[test]
+fn children_start_with_sigpipe_at_its_default() {
+    let src = r#""""Children whose reader ends first."""
+
+from std.process import run_process, start_process
+
+def main() throws IoError:
+    """Start one by each way.
+
+    throws IoError: a child does not start.
+    """
+    var cmd = ["sh", "-c", "yes | head -1; kill -l $(sh -c 'kill -PIPE $$; echo alive >&2'; echo $?)"]
+    var r = run_process(cmd)?
+    print(r.out.replace("\n", " "), [r.err])
+    var g = run_process(cmd, timeout = 60.0)?
+    print(g.out == r.out, [g.err])
+    var p = start_process(cmd)?
+    print(p.stdout.read()? == r.out, [p.stderr.read()?], p.wait())
+    var q = start_process(["true"])?
+    while q.poll().is_none():
+        pass
+    q.send("x\n")
+    print("still here")
+"#;
+    runs_in_every_mode("sigpipe", src, "y PIPE  []\ntrue []\ntrue [] 0\nstill here\n");
+    // the interpreter has no std.pty
+    let dir = std::env::temp_dir().join(format!("pat_cli_sigpipe_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let pty = r#""""The same on a terminal."""
+
+from std.pty import start_pty
+
+async def main() throws IoError:
+    """Start it.
+
+    throws IoError: it does not start.
+    """
+    var t = start_pty(["sh", "-c", "yes | head -1"])?
+    var text = ""
+    while true:
+        var piece = await t.read(1000)
+        if piece == "":
+            break
+        text += piece
+    print(text.replace("\r", ""), t.wait())
+"#;
+    std::fs::write(dir.join("p.pat"), pty).unwrap();
+    let (ok, out, err) = pat(&dir, &["run", "p.pat"]);
+    assert!(ok && out == "y\n 0\n", "{}{}", out, err);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// `spawn_local(fut)` starts a future beside the caller on the running
 /// event loop (a server's connections); its handle, awaited, gives the
 /// result; a failure nobody awaits is reported on stderr; outside an

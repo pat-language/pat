@@ -8,7 +8,8 @@ environment. A child's stdin, stdout and stderr are `File`s (std.fs):
 in the buffer), so a request sent then its answer read is one exchange. The C platform
 layer starts the child (`pat_proc_spawn_fds`: posix_spawnp, the pipes,
 close-on-exec in this process); a program that starts one ignores
-SIGPIPE (a write to a child that ended is an IoError). A child gets its
+SIGPIPE (a write to a child that ended is an IoError), and the child has
+its default. A child gets its
 three standard streams and the descriptors of `pass_fds`, nothing else
 (Python's `close_fds`): `pipe`, `fdopen` and `close_fd` hand it one, a
 single-use secret that the programs it starts in turn do not get."""
