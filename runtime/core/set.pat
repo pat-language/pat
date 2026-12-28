@@ -81,10 +81,10 @@ def __set_index_grow[T](ld: ptr[int], items: ptr[T]):
             cap = ld[5] * 2
         while (ld[1] + 1) * 2 > cap:
             cap = cap * 2
+        var index: ptr[int] = alloc(cap)
         if ld[5] > 0:
             var old: ptr[int] = ptr_at(ld[4])
             old.free()
-        var index: ptr[int] = alloc(cap)
         for i in range(cap):
             index[i] = -1
         ld[4] = index.addr()

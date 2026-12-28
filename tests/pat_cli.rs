@@ -13197,6 +13197,90 @@ fn a_volatile_access_of_another_element_is_refused_in_an_instance() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// `alloc(n)` panics when its bytes overflow or there is no memory, in
+/// every mode and on wasm (where a size has 32 bits); `alloc(0)` is room for
+/// one value.
+#[test]
+fn alloc_without_memory_panics_in_every_mode() {
+    let src = r#""""Room there is no memory for."""
+
+from std.ptr import alloc
+
+def first(n: int) -> int:
+    """The first value of a room, written there.
+
+    n: the room's values.
+    returns: the value.
+    """
+    unsafe:
+        var p: ptr[int] = alloc(n)
+        p[0] = 7
+        var v = p[0]
+        p.free()
+        return v
+
+def main():
+    """Rooms for few, then for too many."""
+    print(first(0), first(3))
+    var many = 1 << 58
+    if len("a") == 1:
+        many = MANY
+    print(first(many))
+"#;
+    for many in ["1 << 58", "(1 << 61) + 1", "9223372036854775807"] {
+        for (mode, ok, out, err) in in_every_mode("alloc_full", &src.replace("MANY", many)) {
+            if mode != "check" {
+                assert!(!ok && out == "7 7\n" && err.contains("RuntimeError: out of memory"), "{} {}: {}{}", mode, many, out, err);
+            }
+        }
+    }
+    if !Command::new("wasmtime").arg("--version").output().is_ok_and(|o| o.status.success()) {
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("pat_cli_alloc_wasm_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    // bytes past 32 bits, whose low 32 are few
+    std::fs::write(dir.join("a.pat"), src.replace("MANY", "(1 << 29) + 1")).unwrap();
+    let o = Command::new(env!("CARGO_BIN_EXE_patc")).args(["a.pat", "-o", "a.wasm", "--target", "wasm"]).current_dir(&dir).output().unwrap();
+    let err = String::from_utf8_lossy(&o.stderr).to_string();
+    if !o.status.success() {
+        assert!(err.contains("needs a WASI sysroot") || err.contains("needs wasm-ld"), "{}", err);
+        return;
+    }
+    let o = Command::new("wasmtime").arg("a.wasm").current_dir(&dir).output().unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(!o.status.success() && String::from_utf8_lossy(&o.stderr).contains("RuntimeError: out of memory"), "{:?}", o);
+}
+
+/// A dict, a set, a list and a sort with little memory left panic: the C
+/// file of the program's package has the `calloc` of the process.
+#[test]
+#[cfg(target_os = "macos")]
+fn containers_without_memory_panic() {
+    let dir = std::env::temp_dir().join(format!("pat_cli_room_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("pat.toml"), "[package]\nname = \"room\"\n\n[native]\nlib = \"room\"\nc = [\"room.c\"]\n").unwrap();
+    std::fs::copy(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/ptr/room.c"), dir.join("room.c")).unwrap();
+    for (name, body) in [
+        ("dict", "var d: dict[int, int] = {}\n    for i in range(100000):\n        d[i] = i"),
+        ("set", "var d: set[str] = {\"a\"}\n    for i in range(100000):\n        d.add(f\"{i}\")"),
+        ("list", "var d: list[list[int]] = []\n    for i in range(100000):\n        d.append([i])"),
+        ("sort", "var d = [(i * 7919) % 100003 for i in range(100000)]\n    d.sort()"),
+        ("sorted", "var d = [f\"{i}\" for i in range(200)]\n    d = sorted(d, key=lambda s: -len(s))"),
+    ] {
+        let room = if name == "sort" || name == "sorted" { 1000 } else { 40000 };
+        let src = format!("\"\"\"A container that grows.\"\"\"\n\nextern \"C\":\n    fn room_left(n: int) -> none\n\ndef main():\n    \"\"\"Grow it.\"\"\"\n    unsafe:\n        room_left({})\n    {}\n    print(len(d))\n", room, body);
+        std::fs::write(dir.join(format!("{}.pat", name)), src).unwrap();
+        for release in [&[][..], &["--release"]] {
+            let o = Command::new(env!("CARGO_BIN_EXE_patc")).arg(dir.join(format!("{}.pat", name))).arg("-o").arg(dir.join(name)).args(release).output().unwrap();
+            assert!(o.status.success(), "{}: {}", name, String::from_utf8_lossy(&o.stderr));
+            let o = Command::new(dir.join(name)).output().unwrap();
+            assert!(o.status.code() == Some(1) && String::from_utf8_lossy(&o.stderr).contains("RuntimeError: out of memory"), "{} {:?}: {:?}", name, release, o);
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// `p.free()` and `p.resize(n)` (tests/data/ptr/free_resize.pat): an
 /// `own ptr` freed by hand is null for every holder and not freed again
 /// at its drop; one resized owns the new room and frees it once; alloc's

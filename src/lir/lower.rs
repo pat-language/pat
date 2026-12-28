@@ -9912,6 +9912,31 @@ impl<M: Module> Codegen<M> {
         self.call_rt(builder, self.rt.panic_obj, &[v]).map(|_| ())
     }
 
+    /// `alloc(n)` of `w`-byte elements: the room, or the panic of
+    /// `pat_ptr_realloc` when its bytes overflow or there is no memory.
+    /// The text is a constant: nothing is allocated for it.
+    fn lower_alloc(&mut self, builder: &mut FunctionBuilder, n: Value, w: i64) -> Result<Value, String> {
+        let one = builder.ins().iconst(types::I64, 1);
+        let n = builder.ins().smax(n, one);
+        let (room_b, full_b, ok_b) = (builder.create_block(), builder.create_block(), builder.create_block());
+        let fits = builder.ins().icmp_imm(IntCC::SignedLessThanOrEqual, n, crate::codegen::build_ctx().size_max / w.max(1));
+        builder.ins().brif(fits, room_b, &[], full_b, &[]);
+        builder.seal_block(room_b);
+        builder.switch_to_block(room_b);
+        let width = builder.ins().iconst(types::I64, w);
+        let p = self.call_rt1(builder, self.rt.calloc, &[n, width])?;
+        let none = builder.ins().icmp_imm(IntCC::Equal, p, 0);
+        builder.ins().brif(none, full_b, &[], ok_b, &[]);
+        builder.seal_block(full_b);
+        builder.seal_block(ok_b);
+        builder.switch_to_block(full_b);
+        let msg = self.str_addr(builder, "RuntimeError: out of memory")?;
+        self.call_rt(builder, self.rt.panic_msg, &[msg])?;
+        builder.ins().trap(crate::lir::compat::TrapCode::unwrap_user(1));
+        builder.switch_to_block(ok_b);
+        Ok(p)
+    }
+
     /// PAT_DEBUG_PTR's check of a pointer about to be read or written.
     fn ptr_null_check(&mut self, builder: &mut FunctionBuilder, base: Value) -> Result<(), String> {
         // PAT_DEBUG_PTR=1: panic on a null pointer instead of faulting
@@ -11679,10 +11704,7 @@ impl<M: Module> Codegen<M> {
                         if name == "ptr_at" {
                             return Ok(TV { v: n, repr: Repr::Ptr });
                         }
-                        let one = builder.ins().iconst(types::I64, 1);
-                        let n = builder.ins().smax(n, one);
-                        let width = builder.ins().iconst(types::I64, w);
-                        return Ok(TV { v: self.call_rt1(builder, self.rt.calloc, &[n, width])?, repr: Repr::Ptr });
+                        return Ok(TV { v: self.lower_alloc(builder, n, w)?, repr: Repr::Ptr });
                     }
                     // std.python (Result-returning: the call site unwraps)
                     if name == "py_run" {

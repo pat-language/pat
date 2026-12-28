@@ -2411,6 +2411,8 @@ pub(crate) struct BuildCtx {
     /// top-level statements (`pat_top`); `pat_main` is `main` alone, and
     /// an exported function its body
     pub(crate) boot_code: bool,
+    /// the largest size of a block of memory: half the addresses
+    pub(crate) size_max: i64,
     /// the program's `@c_layout` classes, as its MIR was lowered
     layouts: Option<std::sync::Arc<crate::c_layout::CLayouts>>,
     /// the program has `@no_alloc` or `@no_panic` functions: a module's
@@ -2424,7 +2426,7 @@ pub(crate) struct BuildCtx {
 
 impl BuildCtx {
     /// A build for the host with the default options.
-    const HOST: BuildCtx = BuildCtx { target: None, cc: None, overflow_checks: true, cflags: Vec::new(), library: false, boot_code: false, layouts: None, promises: false, judged: false };
+    const HOST: BuildCtx = BuildCtx { target: None, cc: None, overflow_checks: true, cflags: Vec::new(), library: false, boot_code: false, size_max: i64::MAX, layouts: None, promises: false, judged: false };
 
     /// The default build of the same program.
     pub(crate) fn default_build(&self) -> BuildCtx {
@@ -2448,7 +2450,7 @@ pub(crate) fn install_build_ctx(ctx: BuildCtx) {
 
 /// A build starts on this thread with `opts`' settings.
 fn enter_build(opts: &BuildOptions) {
-    install_build_ctx(BuildCtx { target: opts.target.clone(), cc: None, overflow_checks: !opts.no_overflow_checks, cflags: opts.cflags.clone(), library: opts.lib || opts.pymodule, boot_code: opts.freestanding.is_some(), layouts: build_ctx().layouts, promises: false, judged: false });
+    install_build_ctx(BuildCtx { target: opts.target.clone(), cc: None, overflow_checks: !opts.no_overflow_checks, cflags: opts.cflags.clone(), library: opts.lib || opts.pymodule, boot_code: opts.freestanding.is_some(), size_max: if opts.wasm { i32::MAX as i64 } else { i64::MAX }, layouts: build_ctx().layouts, promises: false, judged: false });
 }
 
 /// Whether the program being lowered has `@no_alloc` or `@no_panic`
