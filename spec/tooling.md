@@ -927,7 +927,11 @@ are C's to define, and every other function of the runtime (`pat_retain`,
   that reaches its end stops the processor on a trap (`brk`, `ud2`), an
   exception for the kernel's handler. `pat_panic_end` gets the text as a
   `ptr[uint8]`, NUL-terminated, and may be called when memory is out: it
-  allocates nothing.
+  allocates nothing. The text is in a buffer of the library's, whole up to
+  1,023 bytes and cut there: a panic allocates nothing for it, and
+  `malloc` may panic, before the initialization too. A message that is
+  computed (`panic(f"no block {n}")`) is a text like another, and takes
+  memory.
 - `pat_console_write` is called while a value is being printed: a `print`
   in it starts the same call again.
 

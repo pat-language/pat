@@ -592,8 +592,14 @@ void pat_unwind_enter(void) { t_unwinding++; }
 void pat_unwind_leave(void) { t_unwinding--; }
 
 /* a panic's text when no memory is left to copy it: kept here, never
- * freed (pat_panic_text_free) */
+ * freed (pat_panic_text_free). Without an operating system it is always
+ * here (one core runs pat code, and a panic ends it): the program's own
+ * malloc may be what panics. */
+#ifdef PAT_FREESTANDING
+static char g_panic_oom_text[1024];
+#else
 static char g_panic_oom_text[256];
+#endif
 
 void pat_panic_text_free(char *m) {
     if (m != g_panic_oom_text) free(m);
@@ -602,11 +608,18 @@ void pat_panic_text_free(char *m) {
 void pat_panic_msg(const char *msg) {
     /* the walk may release the box holding msg: copy it first (with no
      * memory left, into a static buffer, cut to its size) */
+#ifdef PAT_FREESTANDING
+    size_t n = 0;
+    for (; msg[n] && n < sizeof g_panic_oom_text - 1; n++) g_panic_oom_text[n] = msg[n];
+    g_panic_oom_text[n] = 0;
+    char *copy = g_panic_oom_text;
+#else
     char *copy = strdup(msg);
     if (!copy) {
         out_into(g_panic_oom_text, sizeof g_panic_oom_text, "%s", msg);
         copy = g_panic_oom_text;
     }
+#endif
     pat_panic_take(copy);
 }
 

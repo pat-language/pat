@@ -389,6 +389,31 @@ fn the_support_functions_answer_as_the_hosts() {
     }
 }
 
+/// A panic asks for no memory for its text, which is whole up to 1023
+/// bytes: `malloc` may be what panics. And a constant message is the bytes
+/// themselves, not the str that the initialization makes.
+#[test]
+fn a_panic_allocates_nothing() {
+    let dir = Dir::new("panic");
+    let bin = dir.0.join("panic");
+    let undefined = if cfg!(target_os = "macos") { "-Wl,-undefined,dynamic_lookup" } else { "-Wl,--unresolved-symbols=ignore-all" };
+    run(freestanding_cc(&cc()).arg(root().join("tests/data/freestanding_panic.c")).arg(undefined).arg("-o").arg(&bin));
+    for (asked, whole) in [("5", 5), ("1023", 1023), ("1024", 1023), ("2999", 1023)] {
+        let head = if whole == 5 { "abcde" } else { "abcdefghijkl" };
+        assert_eq!(run(Command::new(&bin).arg(asked)), format!("0 {} {}\n", whole, head));
+    }
+    let src = "\"\"\"P.\"\"\"\n\nexport def check(n: int) -> int:\n    \"\"\"P.\"\"\"\n    assert n > 0\n    assert n > 1, \"one\"\n    if n == 2:\n        panic(\"two\")\n    return n\n";
+    let file = dir.0.join("check.pat");
+    std::fs::write(&file, src).unwrap();
+    for target in ["aarch64-none", "x86_64-none"] {
+        let object = dir.0.join("check.o");
+        patc(target, &file, &object, &[]).unwrap();
+        let bytes = std::fs::read(&object).unwrap();
+        let (_, undefined) = read_object("check.o", &bytes, if target == "aarch64-none" { object::Architecture::Aarch64 } else { object::Architecture::X86_64 });
+        assert!(undefined.contains("pat_panic_msg") && !undefined.contains("pat_panic_obj") && !undefined.contains("pat_str_lit"), "{}: {:?}", target, undefined);
+    }
+}
+
 /// A compiler's command with the flags every source of the target has.
 fn freestanding_cc(cc: &str) -> Command {
     let mut c = Command::new(cc);

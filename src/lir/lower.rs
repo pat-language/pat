@@ -8270,13 +8270,9 @@ impl<M: Module> Codegen<M> {
                 *terminated = true;
             }
             MirStmtKind::Panic { msg } => {
-                let v = match msg {
-                    Some(m) => self.lower_boxed(builder, m, vars)?.0,
-                    None => self.lower_str_literal(builder, "")?,
-                };
+                self.lower_panic(builder, msg.as_ref(), "", vars)?;
                 // the panic never returns (it exits, or unwinds a task):
                 // the code after it is unreachable
-                self.call_rt(builder, self.rt.panic_obj, &[v])?;
                 builder.ins().trap(crate::lir::compat::TrapCode::unwrap_user(1));
                 *terminated = true;
             }
@@ -8286,11 +8282,7 @@ impl<M: Module> Codegen<M> {
                 let fail_b = builder.create_block();
                 builder.ins().brif(t, ok_b, &[], fail_b, &[]);
                 builder.switch_to_block(fail_b);
-                let m = match msg {
-                    Some(m) => self.lower_boxed(builder, m, vars)?.0,
-                    None => self.lower_str_literal(builder, "assertion failed")?,
-                };
-                self.call_rt(builder, self.rt.panic_obj, &[m])?;
+                self.lower_panic(builder, msg.as_ref(), "assertion failed", vars)?;
                 builder.ins().trap(crate::lir::compat::TrapCode::unwrap_user(1));
                 *terminated = true;
                 builder.switch_to_block(ok_b);
@@ -9726,6 +9718,27 @@ impl<M: Module> Codegen<M> {
     }
 
     /// PAT_DEBUG_PTR's check of a pointer about to be read or written.
+    /// The call of a panic with a message, or with `default`. Without an
+    /// operating system a constant message is its bytes: the str of a
+    /// literal is made by the initialization, and `malloc`, which runs
+    /// before it, may panic.
+    fn lower_panic(&mut self, builder: &mut FunctionBuilder, msg: Option<&crate::mir::MirExpr>, default: &str, vars: &mut Vars) -> Result<(), String> {
+        let constant = match msg {
+            None => Some(default),
+            Some(crate::mir::MirExpr { kind: MirExprKind::Str(s), .. }) => Some(s.as_str()),
+            _ => None,
+        };
+        if let Some(s) = constant.filter(|_| crate::codegen::build_ctx().boot_code) {
+            let text = self.str_addr(builder, s)?;
+            return self.call_rt(builder, self.rt.panic_msg, &[text]).map(|_| ());
+        }
+        let v = match (msg, constant) {
+            (Some(m), _) => self.lower_boxed(builder, m, vars)?.0,
+            (None, _) => self.lower_str_literal(builder, default)?,
+        };
+        self.call_rt(builder, self.rt.panic_obj, &[v]).map(|_| ())
+    }
+
     fn ptr_null_check(&mut self, builder: &mut FunctionBuilder, base: Value) -> Result<(), String> {
         // PAT_DEBUG_PTR=1: panic on a null pointer instead of faulting
         // (the interpreter always checks; runtime/c's pat_ptr_debug)
