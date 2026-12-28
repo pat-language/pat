@@ -608,6 +608,9 @@ def main():
 - A trait is implemented **inside the class body**: each method marked
   `@trait(Name)`. There is no `impl` block. A trait method declaration
   in the trait has no body.
+- A trait's signature may declare `throws E`: a generic function that
+  calls it through a bound catches `E` or declares it. An implementation
+  raises only what its trait declares to satisfy a bound.
 - `@trait(Display) def fmt(self) -> str` sets how `print` and f-strings
   show the value; without it a class prints as `Item(name = pen, ...)`.
 - Generics: `def f[T: Bound](x: T)`, several bounds `T: Ord + Clone`.

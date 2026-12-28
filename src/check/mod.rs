@@ -1657,6 +1657,7 @@ impl Checker {
                     self.err(format!("expected {}, found {} (not iterable)", self.fmt(&iterable), self.fmt(&other)), span)
                 })?;
                 self.unify(&want, &elem, span)?;
+                self.iter_quiet(&other, span)?;
                 Ok(other)
             }
             (Type::Class(n1, a1), Type::Class(n2, a2)) if n1 == n2 && a1.len() == a2.len() => {
@@ -2266,6 +2267,92 @@ impl Checker {
         Ok(())
     }
 
+    /// The methods of the trait `bname` that `t`'s class or enum implements
+    /// raise no error the trait does not declare: generic code calls them
+    /// through the bound, and knows the trait's alone.
+    pub(crate) fn check_impl_throws(&self, t: &Type, bname: &str, span: Span) -> CResult<()> {
+        let (Type::Class(n, _) | Type::Enum(n, _)) = self.resolve(t) else { return Ok(()) };
+        // (a trait of the language without a declaration here, `Default`,
+        // declares no error)
+        let (tps, items): (Vec<String>, &[crate::ast::TraitItem]) = match self.trait_defs.get(bname) {
+            Some(d) => (d.type_params.iter().map(|p| p.name.clone()).collect(), &d.items),
+            None => (Vec::new(), &[]),
+        };
+        let mut impls: Vec<(&str, &[Type])> =
+            self.trait_impls.get(&(bname.to_string(), n.clone())).into_iter().flatten().map(|(m, s)| (m.as_str(), &s.throws[..])).collect();
+        // its static functions, module-level ones named `C.make`
+        let statics = items.iter().filter_map(|i| match i {
+            crate::ast::TraitItem::FuncSig { name, .. } => Some(name.as_str()),
+            _ => None,
+        });
+        for s in statics.chain((bname == "Default").then_some("default")) {
+            if let Some(f) = self.functions.get(&format!("{}.{}", n, s)) {
+                impls.push((s, &f.throws[..]));
+            }
+        }
+        impls.sort_by_key(|(m, _)| *m);
+        for (name, raised) in impls {
+            let throws = items.iter().find_map(|i| match i {
+                crate::ast::TraitItem::FuncSig { name: x, throws, .. } if x.as_str() == name => Some(throws),
+                crate::ast::TraitItem::OperatorSig { op, throws, .. } if op_symbol(*op) == name => Some(throws),
+                _ => None,
+            });
+            let what = if name.starts_with(|c: char| c.is_alphabetic() || c == '_') { "method" } else { "operator" };
+            let declared: Vec<Type> = throws.into_iter().flatten().map(|e| self.resolve_type(e, &tps)).collect();
+            if declared.iter().any(|d| matches!(d, Type::TypeParam(_))) {
+                continue;
+            }
+            for e in raised {
+                if !declared.iter().any(|d| self.resolve(d) == self.resolve(e)) {
+                    return Err(self.err(
+                        format!(
+                            "type {} does not satisfy the bound `{}` here: its {} `{}` can raise `{}`, which the trait does not declare\n  help: generic code calls it through `{}`: declare the error in the trait, or handle it in the method",
+                            self.fmt(t),
+                            bname,
+                            what,
+                            name,
+                            self.fmt(e),
+                            bname
+                        ),
+                        span,
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// The comparison the library makes of two `t`s (an equality of
+    /// containers, a search: `Eq`; a sort: `Ord`) raises nothing: the
+    /// classes in `t` whose own comparison declares `throws` are compared
+    /// by the program's operators alone.
+    pub(crate) fn check_quiet_compare(&self, t: &Type, bname: &str, span: Span) -> CResult<()> {
+        match self.resolve_unq(t) {
+            Type::List(x) | Type::Set(x) | Type::Option(x) => self.check_quiet_compare(&x, bname, span),
+            Type::Dict(k, v) | Type::Result(k, v) => {
+                self.check_quiet_compare(&k, bname, span)?;
+                self.check_quiet_compare(&v, bname, span)
+            }
+            Type::Tuple(ts) => ts.iter().try_for_each(|x| self.check_quiet_compare(x, bname, span)),
+            Type::Class(n, _) | Type::Enum(n, _) => {
+                let raised = self.trait_impls.get(&(bname.to_string(), n.clone())).and_then(|ms| ms.values().find_map(|s| s.throws.first()));
+                match raised {
+                    Some(e) => Err(self.err(
+                        format!(
+                            "a {} is compared here by the library, and its `{}` can raise `{}`: compare the values one by one, where the error is caught or declared",
+                            n,
+                            bname,
+                            self.fmt(e)
+                        ),
+                        span,
+                    )),
+                    None => Ok(()),
+                }
+            }
+            _ => Ok(()),
+        }
+    }
+
     /// Check the trait bounds of a generic call against the instantiated
     /// type arguments (mapping: type param name → fresh var).
     pub(crate) fn check_bounds(
@@ -2295,6 +2382,7 @@ impl Checker {
                             span,
                         ));
                     }
+                    self.check_impl_throws(&t, bname, span)?;
                 }
             }
         }
@@ -3702,6 +3790,18 @@ impl Checker {
             .and_then(|d| d.arg.as_ref().map(type_expr_name))
     }
 
+    /// `throws` on what is called where no call is written, by `print`, a
+    /// container's copy or a scope's end: nothing there declares or
+    /// catches the error.
+    fn reject_unseen_throws(&self, of: Option<&str>, sig: &MethodSig, span: Span) -> CResult<()> {
+        match of {
+            Some(t @ ("Hash" | "Display" | "Clone" | "Drop" | "Error")) if !sig.throws.is_empty() => {
+                Err(self.err(format!("a `{}` impl cannot declare `throws`: it is called where no call is written\n  help: handle the error in it, or panic", t), span))
+            }
+            _ => Ok(()),
+        }
+    }
+
     /// Register the methods of a class/enum body: inherent methods and
     /// trait impls (via `@trait(Name)` decorators). The class's type
     /// params are in scope for the method signatures.
@@ -3715,6 +3815,8 @@ impl Checker {
             match &method.kind {
                 HirStmtKind::FuncDef(f) => {
                     let sig = self.method_sig(f, class_params, method.span)?;
+                    let of = Self::method_trait(&f.decorators).or_else(|| (f.name == "drop").then(|| "Drop".to_string()));
+                    self.reject_unseen_throws(of.as_deref(), &sig, method.span)?;
                     self.param_names.insert(format!("{}.{}", type_name, f.name), normal_param_names(&f.params));
                     self.param_defaults.insert(format!("{}.{}", type_name, f.name), normal_param_defaults(&f.params));
                     match Self::method_trait(&f.decorators) {
@@ -3746,10 +3848,10 @@ impl Checker {
                             // throws set is checked at direct call sites,
                             // the trait's at generic (`T: Trait`) call
                             // sites. An impl may declare throws the trait
-                            // lacks (fallible operators) — generic code
-                            // then misses them (reported uncatchable at
-                            // the boundary, like a panic); an impl may
-                            // also declare fewer (it just never raises).
+                            // lacks (fallible operators): its type does
+                            // not satisfy the bound then
+                            // (check_impl_throws); an impl may also
+                            // declare fewer (it just never raises).
                             // an implementation takes the trait's parameters
                             // exactly: generic code (`T: Trait`) calls it with
                             // those, so an extra one (even defaulted) would go
@@ -3806,6 +3908,7 @@ impl Checker {
                         }
                     }
                     let sig = self.operator_sig(params, ret, throws, class_params, method.span)?;
+                    self.reject_unseen_throws(Some(&t), &sig, method.span)?;
                     // no impl-vs-trait throws check (see the FuncDef arm
                     // above): a fallible operator declares throws the
                     // trait lacks; direct call sites check the impl's set
@@ -4427,6 +4530,7 @@ impl Checker {
                         span,
                     ));
                 }
+                self.check_impl_throws(&t, &bname, span)?;
             }
         }
         Ok(())
@@ -4791,6 +4895,32 @@ impl Checker {
     /// The element type of an iterable type (what `for x in it` binds,
     /// what `list(it)` holds): a list's or set's element, a dict's key,
     /// a string's `char`, a tuple's common type, a File's lines.
+    /// The errors the `next()` of an iterator class or enum declares.
+    fn next_throws(&self, it: &Type) -> Vec<Type> {
+        match self.resolve_unq(it) {
+            Type::Class(n, args) | Type::Enum(n, args) if self.iterator_item(&n, &args).is_some() => {
+                self.substitute_class_params(&self.inherent[&n]["next"], &n, &args).throws
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    /// An iterator read to its end by the library (`list(it)`, `x in it`,
+    /// an `Iterable[T]` parameter): its `next()` raises nothing.
+    pub(crate) fn iter_quiet(&self, it: &Type, span: Span) -> CResult<()> {
+        match self.next_throws(it).first() {
+            Some(e) => Err(self.err(
+                format!(
+                    "the `next()` of {} can raise `{}`: only a `for` or a comprehension reads it, where the error is caught or declared",
+                    self.fmt(it),
+                    self.fmt(e)
+                ),
+                span,
+            )),
+            None => Ok(()),
+        }
+    }
+
     pub(crate) fn iter_elem(&mut self, it: &Type, span: Span) -> CResult<Type> {
         let it = self.resolve_unq(it);
         // std.sync deref: iterate the value behind an Arc/guard
@@ -4851,8 +4981,12 @@ impl Checker {
             let t = self.resolve(&t);
             if matches!(t, Type::Var(_)) {
                 self.late_bounds.push((t, bound, span));
-            } else if !self.type_satisfies_bound(&t, bound.rsplit(": ").next().unwrap_or(&bound)) {
-                return Err(self.err(format!("type {} does not satisfy the bound `{}`", self.fmt(&t), bound), span));
+            } else {
+                let name = bound.rsplit(": ").next().unwrap_or(&bound);
+                if !self.type_satisfies_bound(&t, name) {
+                    return Err(self.err(format!("type {} does not satisfy the bound `{}`", self.fmt(&t), bound), span));
+                }
+                self.check_impl_throws(&t, name, span)?;
             }
         }
         Ok(())
@@ -5303,6 +5437,10 @@ impl Checker {
             HirStmtKind::For { targets, iter, body, .. } => {
                 let it = self.check_expr(iter)?;
                 let elem = self.iter_elem(&it, iter.span)?;
+                // an iterator's `next()`, one a pass, is a call as any
+                for t in self.next_throws(&it) {
+                    self.check_error_context(&t, "call to method `next`", iter.span)?;
+                }
                 self.push_scope();
                 if targets.len() == 1 {
                     self.define_mono(&targets[0], elem);

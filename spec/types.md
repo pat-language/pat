@@ -443,6 +443,19 @@ def mul[R: int, K: int, C: int](a: Matrix[R, K], b: Matrix[K, C]) -> Matrix[R, C
   make() -> C`), and generic code calls it on the type parameter,
   `V.make()` with `V: T` (`V.default()` with `V: Default`). Each
   instance calls its type argument's.
+- A signature's `throws` belongs to the contract. A call through a bound
+  (a method, an operator, a static function) raises what the trait's
+  signature declares: the generic function catches it or declares it, as
+  for a call on a class. An implementation may declare fewer errors than
+  its trait, or others: a call on the type itself raises what the
+  implementation declares, and a type whose implementation raises an
+  error the trait does not declare does not satisfy the bound (a matrix
+  whose `+` raises `ValueError` is added as such, and is no `T: Add`).
+- An implementation of `Hash`, `Display`, `Clone`, `Drop` or `Error`
+  declares no `throws`: `print`, a container's copy and a scope's end
+  call it where no call is written. One of `Eq` or `Ord` may: `a == b`
+  and `a < b` raise its errors, and the library's own comparisons
+  (`x in xs`, `xs.sort()`, `==` of two lists) do not take its type.
 - A bound on a type parameter only the result gives (`def zero[V:
   Default]() -> V`, `var d: D = zero()`) is checked where the
   enclosing block has fixed it.
@@ -843,7 +856,7 @@ Notes:
 | `Error` | `def message(self) -> str` — required for `raise`; supertrait `Send` |
 | `Display` | `def fmt(self) -> str` — used by `print`, f-strings and `str()` |
 | `Len` | `def len(self) -> int` — used by `len(x)` |
-| (iterator) | `def next(var self) -> Option[T]` — makes a class or enum iterable by `for` (structural: no `@trait` declaration) |
+| (iterator) | `def next(var self) -> Option[T]` — makes a class or enum iterable by `for` (structural: no `@trait` declaration). A `for` or a comprehension over one whose `next` declares `throws` raises its errors; `list(it)`, `x in it` and an `Iterable[T]` parameter take one that declares none |
 | `From[E]` | error conversion used by `?` |
 | `Send` / `Sync` | auto traits for concurrency (see below) |
 

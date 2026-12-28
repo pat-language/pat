@@ -1,0 +1,18 @@
+declared: bad 0
+20
+0
+0
+13
+pair: bad 2
+10
+10
+declared: bad 5
+pair: bad 6
+-5
+bad 5
+[0, 10, 20, 0]
+made: bad 7
+step 1
+step 0
+steps: bad -1
+list: bad -1

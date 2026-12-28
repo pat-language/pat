@@ -308,6 +308,8 @@ $ pat run --interp traits.pat
 traits.pat:44:11: error: type Tag does not satisfy the bound `T: Add`
 ```
 
+Les erreurs font partie du contrat. Quand la méthode d'un trait déclare `throws E`, un appel à travers la borne peut lever `E` : la fonction générique l'attrape ou la déclare, comme pour tout appel. À l'inverse, un type dont l'implémentation lève une erreur que son trait ne déclare pas s'utilise seul, mais ne satisfait pas la borne : le code générique ne verrait pas venir l'erreur.
+
 ## Égalité et appartenance : `Eq`, `Contains`
 
 `==` est l'opérateur du trait `Eq` ; `!=` en découle par défaut (`not (a == b)`). Et `x in c` se désugarise en `Contains` : pour une liste, chaque élément est comparé avec `==` — donc avec l'`Eq` du type de l'élément :

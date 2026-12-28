@@ -95,7 +95,11 @@ impl Checker {
             // fields are not searched
             Type::Tuple(_) | Type::Array(..) | Type::Simd(..) => return Err(not_container(self)),
             _ => match self.iter_elem(&ct, container.span) {
-                Ok(e) => e,
+                Ok(e) => {
+                    self.iter_quiet(&ct, container.span)?;
+                    self.check_quiet_compare(&e, "Eq", item.span)?;
+                    e
+                }
                 Err(_) => return Err(not_container(self)),
             },
         };
@@ -431,6 +435,19 @@ impl Checker {
                                 ),
                                 expr.span,
                             ));
+                        }
+                        // a class's own comparison is a call that raises
+                        // what it declares
+                        let (bname, sym) = if matches!(op, CompOp::Eq | CompOp::NotEq) { ("Eq", op.symbol()) } else { ("Ord", op.symbol()) };
+                        match self.resolve_unq(&a) {
+                            Type::Class(n, _) | Type::Enum(n, _) => {
+                                let imp = self.trait_impls.get(&(bname.to_string(), n));
+                                let throws = imp.and_then(|ms| ms.get(sym).or_else(|| ms.get("==").filter(|_| sym == "!="))).map(|s| s.throws.clone()).unwrap_or_default();
+                                for t in &throws {
+                                    self.check_error_context(t, &format!("operator `{}`", sym), operands[i].span)?;
+                                }
+                            }
+                            t => self.check_quiet_compare(&t, bname, operands[i].span)?,
                         }
                         if !matches!(self.resolve(&a), Type::Any) && !matches!(self.resolve(&b), Type::Any) {
                             // an int compares with a float as a float
@@ -1204,12 +1221,12 @@ impl Checker {
                 None => continue,
             };
             let item = tdef.items.iter().find_map(|i| match i {
-                TraitItem::OperatorSig { op: o, params, ret, .. } if op_symbol(*o) == symbol => {
-                    Some((params.clone(), ret.clone()))
+                TraitItem::OperatorSig { op: o, params, ret, throws, .. } if op_symbol(*o) == symbol => {
+                    Some((params.clone(), ret.clone(), throws.clone()))
                 }
                 _ => None,
             });
-            if let Some((params, ret)) = item {
+            if let Some((params, ret, throws)) = item {
                 let tp_names: Vec<String> = tdef.type_params.iter().map(|p| p.name.clone()).collect();
                 self.validate_trait_item_params(&params, &tp_names, span)?;
                 let param_types = self.trait_item_params(&tdef, trait_args, tp, &params);
@@ -1220,6 +1237,7 @@ impl Checker {
                 if param_types.len() > 1 {
                     self.unify(&param_types[1], r, span)?;
                 }
+                self.check_trait_item_throws(&tdef, trait_args, tp, &throws, &format!("operator `{}`", symbol), span)?;
                 let ret_t = self.trait_item_ret(&tdef, trait_args, tp, &ret);
                 self.validate_type(&ret_t, span)?;
                 return Ok(unwrap_qualifier(&ret_t));
@@ -1247,16 +1265,17 @@ impl Checker {
         for (trait_name, trait_args) in &bounds {
             let Some(tdef) = self.trait_defs.get(trait_name).cloned() else { continue };
             let item = tdef.items.iter().find_map(|i| match i {
-                TraitItem::FuncSig { name: n, params, ret, .. } if n == name => Some((params.clone(), ret.clone())),
+                TraitItem::FuncSig { name: n, params, ret, throws, .. } if n == name => Some((params.clone(), ret.clone(), throws.clone())),
                 _ => None,
             });
-            let Some((params, ret)) = item else { continue };
+            let Some((params, ret, throws)) = item else { continue };
             if matches!(params.first().map(|p| &p.kind), Some(ParamKind::SelfRef | ParamKind::SelfMut | ParamKind::SelfOwn)) {
                 return Err(self.err(format!("`{}.{}` takes `self`: call it on a value of type `{}`", trait_name, name, tp), span));
             }
             let tp_names: Vec<String> = tdef.type_params.iter().map(|p| p.name.clone()).collect();
             self.validate_trait_item_params(&params, &tp_names, span)?;
             let param_types = self.trait_item_params(&tdef, trait_args, tp, &params);
+            self.check_trait_item_throws(&tdef, trait_args, tp, &throws, &format!("call to `{}.{}`", tp, name), span)?;
             let ret_t = self.trait_item_ret(&tdef, trait_args, tp, &ret);
             self.validate_type(&ret_t, span)?;
             return Ok(Type::Function(param_types.iter().map(unwrap_qualifier).collect(), Box::new(unwrap_qualifier(&ret_t))));
@@ -1290,12 +1309,12 @@ impl Checker {
                 None => continue,
             };
             let item = tdef.items.iter().find_map(|i| match i {
-                TraitItem::FuncSig { name: n, params, ret, .. } if n == name => {
-                    Some((params.clone(), ret.clone()))
+                TraitItem::FuncSig { name: n, params, ret, throws, .. } if n == name => {
+                    Some((params.clone(), ret.clone(), throws.clone()))
                 }
                 _ => None,
             });
-            if let Some((params, ret)) = item {
+            if let Some((params, ret, throws)) = item {
                 let tp_names: Vec<String> = tdef.type_params.iter().map(|p| p.name.clone()).collect();
                 self.validate_trait_item_params(&params, &tp_names, span)?;
                 // drop the receiver (self) — the caller-facing signature
@@ -1304,6 +1323,7 @@ impl Checker {
                     .into_iter()
                     .skip(1)
                     .collect::<Vec<_>>();
+                self.check_trait_item_throws(&tdef, trait_args, tp, &throws, &format!("call to method `{}`", name), span)?;
                 let ret_t = self.trait_item_ret(&tdef, trait_args, tp, &ret);
                 self.validate_type(&ret_t, span)?;
                 return Ok(Some(Type::Function(param_types, Box::new(unwrap_qualifier(&ret_t)))));
@@ -1319,6 +1339,16 @@ impl Checker {
             ),
             span,
         ))
+    }
+
+    /// The errors a trait item declares, at a call through a bound: each is
+    /// declared or caught where the call is, as a class method's.
+    fn check_trait_item_throws(&mut self, tdef: &HirTrait, trait_args: &[Type], tp: &str, throws: &[TypeExpr], what: &str, span: Span) -> CResult<()> {
+        for t in throws {
+            let t = self.trait_item_ret(tdef, trait_args, tp, &Some(t.clone()));
+            self.check_error_context(&t, what, span)?;
+        }
+        Ok(())
     }
 
     /// The parameter types of a trait item, with `Self` := the bounded type
@@ -1502,6 +1532,7 @@ impl Checker {
                 if !matches!(t, Type::TypeParam(_)) && !self.type_satisfies_bound(t, &bname) {
                     return Err(self.err(format!("type {} does not satisfy the bound `{}: {}`", self.fmt(t), p.name, bname), index.span));
                 }
+                self.check_impl_throws(t, &bname, index.span)?;
             }
         }
         let t = self.check_constructor(name, args, keywords, span)?;
@@ -1528,6 +1559,7 @@ impl Checker {
                     span,
                 ));
             }
+            self.check_impl_throws(&t, &bound, span)?;
         }
         Ok(())
     }
@@ -2188,7 +2220,10 @@ impl Checker {
             ConstructorKind::List | ConstructorKind::Set => {
                 let elem = match arg_types.as_slice() {
                     [] => self.fresh_var(),
-                    [t] => self.iter_elem(t, args[0].span)?,
+                    [t] => {
+                        self.iter_quiet(t, args[0].span)?;
+                        self.iter_elem(t, args[0].span)?
+                    }
                     _ => {
                         let (open, close) = if kind == ConstructorKind::List { ("[", "]") } else { ("{", "}") };
                         return Err(self.err(
@@ -2534,6 +2569,13 @@ impl Checker {
         }
         // builtin methods
         if let Some(sig) = crate::check::sigs::builtin_method_n(&vt, name, self.method_arity) {
+            if let (Type::List(e), Some(bname)) = (&vt, match name {
+                "sort" => Some("Ord"),
+                "contains" => Some("Eq"),
+                _ => None,
+            }) {
+                self.check_quiet_compare(e, bname, span)?;
+            }
             // std.ptr's memory operations: only inside `unsafe`
             if matches!(vt, Type::Ptr(_)) && matches!(name, "resize" | "free" | "offset" | "prefetch" | "addr" | "take" | "to_str" | "to_bytes" | "parse_float" | "meta" | "data" | "set_data" | "read_volatile" | "write_volatile") && self.in_unsafe == 0 {
                 return Err(self.err(format!("`{}` works on raw memory: call it inside an `unsafe` block", name), span));
@@ -2835,6 +2877,9 @@ impl Checker {
                 .and_then(|ms| ms.get("[]").cloned());
             if let Some(sig) = imp {
                 let sig = self.substitute_class_params(&sig, cname, args);
+                for t in &sig.throws {
+                    self.check_error_context(t, "operator `[]`", span)?;
+                }
                 let sig = self.instantiate_method_sig(&sig);
                 if let Type::Function(params, ret) = &sig {
                     if let Some(pt) = params.first() {

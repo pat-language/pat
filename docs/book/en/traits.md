@@ -308,6 +308,8 @@ $ pat run --interp traits.pat
 traits.pat:44:11: error: type Tag does not satisfy the bound `T: Add`
 ```
 
+The errors are part of the contract. When a trait's method declares `throws E`, a call through the bound can raise `E`: the generic function catches it or declares it, as for any call. Conversely, a type whose implementation raises an error its trait does not declare works on its own, but does not satisfy the bound: generic code would not see the error coming.
+
 ## Equality and membership: `Eq`, `Contains`
 
 `==` is the operator of the `Eq` trait; `!=` derives from it by default (`not (a == b)`). And `x in c` desugars into `Contains`: for a list, each element is compared with `==` — hence with the element type's `Eq`:

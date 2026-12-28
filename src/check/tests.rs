@@ -577,6 +577,91 @@ fn trait_impl_throws_are_checked_at_call_sites() {
     assert!(check_src(src).is_ok(), "{:?}", check_src(src));
 }
 
+/// A trait's `throws` is seen at a call through a bound (issue 121).
+#[test]
+fn trait_throws_are_checked_through_a_bound() {
+    let bad = "class Bad:\n    @trait(Error)\n    def message(self) -> str:\n        return \"bad\"\n\n";
+    let source = "trait Source:\n    def get(self) -> int throws Bad\n    def make() -> int throws Bad\n\ntrait Add[Rhs]:\n    operator +(self, rhs: Rhs) -> Self throws Bad\n\n";
+    let refused = |body: &str, what: &str| {
+        let err = check_src(&format!("{}{}{}", bad, source, body)).unwrap_err();
+        assert!(err.contains(&format!("{} can raise `Bad`", what)), "{}: {}", body, err);
+    };
+    let fine = |body: &str| {
+        let r = check_src(&format!("{}{}{}", bad, source, body));
+        assert!(r.is_ok(), "{}: {:?}", body, r);
+    };
+    for (expr, what) in [
+        ("s.get()", "call to method `get`"),
+        ("S.make()", "call to `S.make`"),
+        ("len([s.get() for i in range(2)])", "call to method `get`"),
+    ] {
+        refused(&format!("def f[S: Source](s: S) -> int:\n    return {}\n", expr), what);
+        refused(&format!("async def f[S: Source](s: S) -> int:\n    return {}\n", expr), what);
+        refused(&format!("class C[S: Source]:\n    s: S\n\n    def f(self) -> int:\n        s = self.s\n        return {}\n", expr), what);
+        fine(&format!("def f[S: Source](s: S) -> int throws Bad:\n    return {}\n", expr));
+        fine(&format!("def f[S: Source](s: S) -> int:\n    try:\n        return {}\n    except Bad:\n        return 0\n", expr));
+        fine(&format!("def f[S: Source](s: S) -> int:\n    return try {} except 0\n", expr));
+    }
+    // an operator of a trait that declares its own
+    refused("def f[S: Add](a: S, b: S) -> S:\n    return a + b\n", "operator `+`");
+    fine("def f[S: Add](a: S, b: S) -> S throws Bad:\n    return a + b\n");
+    refused("def f[S: Source](s: S) -> int:\n    g = lambda: s.get()\n    return g()\n", "call to method `get`");
+}
+
+/// A type whose implementation raises what its trait does not declare
+/// does not satisfy the bound, and works on its own.
+#[test]
+fn an_impl_raising_more_than_its_trait_is_no_bound() {
+    let src = "class M:\n    n: int\n\n    @trait(Add)\n    operator +(self: M, o: M) -> M throws ValueError:\n        return M(1)\n\n    @trait(Default)\n    @staticmethod\n    def default() -> M throws ValueError:\n        return M(1)\n\ndef add[T: Add](a: T, b: T) -> T:\n    return a + b\n\ndef zero[T: Default](a: T) -> T:\n    return T.default()\n\n";
+    let own = format!("{}def main() throws ValueError:\n    print((M(1) + M.default()).n)\n", src);
+    assert!(check_src(&own).is_ok(), "{:?}", check_src(&own));
+    for (call, what) in [("add(M(1), M(2))", "its operator `+`"), ("add[M](M(1), M(2))", "its operator `+`"), ("zero(M(1))", "its method `default`")] {
+        let err = check_src(&format!("{}def main() throws ValueError:\n    print({}.n)\n", src, call)).unwrap_err();
+        assert!(err.contains(what) && err.contains("which the trait does not declare"), "{}: {}", call, err);
+    }
+}
+
+/// What is called where no call is written declares no error.
+#[test]
+fn hidden_calls_declare_no_error() {
+    for (t, sig) in [
+        ("Display", "def fmt(self) -> str"),
+        ("Clone", "def clone(self) -> M"),
+        ("Drop", "def drop(own self)"),
+    ] {
+        let err = check_src(&format!("class M:\n    n: int\n\n    @trait({})\n    {} throws ValueError:\n        raise ValueError(\"x\")\n", t, sig)).unwrap_err();
+        assert!(err.contains(&format!("a `{}` impl cannot declare `throws`", t)), "{}", err);
+    }
+    // an iterator that raises: a `for` and a comprehension catch or
+    // declare it, the library's own loops take none
+    let it = "class It:\n    n: int\n\n    def next(var self) -> Option[int] throws ValueError:\n        raise ValueError(\"x\")\n\ndef total(xs: Iterable[int]) -> int:\n    return 0\n\n";
+    for (body, want) in [
+        ("def f():\n    for i in It(1):\n        print(i)\n", "call to method `next` can raise `ValueError`"),
+        ("def f():\n    print([i for i in It(1)])\n", "call to method `next` can raise `ValueError`"),
+        ("def f() throws ValueError:\n    print(list(It(1)))\n", "only a `for` or a comprehension reads it"),
+        ("def f() throws ValueError:\n    print(total(It(1)))\n", "only a `for` or a comprehension reads it"),
+        ("def f() throws ValueError:\n    var i = It(1)\n    print(3 in i)\n", "only a `for` or a comprehension reads it"),
+    ] {
+        let err = check_src(&format!("{}{}", it, body)).unwrap_err();
+        assert!(err.contains(want), "{}: {}", body, err);
+    }
+    // a comparison that raises: an operator as any, none of the
+    // library's own
+    let cmp = "class M:\n    n: int\n\n    @trait(Eq)\n    operator ==(self: M, o: M) -> bool throws ValueError:\n        raise ValueError(\"x\")\n\n    @trait(Ord)\n    operator <(self: M, o: M) -> bool throws ValueError:\n        raise ValueError(\"x\")\n\n";
+    for (expr, op) in [("M(1) == M(2)", "=="), ("M(1) != M(2)", "!="), ("M(1) < M(2)", "<")] {
+        let err = check_src(&format!("{}def f():\n    print({})\n", cmp, expr)).unwrap_err();
+        assert!(err.contains(&format!("operator `{}` can raise `ValueError`", op)), "{}: {}", expr, err);
+        let ok = format!("{}def f() throws ValueError:\n    print({})\n", cmp, expr);
+        assert!(check_src(&ok).is_ok(), "{:?}", check_src(&ok));
+    }
+    for body in ["print(M(1) in [M(2)])", "print([M(1)] == [M(2)])", "print((1, M(1)) == (1, M(2)))", "var xs = [M(1)]\n    xs.sort()"] {
+        let err = check_src(&format!("{}def f() throws ValueError:\n    {}\n", cmp, body)).unwrap_err();
+        assert!(err.contains("is compared here by the library"), "{}: {}", body, err);
+    }
+    let ok = format!("{}def f() throws ValueError:\n    for i in It(1):\n        print(i)\n", it);
+    assert!(check_src(&ok).is_ok(), "{:?}", check_src(&ok));
+}
+
 #[test]
 fn top_level_statements_persist_across_statements() {
     // top-level bindings persist across statements (matching the

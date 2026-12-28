@@ -13992,6 +13992,14 @@ fn net_port_and_read_bounds_in_every_mode() {
     data_program_in_every_mode("net", "bounds", None);
 }
 
+/// tests/data/traits/throws.pat: what a trait's method raises, called
+/// through a bound, reaches the caller's `except` in every mode (the
+/// compiled ones ended the program).
+#[test]
+fn trait_errors_through_a_bound_in_every_mode() {
+    data_program_in_every_mode("traits", "throws", None);
+}
+
 /// tests/data/try/panic.pat: a panic in a try's body, a handler, its else, a
 /// generator or a task runs the drops of the values in use and no finally,
 /// in every mode.
