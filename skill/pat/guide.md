@@ -501,7 +501,8 @@ def main():
 - An error class is a class with `@trait(Error) def message(self) -> str`.
   `ValueError("text")` is built in; `e.message()` is its text
   (`print(e)` shows `ValueError("text")`).
-- `try ... except E as e: ... else: ... finally: ...` as in Python;
+- `try ... except E as e: ... else: ... finally: ...` as in Python (a
+  panic runs the drops and no `finally`);
   bare `except:` catches every declared error.
 - `try f() except fallback` is an expression;
   `try f() except ValueError then 0` catches one type.

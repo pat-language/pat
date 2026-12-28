@@ -433,7 +433,8 @@ with conn = db.connect():
 ```
 
 `conn` owns the resource and is dropped at the end of the `with` block, even
-if an exception is raised. Desugars to a scope + `try/finally` + drop.
+if an exception is raised or the program panics. Desugars to a scope +
+`try/finally` + drop (a panic runs the drop, and no `finally`).
 `with var x = ...` for resources that need mutation.
 
 If the bound expression is a `Result[T, E]`, the `with` binds the `Ok` value

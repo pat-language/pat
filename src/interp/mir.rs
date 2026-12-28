@@ -392,7 +392,9 @@ impl Interp {
                     },
                     Err(other) => Err(other.clone()),
                 };
-                if let Some(fb) = finally {
+                // a panic runs the drops alone (spec/types.md)
+                let runs = !matches!(outcome, Err(Signal::Panic(_)));
+                if let Some(fb) = finally.as_ref().filter(|_| runs) {
                     // a finally that ends otherwise than normally (a
                     // raise, a panic, a return) replaces the outcome, as
                     // Python's

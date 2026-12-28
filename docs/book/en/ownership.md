@@ -324,7 +324,7 @@ class Res:
         print(f"drop {self.name}")
 ```
 
-The `with` keyword guarantees a resource's release even on exception (it boils down to a scope + `try/finally` + drop) — with the `Res` class above:
+The `with` keyword guarantees a resource's release even on exception (it boils down to a scope + `try/finally` + drop) — a panic runs no `finally`, but it does run the drops. With the `Res` class above:
 
 ```pat
 """With: the resource is released at the end of the block."""

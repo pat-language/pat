@@ -13992,6 +13992,35 @@ fn net_port_and_read_bounds_in_every_mode() {
     data_program_in_every_mode("net", "bounds", None);
 }
 
+/// tests/data/try/panic.pat: a panic in a try's body, a handler, its else, a
+/// generator or a task runs the drops of the values in use and no finally,
+/// in every mode.
+#[test]
+fn a_panic_runs_no_finally_in_every_mode() {
+    let dir = std::env::temp_dir().join(format!("pat_cli_try_panic_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::copy(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/try/panic.pat"), dir.join("t.pat")).unwrap();
+    let whole = "the inner finally\ndrop inner\nthe outer finally\ndrop held 0\n0\n";
+    let index = "panic: IndexError: list index out of bounds\n";
+    let cases = [
+        (format!("{0}{0}main's finally\n", whole), ""),
+        ("drop inner\ndrop held 1\n".to_string(), index),
+        ("drop inner\ndrop held 2\n".to_string(), "panic: to the handler\n"),
+        ("drop inner\ndrop held 3\n".to_string(), index),
+        (String::new(), index),
+        ("drop inner\ndrop held 1\n".to_string(), index),
+    ];
+    for (mode, c) in every_mode_commands(&dir, "t.pat") {
+        for (k, (want, panic)) in cases.iter().enumerate() {
+            let o = Command::new(c.get_program()).args(c.get_args()).arg(k.to_string()).current_dir(&dir).output().unwrap();
+            assert_eq!((&*String::from_utf8_lossy(&o.stdout), &*String::from_utf8_lossy(&o.stderr)), (want.as_str(), *panic), "{} {}", mode, k);
+            assert_eq!(o.status.success(), panic.is_empty(), "{} {}", mode, k);
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// tests/data/try/finally.pat: a finally that raises or returns
 /// replaces the body's raise, as Python's, in every mode (the
 /// interpreter kept the body's).

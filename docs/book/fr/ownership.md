@@ -324,7 +324,7 @@ class Res:
         print(f"drop {self.name}")
 ```
 
-Le mot clé `with` garantit la libération d'une ressource même en cas d'exception (il se ramène à une portée + `try/finally` + drop) — avec la classe `Res` ci-dessus :
+Le mot clé `with` garantit la libération d'une ressource même en cas d'exception (il se ramène à une portée + `try/finally` + drop) — une panique n'exécute aucun `finally`, mais elle exécute les drops. Avec la classe `Res` ci-dessus :
 
 ```pat
 """With: the resource is released at the end of the block."""

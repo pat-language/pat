@@ -892,6 +892,8 @@ carries the error's report, and nothing catches it.
   checker verifies exhaustiveness: everything that can escape the block is
   caught or declared by the enclosing function. A `finally` that raises,
   panics or returns replaces what the body was ending with, as Python's.
+  A panic runs no `finally`, in any mode: the drops of the values in use
+  alone, so what must happen even then belongs in a `drop`.
 - The **try-expression** yields a value: `y = try parse(s) except 0` is
   the value of `parse(s)`, or `0` when it raises any declared error;
   `y = try parse(s) except ValueError then 0` catches only `ValueError`,
