@@ -787,6 +787,9 @@ impl Ins<'_, '_> {
     pub fn clz(self, x: Value) -> Value {
         self.un(lir::UnOp::Clz, x)
     }
+    pub fn bswap(self, x: Value) -> Value {
+        self.un(lir::UnOp::Bswap, x)
+    }
 
     pub fn icmp(mut self, cc: IntCC, x: Value, y: Value) -> Value {
         self.b().icmp(cc.lir(), x, y)

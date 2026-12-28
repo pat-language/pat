@@ -1182,6 +1182,22 @@ pub(crate) fn m_mul_high(_i: &mut Interp, recv: Value, args: Vec<Value>) -> Inte
     })
 }
 
+fn swap(x: &Value) -> Value {
+    match x {
+        Value::IntN(k, b) => Value::IntN(*k, k.swap_bytes(*b)),
+        Value::Int(x) => Value::Int(x.swap_bytes()),
+        _ => unreachable!("swap_bytes of an integer"),
+    }
+}
+
+/// `x.swap_bytes()`: the bytes in the other order; every lane's of a simd.
+pub(crate) fn m_swap_bytes(_i: &mut Interp, recv: Value, _args: Vec<Value>) -> InterpResult<Value> {
+    Ok(match &recv {
+        Value::Simd(a) => Value::Simd(Rc::new(a.iter().map(swap).collect())),
+        x => swap(x),
+    })
+}
+
 /// `v.rotate_left(n)` of a simd of integers: every lane rotated.
 pub(crate) fn m_simd_rotate_left(_i: &mut Interp, recv: Value, args: Vec<Value>) -> InterpResult<Value> {
     let Value::Simd(a) = recv else { unreachable!() };

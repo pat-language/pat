@@ -14053,6 +14053,13 @@ fn generator_close_panic_in_every_mode() {
     data_program_in_every_mode("try", "close_panic", Some("panic: closing failed"));
 }
 
+/// tests/data/num/swap_bytes.pat: the bytes in the other order, on every
+/// integer type and on a simd's lanes, in every mode.
+#[test]
+fn swap_bytes_in_every_mode() {
+    data_program_in_every_mode("num", "swap_bytes", None);
+}
+
 /// tests/data/num/big_counts.pat: an int exponent or shift count past
 /// 32 bits is taken whole in every mode (`0 ** 2**32` is 0, `1 << 2**32`
 /// a shift overflow; both read the count modulo 2**32 before).

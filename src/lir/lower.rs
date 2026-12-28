@@ -3461,6 +3461,10 @@ impl<M: Module> Codegen<M> {
                     let p = builder.ins().iadd(at, off);
                     return Ok(builder.ins().vec_load(s.vty, p, 0));
                 }
+                // every lane's bytes in the other order
+                if name == "swap_bytes" {
+                    return Ok(if s.lane == types::I8 { a } else { builder.ins().bswap(a) });
+                }
                 // every lane rotated by one count (its lane type's, modulo
                 // the lane width)
                 if name == "rotate_left" || name == "rotate_right" {
@@ -3531,6 +3535,7 @@ impl<M: Module> Codegen<M> {
             "maximum" | "minimum" => args.len() == 1,
             "saturating_add" | "saturating_sub" | "rotate_left" | "rotate_right" => args.len() == 1 && !s.float,
             "shift_lanes" => args.len() == 1,
+            "swap_bytes" => args.is_empty() && !s.float,
             _ => false,
         }
     }
@@ -11059,6 +11064,26 @@ impl<M: Module> Codegen<M> {
                 }
                 _ if left => builder.ins().rotl(a, n),
                 _ => builder.ins().rotr(a, n),
+            };
+            return Ok(Some(TV { v, repr: r }));
+        }
+        // `x.swap_bytes()`: the CPU's byte swap at the kind's width, the
+        // result extended
+        if name == "swap_bytes" && args.is_empty() && (matches!(r, Repr::Int) || matches!(r, Repr::Fix(k) if k.is_int())) {
+            let a = self.lower_as(builder, value, r, vars)?;
+            let v = match r {
+                Repr::Fix(k) if k.bytes() == 1 => a,
+                Repr::Fix(k) if k.bytes() < 8 => {
+                    let t = if k.bytes() == 2 { types::I16 } else { types::I32 };
+                    let v = builder.ins().ireduce(t, a);
+                    let v = builder.ins().bswap(v);
+                    if k.is_signed() {
+                        builder.ins().sextend(types::I64, v)
+                    } else {
+                        builder.ins().uextend(types::I64, v)
+                    }
+                }
+                _ => builder.ins().bswap(a),
             };
             return Ok(Some(TV { v, repr: r }));
         }

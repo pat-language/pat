@@ -140,6 +140,11 @@ impl Num {
         }
     }
 
+    /// An integer kind's value with its bytes in the other order.
+    pub fn swap_bytes(self, bits: i64) -> i64 {
+        self.wrap(((bits as u64).swap_bytes() >> (64 - self.bits())) as i128)
+    }
+
     /// An f64 rounded to the float kind (to nearest, ties to even;
     /// overflow to infinity; subnormals kept).
     pub fn round(self, x: f64) -> f64 {

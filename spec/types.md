@@ -678,6 +678,8 @@ print(c.sum(), c.max(), c[0], len(c))  # reductions, a lane, N
   - `v.rotate_left(n)`, `v.rotate_right(n)` — on integer lanes: each
     lane's bits rotated by the one count `n: int`, as the integer
     method (spec/stdlib.md).
+  - `v.swap_bytes()` — on integer lanes: each lane's bytes in the other
+    order.
 - **In memory**: a `ptr[simd[T, N]]`'s elements are N lanes of T packed
   (spec/stdlib.md §std.ptr): `p[i]` reads a vector, `p[i] = v` writes
   one.

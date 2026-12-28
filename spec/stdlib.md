@@ -129,6 +129,11 @@ allowed but redundant (it aliases the prelude name).
   width, so any count is valid and a negative one turns the other way
   (`x.rotate_left(-1)` is `x.rotate_right(1)`). The compiled modes use
   the processor's rotation; a `simd` of integers has them lane by lane.
+- `a.swap_bytes() -> T` on `int` and the integer types: the bytes in the
+  other order (`uint16(0x1234).swap_bytes()` is `0x3412`; an `int8` and a
+  `uint8` are unchanged), to read a big-endian field on a little-endian
+  machine. One instruction in the compiled modes; a `simd` of integers
+  has it lane by lane.
 - `a.mul_high(b) -> T` on `int` and the integer types: the high half of
   the exact product at twice the type's width (signed for a signed type);
   `a.wrapping_mul(b)` is the low half, so the two give the full product

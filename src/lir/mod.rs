@@ -185,6 +185,8 @@ pub enum UnOp {
     /// Trailing and leading zeros: the width for zero.
     Ctz,
     Clz,
+    /// The bytes in the other order (a width of two bytes or more).
+    Bswap,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

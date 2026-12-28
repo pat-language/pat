@@ -238,6 +238,9 @@ const CASES: &[(&str, &str, &str, &str)] = &[
     ("u8", "return int(x) + 1", "", ""),
     ("u8add", "return int(x + 1)", "", "`+` can overflow (`a.wrapping_add(b)` wraps, `a.checked_add(b)` gives an Option)"),
     ("u8conv", "return int(uint8(a & 0xff))", "", ""),
+    ("swap", "return a.swap_bytes()", "", ""),
+    ("swap_x", "return int(x.swap_bytes()) + 1", "", ""),
+    ("swap_range", "return (a & 1).swap_bytes() + 1", "", "`+` can overflow (`a.wrapping_add(b)` wraps, `a.checked_add(b)` gives an Option)"),
     ("u8bad", "return int(uint8(a))", "", "`uint8(...)` can overflow: its argument is not known to fit"),
     ("guard", "if a < 100:\n        return a + 1\n    return 0", "", ""),
     ("guard2", "if a > 0 and a < 100:\n        return a * a\n    return 0", "", ""),
@@ -445,7 +448,7 @@ impl Random {
             return if self.below(4) > 0 { self.var(t) } else { None }.unwrap_or_else(|| self.constant(t));
         }
         let a = self.expr(t, depth - 1);
-        match self.below(16) {
+        match self.below(17) {
             0 | 1 => format!("({} % {})", a, self.constant(t)),
             2 | 3 => format!("({} & {})", a, self.constant(t)),
             4 => format!("({} >> {})", a, self.below(9)),
@@ -465,6 +468,7 @@ impl Random {
             12 => format!("({} - {})", a, self.expr(t, depth - 1)),
             13 if t == 0 => format!("TABLE[{}]", a),
             14 if TYPES[t].1 < 0 => format!("(-{})", a),
+            15 => format!("({}).swap_bytes()", a),
             _ => format!("({} + {})", a, self.expr(t, depth - 1)),
         }
     }

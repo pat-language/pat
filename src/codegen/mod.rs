@@ -4025,6 +4025,14 @@ fn fold<'a>(e: &crate::mir::MirExpr, known: &dyn Fn(&str) -> Option<&'a crate::m
     }
     match &e.kind {
         K::Name(n) => known(n).filter(|v| v.ty.as_ref().map(strip_qual) == Some(ty)).and_then(|v| made(v.kind.clone())),
+        K::Call { func, args, .. } if matches!(&func.kind, K::Attr { name, .. } if name == "swap_bytes") && args.is_empty() => {
+            let K::Attr { value, .. } = &func.kind else { unreachable!() };
+            match fold(value, known)?.kind {
+                K::Int(i) => int((i as i64).swap_bytes()),
+                K::NumLit(k, b) if k.is_int() => made(K::NumLit(k, k.swap_bytes(b))),
+                _ => None,
+            }
+        }
         K::UnaryOp { op, e: x } => match (op, &fold(x, known)?.kind, ty) {
             (UnOp::Pos, v, _) => made(v.clone()),
             (UnOp::Neg, K::Int(i), Type::Int) => int((*i as i64).checked_neg()?),

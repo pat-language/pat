@@ -3038,6 +3038,21 @@ static int64_t rotate_bits(int64_t tag, int64_t x, int64_t n, int left) {
     return tag == TAG_INT || tag == TAG_U64 ? (int64_t)r : num_wrap(tag, r);
 }
 
+/* `x.swap_bytes()` of an int or an integer kind's carried bits */
+static int64_t swap_bits(int64_t tag, int64_t x) {
+    if (tag == TAG_INT) return (int64_t)__builtin_bswap64((uint64_t)x);
+    uint64_t r = __builtin_bswap64((uint64_t)x) >> (64 - num_bits(tag));
+    return tag == TAG_U64 ? (int64_t)r : num_wrap(tag, (int64_t)r);
+}
+
+static void *simd_swap_bytes(Obj *x) {
+    SimdData *a = (SimdData *)x->u.l;
+    Obj *v = (Obj *)simd_alloc(a->lane_tag, a->n);
+    SimdData *out = (SimdData *)v->u.l;
+    for (int64_t i = 0; i < a->n; i++) out->bits[i] = swap_bits(a->lane_tag, a->bits[i]);
+    return v;
+}
+
 /* every lane of a simd of integers rotated */
 static void *simd_rotate(Obj *x, int64_t n, int left) {
     SimdData *a = (SimdData *)x->u.l;
@@ -5833,6 +5848,7 @@ void *builtin_method_dispatch(void *recv, const char *name, Slot *args, int64_t 
         if (strcmp(name, "saturating_add") == 0) return pat_result_ok(simd_saturating(o, (Obj *)args[0].p, '+'));
         if (strcmp(name, "saturating_sub") == 0) return pat_result_ok(simd_saturating(o, (Obj *)args[0].p, '-'));
         if (strcmp(name, "shift_lanes") == 0) return pat_result_ok(simd_shift_lanes(o, lane_bits((Obj *)args[0].p)));
+        if (strcmp(name, "swap_bytes") == 0) return pat_result_ok(simd_swap_bytes(o));
         if (strcmp(name, "rotate_left") == 0) return pat_result_ok(simd_rotate(o, ((Obj *)args[0].p)->u.i, 1));
         if (strcmp(name, "rotate_right") == 0) return pat_result_ok(simd_rotate(o, ((Obj *)args[0].p)->u.i, 0));
     }
@@ -5843,6 +5859,10 @@ void *builtin_method_dispatch(void *recv, const char *name, Slot *args, int64_t 
         if (y->u.i == 0) pat_panic_msg("RuntimeError: division by zero");
         if (o->tag == TAG_U64) return pat_result_ok(box_num_int(TAG_U64, (int64_t)((uint64_t)o->u.i % (uint64_t)y->u.i)));
         int64_t r = y->u.i == -1 ? 0 : o->u.i % y->u.i;
+        return pat_result_ok(o->tag == TAG_INT ? pat_box_int(r) : box_num_int((int64_t)o->tag, r));
+    }
+    if ((o->tag == TAG_INT || IS_NUM_INT_TAG(o->tag)) && strcmp(name, "swap_bytes") == 0) {
+        int64_t r = swap_bits((int64_t)o->tag, o->u.i);
         return pat_result_ok(o->tag == TAG_INT ? pat_box_int(r) : box_num_int((int64_t)o->tag, r));
     }
     /* the bits rotated (the count modulo the width) */

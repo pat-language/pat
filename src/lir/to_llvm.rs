@@ -563,6 +563,7 @@ impl FnText<'_> {
                             UnOp::Floor => "floor",
                             UnOp::Ceil => "ceil",
                             UnOp::Trunc => "trunc",
+                            UnOp::Bswap => "bswap",
                             _ => "ctpop",
                         };
                         self.intrinsic(format!("declare {} @llvm.{}.{}({})", lt, n, s, lt));

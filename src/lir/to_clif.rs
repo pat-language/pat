@@ -533,6 +533,24 @@ impl<M: ClifModule> FnClif<'_, M> {
                     })
                     .collect()
             }
+            // no vector byte swap in Cranelift: lane by lane
+            (Inst::Un(UnOp::Bswap, x), Some(pc)) => {
+                let mut out = Vec::with_capacity(pc.count);
+                for x in self.p(*x) {
+                    if pc.scalar() {
+                        out.push(b.ins().bswap(x));
+                        continue;
+                    }
+                    let mut v = x;
+                    for i in 0..pc.piece.lane_count() as u8 {
+                        let lane = b.ins().extractlane(x, i);
+                        let lane = b.ins().bswap(lane);
+                        v = b.ins().insertlane(v, lane, i);
+                    }
+                    out.push(v);
+                }
+                out
+            }
             (Inst::Un(op, x), Some(_)) => self
                 .p(*x)
                 .into_iter()
@@ -550,6 +568,7 @@ impl<M: ClifModule> FnClif<'_, M> {
                         UnOp::Popcnt => i.popcnt(x),
                         UnOp::Ctz => i.ctz(x),
                         UnOp::Clz => i.clz(x),
+                        UnOp::Bswap => i.bswap(x),
                     }
                 })
                 .collect(),
@@ -914,6 +933,7 @@ impl<M: ClifModule> FnClif<'_, M> {
                     UnOp::Popcnt => i.popcnt(x),
                     UnOp::Ctz => i.ctz(x),
                     UnOp::Clz => i.clz(x),
+                        UnOp::Bswap => i.bswap(x),
                 }
             }
             Inst::Icmp(cc, x, y) => b.ins().icmp(int_cc(*cc), self.v(*x), self.v(*y)),

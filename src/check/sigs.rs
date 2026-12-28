@@ -246,6 +246,8 @@ pub(crate) fn builtin_method_n(vt: &Type, name: &str, arity: Option<usize>) -> O
             "count_ones" | "trailing_zeros" | "leading_zeros" => Some(sig(vec![], Type::Int)),
             // the bits rotated, the count modulo the width
             "rotate_left" | "rotate_right" => Some(sig(vec![Type::Int], vt.clone())),
+            // the bytes in the other order
+            "swap_bytes" => Some(sig(vec![], vt.clone())),
             // the high half of the double-width product (`wrapping_mul`
             // is the low half)
             "mul_high" => Some(sig(vec![vt.clone()], vt.clone())),
@@ -295,6 +297,7 @@ pub(crate) fn builtin_method_n(vt: &Type, name: &str, arity: Option<usize>) -> O
                 Some(sig(vec![vt.clone()], vt.clone()))
             }
             "shift_lanes" => Some(sig(vec![Type::Int], vt.clone())),
+            "swap_bytes" if matches!(&**t, Type::Int) || matches!(&**t, Type::Num(k) if !k.is_float()) => Some(sig(vec![], vt.clone())),
             "rotate_left" | "rotate_right" if matches!(&**t, Type::Int) || matches!(&**t, Type::Num(k) if !k.is_float()) => {
                 Some(sig(vec![Type::Int], vt.clone()))
             }

@@ -169,7 +169,8 @@ print(a, b, k, v)
 - Floats follow IEEE 754 and never panic (`1.0 / 0.0` is `inf`).
   `sqrt`, `floor`, `ceil`, `log`, `exp`, `fabs`, `isnan`, `pi`, `inf`
   give `float` (`int(floor(x))` for an int).
-- Bits: `& | ^ ~ << >>` as in Python.
+- Bits: `& | ^ ~ << >>` as in Python; `x.swap_bytes()` for the other
+  byte order.
 
 ```pat
 a = -7
