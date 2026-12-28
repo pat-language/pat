@@ -3553,7 +3553,10 @@ impl Lowerer<'_> {
         if let HirExprKind::Call { func, args, keywords } = &expr.kind {
             if let HirExprKind::Index { value, .. } = &func.kind {
                 if let HirExprKind::Name(fname) = &value.kind {
-                    if (self.generic_fns.contains_key(fname) || self.generic_classes.contains_key(fname)) && !self.value_fns.contains_key(fname) && !self.value_classes.contains_key(fname) && !self.in_any_scope(fname) {
+                    // (a builtin's, `alloc[T](n)`: the checker typed the
+                    // name as the function it calls)
+                    let builtin = || matches!(self.types.and_then(|t| t.get(value)), Some(crate::check::Type::Function(..)));
+                    if (self.generic_fns.contains_key(fname) || self.generic_classes.contains_key(fname) || builtin()) && !self.value_fns.contains_key(fname) && !self.value_classes.contains_key(fname) && !self.in_any_scope(fname) {
                         let call = HirExpr {
                             kind: HirExprKind::Call { func: value.clone(), args: args.clone(), keywords: keywords.clone() },
                             span: expr.span,

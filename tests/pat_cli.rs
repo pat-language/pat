@@ -14000,6 +14000,13 @@ fn trait_errors_through_a_bound_in_every_mode() {
     data_program_in_every_mode("traits", "throws", None);
 }
 
+/// tests/data/ptr/typed.pat: std.ptr's functions take their type
+/// argument at the call, `alloc[uint8](n)`, in every mode.
+#[test]
+fn pointer_type_arguments_in_every_mode() {
+    data_program_in_every_mode("ptr", "typed", None);
+}
+
 /// tests/data/try/panic.pat: a panic in a try's body, a handler, its else, a
 /// generator or a task runs the drops of the values in use and no finally,
 /// in every mode.

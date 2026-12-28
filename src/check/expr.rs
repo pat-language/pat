@@ -2048,6 +2048,7 @@ impl Checker {
     /// binding of the module's top level. The values of n and align, and
     /// T, are checked as the program is lowered (codegen::static_regions).
     fn check_static_alloc(&mut self, expr: &HirExpr, func: &HirExpr, args: &[HirExpr], keywords: &[(String, HirExpr)]) -> CResult<Type> {
+        let given = self.explicit_type_args.take();
         if !self.static_sites.contains(&expr.span) {
             return Err(self.err(
                 "`static_alloc` makes memory that is part of the program: it is the whole value of a binding at the module's top level (`NAME: ptr[T] = static_alloc(n)`)\n  help: `alloc(n)`, inside `unsafe`, makes memory while the program runs".to_string(),
@@ -2064,7 +2065,8 @@ impl Checker {
             let t = self.check_expr(a)?;
             self.unify(&Type::Int, &t, a.span)?;
         }
-        let elem = self.fresh_var();
+        // `static_alloc[T](n)`: the type argument given
+        let elem = given.and_then(|g| g.into_iter().next()).unwrap_or_else(|| self.fresh_var());
         let ret = Type::Ptr(Box::new(elem.clone()));
         self.expr_types.record(func, &Type::Function(vec![Type::Int; args.len() + keywords.len()], Box::new(ret.clone())));
         self.expr_types.record_values(expr, vec![elem]);

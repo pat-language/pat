@@ -1936,8 +1936,10 @@ resize and SIGINT when ^C is typed.
   reference). Inside `unsafe`:
   - `alloc(n: int) -> ptr[T]` — room for `n` values, zeroed, from the C
     allocator (`T` is the expected type's: `var p: ptr[int] = alloc(8)`,
-    `self.p = alloc(8)`, or its uses'; where nothing gives it, a compile
-    error); `alloc(0)` is room for one. A size whose bytes overflow, or no
+    `self.p = alloc(8)`, or its uses', or the one the call names,
+    `alloc[uint8](n)`, as `ptr_at[T](a)`, `null[T]()` and
+    `static_alloc[T](n)` do; where nothing gives it, a compile error);
+    `alloc(0)` is room for one. A size whose bytes overflow, or no
     memory, panics `RuntimeError: out of memory`, and so do the containers
     that grow.
     `static_alloc` below is its counterpart for memory of the program's
