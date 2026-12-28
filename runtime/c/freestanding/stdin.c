@@ -4,15 +4,12 @@
 
 int64_t pat_sys_stdin(char *to, int64_t n);
 
-/* the word fs.pat keeps standard input's reader in */
+extern int64_t (*pat_stream_source)(char *to, int64_t n); /* streams.c */
+
+/* the word fs.pat keeps standard input's reader in: a program that reads
+ * asks for it first */
 int64_t *pat_stdin_cell(void) {
     static int64_t cell;
+    pat_stream_source = pat_sys_stdin;
     return &cell;
-}
-
-/* the only File that reads here is standard input's */
-int64_t pat_stream_read(int64_t fd, uint8_t *to, int64_t n) {
-    (void)fd;
-    int64_t got = pat_sys_stdin((char *)to, n);
-    return got > n ? n : got;
 }

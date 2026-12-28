@@ -335,6 +335,8 @@ pub enum TypeKind {
 pub enum FileReader {
     Disk(std::io::BufReader<std::fs::File>),
     Stdin,
+    /// no stream: a child's started with `pipes = false`
+    NoPipe,
 }
 
 impl FileReader {
@@ -343,6 +345,7 @@ impl FileReader {
         match self {
             FileReader::Disk(r) => r.read_until(delim, buf),
             FileReader::Stdin => std::io::stdin().lock().read_until(delim, buf),
+            FileReader::NoPipe => Ok(0),
         }
     }
 
@@ -351,6 +354,7 @@ impl FileReader {
         match self {
             FileReader::Disk(r) => r.read_to_end(buf),
             FileReader::Stdin => std::io::stdin().lock().read_to_end(buf),
+            FileReader::NoPipe => Ok(0),
         }
     }
 
@@ -359,6 +363,7 @@ impl FileReader {
         match self {
             FileReader::Disk(r) => r.get_mut().write_all(b),
             FileReader::Stdin => Err(std::io::Error::new(std::io::ErrorKind::Other, "standard input is not writable")),
+            FileReader::NoPipe => Err(std::io::Error::new(std::io::ErrorKind::Other, "no pipe")),
         }
     }
 }
@@ -1638,6 +1643,7 @@ impl Interp {
         }
         def("__str_make", Value::Builtin("__str_make".into(), builtins::bi_str_make));
         def("__str_make_lossy", Value::Builtin("__str_make_lossy".into(), builtins::bi_str_make));
+        def("__file_none", Value::Builtin("__file_none".into(), builtins::bi_file_none));
         def("__file_of", Value::Builtin("__file_of".into(), builtins::bi_file_of));
         def("format", Value::Builtin("format".into(), builtins::bi_format));
         def("__format", Value::Builtin("__format".into(), builtins::bi_format));

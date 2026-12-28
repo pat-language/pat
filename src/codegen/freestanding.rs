@@ -84,7 +84,7 @@ pub const FREESTANDING: [Freestanding; 3] = [
         flags: AARCH64_FLAGS,
         attrs: "nounwind",
         dir: "aarch64-edios",
-        sections: &["args", "stdin", "clock"],
+        sections: &["args", "stdin", "clock", "process"],
     },
 ];
 
@@ -148,6 +148,8 @@ const SIGNATURES: &[(&str, &str)] = &[
     ("pat_sys_args", "lpl"),
     ("pat_sys_stdin", "lpl"),
     ("pat_sys_clock", "l"),
+    ("pat_sys_spawn", "lpl"),
+    ("pat_sys_wait", "ll"),
     ("memcpy", "pppn"),
     ("memmove", "pppn"),
     ("memset", "ppin"),
@@ -581,7 +583,13 @@ fn check(m: &lir::Module, roots: &[&str], there: &HashSet<String>, target: &Free
                         let name = t.rsplit('.').next().unwrap_or(t);
                         name.starts_with(char::is_uppercase) || callee.to_lowercase().contains(&name.to_lowercase())
                     });
-                    uses.push((*span, feature(symbol, module, called, target)));
+                    let what = match callee.trim_end_matches("$pat") {
+                        // the system has it, called another way
+                        "start_process" if target.sections.contains(&"process") => "std.process (`start_process` with pipes): add `pipes = false`".to_string(),
+                        "__start_process_shared" if target.sections.contains(&"process") => "std.process (`start_process` with `cwd`, `env` or `pass_fds`)".to_string(),
+                        _ => feature(symbol, module, called, target),
+                    };
+                    uses.push((*span, what));
                 }
             } else if bad(callee) {
                 unplaced.push(feature(callee, library(f).and_then(|_| library_index_of_file(f.place.file)).map(module_name), None, target));

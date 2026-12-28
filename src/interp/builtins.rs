@@ -681,6 +681,12 @@ pub(crate) fn bi_str_make(_interp: &mut Interp, args: Vec<Value>) -> InterpResul
     Ok(Value::Str(Rc::new(String::from_utf8_lossy(bytes).into_owned())))
 }
 
+/// `__file_none()` (std.process): the File of a child's stream that this
+/// process does not hold (`start_process` with `pipes = false`)
+pub(crate) fn bi_file_none(_interp: &mut Interp, _args: Vec<Value>) -> InterpResult<Value> {
+    Ok(Value::Native(Rc::new(NativeVal::File(RefCell::new(Some(FileReader::NoPipe))))))
+}
+
 /// `__file_of(stream)` (std.process): a File over a C stream (`fdopen`'s
 /// on a pipe). The File gets the stream's descriptor under the same
 /// number, close-on-exec as every descriptor the interpreter opens, and
@@ -2448,6 +2454,7 @@ fn with_file(recv: &Value, f: impl FnOnce(&mut FileReader) -> InterpResult<Value
     let Value::Native(n) = recv else { unreachable!() };
     let NativeVal::File(cell) = n.as_ref() else { unreachable!() };
     match cell.borrow_mut().as_mut() {
+        Some(FileReader::NoPipe) => Err(Signal::Panic(exception("RuntimeError", "the process has no pipes (it was started with pipes = false)"))),
         Some(file) => f(file),
         None => Err(Signal::Panic(exception("RuntimeError", "file is closed"))),
     }
@@ -2619,6 +2626,7 @@ pub(crate) fn m_file_fileno(_i: &mut Interp, recv: Value, _args: Vec<Value>) -> 
         Ok(Value::Int(match f {
             FileReader::Disk(r) => r.get_ref().as_raw_fd() as i64,
             FileReader::Stdin => 0,
+            FileReader::NoPipe => unreachable!("with_file"),
         }))
     })
 }
@@ -2627,7 +2635,12 @@ pub(crate) fn m_file_close(_i: &mut Interp, recv: Value, _args: Vec<Value>) -> I
     match recv {
         Value::Native(n) => match n.as_ref() {
             NativeVal::File(f) => {
-                f.borrow_mut().take();
+                // (a child's stream that this process does not hold has
+                // nothing to close)
+                let mut f = f.borrow_mut();
+                if !matches!(*f, Some(FileReader::NoPipe)) {
+                    f.take();
+                }
                 Ok(Value::None)
             }
             _ => unreachable!(),

@@ -1,0 +1,30 @@
+one
+two
+three 3 Some(3) true
+four
+0
+[ first ]
+second
+third
+0
+/
+a value
+from a pipe
+0
+[computed
+]
+0
+computed
+0
+None None
+137
+130
+y
+PIPE
+0
+start /no/such/program: No such file or directory (os error 2)
+start_process: the program's name holds a NUL
+start_process: argument 1 holds a NUL
+start_process: no program
+start true: No such file or directory (os error 2)
+piped

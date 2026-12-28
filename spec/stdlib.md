@@ -1696,8 +1696,8 @@ Every mode but wasm (the interpreter runs the same pat module over the
 runtime's C functions).
 
 - `start_process(argv: list[str], cwd: str = "", env: dict[str, str] =
-  {}, pass_fds: list[int] = []) -> Result[Process, IoError]` — start a
-  program (found on this process's PATH when its name has no slash)
+  {}, pass_fds: list[int] = [], pipes: bool = true) -> Result[Process,
+  IoError]` — start a program (found on this process's PATH when its name has no slash)
   with its stdin, stdout and stderr on pipes, in `cwd` ("": this
   directory), with this process's environment and the variables of
   `env` set over it; a program that does not start is
@@ -1712,7 +1712,27 @@ runtime's C functions).
   variable's value reaches the child whole, whatever its bytes; a NUL,
   which C's strings cannot hold, in one of them or in `cwd` is
   `IoError("start_process: argument 2 holds a NUL")`, and a variable's
-  name is not empty and has no `=`
+  name is not empty and has no `=`.
+
+  With **`pipes = false`** the child has this process's own stdin, stdout
+  and stderr, as a command typed in a shell (Python's `Popen` by default):
+
+  ```
+  print("before")
+  var p = start_process(["ls", "-l"], pipes = false)?
+  print("status", p.wait())
+  ```
+
+  What this process printed is written before the child starts, so the
+  order on the terminal or in the file is the program's. The child reads
+  the input that this process has not read: `stdin()` and `read_line` read
+  ahead, up to 64 KiB of what is there. A Ctrl-C typed on the terminal
+  goes to both. `cwd`, `env`, `pass_fds`, `wait`, `wait_timeout`, `poll`,
+  `kill` and `interrupt` are as with pipes. The `Process` holds no stream:
+  `send`, and an operation on its `stdin`, `stdout` or `stderr` other than
+  `close`, panics (`RuntimeError: the process has no pipes (it was started
+  with pipes = false)`). `run_process` reads its child's output and always
+  has pipes
 - `Process`: `stdin`, `stdout`, `stderr` (`File`s), `pid`
   - `send(self, text: str) -> Result[none, IoError]` — write to its stdin
     and flush (a plain `stdin.write` stays in the buffer): a line sent,

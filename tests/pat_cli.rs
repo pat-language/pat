@@ -8871,6 +8871,47 @@ async def main() throws IoError:
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// `start_process(..., pipes = false)` in every mode
+/// (tests/data/process/shared.pat): the child writes where this process
+/// does, after what it printed, and reads what it has not read; `send` and
+/// each operation of the `Process`'s files but `close` panic.
+#[test]
+fn a_child_without_pipes_shares_the_streams_in_every_mode() {
+    let dir = std::env::temp_dir().join(format!("pat_cli_shared_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/process");
+    std::fs::copy(data.join("shared.pat"), dir.join("t.pat")).unwrap();
+    let want = std::fs::read_to_string(data.join("shared.txt")).unwrap();
+    let panics = "RuntimeError: the process has no pipes (it was started with pipes = false)";
+    for (mode, mut c) in every_mode_commands(&dir, "t.pat") {
+        // a reader takes the bytes there are: the first line alone, then
+        // the child's
+        let mut p = c.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn().unwrap();
+        let mut to = p.stdin.take().unwrap();
+        let mut from = std::io::BufReader::new(p.stdout.take().unwrap());
+        let mut text = String::new();
+        std::io::Write::write_all(&mut to, b"first\n").unwrap();
+        while !text.contains("[ first ]") && std::io::BufRead::read_line(&mut from, &mut text).unwrap() > 0 {}
+        let _ = std::io::Write::write_all(&mut to, b"second\nthird\n");
+        drop(to);
+        std::io::Read::read_to_string(&mut from, &mut text).unwrap();
+        let o = p.wait_with_output().unwrap();
+        let err = String::from_utf8_lossy(&o.stderr);
+        assert_eq!(text, want, "{}: {}", mode, err);
+        assert!(!o.status.success() && err.contains(panics) && err.contains("err two\n"), "{}: {}", mode, err);
+    }
+    for use_ in ["p.stdout.read()", "p.stderr.read_line()", "p.stdin.write(\"x\")", "p.stdout.lines()", "p.stdin.fileno()"] {
+        let src = format!("\"\"\"One use.\"\"\"\n\nfrom std.process import start_process\n\ndef main() throws IoError:\n    \"\"\"Run.\n\n    throws IoError: no.\n    \"\"\"\n    var p = start_process([\"true\"], pipes = false)?\n    print(p.wait())\n    print({})\n", use_);
+        std::fs::write(dir.join("u.pat"), src).unwrap();
+        for args in [&["run", "u.pat"][..], &["run", "--interp", "u.pat"]] {
+            let (ok, out, err) = pat(&dir, args);
+            assert!(!ok && out == "0\n" && err.contains(panics), "{} {:?}: {}{}", use_, args, out, err);
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A child's arguments and variables reach it one by one, whatever bytes
 /// they hold; a NUL in one, a name that is empty or has an `=`, is an
 /// IoError, by std.process in every mode and by std.pty.

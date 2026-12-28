@@ -2216,12 +2216,37 @@ impl Rewriter<'_> {
     }
 
     /// Rewrite an expression's list operations, innermost first.
+    /// `start_process(argv, pipes = false)`, the `false` written there, as
+    /// the function of std.process that knows no pipe, and the one that
+    /// knows no other argument either when they are left out: the call
+    /// reaches what it uses and no more, on a target that has only a part
+    /// of std.process (src/codegen/freestanding.rs).
+    fn start_without_pipes(&self, e: &mut MirExpr) {
+        use MirExprKind as E;
+        let E::Call { func, args, keywords } = &mut e.kind else { return };
+        let E::Name(n) = &mut func.kind else { return };
+        if n != "start_process" || self.defined.contains(n) || !keywords.is_empty() || args.len() != 5 || !matches!(args[4].kind, E::Bool(false)) {
+            return;
+        }
+        let bare = matches!(&args[1].kind, E::Str(s) if s.is_empty()) && matches!(&args[2].kind, E::Dict(kvs) if kvs.is_empty()) && matches!(&args[3].kind, E::List(xs) if xs.is_empty());
+        let (name, kept) = if bare { ("__start_process_alone", 1) } else { ("__start_process_shared", 4) };
+        if !(self.has)(name) {
+            return;
+        }
+        *n = name.to_string();
+        args.truncate(kept);
+        if let Some(Type::Function(ps, _)) = &mut func.ty {
+            ps.truncate(kept);
+        }
+    }
+
     fn expr(&mut self, e: &mut MirExpr) {
         self.expr_at(e, false)
     }
 
     /// `statement`: the expression is a statement's (its value unused).
     fn expr_at(&mut self, e: &mut MirExpr, statement: bool) {
+        self.start_without_pipes(e);
         for c in e.children_mut() {
             self.expr(c);
         }

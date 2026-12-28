@@ -59,8 +59,9 @@ class File:
     read buffer, its capacity, the first byte not yet read and the end
     of the bytes in it, the file descriptor, where the last line read
     starts, 1 for standard input's (`stdin()`: the reader
-    `read_line` reads too, kept for the program's life), and the errno of
-    a read that failed, until it is reported.
+    `read_line` reads too, kept for the program's life) and 2 for a
+    child's started without pipes, and the errno of a read that failed,
+    until it is reported.
 
     __d: the address of the words.
     """
@@ -74,7 +75,7 @@ class File:
         unsafe:
             var d: ptr[int] = ptr_at(self.__d)
             if d[0] == 0:
-                panic("RuntimeError: file is closed")
+                __no_stream(d)
             return __line_or_error(d, "")
 
     def write(self, s: str) -> Result[none, IoError]:
@@ -86,7 +87,7 @@ class File:
         unsafe:
             var d: ptr[int] = ptr_at(self.__d)
             if d[0] == 0:
-                panic("RuntimeError: file is closed")
+                __no_stream(d)
             var n = __str_bytes(s)
             if __c_fwrite(__str_text(s), 1, n, ptr_at(d[0])) != n:
                 var e = __c_pat_errno()
@@ -103,7 +104,7 @@ class File:
         unsafe:
             var d: ptr[int] = ptr_at(self.__d)
             if d[0] == 0:
-                panic("RuntimeError: file is closed")
+                __no_stream(d)
             while __fill(d) > 0:
                 pass
             if d[8] != 0:
@@ -121,7 +122,7 @@ class File:
         unsafe:
             var d: ptr[int] = ptr_at(self.__d)
             if d[0] == 0:
-                panic("RuntimeError: file is closed")
+                __no_stream(d)
             var out: list[str] = []
             while true:
                 var n = __next_line(d)
@@ -143,7 +144,7 @@ class File:
         unsafe:
             var d: ptr[int] = ptr_at(self.__d)
             if d[0] == 0:
-                panic("RuntimeError: file is closed")
+                __no_stream(d)
             var n = __next_line(d)
             if n < 0:
                 if d[8] != 0:
@@ -162,7 +163,7 @@ class File:
         unsafe:
             var d: ptr[int] = ptr_at(self.__d)
             if d[0] == 0:
-                panic("RuntimeError: file is closed")
+                __no_stream(d)
             if __next_line(d) < 0:
                 if d[8] != 0:
                     panic("RuntimeError: " + __read_failed(d))
@@ -180,7 +181,7 @@ class File:
         unsafe:
             var d: ptr[int] = ptr_at(self.__d)
             if d[0] == 0:
-                panic("RuntimeError: file is closed")
+                __no_stream(d)
             return int(__c_fileno(ptr_at(d[0])))
 
     def close(self):
@@ -204,12 +205,34 @@ class File:
         """Close the stream, free the buffer (standard input's stay)."""
         unsafe:
             var d: ptr[int] = ptr_at(self.__d)
-            if d[7] == 0:
+            if d[7] != 1:
                 if d[0] != 0:
                     __c_pat_fclose(ptr_at(d[0]))
-                var buf: ptr[uint8] = ptr_at(d[1])
-                buf.free()
+                if d[1] != 0:
+                    var buf: ptr[uint8] = ptr_at(d[1])
+                    buf.free()
                 d.free()
+
+def __no_stream(d: ptr[int]) -> Never:
+    """The panic of an operation on a File without a stream.
+
+    d: the File's words.
+    """
+    unsafe:
+        if d[7] == 2:
+            panic("RuntimeError: the process has no pipes (it was started with pipes = false)")
+        panic("RuntimeError: file is closed")
+
+def __file_none() -> File:
+    """The stdin, stdout or stderr of a child started without pipes: each
+    operation but `close` panics.
+
+    returns: the File.
+    """
+    unsafe:
+        var d: ptr[int] = alloc(9)
+        d[7] = 2
+        return File(d.addr())
 
 def __files_settle():
     """Flush every stream (see the module's docstring)."""

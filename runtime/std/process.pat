@@ -17,6 +17,8 @@ single-use secret that the programs it starts in turn do not get."""
 extern "C":
     fn __c_pat_proc_spawn_fds(args: ptr[uint8], cwd: str, env: ptr[uint8], keep: ptr[int], nkeep: int, out: ptr[int]) -> int
     fn __c_pat_proc_spawn_group(args: ptr[uint8], cwd: str, env: ptr[uint8], keep: ptr[int], nkeep: int, out: ptr[int]) -> int
+    fn __c_pat_proc_spawn_shared(args: ptr[uint8], cwd: str, env: ptr[uint8], keep: ptr[int], nkeep: int, out: ptr[int]) -> int
+    fn __c_pat_proc_start(args: ptr[uint8], count: int, out: ptr[int]) -> int
     fn __c_pat_proc_communicate(pid: int, io: ptr[int], out: ptr[int]) -> int
     fn __c_pat_proc_wait_for(pid: int, ms: int) -> int
     fn __c_free(p: ptr[uint8])
@@ -51,7 +53,10 @@ extern "C":
     fn __c_pat_proc_signal(pid: int, sig: int) -> int
 
 class Process:
-    """A child process.
+    """A child process. One started with `pipes = false` has this
+    process's stdin, stdout and stderr: `wait`, `poll`, `kill` and the
+    others are the same, and `send` or an operation on `stdin`, `stdout`
+    or `stderr` other than `close` panics (RuntimeError).
 
     stdin: its standard input (write to it; `close` it to end its input).
     stdout: its standard output (read from it).
@@ -221,15 +226,16 @@ def __proc_spawn(
     cwd: str,
     env: dict[str, str],
     pass_fds: list[int],
-    group: bool,
+    kind: int,
 ) -> Result[list[int], IoError]:
-    """Start a program on three pipes (`start_process`, `run_process`).
+    """Start a program (`start_process`, `run_process`).
 
     argv: the program and its arguments.
     cwd: its working directory ("": this one).
     env: variables set for it.
     pass_fds: descriptors it gets open.
-    group: it leads a process group of its own.
+    kind: 0 on three pipes; 1 the same, the leader of a process group of
+        its own; 2 on this process's stdin, stdout and stderr.
     returns: its pid and the descriptors of its stdin, stdout and
         stderr, or an IoError.
     """
@@ -253,8 +259,17 @@ def __proc_spawn(
         for i in range(len(pass_fds)):
             keep[i] = pass_fds[i]
         var rc = 0
-        if group:
+        if kind == 1:
             rc = __c_pat_proc_spawn_group(
+                args.text_ptr(),
+                cwd,
+                vars.text_ptr(),
+                keep,
+                len(pass_fds),
+                out,
+            )
+        elif kind == 2:
+            rc = __c_pat_proc_spawn_shared(
                 args.text_ptr(),
                 cwd,
                 vars.text_ptr(),
@@ -279,14 +294,69 @@ def __proc_spawn(
         out.free()
         return Ok(r)
 
+def __process_shared(pid: int) -> Process:
+    """A child on this process's stdin, stdout and stderr.
+
+    pid: its process id.
+    returns: it.
+    """
+    return Process(__file_none(), __file_none(), __file_none(), pid)
+
+def __start_process_shared(
+    argv: list[str],
+    cwd: str,
+    env: dict[str, str],
+    pass_fds: list[int],
+) -> Result[Process, IoError]:
+    """`start_process(..., pipes = false)`: a program on this process's
+    stdin, stdout and stderr, what was printed before it written first.
+
+    argv: the program and its arguments.
+    cwd: its working directory ("": this one).
+    env: variables set for it.
+    pass_fds: descriptors it gets open.
+    returns: the child, or an IoError.
+    """
+    __files_settle()
+    match __proc_spawn(argv, cwd, env, pass_fds, 2):
+        case Err(e):
+            return Err(e)
+        case Ok(w):
+            return Ok(__process_shared(w[0]))
+
+def __start_process_alone(argv: list[str]) -> Result[Process, IoError]:
+    """`start_process(argv, pipes = false)` (src/mir_lib.rs).
+
+    argv: the program and its arguments.
+    returns: the child, or an IoError.
+    """
+    __files_settle()
+    if len(argv) == 0:
+        return Err(IoError("start_process: no program"))
+    match __proc_refused(argv, "", {}):
+        case Some(why):
+            return Err(IoError("start_process: " + why))
+        case None:
+            pass
+    var args = __proc_texts(argv)
+    unsafe:
+        var out: ptr[int] = alloc(1)
+        var rc = __c_pat_proc_start(args.text_ptr(), len(argv), out)
+        var pid = out[0]
+        out.free()
+        if rc != 0:
+            return Err(__os_error(f"start {argv[0]}", rc))
+        return Ok(__process_shared(pid))
+
 def start_process(
     argv: list[str],
     cwd: str = "",
     env: dict[str, str] = {},
     pass_fds: list[int] = [],
+    pipes: bool = true,
 ) -> Result[Process, IoError]:
     """Start a program (found on PATH when its name has no slash), its
-    stdin, stdout and stderr on pipes.
+    stdin, stdout and stderr on pipes, or this process's own.
 
     argv: the program and its arguments.
     cwd: its working directory ("": this one).
@@ -295,12 +365,17 @@ def start_process(
     pass_fds: descriptors of this process the child gets open, under
         the same numbers (Python's `pass_fds`); it gets no other besides
         its stdin, stdout and stderr.
+    pipes: with false the child reads and writes where this process does
+        (a terminal, a file): what was printed before is written first,
+        and the `Process` has no `stdin`, `stdout` or `stderr` to use.
     returns: the child, or an IoError (`start x: No such file or
         directory (os error 2)`; `start x: Bad file descriptor (os error
         9)` for a descriptor of pass_fds that is not open; a descriptor
         under 3, a standard stream, is refused).
     """
-    match __proc_spawn(argv, cwd, env, pass_fds, false):
+    if not pipes:
+        return __start_process_shared(argv, cwd, env, pass_fds)
+    match __proc_spawn(argv, cwd, env, pass_fds, 0):
         case Err(e):
             return Err(e)
         case Ok(w):
@@ -354,7 +429,7 @@ def run_process(
         after 2.5 s`; the child is reaped, its pipes closed).
     """
     var ms = __proc_ms(timeout)
-    match __proc_spawn(argv, cwd, env, pass_fds, ms > 0):
+    match __proc_spawn(argv, cwd, env, pass_fds, 1 if ms > 0 else 0):
         case Err(e):
             return Err(e)
         case Ok(w):

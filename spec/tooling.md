@@ -1134,11 +1134,13 @@ those of the sections the program uses, and no other
 | args | `argv()` | `int64_t pat_sys_args(char *to, int64_t n)` | copies up to `n` bytes of the arguments, each a text ended by a zero, the program's own name first; gives how many bytes there are in all |
 | stdin | `stdin()`, `read_line()` | `int64_t pat_sys_stdin(char *to, int64_t n)` | waits for standard input and copies up to `n` bytes of it, one line at most when it is typed; gives how many, 0 at the end, or an error |
 | clock | `perf_counter()` | `int64_t pat_sys_clock(void)` | nanoseconds since some start; never goes back |
+| process | `start_process(argv, pipes = false)`, the `Process`'s `wait()` and `pid` | `int64_t pat_sys_spawn(const char *texts, int64_t n)` | starts a program on this one's standard input, output and error: `n` bytes of texts each ended by a zero, the program first, then its arguments; gives the child's number, or an error |
+| | | `int64_t pat_sys_wait(int64_t child)` | waits for the child's end; gives its status, 0 to 255, or 256 when the system ended it, or an error |
 
 An error is a negative number, Linux's errno negated: -5 reaches the program
 as `IoError("read stdin: Input/output error (os error 5)")`. The texts are
-the library's (`strerror`, a weak definition), and a number it has no text
-for is an `Unknown error`.
+the library's (`strerror`, a weak definition; the table is below), and a
+number it has no text for shows as `Unknown error (os error 777)`.
 
 - `argv()` leaves the program's name out, as everywhere (spec/stdlib.md).
 - A `File` reads standard input into a buffer of its own: a read may end
@@ -1149,6 +1151,41 @@ for is an `Unknown error`.
   (`RuntimeError: Input/output error (os error 5)`). The next call reads
   again.
 - `flush()` has nothing to do: `print` hands its text over at once.
+
+- **`start_process` is written with `pipes = false`**, the word `false`
+  itself: with pipes, or with a value known only when the program runs, it
+  is refused, and so are `cwd`, `env` and `pass_fds`.
+- **What does not start is an `IoError`**, of one of two kinds. Before the
+  system is asked: `start_process: no program` for an empty list,
+  `start_process: the program's name holds a NUL` and `start_process:
+  argument 2 holds a NUL`. From the system, whatever negative number
+  `pat_sys_spawn` gives: `start x: <text> (os error <n>)`, with the text of
+  the errno below, and `Unknown error` for a number that is not there
+  (`start x: Unknown error (os error 777)`). Which numbers come is the
+  system's choice; 2 for a program that is not there, 7 for arguments
+  longer than it takes and 12 for no memory read as on Linux.
+
+  | errno | text | errno | text |
+  |---|---|---|---|
+  | 1 | Operation not permitted | 19 | No such device |
+  | 2 | No such file or directory | 20 | Not a directory |
+  | 3 | No such process | 21 | Is a directory |
+  | 4 | Interrupted system call | 22 | Invalid argument |
+  | 5 | Input/output error | 23 | Too many open files in system |
+  | 7 | Argument list too long | 24 | Too many open files |
+  | 8 | Exec format error | 26 | Text file busy |
+  | 9 | Bad file descriptor | 27 | File too large |
+  | 10 | No child processes | 28 | No space left on device |
+  | 11 | Resource temporarily unavailable | 30 | Read-only file system |
+  | 12 | Cannot allocate memory | 32 | Broken pipe |
+  | 13 | Permission denied | 36 | File name too long |
+  | 14 | Bad address | 38 | Function not implemented |
+  | 16 | Device or resource busy | 39 | Directory not empty |
+  | 17 | File exists | 95 | Operation not supported |
+- `wait()` gives the system's status as it is, 256 for a child that the
+  system ended, where another system gives 128 + the signal; -1 is an error
+  of `pat_sys_wait`. `kill`, `interrupt`, `poll`, `wait_timeout` and `send`
+  are refused.
 
 What the system does not have is refused at its place, as above; the
 message names it:

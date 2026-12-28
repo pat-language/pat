@@ -1553,6 +1553,7 @@ const USES: &[(&str, &str, &str)] = &[
     ("args", "", "print(argv())"),
     ("stdin", "", "print(read_line())\nfor line in stdin():\n    print(line)\nflush()"),
     ("clock", "from std.time import perf_counter", "print(perf_counter() >= 0.0)"),
+    ("process", "from std.process import start_process", "match start_process([\"a\", \"b\"], pipes = false):\n    case Ok(q):\n        var p = move q\n        print(p.pid, p.wait())\n    case Err(e):\n        print(e)"),
 ];
 
 /// A program of `main`'s lines.
@@ -1633,7 +1634,15 @@ fn what_edios_lacks_is_refused_by_its_name() {
         ("", "print(stdin().write(\"x\"))", "std.fs"),
         ("", "print(stdin().fileno())", "std.fs"),
         ("from std.process import run_process", "print(run_process([\"ls\"]).is_ok())", "std.process (`run_process`)"),
-        ("from std.process import start_process", "print(start_process([\"ls\"]).is_ok())", "std.process (`start_process`"),
+        ("from std.process import start_process", "print(start_process([\"ls\"]).is_ok())", "std.process (`start_process` with pipes): add `pipes = false`"),
+        ("from std.process import start_process", "print(start_process([\"ls\"], pipes = len(\"a\") > 1).is_ok())", "std.process (`start_process` with pipes): add `pipes = false`"),
+        ("from std.process import start_process", "print(start_process([\"ls\"], cwd = \"/\", pipes = false).is_ok())", "std.process (`start_process` with `cwd`, `env` or `pass_fds`)"),
+        ("from std.process import start_process", "print(start_process([\"ls\"], env = {\"A\": \"b\"}, pipes = false).is_ok())", "std.process (`start_process` with `cwd`, `env` or `pass_fds`)"),
+        ("from std.process import start_process", "print(start_process([\"ls\"], pass_fds = [3], pipes = false).is_ok())", "std.process (`start_process` with `cwd`, `env` or `pass_fds`)"),
+        ("from std.process import start_process", "start_process([\"ls\"], pipes = false).unwrap().kill()", "std.process"),
+        ("from std.process import start_process", "print(start_process([\"ls\"], pipes = false).unwrap().poll())", "std.process"),
+        ("from std.process import start_process", "print(start_process([\"ls\"], pipes = false).unwrap().send(\"a\"))", "std.process"),
+        ("from std.process import getpid", "print(getpid())", "std.process (`getpid`)"),
         ("from std.process import env_var", "print(env_var(\"HOME\"))", "std.process (`env_var`)"),
         ("from std.process import read_fd", "print(read_fd(0, 10))", "std.process (`read_fd`)"),
         ("from std.net import listen", "print(listen(\"a\", 3).is_ok())", "std.net (`listen`)"),
@@ -1756,4 +1765,18 @@ fn the_edios_sections_answer_as_the_hosts() {
     let (out, err, code) = failing("9", "5");
     assert_eq!((out, code), (input("Ok(two)\nOk()\nOk()\nOk() Ok([]) Ok()\n").0, Some(1)));
     assert_eq!(err, "panic: RuntimeError: Input/output error (os error 5)\n");
+}
+
+/// A child of a program of edios: its texts, its number, its status as the
+/// system gives it, the errors of its start.
+#[test]
+fn a_program_of_edios_starts_others() {
+    let dir = Dir::new("edios_starts");
+    let body = "print(\"before\")\nvar long = \"x\" * 5000\nfor argv in [[\"bin/a\"], [\"b\", \"7\", \"\", \"c d\"], [\"c\", \"256\"], [\"none\"], [\"odd\"], [\"d\", long], [\"e\\0\"], [\"f\", \"\\0\"]]:\n    match start_process(argv, pipes = false):\n        case Ok(q):\n            var p = move q\n            print(p.pid, p.wait(), p.wait())\n        case Err(e):\n            print(e.message())\nmatch start_process([\"g\"], pipes = false):\n    case Ok(p):\n        p.stdin.close()\n        print(p.stdout.read_line())\n    case Err(e):\n        print(e.message())";
+    let bin = for_the_host(&dir.0, &main_of("from std.process import start_process", body));
+    let (out, err, code) = answer(&mut Command::new(&bin), b"");
+    let want = "before\nbin/a|\n40 0 0\nb|7||c d|\n41 7 7\nc|256|\n42 256 256\nstart none: No such file or directory (os error 2)\nstart odd: Unknown error (os error 777)\nstart d: Argument list too long (os error 7)\n\
+        start_process: the program's name holds a NUL\nstart_process: argument 1 holds a NUL\ng|\n";
+    assert_eq!((out.as_str(), code), (want, Some(1)), "{}", err);
+    assert_eq!(err, "panic: RuntimeError: the process has no pipes (it was started with pipes = false)\n");
 }

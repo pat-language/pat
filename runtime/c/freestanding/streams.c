@@ -12,6 +12,16 @@ void *pat_stdio(int64_t which) {
     return &streams[which == 0 || which == 2 ? which : 1];
 }
 
+/* what a File reads: standard input, once a program has it (stdin.c). A
+ * File's methods are in every program that has one, a child's too. */
+int64_t (*pat_stream_source)(char *to, int64_t n);
+
+int64_t pat_stream_read(int64_t fd, uint8_t *to, int64_t n) {
+    (void)fd;
+    int64_t got = pat_stream_source ? pat_stream_source((char *)to, n) : 0;
+    return got > n ? n : got;
+}
+
 int32_t pat_fclose(void *f) { (void)f; return 0; }
 
 __attribute__((weak)) int fflush(void *f) { (void)f; return 0; }

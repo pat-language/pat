@@ -940,6 +940,7 @@ impl Checker {
         // UTF-8 sequence replaced by U+FFFD (std.bgzf, std.process)
         def("__str_make_lossy", Type::Function(vec![Type::Ptr(Box::new(Type::Any)), Type::Int], Box::new(Type::Str)));
         def("__file_of", Type::Function(vec![Type::Ptr(Box::new(Type::Any))], Box::new(Type::Class("File".into(), vec![]))));
+        def("__file_none", Type::Function(vec![], Box::new(Type::Class("File".into(), vec![]))));
         def("__files_settle", Type::Function(vec![], Box::new(Type::None)));
         // the helpers std.future's Event (runtime/std/future.pat) calls:
         // the interpreter's builtins, std.sync's functions in the compiled

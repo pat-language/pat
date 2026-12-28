@@ -59,6 +59,27 @@ int64_t pat_sys_clock(void) {
     return now += 1500000000;
 }
 
+/* a program that shows its texts: its status is the second, `none` is
+ * no program and `odd` an error without a text */
+static int64_t g_status[16];
+static int g_children;
+
+int64_t pat_sys_spawn(const char *texts, int64_t n) {
+    if (n < 1 || n > 4096) return -E2BIG;
+    if (strcmp(texts, "none") == 0) return -ENOENT;
+    if (strcmp(texts, "odd") == 0) return -777;
+    int64_t second = (int64_t)strlen(texts) + 1;
+    g_status[g_children] = second < n ? atol(texts + second) : 0;
+    for (int64_t i = 0; i < n; i++) put(1, texts[i] ? texts + i : "|", 1);
+    put(1, "\n", 1);
+    return 40 + g_children++;
+}
+
+int64_t pat_sys_wait(int64_t child) {
+    if (child < 40 || child >= 40 + g_children) return -ECHILD;
+    return g_status[child - 40];
+}
+
 int64_t pat_start(void);
 
 int main(int argc, char **argv) {
