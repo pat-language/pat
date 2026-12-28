@@ -14328,3 +14328,70 @@ fn c_layout_errors() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// The type of a pointer's elements, and of `[]` or a literal, is the
+/// assigned place's, a module's `var` assigned in a function included
+/// (issue 112: `g = alloc(2)` there left it unknown, and reading an element
+/// crashed); tests/data/ptr/assigned.pat, in every mode and on wasm.
+#[test]
+fn an_assigned_pointer_has_its_places_type() {
+    let src = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/ptr/assigned.pat")).unwrap();
+    let want = "function 0\n255\n255\nabove 200\nnested 0 0\naddress 0 9\nnull 5\ngeneric 0 0\nseveral 0 0.0 1.5\n0 7\nlocal 70000\n[200, 100]\noption 0 3\nmain 0 0\nmethod 0 0\nfields 0 0 0 4\nnode 8 true\nparameter 0 0\nargument 0 0\nresult 0\nuses 0 255\n0 254\n";
+    runs_everywhere("assigned_pointer", &src, want);
+}
+
+/// A pointer whose element type nothing gives is an error at the call that
+/// makes it, in every mode; so is another type assigned to a module's `var`
+/// in a function.
+#[test]
+fn a_pointer_of_no_known_type_is_an_error() {
+    let unknown = |f: &str| format!("the element type of this pointer is not known: annotate it (`var p: ptr[int] = {}(...)`)", f);
+    let cases = [
+        ("", "p = alloc(2)\nprint(p[0])", "8:13", unknown("alloc")),
+        ("", "p = alloc(2)\np.free()", "8:13", unknown("alloc")),
+        ("", "p = ptr_at(16)\nprint(p.addr())", "8:13", unknown("ptr_at")),
+        ("var g = null()\n\n", "g = alloc(2)\nprint(g[0])", "10:13", unknown("alloc")),
+        ("var g: ptr[uint8] = null()\n\n", "g = 3", "10:13", "type mismatch: expected ptr[uint8], found int".to_string()),
+        ("var g: list[uint8] = []\n\n", "g = [2.5]", "10:13", "type mismatch".to_string()),
+        ("", "p = alloc(2)\np[0] = uint8(1)\np[1] = 2.5", "10:16", "type mismatch: expected uint8, found float".to_string()),
+    ];
+    for (i, (module, body, at, want)) in cases.iter().enumerate() {
+        let body: String = body.lines().map(|l| format!("        {}\n", l)).collect();
+        let src = format!("\"\"\"Errors.\"\"\"\n\nfrom std.ptr import alloc, ptr_at\n\n{}def main():\n    \"\"\"Run.\"\"\"\n    unsafe:\n{}", module, body);
+        for (mode, ok, _, err) in in_every_mode(&format!("no_pointer_type_{}", i), &src) {
+            assert!(!ok && err.contains(&format!("main.pat:{}: error: ", at)) && err.contains(want), "{} {}: {}", mode, src, err);
+        }
+    }
+}
+
+/// A std function's local with the name of a program's `var` is its own.
+#[test]
+fn a_programs_var_leaves_the_library_alone() {
+    let names = ["i", "n", "x", "y", "s", "k", "c", "a", "b", "r", "p", "m", "out", "total", "v", "j", "acc", "result", "lo", "hi", "text", "at", "end", "start"];
+    let vars: String = names.iter().map(|n| format!("var {} = (1, \"{}\")\n", n, n)).collect();
+    let src = format!("\"\"\"Names.\"\"\"\n\n{}\ndef main():\n    \"\"\"Run.\"\"\"\n    print(sorted([3, 1]), \"a,b\".split(\",\"), sum([1, 2]), \"abc\".replace(\"a\", \"b\"), i)\n", vars);
+    runs_in_every_mode("library_names", &src, "[1, 3] [a, b] 3 bbc (1, i)\n");
+}
+
+/// A module's function assigning a name that a module importing it has as
+/// a `var` binds a local, of its own type; `from m import g` and `m.g` are
+/// m's `var`, whose type an assignment takes.
+#[test]
+fn a_modules_local_is_apart_from_its_importers_var() {
+    let dir = std::env::temp_dir().join(format!("pat_cli_module_vars_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("other.pat"), "\"\"\"A module.\"\"\"\n\nvar at: ptr[uint8] = null()\n\ndef three() -> int:\n    \"\"\"A local.\n\n    returns: 3.\n    \"\"\"\n    g = 3\n    return g\n\ndef read(i: int) -> uint8:\n    \"\"\"What `at` leads to.\n\n    i: where.\n    returns: it.\n    \"\"\"\n    unsafe:\n        return at[i]\n").unwrap();
+    let main = |import: &str, name: &str| {
+        format!("\"\"\"Two modules.\"\"\"\n\nfrom std.ptr import alloc\nimport other\n{}\nvar g = \"s\"\n\ndef make():\n    \"\"\"Room in the other module's.\"\"\"\n    unsafe:\n        {} = alloc(2)\n        print({}[0])\n\ndef main():\n    \"\"\"Run.\"\"\"\n    make()\n    print(other.three(), g, other.read(1))\n", import, name, name)
+    };
+    std::fs::write(dir.join("named.pat"), main("from other import at\n", "at")).unwrap();
+    std::fs::write(dir.join("dotted.pat"), main("", "other.at")).unwrap();
+    for file in ["named.pat", "dotted.pat"] {
+        for (mode, mut c) in every_mode_commands(&dir, file) {
+            let o = c.output().unwrap();
+            assert_eq!(String::from_utf8_lossy(&o.stdout), "0\n3 s 0\n", "{} {}: {}", file, mode, String::from_utf8_lossy(&o.stderr));
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

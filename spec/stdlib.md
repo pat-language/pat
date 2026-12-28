@@ -1929,7 +1929,9 @@ resize and SIGINT when ^C is typed.
   class (below), 8 for every other type (a box type's element is its
   reference). Inside `unsafe`:
   - `alloc(n: int) -> ptr[T]` — room for `n` values, zeroed, from the C
-    allocator (`T` is the expected type's: `var p: ptr[int] = alloc(8)`).
+    allocator (`T` is the expected type's: `var p: ptr[int] = alloc(8)`,
+    `self.p = alloc(8)`, or its uses'; where nothing gives it, a compile
+    error).
     `static_alloc` below is its counterpart for memory of the program's
   - `p[i]` — the value at index `i`; for a box type, a new reference to
     it (of a `@copy` class, stored or bound it is a copy). `p[i] = v`

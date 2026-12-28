@@ -329,6 +329,9 @@ pub struct Checker {
     pub(crate) fn_bodies: HashMap<String, Rc<HirFunc>>,
     /// the top-level `var` bindings
     pub(crate) var_globals: HashSet<String>,
+    /// per `var` binding, the files of the modules linked before its own:
+    /// they cannot name it, a function's `x = ...` there is a local
+    var_unseen: HashMap<String, HashSet<usize>>,
     /// the top-level bindings without `var`, with where each was bound:
     /// a function body may read them, never change them (the borrow
     /// pass, spec/ownership.md §2)
@@ -767,6 +770,7 @@ impl Checker {
             fn_sig_param_throws: HashMap::new(),
             fn_bodies: HashMap::new(),
             var_globals: HashSet::new(),
+            var_unseen: HashMap::new(),
             imm_globals: HashMap::new(),
             static_sites: HashSet::new(),
             layouts: Default::default(),
@@ -917,7 +921,6 @@ impl Checker {
         def("__net_take_fd", Type::Function(vec![Type::Class("Conn".into(), vec![])], Box::new(Type::Int)));
         def("__net_timeout", Type::Function(vec![Type::Class("Conn".into(), vec![])], Box::new(Type::Float)));
         // null() -> ptr[T]  (std.ptr)
-        def("null", Type::Function(vec![], Box::new(Type::Ptr(Box::new(Type::Any)))));
         // range(N) / range(lo, hi) / range(lo, hi, step) -> range (lazy)
         def(
             "range",
@@ -1054,6 +1057,7 @@ impl Checker {
             // std.ptr (inside `unsafe`; T from the expected type)
             ("alloc", vec!["T"], vec![Type::Int], Type::Ptr(Box::new(tp("T")))),
             ("ptr_at", vec!["T"], vec![Type::Int], Type::Ptr(Box::new(tp("T")))),
+            ("null", vec!["T"], vec![], Type::Ptr(Box::new(tp("T")))),
             // (its call is checked by check_static_alloc)
             ("static_alloc", vec!["T"], vec![Type::Int, Type::Int], Type::Ptr(Box::new(tp("T")))),
             // (their calls are checked by check_layout_constant)
@@ -2534,12 +2538,18 @@ impl Checker {
     }
 
     /// Is `name` bound in a scope a rebind `x = ...` assigns to? At module
-    /// level, any scope (the global one included); in a function body,
-    /// any but the global scope (a function's `x = ...` shadows a global
-    /// `x`, as the MIR lowering does).
-    fn bound_for_assign(&self, name: &str) -> bool {
-        let in_fn = self.current_ret.is_some();
-        self.scopes.iter().enumerate().any(|(i, s)| s.contains_key(name) && (!in_fn || i > 0))
+    /// level, any scope (the global one included); in a function body, any
+    /// but the global scope, and there the module's `var` bindings
+    /// (spec/modules.md: `x = ...` assigns it; a builtin's name is
+    /// shadowed, and an immutable binding is the borrow checker's error).
+    /// The runtime library's functions (`file`), and those of a module that
+    /// cannot name it, assign no program's binding.
+    fn bound_for_assign(&self, name: &str, file: usize) -> bool {
+        let global = self.current_ret.is_none()
+            || (self.var_globals.contains(name)
+                && crate::codegen::library_file_name(file).is_none()
+                && !self.var_unseen.get(name).is_some_and(|files| files.contains(&file)));
+        self.scopes.iter().enumerate().any(|(i, s)| s.contains_key(name) && (global || i > 0))
     }
 
     /// Is `name` defined among pat's builtins (what `from std.X import
@@ -3004,13 +3014,17 @@ impl Checker {
         self.check_finite_types(&module.stmts)?;
         // what spawned work can reach: the functions' bodies, the `var`
         // globals
+        let mut files: HashSet<usize> = HashSet::new();
         for stmt in &module.stmts {
+            files.insert(stmt.span.file);
             match &stmt.kind {
                 HirStmtKind::FuncDef(f) => {
                     self.fn_bodies.insert(f.name.clone(), Rc::new(f.clone()));
                 }
                 HirStmtKind::Binding { mutable: true, name, .. } => {
-                    self.var_globals.insert(name.clone());
+                    if self.var_globals.insert(name.clone()) {
+                        self.var_unseen.insert(name.clone(), files.iter().copied().filter(|f| *f != stmt.span.file).collect());
+                    }
                 }
                 _ => {}
             }
@@ -4845,6 +4859,13 @@ impl Checker {
             if !matches!(self.resolve(v), Type::Var(_)) {
                 continue;
             }
+            // std.ptr's memory: its type is the annotation's or its uses'
+            if matches!(o.callee.as_str(), "alloc" | "ptr_at") && !self.param_names.contains_key(&o.callee) {
+                return Err(self.err(
+                    format!("the element type of this pointer is not known: annotate it (`var p: ptr[int] = {}(...)`)", o.callee),
+                    o.span,
+                ));
+            }
             // the fixes, with `int` standing for each argument still open
             let shown: Vec<String> = o.args.iter().map(|(_, t)| self.fmt(&self.fill_open(t))).collect();
             let (annotated, call) = match &o.ret {
@@ -4870,6 +4891,7 @@ impl Checker {
         match self.resolve_deep(t) {
             Type::Var(_) => Type::Int,
             Type::List(x) => Type::List(f(&x)),
+            Type::Ptr(x) => Type::Ptr(f(&x)),
             Type::Set(x) => Type::Set(f(&x)),
             Type::Option(x) => Type::Option(f(&x)),
             Type::Dict(a, b) => Type::Dict(f(&a), f(&b)),
@@ -4949,6 +4971,11 @@ impl Checker {
         self.check_expr(value)
     }
 
+    /// Is `t` a pointer to elements of a type not known yet?
+    fn open_pointer(&self, t: &Type) -> bool {
+        matches!(self.resolve_unq(t), Type::Ptr(x) if matches!(self.resolve(&x), Type::Var(_)))
+    }
+
     pub(crate) fn check_stmt(&mut self, stmt: &HirStmt) -> CResult<()> {
         match &stmt.kind {
             HirStmtKind::Binding { mutable, name, ty, value, .. } => {
@@ -4959,7 +4986,7 @@ impl Checker {
                 // and no new binding shadows it (a shadow would give the
                 // uses in the block a different type than the runtime
                 // value, e.g. `p = alloc(4)` on a `var p: ptr[int]`)
-                if !*mutable && self.bound_for_assign(name) {
+                if !*mutable && self.bound_for_assign(name, stmt.span.file) {
                     let v = self.check_binding_value(*mutable, value)?;
                     let existing = self.lookup(name).unwrap();
                     if let Some(t) = ty {
@@ -5002,7 +5029,8 @@ impl Checker {
                 // (mutable) bindings stay monomorphic (value restriction),
                 // and so does a lambda: its deferred body is checked
                 // against the types its uses give its parameters
-                if *mutable || matches!(&value.kind, HirExprKind::Lambda { params, body, .. } if lambda_needs_param_types(params, body)) {
+                // and a pointer: the memory it leads to has one type
+                if *mutable || self.open_pointer(&v) || matches!(&value.kind, HirExprKind::Lambda { params, body, .. } if lambda_needs_param_types(params, body)) {
                     self.define_mono(name, v);
                 } else {
                     self.define(name, v);

@@ -1074,6 +1074,11 @@ impl Interp {
                     if name == "__zero" && args.is_empty() {
                         return Ok(zero_of(expr.ty.as_ref()));
                     }
+                    // `null()` of the call's type (one nothing names has no
+                    // elements to read)
+                    if name == "null" && args.is_empty() && keywords.is_empty() {
+                        return Ok(Value::Ptr(super::PtrVal::new(0, false, expr.ty.as_ref().and_then(super::ptr::PtrElem::of))));
+                    }
                     // a `static_alloc` (codegen::static_regions)
                     if let Some((bytes, align, _)) = crate::codegen::static_region(expr) {
                         return self.ptr_static(expr.ty.as_ref(), bytes as usize, align as usize);

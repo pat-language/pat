@@ -1497,3 +1497,26 @@ FRAMES: ptr[Frame] = static_alloc(4, align = size_of(Aligned) * 4)
         }
     }
 }
+
+/// A module's pointer assigned in a function, without an operating system:
+/// its elements are at the declared width.
+#[test]
+fn an_assigned_pointer_is_read_at_its_width() {
+    let dir = Dir::new("assigned");
+    let file = dir.0.join("a.pat");
+    std::fs::write(&file, "\"\"\"A buffer.\"\"\"\nfrom std.ptr import alloc, ptr_at\n\nvar g: ptr[uint8] = null()\n\nexport def at(a: int, i: int) -> int:\n    \"\"\"At an address.\n\n    a: the address.\n    i: where.\n    returns: what is there.\n    \"\"\"\n    unsafe:\n        g = ptr_at(a)\n        return int(g[i])\n\nexport def room(i: int) -> int:\n    \"\"\"In new memory.\n\n    i: where.\n    returns: what is there.\n    \"\"\"\n    unsafe:\n        g = alloc(4)\n        return int(g[i])\n\ndef main():\n    \"\"\"Run.\"\"\"\n    print(at(0, 0) + room(0))\n").unwrap();
+    for target in ["aarch64-none", "x86_64-none"] {
+        let obj = dir.0.join("a.o");
+        patc(target, &file, &obj, &[]).unwrap();
+        if target == "aarch64-none" {
+            let bytes = std::fs::read(&obj).unwrap();
+            for f in ["at", "room"] {
+                assert_eq!(accesses(&bytes, f).iter().filter(|a| **a == (true, 1)).count(), 1, "{}", f);
+            }
+        }
+        let text = std::fs::read_to_string(dir.0.join("a.o.ll")).unwrap();
+        for f in ["at", "room"] {
+            assert!(ir(&text, &format!("{}__pat", f)).contains("load atomic i8"), "{} for {}", f, target);
+        }
+    }
+}

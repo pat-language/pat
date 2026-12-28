@@ -1532,9 +1532,14 @@ fn a_rebind_in_a_nested_block_keeps_the_bindings_type() {
     let src = "def main():\n    var p: ptr[int] = null()\n    unsafe:\n        p = alloc(4)\n    var q: ptr[str] = p\n";
     let err = check_src(src).unwrap_err();
     assert!(err.contains("type mismatch") && err.contains("str") && err.contains("int"), "{}", err);
-    // a function-local `x = ...` still shadows a global `x`
-    let src = "var x = 1\n\ndef f():\n    x = \"s\"\n    print(x)\n\ndef main():\n    f()\n    print(x)\n";
-    assert!(check_src(src).is_ok(), "{:?}", check_src(src));
+    // `x = ...` in a function assigns the module's `var x`
+    // (spec/modules.md), at its type; `var x = ...` is a local
+    let src = |x: &str| format!("var x = 1\n\ndef f():\n    {}\n    print(x)\n\ndef main():\n    f()\n    print(x)\n", x);
+    let err = check_src(&src("x = \"s\"")).unwrap_err();
+    assert!(err.contains("4:9: type mismatch: expected int, found str"), "{}", err);
+    for x in ["x = 2", "var x = \"s\""] {
+        assert!(check_src(&src(x)).is_ok(), "{:?}", check_src(&src(x)));
+    }
 }
 
 #[test]
