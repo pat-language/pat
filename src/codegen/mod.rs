@@ -4251,7 +4251,9 @@ pub(crate) fn global_tables(stmts: &[crate::mir::MirStmt], top: &[crate::mir::Mi
     let known = constants(top);
     let texts = TextFuncs::new(stmts);
     let mut cands = table_candidates(top, &bound, &known, &texts, TABLE_MAX_BYTES).0;
-    cands.retain(|_, (_, t)| t.len > 0);
+    // (an empty list literal stays a list; an empty text's elements are a
+    // table)
+    cands.retain(|_, (at, t)| t.len > 0 || matches!(&top[*at].kind, MirStmtKind::Let { value, .. } if texts.of(value).is_some()));
     if cands.is_empty() {
         return HashMap::new();
     }
