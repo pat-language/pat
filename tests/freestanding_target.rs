@@ -396,8 +396,9 @@ fn the_support_functions_answer_as_the_hosts() {
 fn a_panic_allocates_nothing() {
     let dir = Dir::new("panic");
     let bin = dir.0.join("panic");
-    let undefined = if cfg!(target_os = "macos") { "-Wl,-undefined,dynamic_lookup" } else { "-Wl,--unresolved-symbols=ignore-all" };
-    run(freestanding_cc(&cc()).arg(root().join("tests/data/freestanding_panic.c")).arg(undefined).arg("-o").arg(&bin));
+    // (what the panic does not reach is left out, with what it calls)
+    let unused = if cfg!(target_os = "macos") { "-Wl,-dead_strip" } else { "-Wl,--gc-sections" };
+    run(freestanding_cc(&cc()).args(["-ffunction-sections", "-fdata-sections"]).arg(root().join("tests/data/freestanding_panic.c")).arg(unused).arg("-o").arg(&bin));
     for (asked, whole) in [("5", 5), ("1023", 1023), ("1024", 1023), ("2999", 1023)] {
         let head = if whole == 5 { "abcde" } else { "abcdefghijkl" };
         assert_eq!(run(Command::new(&bin).arg(asked)), format!("0 {} {}\n", whole, head));
