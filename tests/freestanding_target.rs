@@ -1578,7 +1578,6 @@ fn sections() -> std::collections::BTreeMap<String, BTreeSet<String>> {
             }
         }
     }
-    assert_eq!(all.remove("later"), Some(BTreeSet::from(["pat_sys_back".to_string()])));
     let read = all["stdin"].clone();
     all.get_mut("files").unwrap().extend(read);
     all
@@ -1649,6 +1648,8 @@ fn what_edios_lacks_is_refused_by_its_name() {
         ("from std.process import start_process", "print(start_process([\"ls\"], pipes = len(\"a\") > 1).is_ok())", "std.process (`start_process` with pipes): add `pipes = false`"),
         ("from std.process import start_process", "print(start_process([\"ls\"], cwd = \"/\", pipes = false).is_ok())", "std.process (`start_process` with `cwd`, `env` or `pass_fds`)"),
         ("from std.process import start_process", "print(start_process([\"ls\"], env = {\"A\": \"b\"}, pipes = false).is_ok())", "std.process (`start_process` with `cwd`, `env` or `pass_fds`)"),
+        ("from std.process import start_process", "print(start_process([\"ls\"], stdin = stdin()).is_ok())", "std.process (`start_process` with pipes): add `pipes = false`"),
+        ("from std.process import start_process", "print(start_process([\"ls\"], cwd = \"/\", stdin = stdin(), pipes = false).is_ok())", "std.process (`start_process` with `cwd`, `env` or `pass_fds`)"),
         ("from std.process import start_process", "print(start_process([\"ls\"], pass_fds = [3], pipes = false).is_ok())", "std.process (`start_process` with `cwd`, `env` or `pass_fds`)"),
         ("from std.process import start_process", "start_process([\"ls\"], pipes = false).unwrap().kill()", "std.process"),
         ("from std.process import start_process", "print(start_process([\"ls\"], pipes = false).unwrap().poll())", "std.process"),
@@ -1806,6 +1807,49 @@ fn a_program_of_edios_starts_others() {
     let (out, err, code) = answer(&mut Command::new(for_the_host(&dir.0, &src)), b"");
     assert_eq!((out.as_str(), code), ("g|\n0\n", Some(1)), "{}", err);
     assert_eq!(err, "panic: RuntimeError: the process has no pipes (it was started with pipes = false)\n");
+}
+
+/// A file given to a child of a program of edios (tests/data/
+/// freestanding_children.pat): it holds what the program wrote before, the
+/// child's input starts where the program stopped, and it is the child's
+/// from then on: the program's reads and writes are refused, its number is
+/// never closed or used again. A start that fails leaves it all here.
+#[test]
+fn a_child_of_edios_is_given_files() {
+    let dir = Dir::new("edios_gives");
+    let bin = for_the_host(&dir.0, &std::fs::read_to_string(root().join("tests/data/freestanding_children.pat")).unwrap());
+    let here = dir.0.join("here");
+    let gone = "Bad file descriptor (os error 9)";
+    let want = |own: &str| {
+        format!(
+            "3\nErr(IoError(\"write: {gone}\")) Err(IoError(\"write: {gone}\")) Err(IoError(\"{gone}\")) Ok(none) Ok(none)\nstart_process: stderr is a closed file\n[header\na|3|\n]\n\
+             line 0 line 1\nstart none: No such file or directory (os error 2)\nline 2\n\
+             15 Err(IoError(\"{gone}\")) Err(IoError(\"{gone}\")) Err(IoError(\"write: {gone}\")) Ok(none) Ok(none)\n[kept\nbefore\ncopy|15|\nline 3\nline 4\nl!]\n\
+             start_process: stdin is a closed file\nstart_process: stdout is not open for writing\nstart_process: stdout is not open for writing\nstart_process: stdin is not open for reading\n\
+             start_process: stderr was given to another program\n{own}"
+        )
+    };
+    // a pipe does not go back; a file does
+    let (out, err, code) = in_a_new_directory(&bin, &here, &[], "one\ntwo\nthree\n");
+    assert_eq!((out, code), (want("one\ncopy|4|\n4 Ok(two)\n"), Some(1)), "{}", err);
+    assert_eq!(err, "!panic: RuntimeError: the process has no pipe here (start_process was given a file)\n");
+    std::fs::write(dir.0.join("input"), "one\ntwo\nthree\n").unwrap();
+    let input = std::fs::File::open(dir.0.join("input")).unwrap();
+    let o = Command::new(&bin).current_dir(&here).env("READ_MOST", "7").stdin(input).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&o.stdout), want("one\ncopy|4|\ntwo\n4 Ok(three)\n"));
+    // the calls: what is written goes first, and a file that is given is
+    // not closed; a page the system refuses is an error of its file
+    let calls = |body: &str, settings: &[(&str, &str)]| {
+        let bin = for_the_host(&dir.0, &main_of("from std.process import start_process", body));
+        let (out, err, _) = in_a_new_directory(&bin, &here, &[&[("TRACE", "1")], settings].concat(), "");
+        (out, err.lines().collect::<Vec<_>>().join(", "))
+    };
+    let body = "var f = open(\"f\", \"w\").unwrap()\nf.write(\"a\\nb\")\nvar g = open(\"f\").unwrap()\ng.read_line()\nvar h = open(\"f\").unwrap()\nh.read_line()\nf.write(\"cd\")\n\
+        print(start_process([\"p\"], pipes = false, stdin = g, stdout = f).is_ok())\nprint(f.write(\"x\"), f.write(\"x\"), f.close())";
+    let refused = format!("Err(IoError(\"write: {gone}\"))");
+    assert_eq!(calls(body, &[]), (format!("true\n{refused} {refused} Ok(none)\n"), "open 0, write 3, open 1, read 3, open 2, read 3, write 2, back 0, start 40, close 0".into()));
+    let (out, trace) = calls(body, &[("WRITE_FAILS_AT", "2"), ("WRITE_FAILS", "28")]);
+    assert_eq!(out, format!("true\nErr(IoError(\"write: No space left on device (os error 28)\")) {refused} Ok(none)\n"), "{}", trace);
 }
 
 /// The program at `bin` run in the directory `at`, which is made anew,

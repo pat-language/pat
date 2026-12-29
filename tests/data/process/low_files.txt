@@ -1,0 +1,10 @@
+0 e
+ 0
+0
+own
+0
+the input
+end
+sent
+
+all on pipes 0

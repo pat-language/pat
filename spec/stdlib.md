@@ -1744,8 +1744,9 @@ Every mode but wasm (the interpreter runs the same pat module over the
 runtime's C functions).
 
 - `start_process(argv: list[str], cwd: str = "", env: dict[str, str] =
-  {}, pass_fds: list[int] = [], pipes: bool = true) -> Result[Process,
-  IoError]` — start a program (found on this process's PATH when its name has no slash)
+  {}, pass_fds: list[int] = [], pipes: bool = true, stdin: File, stdout:
+  File, stderr: File) -> Result[Process, IoError]` (the three files may be
+  left out) — start a program (found on this process's PATH when its name has no slash)
   with its stdin, stdout and stderr on pipes, in `cwd` ("": this
   directory), with this process's environment and the variables of
   `env` set over it; a program that does not start is
@@ -1780,7 +1781,45 @@ runtime's C functions).
   `send`, and an operation on its `stdin`, `stdout` or `stderr` other than
   `close`, panics (`RuntimeError: the process has no pipes (it was started
   with pipes = false)`). `run_process` reads its child's output and always
-  has pipes
+  has pipes.
+
+  With **`stdin`, `stdout` or `stderr`**, an open `File`, the child reads or
+  writes that file; a stream that is not named is what `pipes` says:
+
+  ```
+  var log = open("build.log", "w")?
+  log.write("the build:\n")?
+  var p = start_process(["make"], stdout = log, stderr = log)?
+  p.wait()
+  log.write("the tests:\n")?
+  start_process(["make", "test"], stdout = log, stderr = log)?.wait()
+  ```
+
+  - The file stays this process's, and so does closing it. This process and
+    the child share its position: what this process wrote before the start is
+    before what the child writes, and what it writes after the child's end
+    comes after. The same file as `stdout` and `stderr` holds both in the
+    order they were written (`2>&1`). What this process wrote and cannot
+    send is an error of that file, given by its next write or its close.
+  - The child reads `stdin` from where this process stopped reading it, to
+    the byte, whatever was read ahead; this process then reads on from where
+    the child stopped. A pipe, a socket or a terminal cannot go back: what
+    was read ahead of it, up to 64 KiB, stays with this process.
+    `stdin = stdin()` gives this process's own input, the other streams on
+    pipes.
+  - Another child's stream is a file: `start_process(["sort"], stdin =
+    first.stdout)` is `first | sort`.
+  - The `Process` has no stream there: `send`, and an operation on it other
+    than `close`, panics (`RuntimeError: the process has no pipe here
+    (start_process was given a file)`).
+  - A file that the child cannot have is an `IoError` before anything
+    starts: `start_process: stdin is a closed file`, `start_process: stdout
+    is not open for writing`, `start_process: stdin is not open for
+    reading`, `start_process: stdin is a process's stream that has no pipe`.
+    After a program that does not start, this process goes on with its files
+    as if it had not tried.
+  - A `GzFile` is another type, which the checker refuses: a child reads the
+    bytes that are in the file. Give it `open(path)`, or the text on a pipe
 - `Process`: `stdin`, `stdout`, `stderr` (`File`s), `pid`
   - `send(self, text: str) -> Result[none, IoError]` — write to its stdin
     and flush (a plain `stdin.write` stays in the buffer): a line sent,

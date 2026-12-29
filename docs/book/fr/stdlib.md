@@ -155,7 +155,7 @@ $ pat run --interp std_math_time.pat
 
 ## `std.process` — processus enfants et environnement
 
-`run_process(argv)` lance un programme, attend sa fin, et rend son code de sortie, sa sortie standard et sa sortie d'erreur ; `start_process(argv)` le lance avec des pipes pour causer avec lui (`send`, `read_line`, `poll`, `wait`), ou, avec `pipes = false`, le laisse lire et écrire là où le programme le fait, comme un shell ; `env_var(name)` lit une variable d'environnement. `std.process` fonctionne dans l'interpréteur comme dans les modes compilés :
+`run_process(argv)` lance un programme, attend sa fin, et rend son code de sortie, sa sortie standard et sa sortie d'erreur ; `start_process(argv)` le lance avec des pipes pour causer avec lui (`send`, `read_line`, `poll`, `wait`), ou, avec `pipes = false`, le laisse lire et écrire là où le programme le fait, comme un shell ; `stdin`, `stdout` et `stderr` lui donnent des fichiers ouverts (`stdout = log, stderr = log`), dont le programme continue de se servir après lui ; `env_var(name)` lit une variable d'environnement. `std.process` fonctionne dans l'interpréteur comme dans les modes compilés :
 
 ```pat
 """std.process: run a child process, read the environment."""

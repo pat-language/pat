@@ -268,9 +268,9 @@ fn program_symbols() -> impl Iterator<Item = &'static str> {
     PROGRAM_SYMBOLS.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#'))
 }
 
-/// Each function of sections.txt that programs use, with its section.
+/// Each function of sections.txt, with its section.
 fn section_symbols() -> impl Iterator<Item = (&'static str, String)> {
-    platform::functions().filter(|g| g.section != platform::LATER).map(|g| (g.section, g.symbol()))
+    platform::functions().map(|g| (g.section, g.symbol()))
 }
 
 /// The target of that name (or triple).

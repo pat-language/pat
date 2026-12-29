@@ -35,6 +35,9 @@ extern "C":
     fn __c_pat_stream_number(f: ptr[uint8]) -> int
     fn __c_pat_stream_room() -> int
     fn __c_pat_stream_close(f: ptr[uint8]) -> int
+    fn __c_pat_stream_can(f: ptr[uint8], writes: int) -> int
+    fn __c_pat_stream_back(fd: int, n: int) -> int
+    fn __c_pat_stream_pass(f: ptr[uint8]) -> int
     fn __c_pat_stdio(which: int) -> ptr[uint8]
     fn __c_pat_utf8_valid(p: ptr[uint8], n: int) -> int
     fn __c_pat_fs_exists(path: str, n: int) -> int
@@ -60,9 +63,9 @@ class File:
     read buffer, its capacity, the first byte not yet read and the end
     of the bytes in it, the file descriptor, where the last line read
     starts, 1 for standard input's (`stdin()`: the reader
-    `read_line` reads too, kept for the program's life) and 2 for a
-    child's started without pipes, and the errno of a read or a flush
-    that failed, until it is reported.
+    `read_line` reads too, kept for the program's life) and 2 to 4 for
+    a File without a stream (`__file_none`), and the errno of a read or
+    a flush that failed, until it is reported.
 
     __d: the address of the words.
     """
@@ -242,18 +245,74 @@ def __no_stream(d: ptr[int]) -> Never:
     unsafe:
         if d[7] == 2:
             panic("RuntimeError: the process has no pipes (it was started with pipes = false)")
+        if d[7] == 3:
+            panic("RuntimeError: the process has no pipe here (start_process was given a file)")
         panic("RuntimeError: file is closed")
 
-def __file_none() -> File:
-    """The stdin, stdout or stderr of a child started without pipes: each
-    operation but `close` panics.
+def __file_none(why: int) -> File:
+    """A File without a stream, for std.process: each operation but
+    `close` panics.
 
+    why: 2 for the stdin, stdout or stderr of a child started without
+        pipes, 3 for one that a file was given for, 4 for a file that is
+        not given.
     returns: the File.
     """
     unsafe:
         var d: ptr[int] = alloc(9)
-        d[7] = 2
+        d[7] = why
         return File(d.addr())
+
+def __file_number(f: File, writes: bool) -> int:
+    """The number by which the system knows a file, for a child that is
+    to read or write it.
+
+    f: the file.
+    writes: the child writes it.
+    returns: the number; -1 for `__file_none(4)`; or why the child cannot
+        have it: -2 it is closed, -3 it is open the other way, -4 it was
+        given to a program already, -5 it is another child's stream that
+        has no pipe.
+    """
+    unsafe:
+        var d: ptr[int] = ptr_at(f.__d)
+        if d[7] == 4:
+            return -1
+        if d[7] == 2 or d[7] == 3:
+            return -5
+        if d[0] == 0:
+            return -2
+        var no = __c_pat_stream_can(ptr_at(d[0]), 1 if writes else 0)
+        return d[5] if no == 0 else no
+
+def __file_back(f: File) -> int:
+    """Move a file back to where the program stopped reading it: what
+    the buffer holds is there for the next reader, whichever program it
+    is. A pipe or a terminal cannot go back: the buffer keeps it.
+
+    f: the file.
+    returns: 0, or the errno.
+    """
+    unsafe:
+        var d: ptr[int] = ptr_at(f.__d)
+        if d[0] == 0 or d[3] == d[4]:
+            return 0
+        var e = __c_pat_stream_back(d[5], d[4] - d[3])
+        if e == 0:
+            d[3] = 0
+            d[4] = 0
+        return e if e > 0 else 0
+
+def __file_pass(f: File):
+    """A child has the file now: on a system where the number is then the
+    child's, this program uses it no more.
+
+    f: the file.
+    """
+    unsafe:
+        var d: ptr[int] = ptr_at(f.__d)
+        if d[0] != 0:
+            d[5] = __c_pat_stream_pass(ptr_at(d[0]))
 
 def __files_settle():
     """Flush every stream (see the module's docstring)."""

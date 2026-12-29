@@ -14,9 +14,6 @@ pub const PLATFORM_FLAG: &str = "--platform";
 /// The functions and their signatures, by section.
 const SECTIONS: &str = include_str!("../../runtime/c/freestanding/sections.txt");
 
-/// The section of the functions no program uses yet.
-pub(super) const LATER: &str = "later";
-
 /// A function of a platform module.
 pub(super) struct Given {
     pub section: &'static str,

@@ -182,7 +182,6 @@ pub const STD_METHODS: &[(&str, Option<&str>, &[Cap])] = &[
 const C_FNS: &[(&str, &[Cap])] = &[
     ("pat_proc_spawn_fds", &[Process]),
     ("pat_proc_spawn_group", &[Process]),
-    ("pat_proc_spawn_shared", &[Process]),
     ("pat_proc_start", &[Process]),
     ("pat_proc_communicate", &[Process]),
     ("pat_proc_wait_for", &[Process]),

@@ -1,0 +1,59 @@
+one
+0
+4
+0
+header
+first
+second
+between
+out 1
+err 1
+out 2
+err 2
+footer
+
+0
+[footer, added, last, ]
+[got a line
+] 0
+[bad
+]
+before
+value here
+/
+0
+own
+0
+[to the file
+file
+]
+0 [a
+b
+] 0
+0
+[piped
+]
+line 0 line 1
+[line 2, 19997] 0 []
+line 15000 0 line 15001 4998
+line 0
+start /no/such/program: No such file or directory (os error 2)
+line 1 19998
+0 line 0
+start_process: stdin is a closed file
+start_process: stdout is a closed file
+start_process: stdin is not open for reading
+start_process: stdout is not open for writing
+start_process: stderr is not open for writing
+0
+start_process: stdin is a process's stream that has no pipe
+start_process: no program
+start true: pass_fds holds 1, a standard stream
+start true: Bad file descriptor (os error 9)
+start /no/such/program: No such file or directory (os error 2)
+[kept
+and more
+]
+1 0
+[two
+] 0

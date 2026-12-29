@@ -7,6 +7,13 @@
  * file's number, and no error's either (those are above -4096). */
 #define OWN_STREAM (-4096)
 
+/* The number of a file that a child was given: the system may give the
+ * file's own to another one, and is not asked about it. */
+#define GIVEN_FILE (-1)
+
+/* error: Linux's number */
+#define E_BAD_FILE 9
+
 /* the most bytes one call moves */
 #define PAGE 4096
 

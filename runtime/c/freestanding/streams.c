@@ -21,8 +21,26 @@ void *pat_stdio(int64_t which) { return &g_standard[which == 0 || which == 2 ? w
 int64_t pat_stream_number(void *f) { return ((Stream *)f)->number; }
 int64_t pat_stream_room(void) { return PAGE; }
 
+/* Whether a child can read a stream's file, or write it: 0, -3 when it is
+ * open the other way, -4 when a child was given it. Of the program's own
+ * streams, a File stands on standard input alone. */
+int64_t pat_stream_can(void *f, int64_t writes) {
+    Stream *s = f;
+    if (s->number == GIVEN_FILE) return -4;
+    return (s->page != NULL) == (writes != 0) ? 0 : -3;
+}
+
+/* A child was given the stream's file: the number this program knows it
+ * by from now on. */
+int64_t pat_stream_pass(void *f) {
+    Stream *s = f;
+    if (s->number != OWN_STREAM) s->number = GIVEN_FILE;
+    return s->number;
+}
+
 /* what a File reads next: how many bytes, 0 at the end, or an error */
 int64_t pat_stream_read(int64_t file, uint8_t *to, int64_t n) {
+    if (file == GIVEN_FILE) return -E_BAD_FILE;
     if (n > PAGE) n = PAGE;
     int64_t got = pat_stream_source ? pat_stream_source(file, to, n) : 0;
     return got > n ? n : got;

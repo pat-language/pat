@@ -155,7 +155,7 @@ $ pat run --interp std_math_time.pat
 
 ## `std.process` — child processes and environment
 
-`run_process(argv)` launches a program, waits for its end, and returns its exit code, standard output and standard error; `start_process(argv)` launches it with pipes to talk to it (`send`, `read_line`, `poll`, `wait`), or, with `pipes = false`, lets it read and write where the program does, as a shell would; `env_var(name)` reads an environment variable. `std.process` works in the interpreter as in the compiled modes:
+`run_process(argv)` launches a program, waits for its end, and returns its exit code, standard output and standard error; `start_process(argv)` launches it with pipes to talk to it (`send`, `read_line`, `poll`, `wait`), or, with `pipes = false`, lets it read and write where the program does, as a shell would; `stdin`, `stdout` and `stderr` give it open files (`stdout = log, stderr = log`), which the program goes on using after it; `env_var(name)` reads an environment variable. `std.process` works in the interpreter as in the compiled modes:
 
 ```pat
 """std.process: run a child process, read the environment."""

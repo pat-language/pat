@@ -335,8 +335,10 @@ pub enum TypeKind {
 pub enum FileReader {
     Disk(DiskReader),
     Stdin,
-    /// no stream: a child's started with `pipes = false`
-    NoPipe,
+    /// no stream (std.process): 2 for a child's started with `pipes =
+    /// false`, 3 for one that a file was given for, 4 for a file that is
+    /// not given, as `__file_none` of runtime/std/fs.pat
+    NoPipe(i64),
 }
 
 /// A descriptor's bytes as pat_stream_read (runtime/c/platform.c) gives
@@ -451,7 +453,7 @@ impl FileReader {
         match self {
             FileReader::Disk(r) => read_held_until(&mut r.held, buf, delim, |to| r.from.read_until(delim, to)),
             FileReader::Stdin => read_stdin(|f, held| read_held_until(held, buf, delim, |to| f.read_until(delim, to))),
-            FileReader::NoPipe => Ok(0),
+            FileReader::NoPipe(_) => Ok(0),
         }
     }
 
@@ -460,7 +462,7 @@ impl FileReader {
         match self {
             FileReader::Disk(r) => read_held(&mut r.held, buf, |to| r.from.read_to_end(to)),
             FileReader::Stdin => read_stdin(|f, held| read_held(held, buf, |to| f.read_to_end(to))),
-            FileReader::NoPipe => Ok(0),
+            FileReader::NoPipe(_) => Ok(0),
         }
     }
 
@@ -469,7 +471,7 @@ impl FileReader {
         match self {
             FileReader::Disk(r) => r.from.get_mut().0.write_all(b),
             FileReader::Stdin => Err(std::io::Error::new(std::io::ErrorKind::Other, "standard input is not writable")),
-            FileReader::NoPipe => Err(std::io::Error::new(std::io::ErrorKind::Other, "no pipe")),
+            FileReader::NoPipe(_) => Err(std::io::Error::new(std::io::ErrorKind::Other, "no pipe")),
         }
     }
 
@@ -479,6 +481,40 @@ impl FileReader {
             FileReader::Disk(r) => r.from.into_inner().close(),
             _ => Ok(()),
         }
+    }
+
+    /// Move the descriptor back over the bytes read ahead, which are
+    /// dropped: the next reader, whichever program it is, has them. A pipe
+    /// or a terminal keeps them here. 0, or the errno.
+    pub fn go_back(&mut self) -> i64 {
+        use std::io::{BufRead, Seek};
+        use std::os::unix::fs::FileTypeExt;
+        let fd = std::mem::ManuallyDrop::new(unsafe { <std::fs::File as std::os::fd::FromRawFd>::from_raw_fd(self.descriptor()) });
+        let back = |n: usize| if n == 0 { Ok(0) } else { (&*fd).seek(std::io::SeekFrom::Current(-(n as i64))) };
+        let moved = match (fd.metadata().map(|m| m.is_file() || m.file_type().is_block_device()), self) {
+            (Err(e), _) => Err(e),
+            (Ok(false), _) | (_, FileReader::NoPipe(_)) => Ok(0),
+            (_, FileReader::Disk(r)) => {
+                let n = r.from.buffer().len();
+                back(r.held.len() + n).inspect(|_| {
+                    r.held.clear();
+                    r.from.consume(n);
+                })
+            }
+            (_, FileReader::Stdin) => {
+                let mut held = STDIN_HELD.lock().unwrap_or_else(|e| e.into_inner());
+                let mut from = std::io::stdin().lock();
+                // (the bytes read ahead; some more when there are none)
+                let ahead = from.fill_buf().map(<[u8]>::len);
+                ahead.and_then(|n| {
+                    back(held.len() + n).inspect(|_| {
+                        held.clear();
+                        from.consume(n);
+                    })
+                })
+            }
+        };
+        moved.map_or_else(|e| e.raw_os_error().unwrap_or(5) as i64, |_| 0)
     }
 
     /// The descriptor (0 for standard input).
@@ -1772,6 +1808,9 @@ impl Interp {
         def("__str_make", Value::Builtin("__str_make".into(), builtins::bi_str_make));
         def("__str_make_lossy", Value::Builtin("__str_make_lossy".into(), builtins::bi_str_make));
         def("__file_none", Value::Builtin("__file_none".into(), builtins::bi_file_none));
+        def("__file_number", Value::Builtin("__file_number".into(), builtins::bi_file_number));
+        def("__file_back", Value::Builtin("__file_back".into(), builtins::bi_file_back));
+        def("__file_pass", Value::Builtin("__file_pass".into(), builtins::bi_file_pass));
         def("__file_of", Value::Builtin("__file_of".into(), builtins::bi_file_of));
         def("format", Value::Builtin("format".into(), builtins::bi_format));
         def("__format", Value::Builtin("__format".into(), builtins::bi_format));

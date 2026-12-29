@@ -18,7 +18,6 @@ enum { TO_READ, TO_WRITE, TO_ADD, TO_LIST };
 
 /* errors: Linux's numbers */
 #define E_IO 5
-#define E_BAD_FILE 9
 #define E_NO_MEMORY 12
 #define E_EXISTS 17
 
@@ -63,7 +62,7 @@ static int64_t close_file(Stream *s) {
         *at = s->next;
         free(s->page);
     }
-    int64_t e = pat_sys_close(s->number);
+    int64_t e = s->number == GIVEN_FILE ? 0 : pat_sys_close(s->number);
     free(s);
     return kept ? kept : e < 0 ? e : 0;
 }
@@ -122,7 +121,7 @@ int64_t pat_fs_fopen(const char *path, int64_t n, const char *mode) {
 /* a File's write: 0, or the errno */
 int64_t pat_stream_write(void *f, const uint8_t *p, int64_t n) {
     Stream *s = f;
-    if (!s->page) return E_BAD_FILE;
+    if (!s->page || s->number == GIVEN_FILE) return E_BAD_FILE;
     while (n > 0) {
         int64_t e = 0;
         if (!s->used && n >= PAGE) {

@@ -8912,6 +8912,52 @@ fn a_child_without_pipes_shares_the_streams_in_every_mode() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// `start_process` with files as stdin, stdout and stderr, in every mode
+/// (tests/data/process/files.pat): what this process and its children write
+/// to one file keeps its order, a child reads on where this process stopped,
+/// what cannot be given is an IoError before anything starts, and no
+/// descriptor is left open. The same with files under the numbers 0 to 2
+/// (low_files.pat).
+#[test]
+fn a_child_is_given_files_in_every_mode() {
+    let dir = std::env::temp_dir().join(format!("pat_cli_child_files_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/process");
+    std::fs::write(dir.join("input"), "one\ntwo\nthree\n").unwrap();
+    for (name, panics) in [("files", "RuntimeError: the process has no pipe here (start_process was given a file)"), ("low_files", "")] {
+        let file = format!("{}.pat", name);
+        std::fs::copy(data.join(&file), dir.join(&file)).unwrap();
+        let want = std::fs::read_to_string(data.join(format!("{}.txt", name))).unwrap();
+        for (mode, mut c) in every_mode_commands(&dir, &file) {
+            let o = c.stdin(std::fs::File::open(dir.join("input")).unwrap()).output().unwrap();
+            let err = String::from_utf8_lossy(&o.stderr);
+            assert_eq!(String::from_utf8_lossy(&o.stdout), want, "{} {}: {}", name, mode, err);
+            assert!(o.status.success() == panics.is_empty() && err.contains(panics), "{} {}: {}", name, mode, err);
+        }
+    }
+    // a compressed file is another type: a child would read its bytes as
+    // they are
+    std::fs::write(dir.join("gz.pat"), "\"\"\"One use.\"\"\"\n\nfrom std.gzip import gz_open\nfrom std.process import start_process\n\nstart_process([\"cat\"], stdin = gz_open(\"a.gz\", \"r\").unwrap())\n").unwrap();
+    let (ok, _, err) = pat(&dir, &["run", "gz.pat"]);
+    assert!(!ok && err.contains("gz.pat:6:") && err.contains("GzFile"), "{}", err);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// What this process wrote to a file and could not send before a start is
+/// an error of that file, reported once by it (the interpreter sends each
+/// write at once).
+#[cfg(target_os = "linux")]
+#[test]
+fn a_childs_file_keeps_its_own_error() {
+    let src = concat!(
+        "\"\"\"A full disk.\"\"\"\n\nfrom std.process import start_process\n\ndef main() throws IoError:\n    \"\"\"Run.\n\n    throws IoError: no.\n    \"\"\"\n",
+        "    var full = open(\"/dev/full\", \"w\")?\n    var written = full.write(\"header\")\n",
+        "    var p = start_process([\"true\"], stdout = full)?\n    print(p.wait())\n    print(written if written.is_err() else full.write(\"more\"), full.close())\n",
+    );
+    runs_in_every_mode("child_full", src, "0\nErr(IoError(\"write: No space left on device (os error 28)\")) Ok(none)\n");
+}
+
 /// A child's arguments and variables reach it one by one, whatever bytes
 /// they hold; a NUL in one, a name that is empty or has an `=`, is an
 /// IoError, by std.process in every mode and by std.pty.

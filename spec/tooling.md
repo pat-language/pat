@@ -1137,7 +1137,7 @@ defines the second:
 | stdin | `stdin()`, `read_line()` | `read` |
 | files | `open`, `read_file`, `write_file`, `exists`, `remove`; of std.fs `read_bytes`, `write_bytes`, `read_head`, `list_dir`, `is_dir`, `is_file`, `file_size`, `mtime`, `stat`, `mkdir`, `makedirs`, `rename` | `open`, `read`, `write`, `close`, `about`, `mkdir`, `remove`, `rename` |
 | clock | `perf_counter()` | `clock` |
-| process | `start_process(argv, pipes = false)`, the `Process`'s `wait()` and `pid` | `start`, `wait` |
+| process | `start_process(argv, pipes = false)`, with `stdin`, `stdout` and `stderr` or not, the `Process`'s `wait()` and `pid` | `start`, `wait`, `back` |
 
 ### The platform module
 
@@ -1224,12 +1224,21 @@ What each function does:
 - `clock` gives nanoseconds since some start; it never goes back.
 - `start` starts a program: `n` bytes of texts each ended by a zero, the
   program first, then its arguments. `input`, `output` and `errors` are the
-  numbers of the files it reads and writes, or -4096 for this program's own
-  standard stream, as they all are now. It gives the child's number.
+  numbers of the files it reads and writes, that `open` gave, or -4096 for
+  this program's own standard stream; `output` and `errors` may be the same
+  number. It gives the child's number, 0 or more. The files are then the
+  child's: the system closes them at its end, this program never uses those
+  numbers again, and the next `open` may give them. After an error they are
+  still this program's.
 - `wait` waits for the child's end; it gives its status, 0 to 255, or 256
   when the system ended it.
-- `back` moves a file that is read back by `n` bytes; it gives 0, or error
-  29 for one that cannot, a console. No program calls it yet.
+- `back` moves a file that is read, or standard input (file -4096), back by
+  `n` bytes, that were read from it and that the program has not used, for
+  the child that reads them next. It is called before `start`. It gives 0,
+  or error 29 for one that cannot, a console: what was read ahead stays with
+  this program, as it does when standard input gives any error. Another
+  error of a file is that of the start (`start_process: stdin: Invalid
+  argument (os error 22)`).
 
 ### Files
 
@@ -1263,6 +1272,15 @@ They answer as on the other systems, their errors' texts included.
 - **`start_process` is written with `pipes = false`**, the word `false`
   itself: with pipes, or with a value known only when the program runs, it
   is refused, and so are `cwd`, `env` and `pass_fds`.
+- **A file given as `stdin`, `stdout` or `stderr`** is the child's once it
+  has started, where on the other systems it stays this program's too. What
+  this program wrote is sent before. Its next read or write of the file is
+  an `IoError` that the system is not asked for (`write: Bad file descriptor
+  (os error 9)`), and `close()` has nothing to do; it gives the error of a
+  page that could not be sent before the start, if nothing gave it yet. To
+  add to the file after the child, wait for its end and open it with `"a"`.
+  Giving it again is `start_process: stdout was given to another program`.
+  This program's own input (`stdin = stdin()`) stays its own.
 - **What does not start is an `IoError`**, of one of two kinds. Before the
   system is asked: `start_process: no program` for an empty list,
   `start_process: the program's name holds a NUL` and `start_process:

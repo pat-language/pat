@@ -699,10 +699,55 @@ pub(crate) fn bi_str_make(_interp: &mut Interp, args: Vec<Value>) -> InterpResul
     Ok(Value::Str(Rc::new(String::from_utf8_lossy(bytes).into_owned())))
 }
 
-/// `__file_none()` (std.process): the File of a child's stream that this
-/// process does not hold (`start_process` with `pipes = false`)
-pub(crate) fn bi_file_none(_interp: &mut Interp, _args: Vec<Value>) -> InterpResult<Value> {
-    Ok(Value::Native(Rc::new(NativeVal::File(RefCell::new(Some(FileReader::NoPipe))))))
+/// `__file_none(why)` (std.process): a File without a stream
+/// (`FileReader::NoPipe`)
+pub(crate) fn bi_file_none(_interp: &mut Interp, args: Vec<Value>) -> InterpResult<Value> {
+    let Some(Value::Int(why)) = args.first() else {
+        return Err(type_error("__file_none() takes an int".to_string()));
+    };
+    Ok(Value::Native(Rc::new(NativeVal::File(RefCell::new(Some(FileReader::NoPipe(*why)))))))
+}
+
+/// `__file_number(f, writes)` (std.process), as runtime/std/fs.pat's: the
+/// descriptor of a file that a child reads or writes, or why it cannot.
+pub(crate) fn bi_file_number(_interp: &mut Interp, args: Vec<Value>) -> InterpResult<Value> {
+    extern "C" {
+        fn fcntl(fd: std::ffi::c_int, cmd: std::ffi::c_int, ...) -> std::ffi::c_int;
+    }
+    const F_GETFL: std::ffi::c_int = 3;
+    let (Some(Value::Native(f)), Some(Value::Bool(writes))) = (args.first(), args.get(1)) else {
+        return Err(type_error("__file_number() takes a File and a bool".to_string()));
+    };
+    let NativeVal::File(cell) = f.as_ref() else { unreachable!() };
+    Ok(Value::Int(match cell.borrow().as_ref() {
+        None => -2,
+        Some(FileReader::NoPipe(4)) => -1,
+        Some(FileReader::NoPipe(_)) => -5,
+        Some(file) => {
+            let fd = file.descriptor();
+            // the two bits of O_ACCMODE: 0 to read, 1 to write, 2 both
+            match unsafe { fcntl(fd, F_GETFL) } {
+                how if how < 0 => -2,
+                how if how & 3 == 2 || how & 3 == *writes as i32 => fd as i64,
+                _ => -3,
+            }
+        }
+    }))
+}
+
+/// `__file_back(f)` (std.process), as runtime/std/fs.pat's.
+pub(crate) fn bi_file_back(_interp: &mut Interp, args: Vec<Value>) -> InterpResult<Value> {
+    let Some(Value::Native(f)) = args.first() else {
+        return Err(type_error("__file_back() takes a File".to_string()));
+    };
+    let NativeVal::File(cell) = f.as_ref() else { unreachable!() };
+    let mut file = cell.borrow_mut();
+    Ok(Value::Int(file.as_mut().map_or(0, FileReader::go_back)))
+}
+
+/// `__file_pass(f)` (std.process): the file stays this process's too.
+pub(crate) fn bi_file_pass(_interp: &mut Interp, _args: Vec<Value>) -> InterpResult<Value> {
+    Ok(Value::None)
 }
 
 /// `__file_of(stream)` (std.process): a File over a C stream (`fdopen`'s
@@ -2471,7 +2516,8 @@ fn with_file(recv: &Value, f: impl FnOnce(&mut FileReader) -> InterpResult<Value
     let Value::Native(n) = recv else { unreachable!() };
     let NativeVal::File(cell) = n.as_ref() else { unreachable!() };
     match cell.borrow_mut().as_mut() {
-        Some(FileReader::NoPipe) => Err(Signal::Panic(exception("RuntimeError", "the process has no pipes (it was started with pipes = false)"))),
+        Some(FileReader::NoPipe(3)) => Err(Signal::Panic(exception("RuntimeError", "the process has no pipe here (start_process was given a file)"))),
+        Some(FileReader::NoPipe(_)) => Err(Signal::Panic(exception("RuntimeError", "the process has no pipes (it was started with pipes = false)"))),
         Some(file) => f(file),
         None => Err(Signal::Panic(exception("RuntimeError", "file is closed"))),
     }
@@ -2650,7 +2696,7 @@ fn file_close(recv: &Value) -> Result<(), String> {
     let mut f = f.borrow_mut();
     // (a child's stream that this process does not hold has nothing to
     // close)
-    if matches!(*f, Some(FileReader::NoPipe)) {
+    if matches!(*f, Some(FileReader::NoPipe(_))) {
         return Ok(());
     }
     f.take().map_or(Ok(()), |f| f.close()).map_err(|e| format!("close: {}", e))

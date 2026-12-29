@@ -293,6 +293,29 @@ void pat_files_settle(void) {
 int64_t pat_stream_number(void *f) { return fileno((FILE *)f); }
 int64_t pat_stream_room(void) { return 65536; }
 
+/* Whether a child can read a stream's file, or write it: 0, -3 when it is
+ * open the other way, -2 when its descriptor is closed. */
+int64_t pat_stream_can(void *f, int64_t writes) {
+    int how = fcntl(fileno((FILE *)f), F_GETFL);
+    if (how < 0) return -2;
+    how &= O_ACCMODE;
+    return how == O_RDWR || how == (writes ? O_WRONLY : O_RDONLY) ? 0 : -3;
+}
+
+/* Move a file that is read back by n bytes: 0, -1 for one that cannot go
+ * back (a pipe, a socket, a terminal: macOS moves a terminal's position,
+ * which means nothing), or the errno. */
+int64_t pat_stream_back(int64_t fd, int64_t n) {
+    struct stat st;
+    if (fstat((int)fd, &st)) return errno;
+    if (!S_ISREG(st.st_mode) && !S_ISBLK(st.st_mode)) return -1;
+    return lseek((int)fd, -(off_t)n, SEEK_CUR) < 0 ? errno : 0;
+}
+
+/* A child was given the stream's file, which stays this process's too:
+ * its descriptor. */
+int64_t pat_stream_pass(void *f) { return pat_stream_number(f); }
+
 /* A File over the stream: `word` is its error word, while it is open. Its
  * writes go through a buffer of 64 KiB (one system call a buffer). */
 void pat_stream_watch(void *f, int64_t *word) {
@@ -4872,50 +4895,78 @@ static void cloexec_all_but(const int64_t *keep, int64_t nkeep) {
 }
 #endif
 
+/* What a child's stdin, stdout or stderr is, for proc_spawn, where it is
+ * not the descriptor of a file. */
+enum { STREAM_PIPE = -1, STREAM_OWN = -4096 };
+
+/* A close-on-exec copy of a descriptor, out of the way of the child's
+ * standard streams; -1 with errno. */
+static int above_standard(int fd) { return fcntl(fd, F_DUPFD_CLOEXEC, 3); }
+
 /* Start `args` (text_items: out[0] of them) in `cwd` ("": the current
- * directory) with the variables of `env` (proc_env: out[1] of them), its
- * stdin, stdout and stderr on pipes: out[0] becomes its pid, out[1] the
- * write end of its stdin, out[2] and out[3] the read ends of its stdout
- * and stderr (close-on-exec in this process). The
+ * directory) with the variables of `env` (proc_env: out[1] of them).
+ * out[2], out[3] and out[4] say what its stdin, stdout and stderr are:
+ * STREAM_PIPE, STREAM_OWN for this process's own, or an open descriptor,
+ * which stays this process's too (its position is shared; twice the same
+ * for one file). out[0] becomes its pid, out[1] the write end of its
+ * stdin, out[2] and out[3] the read ends of its stdout and stderr
+ * (close-on-exec in this process), -1 for those without a pipe. The
  * child gets the `nkeep` descriptors of `keep` under the same numbers,
  * and no other besides its standard streams (POSIX_SPAWN_CLOEXEC_DEFAULT
  * on macOS; elsewhere every other descriptor is marked close-on-exec
  * first). With `group`, the child leads a process group of its own
- * (its pid), which pat_proc_communicate kills whole. With `shared`, there
- * is no pipe: the child has this process's stdin, stdout and stderr, and
- * out[1] to out[3] are -1. 0, or the errno.
+ * (its pid), which pat_proc_communicate kills whole. 0, or the errno.
  * The program then ignores SIGPIPE: a write to a child that ended is an
  * error, not the end of the program. The child has its default. */
-static int64_t proc_spawn(const char *args, const char *cwd, const char *env, const int64_t *keep, int64_t nkeep, int64_t *out, int group, int shared) {
+static int64_t proc_spawn(const char *args, const char *cwd, const char *env, const int64_t *keep, int64_t nkeep, int64_t *out, int group) {
     signal(SIGPIPE, SIG_IGN);
     char **argv = text_items(args, out[0]);
     int64_t nenv = out[1];
-    int in[2] = {-1, -1}, o[2] = {-1, -1}, e[2] = {-1, -1};
+    int from[3], made[3] = {-1, -1, -1}, ours[3] = {-1, -1, -1};
+    int rc = 0;
     pthread_mutex_lock(&g_spawn_mu);
-    if (!shared && (pipe(in) || pipe(o) || pipe(e))) {
-        int err = errno;
+    for (int i = 0; i < 3; i++) from[i] = out[2 + i] >= 0 ? (int)out[2 + i] : -1;
+    for (int i = 0; i < 3 && !rc; i++) {
+        int copied = -1;
+        if (out[2 + i] == STREAM_PIPE) {
+            int p[2];
+            if (pipe(p)) {
+                rc = errno;
+                break;
+            }
+            made[i] = p[i > 0];
+            ours[i] = p[i == 0];
+            fcntl(ours[i], F_SETFD, FD_CLOEXEC);
+            if (made[i] >= 3) {
+                from[i] = made[i];
+                continue;
+            }
+            copied = made[i];
+        } else if (from[i] < 0 || from[i] >= 3) {
+            continue;
+        }
+        /* a descriptor among the standard streams' numbers: the child's
+         * dup2 of one stream would take the place of another's source */
+        made[i] = above_standard(copied >= 0 ? copied : from[i]);
+        if (made[i] < 0) rc = errno;
+        from[i] = made[i];
+        if (copied >= 0) close(copied);
+    }
+    if (rc) {
         pthread_mutex_unlock(&g_spawn_mu);
-        for (int i = 0; i < 2; i++) {
-            if (in[i] >= 0) close(in[i]);
-            if (o[i] >= 0) close(o[i]);
-            if (e[i] >= 0) close(e[i]);
+        for (int i = 0; i < 3; i++) {
+            if (made[i] >= 0) close(made[i]);
+            if (ours[i] >= 0) close(ours[i]);
         }
         free(argv);
-        return err;
+        return rc;
     }
     posix_spawn_file_actions_t fa;
     posix_spawn_file_actions_init(&fa);
-    if (!shared) {
-        fcntl(in[1], F_SETFD, FD_CLOEXEC);
-        fcntl(o[0], F_SETFD, FD_CLOEXEC);
-        fcntl(e[0], F_SETFD, FD_CLOEXEC);
-        posix_spawn_file_actions_adddup2(&fa, in[0], 0);
-        posix_spawn_file_actions_adddup2(&fa, o[1], 1);
-        posix_spawn_file_actions_adddup2(&fa, e[1], 2);
-        posix_spawn_file_actions_addclose(&fa, in[0]);
-        posix_spawn_file_actions_addclose(&fa, o[1]);
-        posix_spawn_file_actions_addclose(&fa, e[1]);
-    }
+    for (int i = 0; i < 3; i++)
+        if (from[i] >= 0) posix_spawn_file_actions_adddup2(&fa, from[i], i);
+    for (int i = 0; i < 3; i++)
+        if (made[i] >= 0) posix_spawn_file_actions_addclose(&fa, made[i]);
     posix_spawnattr_t attr;
     posix_spawnattr_init(&attr);
     /* the child ends by a write nobody reads, as from a shell */
@@ -4934,8 +4985,8 @@ static int64_t proc_spawn(const char *args, const char *cwd, const char *env, co
      * inherited ones */
     flags |= POSIX_SPAWN_CLOEXEC_DEFAULT;
     /* (a standard stream this process has closed is closed in the child) */
-    for (int fd = 0; shared && fd < 3; fd++)
-        if (fcntl(fd, F_GETFD) >= 0) posix_spawn_file_actions_addinherit_np(&fa, fd);
+    for (int fd = 0; fd < 3; fd++)
+        if (from[fd] < 0 && fcntl(fd, F_GETFD) >= 0) posix_spawn_file_actions_addinherit_np(&fa, fd);
     for (int64_t k = 0; k < nkeep; k++) posix_spawn_file_actions_addinherit_np(&fa, (int)keep[k]);
 #else
     /* a descriptor duplicated onto itself loses its close-on-exec flag
@@ -4956,55 +5007,41 @@ static int64_t proc_spawn(const char *args, const char *cwd, const char *env, co
 #endif
     pid_t pid = 0;
     char **envp = proc_env(env, nenv);
-    int rc = posix_spawnp(&pid, argv[0], &fa, &attr, argv, envp);
+    rc = posix_spawnp(&pid, argv[0], &fa, &attr, argv, envp);
     free(envp);
     posix_spawn_file_actions_destroy(&fa);
     posix_spawnattr_destroy(&attr);
-    if (!shared) {
-        close(in[0]);
-        close(o[1]);
-        close(e[1]);
+    for (int i = 0; i < 3; i++) {
+        if (made[i] >= 0) close(made[i]);
+        if (rc && ours[i] >= 0) close(ours[i]);
     }
     pthread_mutex_unlock(&g_spawn_mu);
     free(argv);
-    if (rc && shared) return rc;
-    if (rc) {
-        close(in[1]);
-        close(o[0]);
-        close(e[0]);
-        return rc;
-    }
+    if (rc) return rc;
     out[0] = pid;
-    out[1] = in[1];
-    out[2] = o[0];
-    out[3] = e[0];
+    for (int i = 0; i < 3; i++) out[1 + i] = ours[i];
     return 0;
 }
 
 /* proc_spawn's child, in this process's group. */
 int64_t pat_proc_spawn_fds(const char *args, const char *cwd, const char *env, const int64_t *keep, int64_t nkeep, int64_t *out) {
-    return proc_spawn(args, cwd, env, keep, nkeep, out, 0, 0);
+    return proc_spawn(args, cwd, env, keep, nkeep, out, 0);
 }
 
 /* The same, the child leading a process group of its own (run_process
  * with a time limit: its kill reaches what the child started). */
 int64_t pat_proc_spawn_group(const char *args, const char *cwd, const char *env, const int64_t *keep, int64_t nkeep, int64_t *out) {
-    return proc_spawn(args, cwd, env, keep, nkeep, out, 1, 0);
+    return proc_spawn(args, cwd, env, keep, nkeep, out, 1);
 }
 
-/* The same without pipes: the child has this process's standard streams
- * (start_process with `pipes = false`). */
-int64_t pat_proc_spawn_shared(const char *args, const char *cwd, const char *env, const int64_t *keep, int64_t nkeep, int64_t *out) {
-    return proc_spawn(args, cwd, env, keep, nkeep, out, 0, 1);
-}
-
-/* That child with this directory, this environment and no other
- * descriptor: what a target's section `process` has too
- * (freestanding/process.c). */
-int64_t pat_proc_start(const char *args, int64_t count, int64_t *out) {
-    int64_t w[4] = {count, 0, 0, 0};
-    int rc = (int)proc_spawn(args, "", "", NULL, 0, w, 0, 1);
-    out[0] = w[0];
+/* A child without a pipe, with this directory, this environment and no
+ * other descriptor: what a target's section `process` has too
+ * (freestanding/process.c). `io` is out[2] to out[4] of proc_spawn, and
+ * io[0] becomes the child's pid. */
+int64_t pat_proc_start(const char *args, int64_t count, int64_t *io) {
+    int64_t w[5] = {count, 0, io[0], io[1], io[2]};
+    int64_t rc = proc_spawn(args, "", "", NULL, 0, w, 0);
+    io[0] = w[0];
     return rc;
 }
 

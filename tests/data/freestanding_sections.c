@@ -61,7 +61,7 @@ static const char *const NAMES[] = {"args", "read", "open", "write", "close", "a
 #define OWN (-4096)
 
 /* an open file or directory; its number is its place, from 0 */
-static struct { int used, fd; DIR *dir; } g_open[64];
+static struct { int used, fd, mode; int64_t taken; DIR *dir; } g_open[64];
 
 static int64_t error_of_host(void) { return errno == ENOTEMPTY ? -39 : errno == ELOOP ? -40 : errno == ENAMETOOLONG ? -36 : -errno; }
 static int64_t told(int r) { return r < 0 ? error_of_host() : 0; }
@@ -104,6 +104,7 @@ static int64_t sys_read(int64_t file, char *to, int64_t n) {
     }
     long most = setting("READ_MOST", 1 << 20);
     ssize_t k = read(fd_of(file), to, (size_t)(n < most ? n : most));
+    if (k > 0 && file >= 0) g_open[file].taken += k;
     return k < 0 ? error_of_host() : k;
 }
 
@@ -140,7 +141,7 @@ static int64_t sys_open(int64_t name, int64_t n, int64_t mode) {
     }
     free(t);
     if (fd < 0 && !dir) return error_of_host();
-    g_open[at].used = 1, g_open[at].fd = fd, g_open[at].dir = dir;
+    g_open[at].used = 1, g_open[at].fd = fd, g_open[at].mode = (int)mode, g_open[at].dir = dir, g_open[at].taken = 0;
     return at;
 }
 
@@ -185,20 +186,50 @@ static int64_t sys_rename(int64_t name, int64_t n, int64_t to, int64_t m) {
     return r;
 }
 
-/* a program that shows its texts: its status is the second, `none` is
- * no program and `odd` an error without a text */
+/* a file open for reading, or this program's own input, back by n bytes
+ * at most what was read */
+static int64_t sys_back(int64_t file, int64_t n) {
+    if (file != OWN && (fd_of(file) < 0 || g_open[file].mode != 0)) return -EBADF;
+    if (n < 0 || (file != OWN && n > g_open[file].taken)) return -EINVAL;
+    if (lseek(fd_of(file), -n, SEEK_CUR) < 0) return -29;
+    if (file != OWN) g_open[file].taken -= n;
+    return 0;
+}
+
+/* a child's file: open, in the direction it is for */
+static int childs(int64_t file, int own, int writes) {
+    if (file == OWN) return own;
+    if (fd_of(file) < 0 || g_open[file].dir || (g_open[file].mode != 0) != writes) _exit(94);
+    return g_open[file].fd;
+}
+
+/* a program that shows its texts: its status is the second, `none` is no
+ * program and `odd` an error without a text; `copy` shows its input after
+ * them, as many bytes as its status, and `!` with its errors. Its files
+ * are closed at its end. */
 static int64_t g_status[16];
 static int g_children;
 
 static int64_t sys_start(const char *texts, int64_t n, int64_t input, int64_t output, int64_t errors) {
-    if (input != OWN || output != OWN || errors != OWN) _exit(94);
+    int in = childs(input, 0, 0), out = childs(output, 1, 1), err = childs(errors, 2, 1);
     if (n < 1 || n > 4096) return -E2BIG;
     if (strcmp(texts, "none") == 0) return -ENOENT;
     if (strcmp(texts, "odd") == 0) return -777;
     int64_t second = (int64_t)strlen(texts) + 1;
     g_status[g_children] = second < n ? atol(texts + second) : 0;
-    for (int64_t i = 0; i < n; i++) put(1, texts[i] ? texts + i : "|", 1);
-    put(1, "\n", 1);
+    for (int64_t i = 0; i < n; i++) put(out, texts[i] ? texts + i : "|", 1);
+    put(out, "\n", 1);
+    if (strcmp(texts, "copy") == 0) {
+        char c;
+        for (int64_t i = 0; i < g_status[g_children] && read(in, &c, 1) == 1; i++) put(out, &c, 1);
+        put(err, "!", 1);
+    }
+    int64_t files[] = {input, output, errors};
+    for (int i = 0; i < 3; i++)
+        if (files[i] != OWN && g_open[files[i]].used) {
+            g_open[files[i]].used = 0;
+            close(g_open[files[i]].fd);
+        }
     return 40 + g_children++;
 }
 
@@ -219,7 +250,7 @@ static int64_t answer(int64_t call, int64_t a, int64_t b, int64_t c, int64_t d, 
     case CLOCK: return now += 1500000000; /* 1.5 s after the last look */
     case START: return sys_start((const char *)(intptr_t)a, b, c, d, e);
     case WAIT: return a < 40 || a >= 40 + g_children ? -ECHILD : g_status[a - 40];
-    case BACK: return lseek(fd_of(a), -b, SEEK_CUR) < 0 ? -29 : 0;
+    case BACK: return sys_back(a, b);
     default: _exit(93);
     }
 }
