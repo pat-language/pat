@@ -1682,16 +1682,16 @@ impl Checker {
         }
         // a lambda is not an error boundary: its raises roll up to
         // the enclosing function — collect its inferred throws set
-        self.lambda_throws_stack.push(Vec::new());
+        for p in params {
+            self.note_fn_value(p, Raises::default(), false);
+        }
+        let spawned = self.enter_lambda();
         self.never_ok = true;
         let body_type = super::never_as_none(&self.check_expr(body)?);
         borrow::check_lambda_body(self, body, params, var_params)?;
         self.pop_scope();
-        let throws = self.lambda_throws_stack.pop().unwrap_or_default();
-        // a nested lambda's throws roll up to the enclosing lambda
-        if let Some(outer) = self.lambda_throws_stack.last_mut() {
-            outer.extend(throws.iter().cloned());
-        }
+        let throws = self.leave_lambda(spawned);
+        self.lambda_raises.insert(span, throws.clone());
         self.last_lambda_throws = Some(throws);
         Ok(lambda_type(params, var_params, param_types, body_type))
     }
@@ -1714,7 +1714,9 @@ impl Checker {
             param_types.push(self.fresh_var());
         }
         let ret = self.fresh_var();
+        self.deferred_count += 1;
         self.deferred_lambdas.push(DeferredLambda {
+            id: self.deferred_count,
             params: params.to_vec(),
             var_params: var_params.to_vec(),
             body: body.clone(),
@@ -1734,18 +1736,163 @@ impl Checker {
         }
         // a lambda is not an error boundary: its raises roll up to the
         // enclosing function — collect its inferred throws set
-        self.lambda_throws_stack.push(Vec::new());
+        for p in &d.params {
+            self.note_fn_value(p, Raises::default(), false);
+        }
+        let spawned = self.enter_lambda();
         self.never_ok = true;
         let body_type = super::never_as_none(&self.check_expr(&d.body)?);
         borrow::check_lambda_body(self, &d.body, &d.params, &d.var_params)?;
         self.pop_scope();
-        let throws = self.lambda_throws_stack.pop().unwrap_or_default();
-        // a nested lambda's throws roll up to the enclosing lambda
-        if let Some(outer) = self.lambda_throws_stack.last_mut() {
-            outer.extend(throws.iter().cloned());
+        let throws = self.leave_lambda(spawned);
+        // the parameters it was given to before
+        let (mine, others) = std::mem::take(&mut self.given_later).into_iter().partition(|(id, _)| *id == d.id);
+        self.given_later = others;
+        let mine: Vec<(usize, GivenFn)> = mine;
+        for (_, given) in &mine {
+            self.check_given_raises(given, &throws)?;
         }
+        self.deferred_throws.insert(d.id, throws.clone());
         self.last_lambda_throws = Some(throws);
         self.unify(&d.ret, &body_type, d.span)?;
+        Ok(())
+    }
+
+    /// A lambda's body starts: what leaves it is recorded, and a raise in
+    /// it is not of the work it may be an argument of (`spawn f(lambda ...)`:
+    /// whether it is, for `leave_lambda`).
+    fn enter_lambda(&mut self) -> bool {
+        let spawned = std::mem::take(&mut self.in_spawn);
+        self.lambda_throws_stack.push(LambdaThrows { throws: Vec::new(), catches: self.catch_stack.len(), spawned });
+        spawned
+    }
+
+    /// The lambda's body ends: the errors that leave it.
+    fn leave_lambda(&mut self, spawned: bool) -> Vec<Type> {
+        self.in_spawn = spawned;
+        self.lambda_throws_stack.pop().map(|l| l.throws).unwrap_or_default()
+    }
+
+    /// What calling the function an expression (just checked) names, or
+    /// is, raises. A function out of a field, an element or a call has a
+    /// type that does not say.
+    fn raises_of(&self, e: &HirExpr) -> Raises {
+        let known = |known: &[Type]| Raises { known: known.to_vec(), later: Vec::new() };
+        match &e.kind {
+            HirExprKind::Lambda { .. } => known(self.lambda_raises.get(&e.span).map(Vec::as_slice).unwrap_or_default()),
+            HirExprKind::Cond { body, orelse, .. } => {
+                let (mut a, b) = (self.raises_of(body), self.raises_of(orelse));
+                a.known.extend(b.known);
+                a.later.extend(b.later);
+                a
+            }
+            HirExprKind::Name(g) | HirExprKind::Move { name: g } => {
+                let depth = self.scopes.iter().rposition(|s| s.contains_key(g)).unwrap_or(0);
+                if let Some(r) = self.fn_value_throws.get(&(depth, g.clone())) {
+                    return r.clone();
+                }
+                if depth > 0 {
+                    return known(self.current_fn_params.get(g).map(Vec::as_slice).unwrap_or_default());
+                }
+                // (an async function's call, a generator's, raises nothing:
+                // its errors come out where its value is awaited, or read)
+                match self.functions.get(g) {
+                    Some(s) if !s.is_async && !self.generators.contains(g) => known(&s.throws),
+                    _ => Raises::default(),
+                }
+            }
+            _ => Raises::default(),
+        }
+    }
+
+    /// `raises_of` the value of a binding, just checked: a deferred
+    /// lambda's body is checked at the end of the block.
+    pub(crate) fn bound_raises(&self, value: &HirExpr) -> Raises {
+        match (&value.kind, self.deferred_lambdas.last()) {
+            (HirExprKind::Lambda { .. }, Some(d)) if d.span == value.span => Raises { known: Vec::new(), later: vec![d.id] },
+            _ => self.raises_of(value),
+        }
+    }
+
+    /// Note what calling `name`, just bound, raises. `again`: it was bound
+    /// before, and may hold either function.
+    pub(crate) fn note_fn_value(&mut self, name: &str, mut raises: Raises, again: bool) {
+        let depth = self.scopes.iter().rposition(|s| s.contains_key(name)).unwrap_or(0);
+        let key = (depth, name.to_string());
+        if again {
+            if let Some(before) = self.fn_value_throws.remove(&key) {
+                raises.known.extend(before.known);
+                raises.later.extend(before.later);
+            }
+        }
+        self.fn_value_throws.insert(key, raises);
+    }
+
+    /// A function given to a parameter (the `at`th, or by keyword) raises
+    /// only what that parameter's type declares: nothing, for a method of
+    /// the library's own types.
+    fn check_given_fn(&mut self, func: &HirExpr, at: Option<usize>, key: Option<&str>, a: &HirExpr) -> CResult<()> {
+        let raises = self.raises_of(a);
+        if raises.known.is_empty() && raises.later.is_empty() {
+            return Ok(());
+        }
+        let callee = match &func.kind {
+            HirExprKind::Name(n) => Some(n.clone()),
+            _ => self.callee_param_key(func),
+        };
+        let builtin = match (&func.kind, &callee) {
+            (HirExprKind::Attr { value, name }, None) => self
+                .expr_types
+                .get(value)
+                .and_then(|t| super::sigs::raise_help(&self.resolve_unq(t), name))
+                .map(|help| (name.clone(), help)),
+            _ => None,
+        };
+        let (callee, declared, help) = match (callee, builtin) {
+            (_, Some((name, help))) => (name, Vec::new(), Some(help)),
+            (Some(n), None) => {
+                let at = at.or_else(|| self.param_names.get(&n)?.iter().position(|p| Some(p.as_str()) == key));
+                let Some(Some(d)) = at.and_then(|i| self.fn_sig_param_throws.get(&n)?.get(i)) else { return Ok(()) };
+                // (the library's own: `sorted(xs, key=f)` calls `__sorted_key`)
+                let library = match n.as_str() {
+                    "__sorted_key" => Some("sorted".to_string()),
+                    "__max_key" => Some("max".to_string()),
+                    "__min_key" => Some("min".to_string()),
+                    _ => None,
+                };
+                let help = library.is_some().then_some("compute the keys first, in a `for` loop or a comprehension, which carry the error");
+                (library.unwrap_or(n), d.clone(), help)
+            }
+            _ => return Ok(()),
+        };
+        let shown = match &a.kind {
+            HirExprKind::Name(g) | HirExprKind::Move { name: g } => format!("`{}`", g),
+            HirExprKind::Lambda { .. } => "this lambda".to_string(),
+            _ => "this function".to_string(),
+        };
+        let given = GivenFn { shown, callee, declared, help, span: a.span };
+        self.check_given_raises(&given, &raises.known)?;
+        for id in raises.later {
+            match self.deferred_throws.get(&id).cloned() {
+                Some(ts) => self.check_given_raises(&given, &ts)?,
+                None => self.given_later.push((id, given.clone())),
+            }
+        }
+        Ok(())
+    }
+
+    fn check_given_raises(&self, given: &GivenFn, raises: &[Type]) -> CResult<()> {
+        for t in raises {
+            if given.declared.iter().any(|x| self.resolve(x) == self.resolve(t)) {
+                continue;
+            }
+            let e = self.fmt(&self.resolve(t));
+            let how = match given.help {
+                Some(help) => format!("\n  help: {}", help),
+                None => format!(" (declare it: `fn(...) throws {} -> ...`)", e),
+            };
+            return Err(self.err(format!("{} can raise `{}`, but `{}` takes a function that does not{}", given.shown, e, given.callee, how), given.span));
+        }
         Ok(())
     }
 
@@ -1796,31 +1943,6 @@ impl Checker {
                     if let Some(errs) = self.current_fn_params.get(n).cloned() {
                         for t in &errs {
                             self.check_error_context(t, &format!("call to `{}`", n), span)?;
-                        }
-                    }
-                    // (b) a function passed to a function-typed parameter
-                    // raises only what that parameter's type declares
-                    if let Some(decl) = self.fn_sig_param_throws.get(n).cloned() {
-                        for (a, d) in args.iter().zip(decl.iter()) {
-                            let (Some(d), HirExprKind::Name(g)) = (d, &a.kind) else { continue };
-                            let raises = match self.current_fn_params.get(g) {
-                                Some(errs) => errs.clone(),
-                                None => self.functions.get(g).map(|s| s.throws.clone()).unwrap_or_default(),
-                            };
-                            for t in &raises {
-                                if !d.iter().any(|x| self.resolve(x) == self.resolve(t)) {
-                                    return Err(self.err(
-                                        format!(
-                                            "`{}` can raise `{}`, but `{}` takes a function that does not (declare it: `fn(...) throws {} -> ...`)",
-                                            g,
-                                            self.fmt(t),
-                                            n,
-                                            self.fmt(t)
-                                        ),
-                                        a.span,
-                                    ));
-                                }
-                            }
                         }
                     }
                 }
@@ -1894,6 +2016,7 @@ impl Checker {
                         }
                         _ => self.check_expr(a)?,
                     };
+                    self.check_given_fn(func, Some(i), None, a)?;
                     // an int argument widens to a float parameter (not
                     // to a `var float` one: the callee writes the caller's)
                     if matches!(self.resolve(&pt), Type::Any) {
@@ -1944,6 +2067,7 @@ impl Checker {
                         }
                         _ => self.check_expr(v)?,
                     };
+                    self.check_given_fn(func, None, Some(k), v)?;
                     if let Some(ns) = &names {
                         match ns.iter().position(|n| n == k) {
                             Some(i) if i < args.len() => {

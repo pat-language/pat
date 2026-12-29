@@ -930,9 +930,20 @@ carries the error's report, and nothing catches it.
   is `fn(A, B) -> R`, each parameter with its mode as a `def` writes it
   (`fn(var A) -> R`, spec/ownership.md §4), with its errors before the
   arrow: `fn(str) throws ValueError -> int`. Calling a function-typed parameter raises what its
-  type declares (the caller handles or declares it); a named function
-  (or a function-typed parameter) passed to one may raise only what that
-  type declares; a lambda's raises stay its definer's, as above.
+  type declares (the caller handles or declares it). A function given to
+  one may raise only what that type declares, whether it is a lambda, a
+  named or a nested function, a name bound to one of them or another
+  function-typed parameter: `apply(lambda s: parse(s), "x")` is a compile
+  error when `parse` raises a `ValueError` and `apply` takes a
+  `fn(str) -> int`. The functions of the library that call one they are
+  given take one that raises nothing (`map`, `filter`, `fold`,
+  `sorted(key=)`, `max(key=)`, `min(key=)`, `Option`'s and `Result`'s
+  `map`...): a `for` loop, or a comprehension (`[parse(s) for s in xs]`),
+  carries the error. `par_map` takes any, and raises what it raises. An
+  error caught inside a lambda (`lambda s: try parse(s) except 0`) does
+  not leave it, and a panic is no error of a function. A function out of
+  a field, an element or a call has a type that does not say its errors:
+  it is not checked where it is given.
 - `patfmt` auto-adds missing `throws` types from explicit `raise`/`?` sites
   (type-aware: it runs the checker; it reports what it added).
 

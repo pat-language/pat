@@ -177,6 +177,18 @@ pub(crate) fn builtin_method(vt: &Type, name: &str) -> Option<MethodSig> {
     builtin_method_n(vt, name, None)
 }
 
+/// The methods of the library's own types that call the function they are
+/// given, which raises nothing, and what carries an error instead.
+pub(crate) fn raise_help(t: &Type, name: &str) -> Option<&'static str> {
+    Some(match (t, name) {
+        (Type::List(_), "map") => "a comprehension carries the error, as a `for` loop does: `[f(x) for x in xs]`",
+        (Type::List(_), "filter") => "a comprehension carries the error, as a `for` loop does: `[x for x in xs if f(x)]`",
+        (Type::List(_), "fold") => "a `for` loop carries the error",
+        (Type::Option(_), "map" | "and_then" | "or_else") | (Type::Result(..), "map" | "map_err" | "and_then") => "a `match` whose case calls the function carries the error",
+        _ => return None,
+    })
+}
+
 /// `builtin_method` for a call with `arity` arguments: a method a table
 /// lists at several argument counts (`pop()`, `pop(i)`) takes that entry.
 pub(crate) fn builtin_method_n(vt: &Type, name: &str, arity: Option<usize>) -> Option<MethodSig> {

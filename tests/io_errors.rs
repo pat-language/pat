@@ -255,3 +255,28 @@ fn a_with_on_an_open_file_declares_its_error() {
     let want = "main.pat:8:14: error: the end of a `with` on a file, which closes it, can raise `IoError` but the function declares `throws nothing` (and no enclosing `try` catches it)";
     assert!(e.contains(want), "{}", e);
 }
+
+/// A function that raises, given to a function of the library that takes
+/// one that does not, is refused; caught inside a lambda, or carried by a
+/// comprehension, `par_map`, a method that declares it or a name called, the
+/// error comes out the same in every mode.
+#[test]
+fn a_raising_function_given_to_another() {
+    let src = data("given_functions.pat");
+    let keys = "compute the keys first, in a `for` loop or a comprehension, which carry the error";
+    for (call, shown, name, help) in [
+        ("sorted(xs, key=lambda x: half(x))", "this lambda", "sorted", keys),
+        ("max(xs, key=half)", "`half`", "max", keys),
+        ("min(xs, key=lambda x: half(x))", "this lambda", "min", keys),
+        ("xs.map(half)", "`half`", "map", "a comprehension carries the error, as a `for` loop does: `[f(x) for x in xs]`"),
+        ("xs.filter(lambda x: half(x) > 0)", "this lambda", "filter", "a comprehension carries the error, as a `for` loop does: `[x for x in xs if f(x)]`"),
+    ] {
+        let refused = src.replace("print([half(x) for x in xs])", &format!("print({})", call));
+        let e = compile(&Dir::new("given", &refused), &[], "bin").unwrap_err();
+        let want = format!("error: {} can raise `ValueError`, but `{}` takes a function that does not\n  help: {}", shown, name, help);
+        assert!(e.contains(&want), "{}: {}", call, e);
+    }
+    let odd = |n: i32| format!("ValueError(\"{} is odd\")", n);
+    let want = format!("[1, 0, 2]\n[2, 4, 3]\n[2, 4]\ncomprehension {}\npar_map {}\n3\nmethod {}\n4\nname {}\n", odd(3), odd(3), odd(5), odd(7));
+    check(&Dir::new("given_right", &src), (&want, "", true), |_| {});
+}

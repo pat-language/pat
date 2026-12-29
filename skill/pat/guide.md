@@ -522,6 +522,11 @@ def main():
 - A lambda's `raise` counts against its enclosing function's `throws`,
   and a raising lambda cannot leave that function: pass a named
   function instead.
+- `map`, `filter`, `sorted(key=)`, `max(key=)`, and a parameter of type
+  `fn(A) -> B`, take a function that raises nothing: write
+  `[parse(s) for s in xs]`, which carries the error, catch it in the
+  lambda (`lambda s: try parse(s) except 0`), or declare the parameter
+  `fn(A) throws ValueError -> B`.
 
 ## Classes, enums, traits, generics
 

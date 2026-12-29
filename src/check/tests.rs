@@ -1191,6 +1191,47 @@ fn function_type_errors() {
     let err = check_src(&format!("{}def apply(f: fn(str) -> int) -> int:\n    return f(\"1\")\n\ndef main():\n    print(apply(parse))\n", parse)).unwrap_err();
     assert!(err.contains("`parse` can raise `ValueError`, but `apply` takes a function that does not"), "{}", err);
     assert!(check_src(&format!("{}def apply(f: fn(str) throws ValueError -> int) -> int throws ValueError:\n    return f(\"1\")\n\ndef main() throws ValueError:\n    print(apply(parse))\n", parse)).is_ok());
+    // (c) a lambda, a name bound to one, a nested function, a keyword
+    // argument, a method, and the library's functions that call one
+    let hdr = format!("{}def apply(f: fn(str) -> int) -> int:\n    return f(\"1\")\n\nclass C:\n    n: int\n\n    def go(self, f: fn(str) -> int) -> int:\n        return f(\"1\")\n\ndef main() throws ValueError:\n    xs = [\"1\"]\n    ", parse);
+    for (body, shown, callee) in [
+        ("print(apply(lambda s: parse(s)))", "this lambda", "apply"),
+        ("print(apply(f=lambda s: parse(s)))", "this lambda", "apply"),
+        ("print(apply(f=parse))", "`parse`", "apply"),
+        ("var g = lambda s: parse(s)\n    print(apply(g))", "`g`", "apply"),
+        ("var g = lambda s: len(s)\n    g = lambda s: parse(s)\n    print(apply(g))", "`g`", "apply"),
+        ("g = parse\n    print(apply(g))", "`g`", "apply"),
+        ("print(apply(parse if len(xs) == 1 else len))", "this function", "apply"),
+        ("def g(s: str) -> int throws ValueError:\n        return parse(s)\n    print(apply(g))", "`g`", "apply"),
+        ("var t = spawn apply(lambda s: parse(s))\n    print(t.join())", "this lambda", "apply"),
+        ("print(C(1).go(lambda s: parse(s)))", "this lambda", "C.go"),
+        ("print(xs.map(parse))", "`parse`", "map"),
+        ("print(xs.map(lambda s: parse(s)))", "this lambda", "map"),
+        ("print(xs.filter(lambda s: parse(s) > 0))", "this lambda", "filter"),
+        ("print(xs.fold(0, lambda n, s: n + parse(s)))", "this lambda", "fold"),
+        ("print(Some(\"1\").map(lambda s: parse(s)))", "this lambda", "map"),
+        ("print(Some(\"1\").and_then(lambda s: Some(parse(s))))", "this lambda", "and_then"),
+        ("print([xs].map(lambda ys: par_map(ys, lambda s: parse(s))))", "this lambda", "map"),
+    ] {
+        let err = check_src(&format!("{}{}\n", hdr, body)).unwrap_err();
+        assert!(err.contains(&format!("{} can raise `ValueError`, but `{}` takes a function that does not", shown, callee)), "{}: {}", body, err);
+        assert!(callee.ends_with("go") || callee == "apply" || err.contains("carries the error"), "{}: {}", body, err);
+    }
+    for body in [
+        "print(par_map(xs, lambda s: parse(s)))",
+        "print(xs.map(lambda s: try parse(s) except 0))",
+        "print(xs.map(lambda s: try parse(s) except ValueError then 0))",
+        "print([xs].map(lambda ys: try par_map(ys, lambda s: parse(s)) except [0]))",
+        "print(xs.map(lambda s: xs[0]))",
+        "print([parse(s) for s in xs])",
+        "var g = lambda s: parse(s)\n    print(g(\"1\"))",
+    ] {
+        let r = check_src(&format!("{}{}\n", hdr, body));
+        assert!(r.is_ok(), "{}: {:?}", body, r);
+    }
+    // a method's own function-typed parameter raises as a function's
+    let err = check_src("class C:\n    n: int\n\n    def go(self, f: fn(int) throws ValueError -> int) -> int:\n        return f(self.n)\n").unwrap_err();
+    assert!(err.contains("call to `f` can raise `ValueError`"), "{}", err);
     // several error types; a comma then `name:` starts the next parameter
     assert!(check_src("def g(f: fn() throws ValueError, IoError -> int, n: int) -> int throws ValueError, IoError:\n    return f() + n\n").is_ok());
     // a type mismatch on the function's own type

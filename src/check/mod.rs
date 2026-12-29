@@ -315,16 +315,28 @@ pub struct Checker {
     /// enclosing `try` catch sets (typed handlers, or `All` for a bare
     /// `except:` — which catches every declared error)
     pub(crate) catch_stack: Vec<CatchSet>,
-    /// lambda throws-set accumulators (lambdas are not error boundaries:
-    /// their raises roll up to the enclosing function). Each entry is the
-    /// inferred throws set of the lambda being checked.
-    pub(crate) lambda_throws_stack: Vec<Vec<Type>>,
+    /// the lambdas being checked, the innermost last, each with the errors
+    /// that leave it (lambdas are not error boundaries: their raises roll
+    /// up to the enclosing function)
+    pub(crate) lambda_throws_stack: Vec<LambdaThrows>,
     /// the inferred throws set of the most recently checked lambda (read
     /// by the `return` escape check)
     pub(crate) last_lambda_throws: Option<Vec<Type>>,
-    /// per top-level function, per parameter: the declared errors of a
-    /// function-typed parameter (None: not a function type)
+    /// per top-level function and method (`Type.method`), per parameter:
+    /// the declared errors of a function-typed parameter (None: not a
+    /// function type)
     pub(crate) fn_sig_param_throws: HashMap<String, Vec<Option<Vec<Type>>>>,
+    /// what calling a name bound to a lambda, a function or a nested one
+    /// raises, by the place in `scopes` of the scope that binds it
+    pub(crate) fn_value_throws: HashMap<(usize, String), Raises>,
+    /// what each lambda checked raises, by its place in the source
+    pub(crate) lambda_raises: HashMap<Span, Vec<Type>>,
+    /// what each deferred lambda raises, by its number, once checked
+    pub(crate) deferred_throws: HashMap<usize, Vec<Type>>,
+    /// the functions given to a parameter before their body was checked
+    /// (a deferred lambda, by its number)
+    pub(crate) given_later: Vec<(usize, GivenFn)>,
+    pub(crate) deferred_count: usize,
     /// the top-level functions (the globals spawned work can reach)
     pub(crate) fn_bodies: HashMap<String, Rc<HirFunc>>,
     /// what the closures in reach (nested functions, lambdas bound to a
@@ -447,8 +459,41 @@ pub(crate) struct GlobalDecl {
     pub(crate) earlier: bool,
 }
 
+/// A lambda being checked.
+#[derive(Debug, Clone)]
+pub(crate) struct LambdaThrows {
+    /// the errors that leave it
+    pub(crate) throws: Vec<Type>,
+    /// how many `try`s are around it: a later one is inside it
+    pub(crate) catches: usize,
+    /// part of spawned work, which holds its errors
+    pub(crate) spawned: bool,
+}
+
+/// What calling a function value raises: errors, and those of deferred
+/// lambdas (by their numbers), known at the end of their block.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Raises {
+    pub(crate) known: Vec<Type>,
+    pub(crate) later: Vec<usize>,
+}
+
+/// A function given to a parameter (`check_given_fn`): how it is shown, to
+/// what function, the errors the parameter's type declares, and what the
+/// error's text proposes (None: to declare them).
+#[derive(Debug, Clone)]
+pub(crate) struct GivenFn {
+    pub(crate) shown: String,
+    pub(crate) callee: String,
+    pub(crate) declared: Vec<Type>,
+    pub(crate) help: Option<&'static str>,
+    pub(crate) span: Span,
+}
+
 #[derive(Debug, Clone)]
 pub(crate) struct DeferredLambda {
+    /// its number, in the order of the bindings
+    pub(crate) id: usize,
     pub(crate) params: Vec<String>,
     pub(crate) var_params: Vec<String>,
     pub(crate) body: HirExpr,
@@ -822,6 +867,11 @@ impl Checker {
             lambda_throws_stack: Vec::new(),
             last_lambda_throws: None,
             fn_sig_param_throws: HashMap::new(),
+            fn_value_throws: HashMap::new(),
+            lambda_raises: HashMap::new(),
+            deferred_throws: HashMap::new(),
+            given_later: Vec::new(),
+            deferred_count: 0,
             fn_bodies: HashMap::new(),
             closure_reads: HashMap::new(),
             var_globals: HashSet::new(),
@@ -2608,6 +2658,18 @@ impl Checker {
         out
     }
 
+    /// `fn_param_throws` by position (None: not a function type).
+    fn positional_param_throws(&self, params: &[Param]) -> Vec<Option<Vec<Type>>> {
+        let decl = self.fn_param_throws(params);
+        params
+            .iter()
+            .filter_map(|p| match &p.kind {
+                ParamKind::Normal { name, .. } => Some(decl.get(name).cloned()),
+                _ => None,
+            })
+            .collect()
+    }
+
     /// Reject a fault type where only a declared error type belongs
     /// (spec/types.md, "What `try` catches"): a fault is a panic, which
     /// is never raised, declared or caught.
@@ -2664,6 +2726,7 @@ impl Checker {
         // a literal's variable stays shared: `n = 10` then `f(n)` with
         // `f(x: uint8)` makes n a `uint8` everywhere
         let vars: Vec<u32> = fv.into_iter().filter(|v| !env_free.contains(v) && !self.lit_vars.contains_key(v)).collect();
+        self.fn_value_throws.remove(&(self.scopes.len() - 1, name.to_string()));
         self.scopes
             .last_mut()
             .unwrap()
@@ -2681,6 +2744,7 @@ impl Checker {
     /// Bind a name monomorphically (function parameters, loop variables,
     /// pattern bindings, lambda parameters — the non-`let` positions).
     pub(crate) fn define_mono(&mut self, name: &str, ty: Type) {
+        self.fn_value_throws.remove(&(self.scopes.len() - 1, name.to_string()));
         self.scopes
             .last_mut()
             .unwrap()
@@ -3017,12 +3081,15 @@ impl Checker {
     /// function's `throws`, or caught by an enclosing `try`?
     pub(crate) fn error_context_contains(&self, t: &Type) -> bool {
         let t = self.resolve(t);
-        if self.current_throws.iter().any(|d| self.resolve(d) == t) {
-            return true;
-        }
-        self.catch_stack.iter().any(|c| match c {
+        self.current_throws.iter().any(|d| self.resolve(d) == t) || self.catching(&t).is_some()
+    }
+
+    /// The innermost enclosing `try` that catches `t` (resolved): its
+    /// place in `catch_stack`.
+    fn catching(&self, t: &Type) -> Option<usize> {
+        self.catch_stack.iter().rposition(|c| match c {
             CatchSet::All => true,
-            CatchSet::Types(ts) => ts.iter().any(|c| self.resolve(c) == t),
+            CatchSet::Types(ts) => ts.iter().any(|c| self.resolve(c) == *t),
         })
     }
 
@@ -3035,12 +3102,18 @@ impl Checker {
         if self.in_spawn {
             return Ok(());
         }
-        // record into the innermost lambda (roll-up): the lambda's inferred
-        // throws set over-approximates (it includes types caught inside the
-        // lambda — conservative, sound)
+        // it leaves each enclosing lambda, the innermost first, up to a
+        // `try` that catches it, or to spawned work the lambda is part of
         let t_resolved = self.resolve(t);
-        if let Some(acc) = self.lambda_throws_stack.last_mut() {
-            acc.push(t_resolved);
+        let caught = self.catching(&t_resolved);
+        for l in self.lambda_throws_stack.iter_mut().rev() {
+            if caught.is_some_and(|c| c >= l.catches) {
+                return Ok(());
+            }
+            l.throws.push(t_resolved.clone());
+            if l.spawned {
+                return Ok(());
+            }
         }
         if self.error_context_contains(t) {
             return Ok(());
@@ -3774,16 +3847,7 @@ impl Checker {
                     self.functions.insert(wgsl_name.clone(), wgsl_sig.clone());
                     self.define(&wgsl_name, Type::Function(vec![], Box::new(Type::Str)));
                 }
-                let positional: Vec<Option<Vec<Type>>> = {
-                    let decl = self.fn_param_throws(&f.params);
-                    f.params
-                        .iter()
-                        .filter_map(|p| match &p.kind {
-                            ParamKind::Normal { name, .. } => Some(decl.get(name).cloned()),
-                            _ => None,
-                        })
-                        .collect()
-                };
+                let positional = self.positional_param_throws(&f.params);
                 self.fn_sig_param_throws.insert(f.name.clone(), positional);
                 // define the name with the type params instantiated to fresh
                 // variables; `define` generalizes them, so the function is
@@ -3911,6 +3975,8 @@ impl Checker {
                     let of = Self::method_trait(&f.decorators).or_else(|| (f.name == "drop").then(|| "Drop".to_string()));
                     self.reject_unseen_throws(of.as_deref(), &sig, method.span)?;
                     self.param_names.insert(format!("{}.{}", type_name, f.name), normal_param_names(&f.params));
+                    let positional = self.positional_param_throws(&f.params);
+                    self.fn_sig_param_throws.insert(format!("{}.{}", type_name, f.name), positional);
                     self.param_defaults.insert(format!("{}.{}", type_name, f.name), normal_param_defaults(&f.params));
                     match Self::method_trait(&f.decorators) {
                         Some(t) if t == "Default" => {
@@ -4907,6 +4973,8 @@ impl Checker {
                         let saved_bounds = std::mem::take(&mut self.current_bounds);
                         let saved_throws = std::mem::replace(&mut self.current_throws, sig.throws.clone());
                         let saved_catches = std::mem::take(&mut self.catch_stack);
+                        let fn_params = self.fn_param_throws(&f.params);
+                        let saved_fn_params = std::mem::replace(&mut self.current_fn_params, fn_params);
                         let mut bounds = class_bounds.clone();
                         for (k, v) in &sig.bounds {
                             bounds.entry(k.clone()).or_default().extend(v.clone());
@@ -4933,6 +5001,7 @@ impl Checker {
                         self.current_bounds = saved_bounds;
                         self.current_throws = saved_throws;
                         self.catch_stack = saved_catches;
+                        self.current_fn_params = saved_fn_params;
                         if result.is_ok() {
                             let returns_ref = matches!(f.ret, Some(TypeExpr::Ref(_)));
                             borrow::check_method_body(self, &f.body, &f.params, returns_ref)?;
@@ -5266,6 +5335,8 @@ impl Checker {
                 // value, e.g. `p = alloc(4)` on a `var p: ptr[int]`)
                 if !*mutable && self.bound_for_assign(name) {
                     let v = self.check_binding_value(*mutable, value)?;
+                    let raises = self.bound_raises(value);
+                    self.note_fn_value(name, raises, true);
                     let existing = self.lookup(name).unwrap();
                     if let Some(t) = ty {
                         let tps = self.annotation_params();
@@ -5277,6 +5348,7 @@ impl Checker {
                     return Ok(());
                 }
                 let v = self.check_binding_value(*mutable, value)?;
+                let raises = self.bound_raises(value);
                 let v = if let Some(t) = ty {
                     let tps = self.annotation_params();
                     let expected = self.resolve_type(t, &tps);
@@ -5313,6 +5385,7 @@ impl Checker {
                 } else {
                     self.define(name, v);
                 }
+                self.note_fn_value(name, raises, false);
                 Ok(())
             }
             // a function's assignment to the module's binding
@@ -5491,6 +5564,8 @@ impl Checker {
                 let ft = fn_value_type(&sig.params, &sig.param_quals, &sig.ret);
                 self.expr_types.defs.insert(stmt.span, never_as_none(&ft));
                 self.define_mono(&f.name, ft);
+                let raises = if f.is_async { Vec::new() } else { sig.throws.clone() };
+                self.note_fn_value(&f.name, Raises { known: raises, later: Vec::new() }, false);
                 let mut reads = Vec::new();
                 self.closure_body_reads(crate::module_vars::free_names(f), &mut reads);
                 self.closure_reads.insert(f.name.clone(), (self.scopes.len() == 1, reads));
@@ -5507,6 +5582,10 @@ impl Checker {
                 let saved_throws =
                     std::mem::replace(&mut self.current_throws, sig.throws.clone());
                 let saved_catches = std::mem::take(&mut self.catch_stack);
+                // (its own parameters, and the enclosing function's)
+                let saved_fn_params = self.current_fn_params.clone();
+                let own = self.fn_param_throws(&f.params);
+                self.current_fn_params.extend(own);
                 self.current_bounds = sig.bounds.clone();
                 self.current_ret = Some(sig.ret.clone());
                 if crate::hir::body_yields(&f.body) {
@@ -5520,6 +5599,7 @@ impl Checker {
                 self.current_bounds = saved_bounds;
                 self.current_throws = saved_throws;
                 self.catch_stack = saved_catches;
+                self.current_fn_params = saved_fn_params;
                 if result.is_ok() {
                     let returns_ref = matches!(f.ret, Some(TypeExpr::Ref(_)));
                     borrow::check_body(self, &f.body, &f.params, returns_ref, false)?;
@@ -5574,6 +5654,9 @@ impl Checker {
                     }
                 } else {
                     self.define_mono(&targets[0], elem);
+                }
+                for n in targets {
+                    self.note_fn_value(n, Raises::default(), false);
                 }
                 self.check_stmts(body)?;
                 self.pop_scope();
