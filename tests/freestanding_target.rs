@@ -1683,8 +1683,9 @@ fn object_for_the_host(ll: &Path, out: &Path) {
     }
     let ll = out.with_extension("host.ll");
     // (the library's own strerror, whichever the host's linker prefers; an
-    // exported name as the host's C spells it)
-    std::fs::write(&ll, ir.replace("@strerror(", "@strerror_of_pat(").replace("@\"\\01", "@\"")).unwrap();
+    // exported name as the host's C spells it; the memory as the system of
+    // freestanding_sections.c gives it)
+    std::fs::write(&ll, ir.replace("@strerror(", "@strerror_of_pat(").replace("@malloc(", "@program_malloc(").replace("@calloc(", "@program_calloc(").replace("@realloc(", "@program_realloc(").replace("@\"\\01", "@\"")).unwrap();
     run(Command::new(clang()).args(["-O1", "-w", "-c"]).arg(&ll).arg("-o").arg(out));
 }
 
@@ -1718,7 +1719,7 @@ fn for_the_host(dir: &Path, src: &str) -> PathBuf {
     let objects = dir.join("objects");
     if !objects.exists() {
         std::fs::create_dir_all(&objects).unwrap();
-        run(freestanding_cc(&clang()).current_dir(&objects).args(["-Dstrerror=strerror_of_pat", "-c"]).args(&sources));
+        run(freestanding_cc(&clang()).current_dir(&objects).args(["-Dstrerror=strerror_of_pat", "-Dmalloc=program_malloc", "-Dcalloc=program_calloc", "-Drealloc=program_realloc", "-c"]).args(&sources));
     }
     let objects = std::fs::read_dir(&objects).unwrap().map(|e| e.unwrap().path());
     run(Command::new(clang()).args(["-O1", "-w"]).arg(root().join("tests/data/freestanding_sections.c")).args([dir.join("prog.o"), platform]).args(objects).arg("-o").arg(&bin).arg("-lm"));
@@ -1800,6 +1801,10 @@ fn a_program_of_edios_starts_others() {
     let want = "before\nbin/a|\n40 0 0\nb|7||c d|\n41 7 7\nc|256|\n42 256 256\nstart none: No such file or directory (os error 2)\nstart odd: Unknown error (os error 777)\nstart d: Argument list too long (os error 7)\n\
         start_process: the program's name holds a NUL\nstart_process: argument 1 holds a NUL\ng|\n";
     assert_eq!((out.as_str(), code), (want, Some(1)), "{}", err);
+    assert_eq!(err, "panic: RuntimeError: the process has no pipes (it was started with pipes = false)\n");
+    let src = main_of("from std.process import start_process", "var p = start_process([\"g\"], pipes = false).unwrap()\nprint(p.wait())\nprint(p.send(\"a\"))");
+    let (out, err, code) = answer(&mut Command::new(for_the_host(&dir.0, &src)), b"");
+    assert_eq!((out.as_str(), code), ("g|\n0\n", Some(1)), "{}", err);
     assert_eq!(err, "panic: RuntimeError: the process has no pipes (it was started with pipes = false)\n");
 }
 
@@ -1902,6 +1907,40 @@ fn a_read_that_edios_refuses_is_an_error() {
         let bin = for_the_host(&dir.0, &main_of("from std.fs import list_dir, read_bytes, read_head", &format!("write_file(\"f\", \"x\" * 9000).unwrap()\nprint({}, {}.is_ok())", what, what)));
         let got = in_a_new_directory(&bin, &here, &[("READ_FAILS_AT", "2"), ("READ_FAILS", "5"), ("READ_MOST", "2")], "");
         assert_eq!(got, (format!("Err(IoError(\"{}: Input/output error (os error 5)\")) true\n", says), String::new(), Some(0)));
+    }
+}
+
+/// The memory runs out: what a file holds is sent before the program ends,
+/// whether it is a value or a list's room that is refused.
+#[test]
+fn a_file_of_edios_is_sent_when_the_memory_runs_out() {
+    let dir = Dir::new("edios_memory");
+    let here = dir.0.join("here");
+    for grows in ["var all: list[list[int]] = []\nfor i in range(100000):\n    all.append([])", "var all: list[int] = []\nfor i in range(1000000):\n    all.append(i)", "var all = \"x\"\nfor i in range(40):\n    all = all + all"] {
+        let bin = for_the_host(&dir.0, &main_of("", &format!("var f = open(\"f\", \"w\").unwrap()\nprint(f.write(\"kept\"))\n{}\nprint(len(all))", grows)));
+        let (out, err, code) = in_a_new_directory(&bin, &here, &[("MEMORY", "200000"), ("TRACE", "1")], "");
+        assert_eq!((out.as_str(), code), ("Ok(none)\n", Some(1)), "{}: {}", grows, err);
+        assert!(err.starts_with("open 0\nwrite 4\n") && err.contains("out of memory"), "{}: {}", grows, err);
+        assert_eq!(std::fs::read_to_string(here.join("f")).unwrap(), "kept", "{}", grows);
+    }
+}
+
+/// `makedirs` goes past the parents that exist, which `mkdir` refuses with
+/// error 17, and stops at any other error, with its reason.
+#[test]
+fn the_parents_of_edios_may_exist() {
+    let dir = Dir::new("edios_parents");
+    let here = dir.0.join("here");
+    let bin = for_the_host(&dir.0, &main_of("from std.fs import is_dir, makedirs, mkdir", "print(mkdir(\"a\"), makedirs(\"a/b//c/\"), is_dir(\"a/b/c\"), is_dir(\"a/b\"))"));
+    let calls = |settings: &[(&str, &str)]| {
+        let (out, err, code) = in_a_new_directory(&bin, &here, settings, "");
+        assert_eq!(code, Some(0), "{}", err);
+        (out, err.lines().filter(|l| l.starts_with("mkdir")).map(String::from).collect::<Vec<_>>().join(", "))
+    };
+    assert_eq!(calls(&[("TRACE", "1")]), ("Ok(none) Ok(none) true true\n".into(), "mkdir 0, mkdir -17, mkdir 0, mkdir 0".into()));
+    for (at, made, trace) in [("2", "false false", "mkdir 0, mkdir -28"), ("3", "false false", "mkdir 0, mkdir -17, mkdir -28"), ("4", "false true", "mkdir 0, mkdir -17, mkdir 0, mkdir -28")] {
+        let want = format!("Ok(none) Err(IoError(\"makedirs a/b//c/: No space left on device (os error 28)\")) {}\n", made);
+        assert_eq!(calls(&[("TRACE", "1"), ("MKDIR_FAILS_AT", at), ("MKDIR_FAILS", "28")]), (want, trace.to_string()));
     }
 }
 

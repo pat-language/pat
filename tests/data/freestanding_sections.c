@@ -3,7 +3,7 @@
  * (tests/data/freestanding_platform.pat). The variables READ_MOST (the
  * bytes, or the names, one read gives), READ_FAILS (the errno of a read)
  * and READ_FAILS_AT (which one, from 1) set how a read answers; those of a
- * write and of a close are at theirs. */
+ * write, a mkdir, a close and of the memory are at theirs. */
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -21,6 +21,20 @@ static long setting(const char *name, long otherwise) {
     const char *v = getenv(name);
     return v ? atol(v) : otherwise;
 }
+
+/* The memory of a program: what the host gives, MEMORY bytes in all when
+ * that is set, whatever is freed. */
+static int there_is(size_t n) {
+    static long given;
+    long most = setting("MEMORY", 0);
+    if (!most) return 1;
+    if (n > (size_t)(most - given)) return 0;
+    given += (long)n;
+    return 1;
+}
+void *program_malloc(size_t n) { return there_is(n) ? malloc(n) : NULL; }
+void *program_calloc(size_t n, size_t size) { return there_is(n * size) ? calloc(n, size) : NULL; }
+void *program_realloc(void *p, size_t n) { return there_is(n) ? realloc(p, n) : NULL; }
 
 static void put(int fd, const char *p, int64_t n) {
     while (n > 0) {
@@ -154,6 +168,16 @@ static int64_t sys_about(int64_t name, int64_t n, int64_t *out) {
     return 0;
 }
 
+/* MKDIR_FAILS: the errno of the mkdir MKDIR_FAILS_AT */
+static int64_t sys_mkdir(int64_t name, int64_t n) {
+    static long made;
+    if (++made == setting("MKDIR_FAILS_AT", 0)) return -setting("MKDIR_FAILS", EIO);
+    char *t = text(name, n);
+    int64_t r = told(mkdir(t, 0755));
+    free(t);
+    return r;
+}
+
 static int64_t sys_rename(int64_t name, int64_t n, int64_t to, int64_t m) {
     char *a = text(name, n), *b = text(to, m);
     int64_t r = told(rename(a, b));
@@ -189,7 +213,7 @@ static int64_t answer(int64_t call, int64_t a, int64_t b, int64_t c, int64_t d, 
     case WRITE: return sys_write(a, (const char *)(intptr_t)b, c);
     case CLOSE: return sys_close(a);
     case ABOUT: return sys_about(a, b, (int64_t *)(intptr_t)c);
-    case MKDIR: t = text(a, b), r = told(mkdir(t, 0755)), free(t); return r;
+    case MKDIR: return sys_mkdir(a, b);
     case REMOVE: t = text(a, b), r = told(remove(t)), free(t); return r;
     case RENAME: return sys_rename(a, b, c, d);
     case CLOCK: return now += 1500000000; /* 1.5 s after the last look */

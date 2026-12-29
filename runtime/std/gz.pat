@@ -14,6 +14,7 @@ extern "C":
     fn __c_gzdopen(fd: int32, mode: str) -> ptr[uint8]
     fn __c_lseek(fd: int32, offset: int, whence: int32) -> int
     fn __c_dup(fd: int32) -> int32
+    fn __c_setvbuf(f: ptr[uint8], buf: ptr[uint8], mode: int32, size: int) -> int32
     fn __c_gzbuffer(gz: ptr[uint8], size: uint32) -> int32
     fn __c_gzread(gz: ptr[uint8], buf: ptr[uint8], n: uint32) -> int32
     fn __c_gzwrite(gz: ptr[uint8], buf: ptr[uint8], n: uint32) -> int32

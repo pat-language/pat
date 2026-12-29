@@ -32,6 +32,7 @@ int64_t pat_top(void) { return 0; }
 int64_t pat_main(void) { return 0; }
 void pat_core_init(void) {}
 void pat_exit_now(int64_t code) { exit((int)code); }
+void pat_ending(void) {}
 void pat_raise_obj(void *e) { (void)e; abort(); }
 void *pat_box_none(void) { return NULL; }
 void pat_release(void *p) { (void)p; }

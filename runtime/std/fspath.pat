@@ -95,7 +95,7 @@ def __rt_remove(path: str) -> Result[none, IoError]:
     returns: Ok, or the IoError.
     """
     unsafe:
-        var e = __c_pat_fs_remove(path, __str_bytes(path))
+        var e = __c_pat_fs_remove(path, path.byte_len())
         if e != 0:
             return Err(__rt_error(path, e))
     return Ok(none)
@@ -109,7 +109,7 @@ def __rt_remove_dir(path: str) -> Result[none, IoError]:
     var names: list[str] = []
     unsafe:
         var out: ptr[int] = alloc(1)
-        var n = __c_pat_fs_list(path, __str_bytes(path), out)
+        var n = __c_pat_fs_list(path, path.byte_len(), out)
         var addr = out[0]
         out.free()
         if n < 0:
