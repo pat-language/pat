@@ -36,11 +36,19 @@ at its place in the source.
 
 `aarch64-edios` adds sections of std, each a file of
 `freestanding/` with the entry points of `platform.c` it stands for
-(`stdin.c`: `pat_stdin_cell`), over the functions that
+(`stdin.c`: `pat_stdin_cell`; `files.c`: `pat_fs_*`), over the functions that
 `freestanding/sections.txt` asks of the system. `streams.c` has what several
-share. The archive holds the sections its program uses. A new section is an
-entry of the target's `sections`, its lines in `sections.txt` and
-`SIGNATURES`, and its file.
+share, and reaches the others through pointers they set when they are used,
+so the archive holds the sections its program uses. A new section is an
+entry of the target's `sections`, its lines in `sections.txt`, and its file.
+
+The system's side is a pat module (spec/tooling.md, "The platform module").
+`src/codegen/platform.rs` checks its functions against `sections.txt`,
+before the names are linked, and adds to it an `export def pat_sys_NAME`
+that calls each. Its object keeps the exports alone; `pat_init` and
+`pat_top` are left out, so what they would make is refused: a top-level
+statement (`codegen::static_top`), and in the functions the exports reach
+every runtime function but `lir::effects::works_early`'s.
 
 An exported function's wrapper runs no initialization on this target: the
 boot code does. The top-level statements are a function apart, `pat_top`,

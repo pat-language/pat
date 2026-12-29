@@ -288,8 +288,15 @@ void pat_files_settle(void) {
     STREAMS_UNLOCK();
 }
 
-/* A File over the stream: `word` is its error word, while it is open. */
+/* What a read asks for: a stream's descriptor; and the size of a File's
+ * read buffer at first. */
+int64_t pat_stream_number(void *f) { return fileno((FILE *)f); }
+int64_t pat_stream_room(void) { return 65536; }
+
+/* A File over the stream: `word` is its error word, while it is open. Its
+ * writes go through a buffer of 64 KiB (one system call a buffer). */
 void pat_stream_watch(void *f, int64_t *word) {
+    setvbuf((FILE *)f, NULL, _IOFBF, 65536);
     STREAMS_LOCK();
     Writer *w = *writer_of((FILE *)f);
     if (w) w->word = word;
@@ -5424,11 +5431,21 @@ int64_t pat_pty_reap(int64_t pid, int64_t fd, int64_t stop) {
 #include <dirent.h>
 #include <errno.h>
 
+/* The functions below that take a path and `n`, its bytes, are also those of
+ * a system pat knows by its platform module (freestanding/files.c). */
+
+/* Whether a path exists. */
+int64_t pat_fs_exists(const char *path, int64_t n) {
+    (void)n;
+    return access(path, F_OK) == 0;
+}
+
 /* A file's metadata: out[0] its kind (1 a regular file, 2 a directory,
  * 3 anything else), out[1] its size in bytes, out[2] its modification
  * time in nanoseconds since the epoch. Symbolic links are followed. 0,
  * or the errno. */
-int64_t pat_fs_stat(const char *path, int64_t *out) {
+int64_t pat_fs_stat(const char *path, int64_t n, int64_t *out) {
+    (void)n;
     struct stat st;
     if (stat(path, &st) != 0) return errno ? errno : -1;
     out[0] = S_ISREG(st.st_mode) ? 1 : S_ISDIR(st.st_mode) ? 2 : 3;
@@ -5488,12 +5505,13 @@ char *pat_fs_getcwd(void) {
 /* mkdir with mode 0777 (the umask applies). With parents, the missing
  * directories above it too, and an existing directory is success (as
  * `mkdir -p`). 0, or the errno. */
-int64_t pat_fs_mkdir(const char *path, int64_t parents) {
+int64_t pat_fs_mkdir(const char *path, int64_t n, int64_t parents) {
+    (void)n;
     if (!parents) return mkdir(path, 0777) == 0 ? 0 : (errno ? errno : -1);
     char *p = strdup(path);
-    size_t n = strlen(p);
-    for (size_t i = 1; i <= n; i++) {
-        if (i < n && p[i] != '/') continue;
+    size_t len = strlen(p);
+    for (size_t i = 1; i <= len; i++) {
+        if (i < len && p[i] != '/') continue;
         char c = p[i];
         p[i] = 0;
         if (mkdir(p, 0777) != 0 && errno != EEXIST) {
@@ -5512,7 +5530,8 @@ int64_t pat_fs_mkdir(const char *path, int64_t parents) {
 /* A directory's entries but `.` and `..`, each name followed by a NUL,
  * in a malloc'd buffer whose address goes to out[0]. The bytes, or
  * minus the errno. */
-int64_t pat_fs_list(const char *path, int64_t *out) {
+int64_t pat_fs_list(const char *path, int64_t bytes, int64_t *out) {
+    (void)bytes;
     DIR *d = opendir(path);
     if (!d) return -(errno ? errno : 1);
     size_t cap = 4096, n = 0;
@@ -5543,7 +5562,8 @@ int64_t pat_fs_list(const char *path, int64_t *out) {
 
 /* fopen: the stream's address, or minus the errno (std.fs words its
  * IoError with the system's reason); a directory is EISDIR. */
-int64_t pat_fs_fopen(const char *path, const char *mode) {
+int64_t pat_fs_fopen(const char *path, int64_t n, const char *mode) {
+    (void)n;
     FILE *f = pat_fopen(path, mode);
     if (!f) return -(errno ? errno : EIO);
     /* a directory opens for reading, but is not a file (Python's open) */
@@ -5556,10 +5576,10 @@ int64_t pat_fs_fopen(const char *path, const char *mode) {
 }
 
 /* remove (a file, or an empty directory): 0, or the errno. */
-int64_t pat_fs_remove(const char *path) { return remove(path) == 0 ? 0 : (errno ? errno : EIO); }
+int64_t pat_fs_remove(const char *path, int64_t n) { (void)n; return remove(path) == 0 ? 0 : (errno ? errno : EIO); }
 
 /* rename: 0, or the errno. */
-int64_t pat_fs_rename(const char *src, const char *dst) { return rename(src, dst) == 0 ? 0 : (errno ? errno : EIO); }
+int64_t pat_fs_rename(const char *src, int64_t n, const char *dst, int64_t m) { (void)n, (void)m; return rename(src, dst) == 0 ? 0 : (errno ? errno : EIO); }
 
 /* pat_fs_realpath's path as an address, or minus the errno. */
 int64_t pat_fs_resolve(const char *path) {

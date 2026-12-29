@@ -121,12 +121,27 @@ void box_free(void *p, size_t size) {
 /* standard error, a piece at a time (Out's sink) */
 static void err_sink(const char *s, size_t n) { pat_console_write(CONSOLE_ERR_MORE, s, (int64_t)n); }
 
+#ifdef PAT_FREESTANDING
+/* what the end of the program runs first, whichever end it is, once: the
+ * files' part of the runtime sends what they hold (freestanding/files.c).
+ * It takes no memory. */
+void (*pat_at_end)(void);
+void pat_ending(void) {
+    void (*f)(void) = pat_at_end;
+    pat_at_end = NULL;
+    if (f) f();
+}
+#endif
+
 /* no memory for a value: a panic without the walk, whose drops may
  * allocate. Always inlined: a call in its place makes box_sized look
  * smaller than it is, the link-time inliner copies it into more callers
  * and a program's own loops lose the room (pystone, 18% slower). */
 __attribute__((always_inline)) static inline _Noreturn void out_of_memory(void) {
     static const char text[] = "panic: out of memory\n";
+#ifdef PAT_FREESTANDING
+    pat_ending();
+#endif
     pat_console_write(CONSOLE_ERR_MORE, text, sizeof text - 1);
     pat_exit_now(1);
 }
@@ -631,6 +646,9 @@ void pat_panic_take(char *copy) {
         for (PatFrame *f = t_frames; f && f != t_frames_floor; f = f->prev) run_frame_drops(f);
         t_in_panic_walk = 0;
     }
+#ifdef PAT_FREESTANDING
+    pat_ending();
+#endif
     pat_panic_end(copy);
 }
 
@@ -6057,6 +6075,9 @@ void pat_error_report(const char *what, void *e) {
 void pat_raise_obj(void *e) {
     pat_console_write(CONSOLE_ERR, NULL, 0);
     pat_error_report("error: ", e);
+#ifdef PAT_FREESTANDING
+    pat_ending();
+#endif
     pat_exit_now(1);
 }
 

@@ -240,6 +240,7 @@ const C_FNS: &[(&str, &[Cap])] = &[
     ("pat_shim_parquet_write", &[FsWrite]),
     ("pat_open_read", &[FsRead]),
     ("pat_parquet_open", &[FsRead]),
+    ("pat_fs_exists", &[FsRead]),
     ("pat_fs_stat", &[FsRead]),
     ("pat_fs_lstat", &[FsRead]),
     ("pat_fs_list", &[FsRead]),

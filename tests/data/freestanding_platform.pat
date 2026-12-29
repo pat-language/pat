@@ -1,0 +1,170 @@
+"""The platform module of the system of freestanding_sections.c."""
+
+extern "C":
+    fn system_call(call: int, a: int, b: int, c: int, d: int, e: int) -> int
+
+# this program's own standard stream
+OWN = -4096
+# the system's calls
+ARGS = 0
+READ = 1
+OPEN = 2
+WRITE = 3
+CLOSE = 4
+ABOUT = 5
+MKDIR = 6
+REMOVE = 7
+RENAME = 8
+CLOCK = 9
+START = 10
+WAIT = 11
+BACK = 12
+
+def ask(call: int, a: int = 0, b: int = 0, c: int = 0, d: int = 0, e: int = 0) -> int:
+    """Ask the system.
+
+    call: the call's number.
+    a: its first argument.
+    b: the second.
+    c: the third.
+    d: the fourth.
+    e: the last.
+    returns: its answer.
+    """
+    unsafe:
+        return system_call(call, a, b, c, d, e)
+
+def args(to: ptr[uint8], n: int) -> int:
+    """The arguments.
+
+    to: where they go.
+    n: the room.
+    returns: how many bytes there are.
+    """
+    unsafe:
+        return ask(ARGS, to.addr(), n)
+
+def read(file: int, to: ptr[uint8], n: int) -> int:
+    """The next bytes.
+
+    file: the file.
+    to: where they go.
+    n: the room.
+    returns: how many, 0 at the end, or an error.
+    """
+    unsafe:
+        return ask(READ, file, to.addr(), n)
+
+def open(name: ptr[uint8], n: int, mode: int) -> int:
+    """Open a file.
+
+    name: its name.
+    n: the name's bytes.
+    mode: what for.
+    returns: its number, or an error.
+    """
+    unsafe:
+        return ask(OPEN, name.addr(), n, mode)
+
+def write(file: int, bytes: ptr[uint8], n: int) -> int:
+    """Write the next bytes.
+
+    file: the file.
+    bytes: the bytes.
+    n: how many.
+    returns: how many were, or an error.
+    """
+    unsafe:
+        return ask(WRITE, file, bytes.addr(), n)
+
+def close(file: int) -> int:
+    """Close a file.
+
+    file: the file.
+    returns: 0, or an error.
+    """
+    unsafe:
+        return ask(CLOSE, file)
+
+def about(name: ptr[uint8], n: int, out: ptr[int]) -> int:
+    """What a name stands for.
+
+    name: the name.
+    n: its bytes.
+    out: its kind, size and time.
+    returns: 0, or an error.
+    """
+    unsafe:
+        return ask(ABOUT, name.addr(), n, out.addr())
+
+def mkdir(name: ptr[uint8], n: int) -> int:
+    """Make a directory.
+
+    name: its name.
+    n: the name's bytes.
+    returns: 0, or an error.
+    """
+    unsafe:
+        return ask(MKDIR, name.addr(), n)
+
+def remove(name: ptr[uint8], n: int) -> int:
+    """Remove a file or an empty directory.
+
+    name: its name.
+    n: the name's bytes.
+    returns: 0, or an error.
+    """
+    unsafe:
+        return ask(REMOVE, name.addr(), n)
+
+def rename(name: ptr[uint8], n: int, to: ptr[uint8], m: int) -> int:
+    """Give another name.
+
+    name: the name.
+    n: its bytes.
+    to: the new one.
+    m: its bytes.
+    returns: 0, or an error.
+    """
+    unsafe:
+        return ask(RENAME, name.addr(), n, to.addr(), m)
+
+def clock() -> int:
+    """The time.
+
+    returns: nanoseconds.
+    """
+    unsafe:
+        return ask(CLOCK)
+
+def start(texts: ptr[uint8], n: int, input: int = OWN, output: int = OWN, errors: int = OWN) -> int:
+    """Start a program.
+
+    texts: its name and its arguments.
+    n: their bytes.
+    input: its input.
+    output: its output.
+    errors: its errors.
+    returns: its number, or an error.
+    """
+    unsafe:
+        return ask(START, texts.addr(), n, input, output, errors)
+
+def wait(child: int) -> int:
+    """Wait for a program.
+
+    child: its number.
+    returns: its status, or an error.
+    """
+    unsafe:
+        return ask(WAIT, child)
+
+def back(file: int, n: int) -> int:
+    """Move a file back.
+
+    file: the file.
+    n: by how many bytes.
+    returns: 0, or an error.
+    """
+    unsafe:
+        return ask(BACK, file, n)

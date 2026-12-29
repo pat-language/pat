@@ -135,6 +135,12 @@ impl Promise {
     }
 }
 
+/// A function of the runtime's that works before the program's
+/// initialization: it neither makes a value nor reads the runtime's tables.
+pub fn works_early(name: &str) -> bool {
+    QUIET.contains(&name) || PANICS.contains(&name) || ALLOCATORS.contains(&name) || is_math(name)
+}
+
 fn is_math(name: &str) -> bool {
     use crate::num::{math_symbol, MATH1, MATH2, MATH3};
     MATH1.iter().chain(MATH2).chain(MATH3).any(|m| math_symbol(m) == name)

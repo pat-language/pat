@@ -1,12 +1,17 @@
 /* A system for the programs of tests/freestanding_target.rs, on the host's:
- * the functions of program.txt and sections.txt. The variables READ_MOST
- * (the bytes one read gives), READ_FAILS (the errno of a read) and
- * READ_FAILS_AT (which one, from 1) set how standard input answers. */
+ * the functions of program.txt, and what its platform module stands on
+ * (tests/data/freestanding_platform.pat). The variables READ_MOST (the
+ * bytes, or the names, one read gives), READ_FAILS (the errno of a read)
+ * and READ_FAILS_AT (which one, from 1) set how a read answers; those of a
+ * write and of a close are at theirs. */
+#include <dirent.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 static int g_argc;
@@ -34,7 +39,27 @@ _Noreturn void pat_panic_end(char *text) {
     _exit(1);
 }
 
-int64_t pat_sys_args(char *to, int64_t n) {
+/* The system under tests/data/freestanding_platform.pat: one function, its
+ * calls by number. An error is the host's errno under Linux's number,
+ * negated. */
+enum { ARGS, READ, OPEN, WRITE, CLOSE, ABOUT, MKDIR, REMOVE, RENAME, CLOCK, START, WAIT, BACK };
+static const char *const NAMES[] = {"args", "read", "open", "write", "close", "about", "mkdir", "remove", "rename", "clock", "start", "wait", "back"};
+#define OWN (-4096)
+
+/* an open file or directory; its number is its place, from 0 */
+static struct { int used, fd; DIR *dir; } g_open[64];
+
+static int64_t error_of_host(void) { return errno == ENOTEMPTY ? -39 : errno == ELOOP ? -40 : errno == ENAMETOOLONG ? -36 : -errno; }
+static int64_t told(int r) { return r < 0 ? error_of_host() : 0; }
+
+/* n bytes at p as a C text; the caller's bytes go on after them */
+static char *text(int64_t p, int64_t n) {
+    char *t = strndup((const char *)(intptr_t)p, (size_t)n);
+    if ((int64_t)strlen(t) != n) _exit(98);
+    return t;
+}
+
+static int64_t sys_args(char *to, int64_t n) {
     int64_t all = 0;
     for (int i = 0; i < g_argc; i++)
         for (const char *p = g_argv[i];; p++) {
@@ -45,18 +70,95 @@ int64_t pat_sys_args(char *to, int64_t n) {
     return all;
 }
 
-int64_t pat_sys_stdin(char *to, int64_t n) {
-    static long reads;
-    long most = setting("READ_MOST", 1 << 20);
-    if (++reads == setting("READ_FAILS_AT", 0)) return -setting("READ_FAILS", EIO);
-    ssize_t k = read(0, to, (size_t)(n < most ? n : most));
-    return k < 0 ? -errno : k;
+static int fd_of(int64_t file) {
+    if (file == OWN) return 0;
+    return file < 0 || file >= 64 || !g_open[file].used ? -1 : g_open[file].fd;
 }
 
-/* 1.5 s after the last look */
-int64_t pat_sys_clock(void) {
-    static int64_t now = 5000000000;
-    return now += 1500000000;
+static int64_t sys_read(int64_t file, char *to, int64_t n) {
+    static long reads;
+    if (n < 1 || n > 4096) _exit(97);
+    if (++reads == setting("READ_FAILS_AT", 0)) return -setting("READ_FAILS", EIO);
+    if (file >= 0 && file < 64 && g_open[file].dir) {
+        if (n != 4096) _exit(96);
+        int64_t all = 0, names = setting("READ_MOST", 1 << 20);
+        for (struct dirent *e; all < 3000 && names-- > 0 && (e = readdir(g_open[file].dir));) {
+            strcpy(to + all, e->d_name);
+            all += (int64_t)strlen(e->d_name) + 1;
+        }
+        return all;
+    }
+    long most = setting("READ_MOST", 1 << 20);
+    ssize_t k = read(fd_of(file), to, (size_t)(n < most ? n : most));
+    return k < 0 ? error_of_host() : k;
+}
+
+/* WRITE_MOST: the bytes one write takes; DISK: those there is room for;
+ * WRITE_FAILS: the errno of the write WRITE_FAILS_AT */
+static int64_t sys_write(int64_t file, const char *p, int64_t n) {
+    static long writes, written;
+    if (n < 1 || n > 4096) _exit(95);
+    if (++writes == setting("WRITE_FAILS_AT", 0)) return -setting("WRITE_FAILS", EIO);
+    long most = setting("WRITE_MOST", 1 << 20), room = setting("DISK", 1 << 30) - written;
+    if (room <= 0) return -28;
+    if (n > most) n = most;
+    if (n > room) n = room;
+    ssize_t k = write(fd_of(file), p, (size_t)n);
+    if (k > 0) written += k;
+    return k < 0 ? error_of_host() : k;
+}
+
+static int64_t sys_open(int64_t name, int64_t n, int64_t mode) {
+    static const int flags[] = {O_RDONLY, O_WRONLY | O_CREAT | O_TRUNC, O_WRONLY | O_CREAT | O_APPEND};
+    int at = 0;
+    while (at < 64 && g_open[at].used) at++;
+    if (at == 64) return -EMFILE;
+    char *t = text(name, n);
+    struct stat s;
+    int fd = -1;
+    DIR *dir = NULL;
+    if (mode == 3) {
+        dir = opendir(t);
+    } else if (stat(t, &s) == 0 && S_ISDIR(s.st_mode)) {
+        errno = EISDIR;
+    } else {
+        fd = open(t, flags[mode], 0644);
+    }
+    free(t);
+    if (fd < 0 && !dir) return error_of_host();
+    g_open[at].used = 1, g_open[at].fd = fd, g_open[at].dir = dir;
+    return at;
+}
+
+/* CLOSE_FAILS: the errno of every close, which closes all the same */
+static int64_t sys_close(int64_t file) {
+    if (file < 0 || file >= 64 || !g_open[file].used) return -EBADF;
+    g_open[file].used = 0;
+    int r = g_open[file].dir ? closedir(g_open[file].dir) : close(g_open[file].fd);
+    return getenv("CLOSE_FAILS") ? -setting("CLOSE_FAILS", EIO) : told(r);
+}
+
+static int64_t sys_about(int64_t name, int64_t n, int64_t *out) {
+    struct stat s;
+    char *t = text(name, n);
+    int r = stat(t, &s);
+    free(t);
+    if (r < 0) return error_of_host();
+    out[0] = S_ISREG(s.st_mode) ? 1 : S_ISDIR(s.st_mode) ? 2 : 3;
+    out[1] = s.st_size;
+#ifdef __APPLE__
+    out[2] = (int64_t)s.st_mtimespec.tv_sec * 1000000000 + s.st_mtimespec.tv_nsec;
+#else
+    out[2] = (int64_t)s.st_mtim.tv_sec * 1000000000 + s.st_mtim.tv_nsec;
+#endif
+    return 0;
+}
+
+static int64_t sys_rename(int64_t name, int64_t n, int64_t to, int64_t m) {
+    char *a = text(name, n), *b = text(to, m);
+    int64_t r = told(rename(a, b));
+    free(a), free(b);
+    return r;
 }
 
 /* a program that shows its texts: its status is the second, `none` is
@@ -64,7 +166,8 @@ int64_t pat_sys_clock(void) {
 static int64_t g_status[16];
 static int g_children;
 
-int64_t pat_sys_spawn(const char *texts, int64_t n) {
+static int64_t sys_start(const char *texts, int64_t n, int64_t input, int64_t output, int64_t errors) {
+    if (input != OWN || output != OWN || errors != OWN) _exit(94);
     if (n < 1 || n > 4096) return -E2BIG;
     if (strcmp(texts, "none") == 0) return -ENOENT;
     if (strcmp(texts, "odd") == 0) return -777;
@@ -75,9 +178,33 @@ int64_t pat_sys_spawn(const char *texts, int64_t n) {
     return 40 + g_children++;
 }
 
-int64_t pat_sys_wait(int64_t child) {
-    if (child < 40 || child >= 40 + g_children) return -ECHILD;
-    return g_status[child - 40];
+static int64_t answer(int64_t call, int64_t a, int64_t b, int64_t c, int64_t d, int64_t e) {
+    static int64_t now = 5000000000;
+    char *t;
+    int64_t r;
+    switch (call) {
+    case ARGS: return sys_args((char *)(intptr_t)a, b);
+    case READ: return sys_read(a, (char *)(intptr_t)b, c);
+    case OPEN: return sys_open(a, b, c);
+    case WRITE: return sys_write(a, (const char *)(intptr_t)b, c);
+    case CLOSE: return sys_close(a);
+    case ABOUT: return sys_about(a, b, (int64_t *)(intptr_t)c);
+    case MKDIR: t = text(a, b), r = told(mkdir(t, 0755)), free(t); return r;
+    case REMOVE: t = text(a, b), r = told(remove(t)), free(t); return r;
+    case RENAME: return sys_rename(a, b, c, d);
+    case CLOCK: return now += 1500000000; /* 1.5 s after the last look */
+    case START: return sys_start((const char *)(intptr_t)a, b, c, d, e);
+    case WAIT: return a < 40 || a >= 40 + g_children ? -ECHILD : g_status[a - 40];
+    case BACK: return lseek(fd_of(a), -b, SEEK_CUR) < 0 ? -29 : 0;
+    default: _exit(93);
+    }
+}
+
+/* TRACE: each call and its answer, with the errors */
+int64_t system_call(int64_t call, int64_t a, int64_t b, int64_t c, int64_t d, int64_t e) {
+    int64_t r = answer(call, a, b, c, d, e);
+    if (getenv("TRACE")) dprintf(2, "%s %lld\n", NAMES[call], (long long)r);
+    return r;
 }
 
 int64_t pat_start(void);

@@ -252,6 +252,7 @@ fn project_build_opts(p: &project::Project) -> patc::codegen::BuildOptions {
         link_args: Vec::new(),
         target: None,
         freestanding: None,
+        platform: false,
     }
 }
 

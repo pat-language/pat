@@ -913,6 +913,8 @@ void pat_error_report(const char *what, void *e);
 int32_t pat_fclose(void *f);
 int64_t pat_stream_close(void *f);
 void pat_stream_watch(void *f, int64_t *word);
+int64_t pat_stream_number(void *f);
+int64_t pat_stream_room(void);
 int64_t pat_stream_write(void *f, const uint8_t *p, int64_t n);
 void *pat_fopen(const char *path, const char *mode);
 void *pat_fdopen(int32_t fd, const char *mode);
@@ -935,6 +937,10 @@ _Noreturn void pat_exit_now(int64_t code) __attribute__((cold));
  * panic's own) goes to the boundary around the call, or else to standard
  * error, and the process ends */
 _Noreturn void pat_panic_end(char *text) __attribute__((cold));
+#ifdef PAT_FREESTANDING
+/* core.c: the program is about to end */
+void pat_ending(void);
+#endif
 /* what the value model needs before the first box, once (core.c); the
  * program's pat_init and pat_main come after */
 void pat_core_init(void);

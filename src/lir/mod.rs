@@ -506,6 +506,13 @@ impl Module {
         }
     }
 
+    /// No data defined here is seen outside.
+    pub fn internalize_data(&mut self) {
+        for d in &mut self.data {
+            d.export = false;
+        }
+    }
+
     /// The module as `k` modules compiled apart and linked together.
     /// Each function goes to one of them, chosen by a hash of its name
     /// (a function keeps its module as the program changes, and a

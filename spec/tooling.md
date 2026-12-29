@@ -1127,31 +1127,125 @@ writes `target/aarch64-edios/release/<name>.a`. The kernel keeps
 
 The library leaves undefined the functions of "What the kernel gives" and
 those of the sections the program uses, and no other
-(`runtime/c/freestanding/sections.txt`):
+(`runtime/c/freestanding/sections.txt`). The system's **platform module**
+defines the second:
 
-| Section | What it gives a program | Function | What it does |
-|---|---|---|---|
-| args | `argv()` | `int64_t pat_sys_args(char *to, int64_t n)` | copies up to `n` bytes of the arguments, each a text ended by a zero, the program's own name first; gives how many bytes there are in all |
-| stdin | `stdin()`, `read_line()` | `int64_t pat_sys_stdin(char *to, int64_t n)` | waits for standard input and copies up to `n` bytes of it, one line at most when it is typed; gives how many, 0 at the end, or an error |
-| clock | `perf_counter()` | `int64_t pat_sys_clock(void)` | nanoseconds since some start; never goes back |
-| process | `start_process(argv, pipes = false)`, the `Process`'s `wait()` and `pid` | `int64_t pat_sys_spawn(const char *texts, int64_t n)` | starts a program on this one's standard input, output and error: `n` bytes of texts each ended by a zero, the program first, then its arguments; gives the child's number, or an error |
-| | | `int64_t pat_sys_wait(int64_t child)` | waits for the child's end; gives its status, 0 to 255, or 256 when the system ended it, or an error |
+| Section | What it gives a program | Functions |
+|---|---|---|
+| args | `argv()` | `args` |
+| stdin | `stdin()`, `read_line()` | `read` |
+| files | `open`, `read_file`, `write_file`, `exists`, `remove`; of std.fs `read_bytes`, `write_bytes`, `read_head`, `list_dir`, `is_dir`, `is_file`, `file_size`, `mtime`, `stat`, `mkdir`, `makedirs`, `rename` | `open`, `read`, `write`, `close`, `about`, `mkdir`, `remove`, `rename` |
+| clock | `perf_counter()` | `clock` |
+| process | `start_process(argv, pipes = false)`, the `Process`'s `wait()` and `pid` | `start`, `wait` |
 
-An error is a negative number, Linux's errno negated: -5 reaches the program
-as `IoError("read stdin: Input/output error (os error 5)")`. The texts are
-the library's (`strerror`, a weak definition; the table is below), and a
-number it has no text for shows as `Unknown error (os error 777)`.
+### The platform module
+
+It is a pat module that defines these functions, all of them, by these
+names:
+
+```
+def args(to: ptr[uint8], n: int) -> int
+def read(file: int, to: ptr[uint8], n: int) -> int
+def open(name: ptr[uint8], n: int, mode: int) -> int
+def write(file: int, bytes: ptr[uint8], n: int) -> int
+def close(file: int) -> int
+def back(file: int, n: int) -> int
+def about(name: ptr[uint8], n: int, out: ptr[int]) -> int
+def mkdir(name: ptr[uint8], n: int) -> int
+def remove(name: ptr[uint8], n: int) -> int
+def rename(name: ptr[uint8], n: int, to: ptr[uint8], m: int) -> int
+def clock() -> int
+def start(texts: ptr[uint8], n: int, input: int, output: int, errors: int) -> int
+def wait(child: int) -> int
+```
+
+A parameter may have another name and a default value, for the module's own
+calls. patc checks each signature, says at once every function that is
+missing, and writes one object, which defines `pat_sys_args`,
+`pat_sys_read` and the others, and the module's own `export def`s. The
+system compiles it once and links it with each program's library. The rest
+of the module is its own: a function of any other name is private to it.
+
+The functions work before the program's own initialization, with what "An
+exported function called before the initialization" (above) has: numbers,
+pointers, constant tables, `extern "C"` functions, `panic` with a constant
+text. A line they reach that makes a string, a list or an object, prints,
+or uses a section, which stands on the module, is refused. So is a
+statement that would run at the top level of the module, or of one it
+imports: that holds definitions and constant values alone. The module may
+define `program.txt`'s functions too, by `export def` with their own names.
+
+What each function does:
+
+- **An error is a negative result**, Linux's errno negated: -5 reaches the
+  program as `IoError("read stdin: Input/output error (os error 5)")`. The
+  texts are the library's (`strerror`, a weak definition; the table is
+  below), and a number it has no text for shows as `Unknown error (os error
+  777)`.
+- **A name** is `n` bytes of UTF-8 without a zero among them; nothing is
+  said of the byte after them. It is the one the program wrote:
+  `"/dev/stdin"` reaches `open` as it is.
+- `args` copies up to `n` bytes of the arguments, each a text ended by a
+  zero, the program's own name first; it gives how many bytes there are in
+  all.
+- `open` gives the file's number, 0 or more. `mode` is 0 to read, 1 to
+  write from nothing, 2 to add at the end, and 3 for a directory whose names
+  are read. A directory in modes 0 to 2 is error 21, a file in mode 3 error
+  20.
+- `read` gives the next bytes, `n` at most, 1 to 4096: how many, fewer as it
+  likes, and 0 at the end alone. File -4096 is standard input, which it
+  waits for, one line at most when it is typed. Of a directory it gives
+  whole names, each ended by a zero, in any order, `.` and `..` or not; `n`
+  is then 4096.
+- `write` takes the next bytes, 1 to 4096: it gives how many it took, 1 at
+  least. The library calls again for the rest.
+- `close` is called once for each number that `open` gave, after a failed
+  read or write too, and the number is free again even when it gives an
+  error.
+- `about` writes three words at `out`: 1 for a file, 2 for a directory or 3
+  for anything else; the size; the time of the last change, in nanoseconds
+  since 1970. It gives 0, as do `mkdir`, `remove` (a file or an empty
+  directory) and `rename`, which takes the place of a file that is there.
+- `clock` gives nanoseconds since some start; it never goes back.
+- `start` starts a program: `n` bytes of texts each ended by a zero, the
+  program first, then its arguments. `input`, `output` and `errors` are the
+  numbers of the files it reads and writes, or -4096 for this program's own
+  standard stream, as they all are now. It gives the child's number.
+- `wait` waits for the child's end; it gives its status, 0 to 255, or 256
+  when the system ended it.
+- `back` moves a file that is read back by `n` bytes; it gives 0, or error
+  29 for one that cannot, a console. No program calls it yet.
+
+### Files
+
+They answer as on the other systems, their errors' texts included.
+
+- **A write** goes to a page of 4096 bytes that the file has. The page is
+  sent when it is full, at `close()`, before the next operation on files or
+  the start of a program, and when the program ends: at the end of `main`,
+  `exit()`, an error that leaves `main`, a panic, no memory left. A page
+  that fails is an error of its own file, said once: by the write that sent
+  it, or else by the file's next `write` or its `close()`. The operation
+  that caused the sending goes on.
+- **A read** fills a buffer of 4096 bytes, which grows with the longest
+  line. A file opened to be read has no page.
+- **A name that holds a NUL** is refused before the system is asked: `open
+  a\0b: file name contained an unexpected NUL byte`; `exists`, `is_file` and
+  `is_dir` are false.
+- `File.fileno()`, and of std.fs `chmod`, `file_mode`, `is_link`, `lstat`,
+  `realpath` and `getcwd`, are refused.
+
+### Arguments, standard input, programs
 
 - `argv()` leaves the program's name out, as everywhere (spec/stdlib.md).
 - A `File` reads standard input into a buffer of its own: a read may end
   anywhere, in the middle of a line or of a character. The lines are those
-  of the other systems. `stdin().write` and `stdin().fileno()` are refused.
+  of the other systems.
 - A read that fails is the `Err` of `read_line()`, `lines()` and `read()`,
   and a panic in `for line in stdin()`, which has no other way to say it
   (`RuntimeError: Input/output error (os error 5)`), as on the other
   systems. The next call reads again.
 - `flush()` has nothing to do: `print` hands its text over at once.
-
 - **`start_process` is written with `pipes = false`**, the word `false`
   itself: with pipes, or with a value known only when the program runs, it
   is refused, and so are `cwd`, `env` and `pass_fds`.
@@ -1159,7 +1253,7 @@ number it has no text for shows as `Unknown error (os error 777)`.
   system is asked: `start_process: no program` for an empty list,
   `start_process: the program's name holds a NUL` and `start_process:
   argument 2 holds a NUL`. From the system, whatever negative number
-  `pat_sys_spawn` gives: `start x: <text> (os error <n>)`, with the text of
+  `start` gives: `start x: <text> (os error <n>)`, with the text of
   the errno below, and `Unknown error` for a number that is not there
   (`start x: Unknown error (os error 777)`). Which numbers come is the
   system's choice; 2 for a program that is not there, 7 for arguments
@@ -1182,10 +1276,12 @@ number it has no text for shows as `Unknown error (os error 777)`.
   | 14 | Bad address | 38 | Function not implemented |
   | 16 | Device or resource busy | 39 | Directory not empty |
   | 17 | File exists | 95 | Operation not supported |
+  | 18 | Invalid cross-device link | 29 | Illegal seek |
+
 - `wait()` gives the system's status as it is, 256 for a child that the
   system ended, where another system gives 128 + the signal; -1 is an error
-  of `pat_sys_wait`. `kill`, `interrupt`, `poll`, `wait_timeout` and `send`
-  are refused.
+  of the module's `wait`. `kill`, `interrupt`, `poll` and `wait_timeout` are
+  refused.
 
 What the system does not have is refused at its place, as above; the
 message names it:
@@ -1194,8 +1290,10 @@ message names it:
 prog.pat:8:11: error: the aarch64-edios target does not support std.time (`time_ns`)
 ```
 
-An `export def` of one of these functions is the function the library calls,
-as for `program.txt`'s.
+`tests/freestanding_target.rs` compares each section's functions with what
+its programs leave undefined, both ways, and runs programs on the host over
+a platform module of its own (`tests/data/freestanding_platform.pat`), whose
+reads and writes are cut short, fail, or find the disk full.
 
 ## Build flags
 

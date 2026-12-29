@@ -9,8 +9,10 @@
 
 mod clif;
 mod freestanding;
+mod platform;
 pub(crate) use freestanding::noreturn as freestanding_noreturn;
 pub use freestanding::{freestanding_target, Freestanding, FREESTANDING};
+pub use platform::PLATFORM_FLAG;
 pub use clif::JitProgram;
 pub(crate) mod layout;
 mod llvmir;
@@ -2078,9 +2080,15 @@ pub fn check_program(hir: &crate::hir::HirModule) -> Result<(), crate::check::Ty
 
 /// The pipeline from an entry FILE: the module loader resolves the
 /// program's `import`s (spec/modules.md) and links them into one HIR.
-fn lower_path_to_mir(entry: &Path) -> Result<Lowered, String> {
+fn lower_path_to_mir(entry: &Path, opts: &BuildOptions) -> Result<Lowered, String> {
     let t0 = std::time::Instant::now();
-    let program = crate::modules::load_program_auto(entry, &|_| None).map_err(|e| e.to_string())?;
+    let mut program = crate::modules::load_program_auto(entry, &|_| None).map_err(|e| e.to_string())?;
+    if opts.platform {
+        match opts.freestanding {
+            Some(t) if !t.sections.is_empty() => platform::name_functions(&mut program)?,
+            _ => return Err(format!("{} is for a target whose system has a platform module: --target {}", PLATFORM_FLAG, FREESTANDING.iter().filter(|t| !t.sections.is_empty()).map(|t| t.name).collect::<Vec<_>>().join(", "))),
+        }
+    }
     crate::phase_time("load and parse", t0);
     let t0 = std::time::Instant::now();
     let hir = crate::modules::link(&program).map_err(|e| e.to_string())?;
@@ -2102,13 +2110,13 @@ fn lower_path_to_mir(entry: &Path) -> Result<Lowered, String> {
 
 /// Compile an entry file (with its imports) — Cranelift backend.
 pub fn compile_path_with(entry: &Path, out: &Path, opts: &BuildOptions) -> Result<(), String> {
-    let mir = lower_path_to_mir(entry)?;
+    let mir = lower_path_to_mir(entry, opts)?;
     compile_mir_with(&mir, out, opts)
 }
 
 /// Compile an entry file (with its imports) — LLVM backend.
 pub fn compile_release_path_with(entry: &Path, out: &Path, opts: &BuildOptions) -> Result<(), String> {
-    let mir = lower_path_to_mir(entry)?;
+    let mir = lower_path_to_mir(entry, opts)?;
     compile_release_mir_with(&mir, out, opts)
 }
 
@@ -2241,6 +2249,9 @@ pub struct BuildOptions {
     /// machine without an operating system, or for a program of edios
     /// (`aarch64-edios`; LLVM backend)
     pub freestanding: Option<Freestanding>,
+    /// PLATFORM_FLAG: the file is the platform module of the target's
+    /// system (platform.rs)
+    pub platform: bool,
 }
 
 impl BuildOptions {
@@ -4585,6 +4596,33 @@ impl TextFuncs {
         let len = bytes.len() as i64 / width;
         Some(GlobalTable { bytes, width, len, repr, early: false })
     }
+}
+
+/// The top level of a platform module and of what it imports is data alone:
+/// nothing runs it, for the module works before the program's own starts.
+/// An error for each statement that would run code.
+pub(crate) fn static_top(m: &crate::mir::MirModule) -> Result<(), String> {
+    use crate::mir::{MirExprKind as K, MirStmtKind as S};
+    let texts = TextFuncs::new(&m.stmts);
+    let mut errors = Vec::new();
+    for s in m.stmts.iter().filter(|s| !crate::lexer::is_internal_file(s.span.file)) {
+        let runs = match &s.kind {
+            S::FuncDef(_) | S::ClassDef(_) | S::EnumDef(_) | S::TraitDef(_) | S::OperatorDef { .. } | S::Extern { .. } | S::Import { .. } | S::ImportFrom { .. } => false,
+            S::Let { value, .. } => {
+                let mut runs = false;
+                crate::mir_expr::each_stmt_expr(s, &mut |e| runs |= !runs_no_code(e, &texts));
+                runs && !matches!(&value.kind, K::Call { func, args, .. } if args.is_empty() && matches!(&func.kind, K::Name(f) if f == "null"))
+            }
+            S::BorrowRef { .. } | S::Move { .. } => false,
+            _ => true,
+        };
+        if runs {
+            errors.push(format!("{}:{}: error: a platform module's top level holds definitions and constant values alone: it works before the program starts, and nothing runs this statement", crate::modules::place_text(s.span), s.span.col));
+        }
+    }
+    // (a statement written may be several here)
+    errors.dedup();
+    if errors.is_empty() { Ok(()) } else { Err(errors.join("\n")) }
 }
 
 /// Does evaluating an expression's node run none of the program's code

@@ -1,41 +1,74 @@
 # What a system gives the programs of its target besides program.txt's
-# functions: the sections of std it has, each with the C functions the
-# program is linked with for it. A program's static library leaves
-# undefined those of the sections it uses and no other. The targets'
-# sections are listed in src/codegen/freestanding.rs; a section's C source
-# is the file of its name here. tests/freestanding_target.rs compares each
-# section's functions with what its programs leave undefined, both ways.
+# functions: the functions of its platform module, with their signatures in
+# pat, by the section of std that stands on them. patc compiles the module
+# (src/codegen/platform.rs) and gives each function the linker name of its
+# name here after `pat_sys_`. It has them all; a program's static library
+# leaves undefined those of the sections it uses and no other (`files` uses
+# `read` too). The targets' sections are listed in
+# src/codegen/freestanding.rs; a section's C source is the file of its name
+# here. tests/freestanding_target.rs compares each section's functions with
+# what its programs leave undefined, both ways.
 #
 # A negative result is an error: Linux's errno, negated (-2: No such file or
-# directory). streams.c has their texts.
+# directory). streams.c has their texts. A name is n bytes of UTF-8, without
+# a zero among them; nothing is said of the byte after them. A call moves
+# 4096 bytes at most, and may move fewer. The number -4096 is this program's
+# own standard stream.
 
 # argv()
 [args]
-# int64_t pat_sys_args(char *to, int64_t n): copies up to n bytes of the
-# program's arguments, each a text ended by a zero, the program's own name
-# first. Gives how many bytes there are in all.
-pat_sys_args
+# Copies up to n bytes of the program's arguments, each a text ended by a
+# zero, the program's own name first. Gives how many bytes there are in all.
+args(to: ptr[uint8], n: int) -> int
 
 # stdin(), read_line()
 [stdin]
-# int64_t pat_sys_stdin(char *to, int64_t n): waits for bytes of standard
-# input and copies up to n of them, one line at most when they are typed.
-# Gives how many, 0 at the end of the input, or an error.
-pat_sys_stdin
+# The next bytes of a file, or of standard input (file -4096), which it
+# waits for: how many, 0 at the end alone. Of a directory, whole names, each
+# ended by a zero; n is then 4096.
+read(file: int, to: ptr[uint8], n: int) -> int
+
+# open, read_file, write_file, list_dir and the others of std.fs
+[files]
+# Opens a file: mode 0 to read it, 1 to write it from nothing, 2 to add at
+# its end; mode 3, a directory, to read its names. Gives its number, 0 or
+# more. A directory in modes 0 to 2 is error 21, a file in mode 3 error 20.
+open(name: ptr[uint8], n: int, mode: int) -> int
+# Writes the next bytes of a file: how many, 1 at least.
+write(file: int, bytes: ptr[uint8], n: int) -> int
+# Closes a file, once for each number `open` gave, after a write that failed
+# too: 0, or an error. The number is free again either way.
+close(file: int) -> int
+# What a name stands for, at out: 1 for a file, 2 for a directory, 3 for
+# anything else; its size; its time, in nanoseconds since 1970. Gives 0.
+about(name: ptr[uint8], n: int, out: ptr[int]) -> int
+# Makes a directory. Gives 0.
+mkdir(name: ptr[uint8], n: int) -> int
+# Removes a file, or an empty directory. Gives 0.
+remove(name: ptr[uint8], n: int) -> int
+# Gives a file or a directory the name `to`, of m bytes, in place of a file
+# there. Gives 0.
+rename(name: ptr[uint8], n: int, to: ptr[uint8], m: int) -> int
 
 # perf_counter()
 [clock]
-# int64_t pat_sys_clock(void): nanoseconds since some start, which never go
-# back.
-pat_sys_clock
+# Nanoseconds since some start, which never go back.
+clock() -> int
 
 # start_process(argv, pipes = false), its Process's wait() and pid
 [process]
-# int64_t pat_sys_spawn(const char *texts, int64_t n): starts a program on
-# this one's standard input, output and error. texts is n bytes: the
-# program, then its arguments, each a text ended by a zero. Gives the
-# child's number, or an error.
-pat_sys_spawn
-# int64_t pat_sys_wait(int64_t child): waits for a child to end. Gives its
-# status, 0 to 255, or 256 when the system ended it, or an error.
-pat_sys_wait
+# Starts a program. texts is n bytes: the program, then its arguments, each
+# a text ended by a zero. input, output and errors are the numbers of open
+# files, two of them the same for one file, or -4096 for this program's own.
+# Gives the child's number: the files are then the child's, and this program
+# uses their numbers no more. After an error they stay this program's.
+start(texts: ptr[uint8], n: int, input: int, output: int, errors: int) -> int
+# Waits for a child to end. Gives its status, 0 to 255, or 256 when the
+# system ended it.
+wait(child: int) -> int
+
+# What no program uses yet.
+[later]
+# Moves a file open for reading back by n bytes. Gives 0, or an error for
+# what cannot go back (29 for a console).
+back(file: int, n: int) -> int

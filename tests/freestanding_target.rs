@@ -10,6 +10,8 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use patc::codegen::PLATFORM_FLAG;
+
 fn root() -> &'static Path {
     Path::new(env!("CARGO_MANIFEST_DIR"))
 }
@@ -626,7 +628,7 @@ fn an_access_through_a_pointer_is_one_of_its_width() {
         } else {
             assert_eq!((of(&get, true), flag(&get)), (vec![w], 1), "get_{}: {:?}", t, get);
         }
-        assert_eq!(of(&get, false), vec![], "get_{}: {:?}", t, get);
+        assert!(of(&get, false).is_empty(), "get_{}: {:?}", t, get);
         assert_eq!((of(&put, false), of(&put, true)), (vec![w], vec![]), "put_{}: {:?}", t, put);
         assert_eq!((of(&two, false), of(&two, true)), (vec![w, w], vec![]), "two_{}: {:?}", t, two);
     }
@@ -1552,6 +1554,7 @@ fn an_assigned_pointer_is_read_at_its_width() {
 const USES: &[(&str, &str, &str)] = &[
     ("args", "", "print(argv())"),
     ("stdin", "", "print(read_line())\nfor line in stdin():\n    print(line)\nflush()"),
+    ("files", "", "print(read_file(\"x\"))"),
     ("clock", "from std.time import perf_counter", "print(perf_counter() >= 0.0)"),
     ("process", "from std.process import start_process", "match start_process([\"a\", \"b\"], pipes = false):\n    case Ok(q):\n        var p = move q\n        print(p.pid, p.wait())\n    case Err(e):\n        print(e)"),
 ];
@@ -1562,7 +1565,8 @@ fn main_of(imports: &str, body: &str) -> String {
     format!("\"\"\"One.\"\"\"\n\n{}\n\ndef main():\n    \"\"\"Run.\"\"\"\n{}", imports, body)
 }
 
-/// The functions of each section of sections.txt.
+/// The functions that programs leave undefined for each section of
+/// sections.txt, by their linker names; `files` reads with `stdin`'s.
 fn sections() -> std::collections::BTreeMap<String, BTreeSet<String>> {
     let text = std::fs::read_to_string(root().join("runtime/c/freestanding/sections.txt")).unwrap();
     let (mut all, mut at) = (std::collections::BTreeMap::new(), String::new());
@@ -1570,10 +1574,13 @@ fn sections() -> std::collections::BTreeMap<String, BTreeSet<String>> {
         match l.strip_prefix('[') {
             Some(name) => at = name.trim_end_matches(']').to_string(),
             None => {
-                all.entry(at.clone()).or_insert_with(BTreeSet::new).insert(l.to_string());
+                all.entry(at.clone()).or_insert_with(BTreeSet::new).insert(format!("pat_sys_{}", l.split('(').next().unwrap()));
             }
         }
     }
+    assert_eq!(all.remove("later"), Some(BTreeSet::from(["pat_sys_back".to_string()])));
+    let read = all["stdin"].clone();
+    all.get_mut("files").unwrap().extend(read);
     all
 }
 
@@ -1629,10 +1636,14 @@ fn what_edios_lacks_is_refused_by_its_name() {
         ("from std.time import time_ns", "print(time_ns())", "std.time (`time_ns`)"),
         ("import std.time as t", "print(t.time_ns())", "std.time (`time_ns`)"),
         ("from std.time import sleep", "sleep(0.1)", "std.time (`sleep`)"),
-        ("", "print(read_file(\"x\"))", "std.fs (`read_file`)"),
-        ("", "print(open(\"x\"))", "std.fs (`open`)"),
-        ("", "print(stdin().write(\"x\"))", "std.fs"),
         ("", "print(stdin().fileno())", "std.fs"),
+        ("", "print(open(\"x\").unwrap().fileno())", "std.fs"),
+        ("from std.fs import chmod", "print(chmod(\"x\", 0o600))", "std.fs (`chmod`)"),
+        ("from std.fs import file_mode", "print(file_mode(\"x\"))", "std.fs (`file_mode`)"),
+        ("from std.fs import is_link", "print(is_link(\"x\"))", "std.fs (`is_link`)"),
+        ("from std.fs import lstat", "print(lstat(\"x\"))", "std.fs (`lstat`)"),
+        ("from std.fs import realpath", "print(realpath(\"x\"))", "std.fs (`realpath`)"),
+        ("from std.fs import getcwd", "print(getcwd())", "std.fs (`getcwd`)"),
         ("from std.process import run_process", "print(run_process([\"ls\"]).is_ok())", "std.process (`run_process`)"),
         ("from std.process import start_process", "print(start_process([\"ls\"]).is_ok())", "std.process (`start_process` with pipes): add `pipes = false`"),
         ("from std.process import start_process", "print(start_process([\"ls\"], pipes = len(\"a\") > 1).is_ok())", "std.process (`start_process` with pipes): add `pipes = false`"),
@@ -1641,7 +1652,6 @@ fn what_edios_lacks_is_refused_by_its_name() {
         ("from std.process import start_process", "print(start_process([\"ls\"], pass_fds = [3], pipes = false).is_ok())", "std.process (`start_process` with `cwd`, `env` or `pass_fds`)"),
         ("from std.process import start_process", "start_process([\"ls\"], pipes = false).unwrap().kill()", "std.process"),
         ("from std.process import start_process", "print(start_process([\"ls\"], pipes = false).unwrap().poll())", "std.process"),
-        ("from std.process import start_process", "print(start_process([\"ls\"], pipes = false).unwrap().send(\"a\"))", "std.process"),
         ("from std.process import getpid", "print(getpid())", "std.process (`getpid`)"),
         ("from std.process import env_var", "print(env_var(\"HOME\"))", "std.process (`env_var`)"),
         ("from std.process import read_fd", "print(read_fd(0, 10))", "std.process (`read_fd`)"),
@@ -1661,23 +1671,37 @@ fn what_edios_lacks_is_refused_by_its_name() {
     }
 }
 
-/// A program for aarch64-edios as the host runs it: its LLVM IR and the
-/// library's C sources compiled for the host, linked with
-/// tests/data/freestanding_sections.c.
-fn for_the_host(dir: &Path, src: &str) -> PathBuf {
-    let (file, lib, bin) = (dir.join("p.pat"), dir.join("p.a"), dir.join("p"));
-    std::fs::write(&file, src).unwrap();
-    patc("aarch64-edios", &file, &lib, &[]).unwrap();
+/// The LLVM IR `ll` that patc wrote for aarch64-edios, compiled for the
+/// host into `out`.
+fn object_for_the_host(ll: &Path, out: &Path) {
     // the processor's attributes are the target's
-    let text = std::fs::read_to_string(dir.join("p.a.ll")).unwrap();
+    let text = std::fs::read_to_string(ll).unwrap();
     let mut ir = String::new();
     for l in text.lines().filter(|l| !l.starts_with("target triple")) {
         let kept = l.split(' ').filter(|w| !w.starts_with("\"target-") && !w.starts_with("\"tune-cpu"));
         ir += &format!("{}\n", if l.starts_with("attributes") { kept.collect::<Vec<_>>().join(" ") } else { l.to_string() });
     }
-    let ll = dir.join("host.ll");
-    // (the library's own strerror, whichever the host's linker prefers)
-    std::fs::write(&ll, ir.replace("@strerror(", "@strerror_of_pat(")).unwrap();
+    let ll = out.with_extension("host.ll");
+    // (the library's own strerror, whichever the host's linker prefers; an
+    // exported name as the host's C spells it)
+    std::fs::write(&ll, ir.replace("@strerror(", "@strerror_of_pat(").replace("@\"\\01", "@\"")).unwrap();
+    run(Command::new(clang()).args(["-O1", "-w", "-c"]).arg(&ll).arg("-o").arg(out));
+}
+
+/// A program for aarch64-edios as the host runs it: its LLVM IR and the
+/// library's C sources compiled for the host, linked with the platform
+/// module tests/data/freestanding_platform.pat, compiled apart, and the
+/// system it stands on, tests/data/freestanding_sections.c.
+fn for_the_host(dir: &Path, src: &str) -> PathBuf {
+    let (file, lib, bin, platform) = (dir.join("p.pat"), dir.join("p.a"), dir.join("p"), dir.join("platform.o"));
+    std::fs::write(&file, src).unwrap();
+    patc("aarch64-edios", &file, &lib, &[]).unwrap();
+    object_for_the_host(&dir.join("p.a.ll"), &dir.join("prog.o"));
+    if !platform.exists() {
+        let made = dir.join("s.o");
+        patc("aarch64-edios", &root().join("tests/data/freestanding_platform.pat"), &made, &[PLATFORM_FLAG]).unwrap();
+        object_for_the_host(&dir.join("s.o.ll"), &platform);
+    }
     let c = root().join("runtime/c");
     let mut sources: Vec<PathBuf> = ["core.c", "math.c", "erfinv.c"].iter().map(|f| c.join(f)).collect();
     sources.extend(std::fs::read_dir(c.join("freestanding")).unwrap().map(|e| e.unwrap().path()).filter(|p| p.extension().is_some_and(|x| x == "c")));
@@ -1696,9 +1720,8 @@ fn for_the_host(dir: &Path, src: &str) -> PathBuf {
         std::fs::create_dir_all(&objects).unwrap();
         run(freestanding_cc(&clang()).current_dir(&objects).args(["-Dstrerror=strerror_of_pat", "-c"]).args(&sources));
     }
-    run(Command::new(clang()).args(["-O1", "-w", "-c"]).arg(&ll).arg("-o").arg(dir.join("prog.o")));
     let objects = std::fs::read_dir(&objects).unwrap().map(|e| e.unwrap().path());
-    run(Command::new(clang()).args(["-O1", "-w"]).arg(root().join("tests/data/freestanding_sections.c")).arg(dir.join("prog.o")).args(objects).arg("-o").arg(&bin).arg("-lm"));
+    run(Command::new(clang()).args(["-O1", "-w"]).arg(root().join("tests/data/freestanding_sections.c")).args([dir.join("prog.o"), platform]).args(objects).arg("-o").arg(&bin).arg("-lm"));
     bin
 }
 
@@ -1778,4 +1801,191 @@ fn a_program_of_edios_starts_others() {
         start_process: the program's name holds a NUL\nstart_process: argument 1 holds a NUL\ng|\n";
     assert_eq!((out.as_str(), code), (want, Some(1)), "{}", err);
     assert_eq!(err, "panic: RuntimeError: the process has no pipes (it was started with pipes = false)\n");
+}
+
+/// The program at `bin` run in the directory `at`, which is made anew,
+/// with the settings of tests/data/freestanding_sections.c.
+fn in_a_new_directory(bin: &Path, at: &Path, settings: &[(&str, &str)], input: &str) -> (String, String, Option<i32>) {
+    let _ = std::fs::remove_dir_all(at);
+    std::fs::create_dir_all(at).unwrap();
+    answer(Command::new(bin).current_dir(at).envs(settings.iter().copied()), input.as_bytes())
+}
+
+/// Files answer as on the host, errors included, however few bytes or
+/// names a call of the system moves.
+#[test]
+fn the_files_of_edios_answer_as_the_hosts() {
+    let dir = Dir::new("edios_files");
+    let file = root().join("tests/data/freestanding_files.pat");
+    let edios = for_the_host(&dir.0, &std::fs::read_to_string(&file).unwrap());
+    let host = dir.0.join("on_the_host");
+    let o = Command::new(env!("CARGO_BIN_EXE_patc")).arg(&file).arg("-o").arg(&host).output().unwrap();
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let (here, input) = (dir.0.join("here"), "from\nthe input");
+    let want = in_a_new_directory(&host, &here, &[], input);
+    assert_eq!((want.1.as_str(), want.2), ("", Some(0)));
+    for (reads, writes) in [("1000000", "1000000"), ("1", "1"), ("7", "4095"), ("4095", "7")] {
+        let got = in_a_new_directory(&edios, &here, &[("READ_MOST", reads), ("WRITE_MOST", writes)], input);
+        assert_eq!(got, want, "{} a read, {} a write", reads, writes);
+    }
+}
+
+/// What a file holds is sent a page at a time, and before anything else
+/// the program asks of the system: another file, a program, its end,
+/// whichever end it is.
+#[test]
+fn what_a_file_of_edios_holds_is_sent() {
+    let dir = Dir::new("edios_pages");
+    let here = dir.0.join("here");
+    let calls = |body: &str| {
+        let src = main_of("from std.process import start_process", body).replace("def main():\n    \"\"\"Run.\"\"\"", "def main() throws IoError:\n    \"\"\"Run.\n\n    throws IoError: at its end.\n    \"\"\"");
+        let bin = for_the_host(&dir.0, &src);
+        let (out, err, code) = in_a_new_directory(&bin, &here, &[("TRACE", "1")], "");
+        let files: Vec<String> = err.lines().filter(|l| !l.starts_with("args")).map(String::from).collect();
+        (out, files.join(", "), code, std::fs::read_to_string(here.join("f")).unwrap())
+    };
+    let open = "var f = open(\"f\", \"w\")?\n";
+    let small = calls(&format!("{}for i in range(1000):\n    f.write(\"0123456789\")?\nf.close()?", open));
+    assert_eq!(small, (String::new(), "open 0, write 4096, write 4096, write 1808, close 0".into(), Some(0), "0123456789".repeat(1000)));
+    let large = calls(&format!("{}f.write(\"ab\")?\nf.write(\"x\" * 9000)?\nf.close()?", open));
+    assert_eq!(large, (String::new(), "open 0, write 4096, write 4096, write 810, close 0".into(), Some(0), format!("ab{}", "x".repeat(9000))));
+    let other = calls(&format!("{}f.write(\"ab\")?\nprint(exists(\"f\"))\nf.write(\"cd\")?\nprint(start_process([\"p\"], pipes = false).is_ok())\nf.close()?", open));
+    assert_eq!(other, ("true\np|\ntrue\n".into(), "open 0, write 2, about 0, write 2, start 40, close 0".into(), Some(0), "abcd".into()));
+    for (end, says, code) in [
+        ("exit(3)", "write", 3),
+        ("panic(\"over\")", "panic: over", 1),
+        ("raise IoError(\"over\")", "error: IoError: over", 1),
+        ("var l = [1]\nl.pop()\nprint(l[0])", "panic: IndexError", 1),
+    ] {
+        let (_, trace, status, text) = calls(&format!("{}f.write(\"kept\")?\n{}", open, end));
+        assert_eq!((text.as_str(), status), ("kept", Some(code)), "{}: {}", end, trace);
+        assert!(trace.starts_with("open 0") && trace.contains("write 4") && trace.contains(says), "{}: {}", end, trace);
+    }
+}
+
+/// A write the system refuses is an error of its own file, said once, by
+/// the write that sent the bytes, or by the file's next write or its close
+/// when another operation did; the file is closed all the same.
+#[test]
+fn a_write_that_edios_refuses_is_an_error_of_its_file() {
+    let dir = Dir::new("edios_errors");
+    let here = dir.0.join("here");
+    let body = "print(write_file(\"f\", \"x\" * 9000))\nprint(file_size(\"f\"), write_file(\"g\", \"\"))";
+    let bin = for_the_host(&dir.0, &main_of("from std.fs import file_size", body));
+    let full = in_a_new_directory(&bin, &here, &[("DISK", "5000")], "");
+    assert_eq!(full, ("Err(IoError(\"write f: No space left on device (os error 28)\"))\nOk(5000) Ok(none)\n".into(), String::new(), Some(0)));
+    let closing = in_a_new_directory(&bin, &here, &[("CLOSE_FAILS", "5")], "");
+    assert_eq!(closing.0, "Err(IoError(\"write f: Input/output error (os error 5)\"))\nOk(9000) Err(IoError(\"write g: Input/output error (os error 5)\"))\n");
+
+    let body = "var a = open(\"a\", \"w\").unwrap()\nvar b = open(\"b\", \"w\").unwrap()\nprint(a.write(\"1\"), b.write(\"2\"))\nprint(read_file(\"b\"), exists(\"a\"))\nprint(b.write(\"3\"), b.close())\nprint(a.write(\"4\"), a.write(\"5\"), a.close())\nprint(read_file(\"a\"), read_file(\"b\"))";
+    let bin = for_the_host(&dir.0, &main_of("", body));
+    // (the last opened is sent first)
+    let late = in_a_new_directory(&bin, &here, &[("WRITE_FAILS_AT", "2"), ("WRITE_FAILS", "30"), ("TRACE", "1")], "");
+    let error = "Err(IoError(\"write: Read-only file system (os error 30)\"))";
+    assert_eq!(late.0, format!("Ok(none) Ok(none)\nOk(2) true\nOk(none) Ok(none)\n{} Ok(none) Ok(none)\nOk(5) Ok(23)\n", error));
+    assert_eq!(late.1.matches("close 0").count(), 5, "{}", late.1);
+
+    let body = "var a = open(\"a\", \"w\").unwrap()\nprint(a.write(\"1\"), exists(\"a\"), a.close(), a.close())\nfor i in range(200):\n    write_file(f\"n{i}\", \"x\").unwrap()\nprint(open(\"n1\", \"w\").unwrap().read(), stdin().write(\"x\"))";
+    let bin = for_the_host(&dir.0, &main_of("", body));
+    let closed = in_a_new_directory(&bin, &here, &[("WRITE_FAILS_AT", "1")], "");
+    assert_eq!(closed.0.lines().next().unwrap(), "Ok(none) true Err(IoError(\"write: Input/output error (os error 5)\")) Ok(none)", "{:?}", closed);
+    assert_eq!(closed.0.lines().nth(1).unwrap(), "Err(IoError(\"Bad file descriptor (os error 9)\")) Err(IoError(\"write: Bad file descriptor (os error 9)\"))", "{:?}", closed);
+}
+
+/// A read that fails is an error with the system's reason, of a file and
+/// of a directory.
+#[test]
+fn a_read_that_edios_refuses_is_an_error() {
+    let dir = Dir::new("edios_reads");
+    let here = dir.0.join("here");
+    for (what, says) in [("read_file(\"f\")", "read f"), ("read_bytes(\"f\")", "read f"), ("read_head(\"f\", 9000)", "read f"), ("list_dir(\".\")", "list .")] {
+        let bin = for_the_host(&dir.0, &main_of("from std.fs import list_dir, read_bytes, read_head", &format!("write_file(\"f\", \"x\" * 9000).unwrap()\nprint({}, {}.is_ok())", what, what)));
+        let got = in_a_new_directory(&bin, &here, &[("READ_FAILS_AT", "2"), ("READ_FAILS", "5"), ("READ_MOST", "2")], "");
+        assert_eq!(got, (format!("Err(IoError(\"{}: Input/output error (os error 5)\")) true\n", says), String::new(), Some(0)));
+    }
+}
+
+/// A name that holds a NUL is refused before the system is asked, as the
+/// interpreter refuses it; the error's text shows it as `\0`.
+#[test]
+fn a_name_of_edios_holds_no_nul() {
+    let dir = Dir::new("edios_nul");
+    let body = "n = \"a\\0b\"\nprint(write_file(n, \"x\"), read_file(n), read_bytes(n), read_head(n, 3), write_bytes(n, [uint8(1)]))\nprint(exists(n), is_dir(n), is_file(n), open(n), open(n, \"w\"))\nprint(mkdir(n), makedirs(n), remove(n), rename(n, \"c\"), rename(\"c\", n), list_dir(n), list_dir(\".\"))\nprint(file_size(n), mtime(n), stat(n))";
+    let src = main_of("from std.fs import file_size, is_dir, is_file, list_dir, makedirs, mkdir, mtime, read_bytes, read_head, remove, rename, stat, write_bytes", body);
+    let bin = for_the_host(&dir.0, &src);
+    let here = dir.0.join("here");
+    let got = in_a_new_directory(&bin, &here, &[("TRACE", "1")], "");
+    assert!(!got.1.lines().any(|l| !l.starts_with("args") && !["open 0", "read 0", "close 0"].contains(&l) && !l.starts_with("read ")), "{}", got.1);
+    let o = Command::new(env!("CARGO_BIN_EXE_pat")).args(["run", "--interp"]).arg(dir.0.join("p.pat")).current_dir(&here).output().unwrap();
+    assert_eq!(got.0, String::from_utf8_lossy(&o.stdout).replace('\0', "\\0"), "{}", String::from_utf8_lossy(&o.stderr));
+    assert!(got.0.contains("file name contained an unexpected NUL byte"));
+}
+
+/// The platform module: each function has its signature, all are there,
+/// nothing at the top level runs, and its object defines their linker
+/// names alone.
+#[test]
+fn a_platform_module_gives_the_functions_of_its_system() {
+    let dir = Dir::new("platform");
+    let good = std::fs::read_to_string(root().join("tests/data/freestanding_platform.pat")).unwrap();
+    let (file, obj) = (dir.0.join("m.pat"), dir.0.join("m.o"));
+    let compile = |src: &str, target: &str, more: &[&str]| {
+        std::fs::write(&file, src).unwrap();
+        patc(target, &file, &obj, more).map_err(|e| e.replace(&format!("{}/", dir.0.display()), ""))
+    };
+    let refused = |src: &str| compile(src, "aarch64-edios", &[PLATFORM_FLAG]).unwrap_err();
+    compile(&good, "aarch64-edios", &[PLATFORM_FLAG]).unwrap();
+    let (defined, undefined) = read_object("m.o", &std::fs::read(&obj).unwrap(), object::Architecture::Aarch64);
+    let mut names: BTreeSet<String> = sections().into_values().flatten().collect();
+    names.insert("pat_sys_back".into());
+    assert_eq!(defined, names);
+    assert!(undefined.contains("system_call"));
+    std::fs::remove_file(&obj).unwrap();
+
+    let line = |text: &str| good.lines().position(|l| l.starts_with(text)).unwrap() + 1;
+    let without = good.replace("def clock(", "def clocks(").replace("def back(", "def backs(");
+    let e = refused(&without);
+    assert!(e.contains("m.pat: error: the platform module lacks:"), "{}", e);
+    std::fs::write(&file, &without).unwrap();
+    let o = Command::new(env!("CARGO_BIN_EXE_patc")).args(["--target", "aarch64-edios", PLATFORM_FLAG]).arg(&file).arg("-o").arg(&obj).output().unwrap();
+    let all = String::from_utf8_lossy(&o.stderr).to_string();
+    assert!(all.contains("\n    def clock() -> int\n    def back(file: int, n: int) -> int"), "{}", all);
+    for (from, to, says) in [
+        ("def mkdir(name: ptr[uint8], n: int)", "def mkdir(name: ptr[uint8], n: int32)", "the platform module's `mkdir` is `def mkdir(name: ptr[uint8], n: int) -> int`"),
+        ("def mkdir(name: ptr[uint8], n: int)", "def mkdir(name: str, n: int)", "the platform module's `mkdir` is `def mkdir(name: ptr[uint8], n: int) -> int`"),
+        ("def wait(child: int) -> int", "def wait(child: int, more: int = 0) -> int", "the platform module's `wait` is `def wait(child: int) -> int`"),
+        ("def close(file: int)", "export def close(file: int)", "`close` is a function of the platform module: write `def`, patc gives it its linker name"),
+    ] {
+        let e = refused(&good.replace(from, to));
+        assert!(e.contains(&format!("m.pat:{}:", line(from))) && e.contains(says), "{}", e);
+    }
+
+    let end = good.lines().count() + 1;
+    let runs = "a platform module's top level holds definitions and constant values alone";
+    for statement in ["print(\"hello\")", "STARTED = clock()", "if OWN < 0:\n    pass", "for i in range(3):\n    pass"] {
+        let e = refused(&format!("{}{}\n", good, statement));
+        assert!(e.starts_with(&format!("m.pat:{}:", end)) && e.contains(runs) && e.lines().count() == 1, "{}: {}", statement, e);
+    }
+    std::fs::write(dir.0.join("other.pat"), "\"\"\"Imported.\"\"\"\n\nSIZE = 4\nprint(SIZE)\n").unwrap();
+    let e = refused(&good.replace("extern \"C\":", "from other import SIZE\n\nextern \"C\":"));
+    assert!(e.contains("other.pat:4:") && e.contains(runs), "{}", e);
+    let held = "from std.ptr import static_alloc\nfrom std.crypto import encode_utf8\n\nROOM: ptr[uint8] = static_alloc(16)\nTEXT = encode_utf8(\"text\")\nSIZES = [1, 2, OWN]\nBOTH = OWN * 2 + 1\nvar last: ptr[uint8] = null()\nvar count = 0\n";
+    compile(&format!("{}{}", good, held), "aarch64-edios", &[PLATFORM_FLAG]).unwrap();
+    std::fs::remove_file(&obj).unwrap();
+
+    let e = refused(&format!("{}\nexport def more() -> int:\n    \"\"\"Look.\n\n    returns: 1.\n    \"\"\"\n    return 1 if exists(\"x\") else 0\n", good));
+    assert!(e.contains("a platform module of aarch64-edios does not have std.fs (`exists`)"), "{}", e);
+    for (body, what) in [("len(\"text\")", "the values the runtime makes"), ("sum([OWN, 2])", "`sum`"), ("int(str(OWN))", "`int`")] {
+        let e = refused(&good.replace("return ask(CLOCK)", &format!("return {}", body)));
+        assert!(e.starts_with("m.pat:") && e.contains("a platform module of aarch64-edios does not have ") && e.contains(what), "{}: {}", body, e);
+    }
+    compile(&good.replace("return ask(CLOCK)", "panic(\"no clock\")"), "aarch64-edios", &[PLATFORM_FLAG]).unwrap();
+    std::fs::remove_file(&obj).unwrap();
+    let e = compile(&good, "aarch64-none", &[PLATFORM_FLAG]).unwrap_err();
+    assert!(e.contains("is for a target whose system has a platform module: --target aarch64-edios"), "{}", e);
+    std::fs::write(&file, &good).unwrap();
+    let e = patc("aarch64-edios", &file, &dir.0.join("m.a"), &[PLATFORM_FLAG]).unwrap_err();
+    assert!(e.contains("a platform module is an object the system's programs are linked with"), "{}", e);
+    let e = compile("\"\"\"A program.\"\"\"\n\nexport def pat_sys_clock() -> int:\n    \"\"\"Mine.\n\n    returns: 0.\n    \"\"\"\n    return 0\n\ndef main():\n    \"\"\"Run.\"\"\"\n    print(1)\n", "aarch64-edios", &[]).unwrap_err();
+    assert!(e.contains("pat_sys_clock"), "{}", e);
 }

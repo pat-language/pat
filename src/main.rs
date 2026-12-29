@@ -33,6 +33,7 @@ fn main() -> ExitCode {
             "--web" => opts.web = true,
             "--no-overflow-checks" => opts.no_overflow_checks = true,
             "--pymodule" => opts.pymodule = true,
+            patc::codegen::PLATFORM_FLAG => opts.platform = true,
             "--target" => {
                 i += 1;
                 let Some(t) = args.get(i) else {

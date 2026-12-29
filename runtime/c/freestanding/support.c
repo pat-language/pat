@@ -733,7 +733,10 @@ Word pat_main(void);
 extern int64_t pat_main_throws;
 
 WEAK int pat_ptr_debug_flag(void) { return 0; }
-WEAK void pat_exit(int64_t code) { pat_exit_now(code); }
+WEAK void pat_exit(int64_t code) {
+    pat_ending();
+    pat_exit_now(code);
+}
 
 /* the initialization: the runtime's tables, the program's registrations,
  * its modules' top-level statements. Once, at the first call; one made
@@ -762,5 +765,6 @@ WEAK int64_t pat_start(void) {
     }
     int64_t code = v && v->tag == TAG_INT ? v->u.i & 0xff : 0;
     pat_release(r);
+    pat_ending();
     return code;
 }

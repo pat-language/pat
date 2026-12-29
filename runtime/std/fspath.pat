@@ -12,8 +12,8 @@ extern "C":
     fn __c_strlen(s: ptr[uint8]) -> int
     fn __c_free(p: ptr[uint8])
     fn __c_pat_fs_lstat(path: str, out: ptr[int]) -> int
-    fn __c_pat_fs_list(path: str, out: ptr[int]) -> int
-    fn __c_pat_fs_remove(path: str) -> int
+    fn __c_pat_fs_list(path: str, n: int, out: ptr[int]) -> int
+    fn __c_pat_fs_remove(path: str, n: int) -> int
 
 def readlink(path: str) -> Result[str, IoError]:
     """A symbolic link's target as stored (Python's `os.readlink`), not
@@ -95,7 +95,7 @@ def __rt_remove(path: str) -> Result[none, IoError]:
     returns: Ok, or the IoError.
     """
     unsafe:
-        var e = __c_pat_fs_remove(path)
+        var e = __c_pat_fs_remove(path, __str_bytes(path))
         if e != 0:
             return Err(__rt_error(path, e))
     return Ok(none)
@@ -109,7 +109,7 @@ def __rt_remove_dir(path: str) -> Result[none, IoError]:
     var names: list[str] = []
     unsafe:
         var out: ptr[int] = alloc(1)
-        var n = __c_pat_fs_list(path, out)
+        var n = __c_pat_fs_list(path, __str_bytes(path), out)
         var addr = out[0]
         out.free()
         if n < 0:
