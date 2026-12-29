@@ -253,7 +253,7 @@ typedef struct Writer {
 } Writer;
 static Writer *g_writers;
 
-#ifdef __APPLE__
+#if defined(__APPLE__) || defined(__FreeBSD__)
 #define DROP_BUFFER(f) ((void)fpurge(f))
 #else
 #include <stdio_ext.h>
@@ -3155,8 +3155,9 @@ int64_t pat_stream_read(int64_t fd, uint8_t *to, int64_t n) {
         ssize_t r = read((int)fd, to, (size_t)n);
         if (r >= 0) return (int64_t)r;
         if (errno == EINTR) continue;
-        if (errno == EIO && is_pty_master((int)fd)) return 0;
-        return -(int64_t)(errno ? errno : EIO);
+        int e = errno ? errno : EIO; /* is_pty_master sets errno */
+        if (e == EIO && is_pty_master((int)fd)) return 0;
+        return -(int64_t)e;
     }
 }
 

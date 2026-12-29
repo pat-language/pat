@@ -559,7 +559,8 @@ fn check(m: &lir::Module, roots: &[&str], there: &HashSet<String>, target: &Free
     // every function reached from the entry points
     let mut reached: Vec<&str> = roots.iter().filter_map(|r| funcs.get_key_value(r).map(|(k, _)| *k)).collect();
     let mut seen: HashSet<&str> = reached.iter().copied().collect();
-    let mut uses: Vec<(Span, String)> = Vec::new();
+    // each use, and whether the program calls it by name there
+    let mut uses: Vec<(Span, bool, String)> = Vec::new();
     let mut unplaced: Vec<String> = Vec::new();
     let mut i = 0;
     while i < reached.len() {
@@ -583,13 +584,14 @@ fn check(m: &lir::Module, roots: &[&str], there: &HashSet<String>, target: &Free
                         let name = t.rsplit('.').next().unwrap_or(t);
                         name.starts_with(char::is_uppercase) || callee.to_lowercase().contains(&name.to_lowercase())
                     });
+                    let named = called.is_some();
                     let what = match callee.trim_end_matches("$pat") {
                         // the system has it, called another way
                         "start_process" if target.sections.contains(&"process") => "std.process (`start_process` with pipes): add `pipes = false`".to_string(),
                         "__start_process_shared" if target.sections.contains(&"process") => "std.process (`start_process` with `cwd`, `env` or `pass_fds`)".to_string(),
                         _ => feature(symbol, module, called, target),
                     };
-                    uses.push((*span, what));
+                    uses.push((*span, named, what));
                 }
             } else if bad(callee) {
                 unplaced.push(feature(callee, library(f).and_then(|_| library_index_of_file(f.place.file)).map(module_name), None, target));
@@ -601,13 +603,14 @@ fn check(m: &lir::Module, roots: &[&str], there: &HashSet<String>, target: &Free
         unplaced.dedup();
         return if unplaced.is_empty() { Ok(()) } else { Err(says(&unplaced.join(", "))) };
     }
-    uses.sort_by(|a, b| (a.0.file, a.0.line, a.0.col, &a.1).cmp(&(b.0.file, b.0.line, b.0.col, &b.1)));
+    uses.sort_by(|a, b| (a.0.file, a.0.line, !a.1, a.0.col, &a.2).cmp(&(b.0.file, b.0.line, !b.1, b.0.col, &b.2)));
     // one error a line of the source: what a statement makes of the value
-    // (its drop, its next item) leads to the same function
+    // (its drop, its next item, the end of a `with`) leads to the same
+    // function: the call written there says it
     uses.dedup_by(|b, a| (a.0.file, a.0.line) == (b.0.file, b.0.line));
     let lines: Vec<String> = uses
         .iter()
-        .map(|(s, what)| {
+        .map(|(s, _, what)| {
             let place = format!("{}:{}", s.line, s.col);
             match crate::modules::file_name(s.file) {
                 Some(f) => format!("{}:{}: error: {}", f, place, says(what)),
