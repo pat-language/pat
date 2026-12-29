@@ -1,5 +1,5 @@
 # names: bgzf_open tabix_open BgzfReader Tabix
-# calls: fs crypto builtins filename
+# calls: fs crypto builtins names
 """std.bgzf: random access into BGZF files (htslib's blocked gzip:
 `.vcf.gz`, `.bed.gz`, BAM's container) and tabix region queries, in
 every mode. A block is read and inflated by the runtime's

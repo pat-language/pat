@@ -1537,7 +1537,12 @@ The functions over native arrays (spec/types.md, *Native arrays*):
 - `listen(host: str, port: int) -> Result[Listener, IoError]` — bound and
   listening; port 0 picks a free port. A port out of 0 to 65535 is an
   IoError (`listen h:65536: Invalid argument (os error 22)`), here and
-  in `connect` and `tls_connect`
+  in `connect` and `tls_connect`. A host that holds a NUL is refused by
+  every function of std that takes one, before the system or a name
+  server is asked, as they would read another name, the one before the
+  NUL: `connect a\0b:80: host name contained an unexpected NUL byte`, the
+  NUL written `\0` (`listen a\0b:80: ...`; `tls_upgrade`: `tls a\0b:
+  ...`; the host of an `http_request`'s URL: `connect a\0b:80: ...`)
 - `Listener.accept() -> Future[Conn]`, `Listener.port() -> int`,
   `Listener.close()`
 - `connect(host: str, port: int) -> Future[Conn]`
@@ -1906,7 +1911,9 @@ runtime's C functions).
   thread that does not own the `Process` interrupts it)
 - `getuid() -> int` — this process's real user id (Python's
   `os.getuid`); compare it with `Conn.peer_uid()` (std.net)
-- `env_var(name: str) -> Option[str]` — an environment variable
+- `env_var(name: str) -> Option[str]` — an environment variable; `None`
+  when it is not set, and for a name that holds a NUL (no variable has
+  one)
 - `set_env(name: str, value: str)`, `unset_env(name: str)` — set or remove an environment variable of
   this process: `env_var` reads it, and the children started from then
   on inherit it (`start_process`'s `env` sets one for a single child).

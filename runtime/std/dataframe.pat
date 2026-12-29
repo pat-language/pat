@@ -1,5 +1,5 @@
 # names: DataFrame Column DfExpr column lit_i lit_f lit_s lit_b read_df read_table write_df default_na_values
-# calls: csv stats filename
+# calls: csv stats names
 """std.dataframe: columnar data frames (phase 1: eager, CSV, in memory).
 
 A `DataFrame` is named columns of equal length (R's data.frame shape,

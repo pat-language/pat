@@ -293,8 +293,8 @@ def main() throws IoError:
 - `open`, `read_file` return a `Result`: `?` needs the function to
   declare `throws IoError` (as `main() throws IoError:`), or take the
   value with `.unwrap()`, `.expect("msg")` or `.unwrap_or(default)`.
-- A path that holds a NUL (`"a\0b"`) is refused by every function of std:
-  an `IoError`, and `exists` is false.
+- A path or a host that holds a NUL (`"a\0b"`) is refused by every
+  function of std: an `IoError`, and `exists` is false.
 - `print` writes stdout, `eprint` stderr (stdout is flushed first).
   `write_file(path, text)?` writes a file; `argv()` gives the arguments.
 - To write piece by piece: `with var f = open(path, "w"):` and

@@ -1,7 +1,7 @@
 # names: start_process run_process env_var set_env unset_env interrupt_process getuid pipe fdopen close_fd Process ProcessOutput
 # names: poll_fds read_fd read_fd_bytes write_fd write_fd_bytes set_blocking socketpair open_fd read_at write_at
 # names: listen_unix_fd connect_unix_fd accept_fd exe_path getpid setsid signal_process process_exists
-# calls: fs fmt filename
+# calls: fs fmt names
 """std.process for the compiled modes: child processes on pipes, and the
 environment. A child's stdin, stdout and stderr are `File`s (std.fs):
 `Process.send` writes to its stdin and flushes (a `write` alone stays
@@ -529,8 +529,11 @@ def env_var(name: str) -> Option[str]:
     """An environment variable.
 
     name: its name.
-    returns: its value, or None when it is not set.
+    returns: its value, or None when it is not set (a name that holds a
+        NUL is no variable's).
     """
+    if __name_holds_nul(name):
+        return None
     unsafe:
         var v = __c_getenv(name)
         if v.is_null():

@@ -1,5 +1,5 @@
 # names: http_request http_get HttpResponse
-# calls: tls crypto fmt fs filename
+# calls: tls crypto fmt fs names
 """std.http: an HTTP/1.1 client, in every mode but wasm, over std.net's
 connections (runtime/std/tls.pat): TLS for https://, plain TCP for
 http://. One request per connection (`Connection: close`); a response's
@@ -588,8 +588,9 @@ async def http_request(
         empty: a download of any size in little memory ("": the body is
         read into `body`).
     returns: the response.
-    throws IoError: a bad URL or header, a connection, TLS or HTTP
-        failure, a timeout, or more than `max_redirects` redirects.
+    throws IoError: a bad URL (a host that holds a NUL is one) or
+        header, a connection, TLS or HTTP failure, a timeout, or more
+        than `max_redirects` redirects.
     """
     if not __http_token(method):
         raise IoError(f"http: bad method: {method}")

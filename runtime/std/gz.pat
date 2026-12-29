@@ -1,5 +1,5 @@
 # names: gz_open
-# calls: fs filename
+# calls: fs names
 """std.gzip in Pat (typed MIR, milestone 6) for the compiled modes (the
 interpreter keeps its own, the reference), over zlib: reading gzip, BGZF
 (concatenated gzip members) through zlib's gz functions and plain text

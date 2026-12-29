@@ -1,5 +1,5 @@
 # names: connect listen connect_unix listen_unix Conn Listener
-# calls: fs fmt filename
+# calls: fs fmt names
 """std.net in Pat (typed MIR, milestone 17) for the compiled modes (the
 interpreter keeps its own, the reference; TLS and std.http, the same
 modules in every mode, are runtime/std/tls.pat and http.pat): TCP over
@@ -310,8 +310,11 @@ def __net_listen(host: str, port: int) -> Result[Listener, IoError]:
 
     host: the address.
     port: the port.
-    returns: the Listener, or an IoError.
+    returns: the Listener, or an IoError (a host that holds a NUL is
+        refused, not looked up).
     """
+    if __name_holds_nul(host):
+        return Err(__nul_host_error(f"listen {host}:{port}"))
     var fd = __net_open(host, port, 1)
     if fd < 0:
         return Err(__net_error(f"listen {host}:{port}", -fd))
@@ -372,8 +375,11 @@ async def __net_connect(host: str, port: int) -> Conn throws IoError:
     host: the address.
     port: the port.
     returns: the Conn.
-    throws IoError: the connection failed.
+    throws IoError: the connection failed, or the host holds a NUL (it is
+        refused, not looked up).
     """
+    if __name_holds_nul(host):
+        raise __nul_host_error(f"connect {host}:{port}")
     var fd = __net_open(host, port, 0)
     if fd < 0:
         raise __net_error(f"connect {host}:{port}", -fd)

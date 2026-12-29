@@ -1,5 +1,5 @@
 # names: LineReader line_reader ByteReader byte_reader byte_ranges LineIndex index_lines scan_floats scan_values
-# calls: fs builtins filename
+# calls: fs builtins names
 """std.table: a delimited table's lines read fast, in every mode.
 
 A `LineReader` gives the lines that start in a byte range of a file,

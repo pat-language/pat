@@ -1,5 +1,5 @@
 # names: readlink glob remove_tree
-# calls: fs filename
+# calls: fs names
 """std.fs's `readlink`, `glob` and `remove_tree`: the same pat in the
 interpreter and every compiled mode, `readlink` and `remove_tree` over
 the C runtime (`pat_fs_readlink`; `pat_fs_lstat`, `pat_fs_list`,

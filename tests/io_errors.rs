@@ -364,3 +364,25 @@ fn a_frame_or_a_figure_whose_name_holds_a_nul() {
         assert_eq!((String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr)), (want.as_str().into(), "".into()), "{}", mode);
     }
 }
+
+/// A host's name that holds a NUL is refused by every function of std that
+/// takes one, where the name before the NUL has a listener: `connect`,
+/// `tls_connect`, the host of a URL and of a redirect, `tls_upgrade` (which
+/// closes the connection), `listen` and `tls_listen`. `env_var` of such a
+/// name is None.
+#[test]
+fn a_host_that_holds_a_nul() {
+    let dir = Dir::new("nul_hosts", &data("nul_hosts.pat"));
+    let mut want = String::new();
+    for what in "connect HOST:PORT|connect HOST:PORT|connect HOST:PORT|connect HOST:PORT|connect ::1\\0:PORT|connect HOST:80|tls HOST|+0|listen HOST:0|\
+                 listen HOST:0|connect HOST:9"
+        .split('|')
+    {
+        want += &match what.strip_prefix('+') {
+            Some(line) => format!("{}\n", line),
+            None => format!("{}: host name contained an unexpected NUL byte\n", what.replace("HOST", "127.0.0.1\\0.example")),
+        };
+    }
+    want += "Some(set) None None\n";
+    check(&dir, (&want, "", true), |_| ());
+}

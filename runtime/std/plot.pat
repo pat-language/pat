@@ -1,5 +1,5 @@
 # names: Figure Axes Layer colormap pcoa_from_dist
-# calls: stats filename
+# calls: stats names
 """std.plot: scientific graphs in pure pat, written as SVG, PNG or PDF.
 
 A `Figure` holds `Axes`; an axes holds `Layer`s (line, scatter, bars,

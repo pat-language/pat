@@ -605,6 +605,9 @@ fn invalid_port() -> std::io::Error {
 
 /// A connected, non-blocking stream to host:port.
 fn tcp_connect(host: &str, port: i64) -> InterpResult<std::net::TcpStream> {
+    if let Some(text) = super::builtins::nul_host_err(&format!("connect {}:{}", host, port)) {
+        return Err(io_error(&text));
+    }
     let Some(port16) = port_of(port) else {
         return Err(io_error(&format!("connect {}:{}: {}", host, port, invalid_port())));
     };
@@ -630,6 +633,9 @@ pub(crate) fn bi_listen(_interp: &mut Interp, args: Vec<Value>) -> InterpResult<
     let [Value::Str(h), Value::Int(p)] = args.as_slice() else {
         return Err(type_error("listen(host: str, port: int)".to_string()));
     };
+    if let Some(text) = super::builtins::nul_host_err(&format!("listen {}:{}", h, p)) {
+        return Ok(enum_val("Result", "Err", vec![exception("IoError", &text)]));
+    }
     let Some(port16) = port_of(*p) else {
         return Ok(enum_val("Result", "Err", vec![exception("IoError", &format!("listen {}:{}: {}", h, p, invalid_port()))]));
     };

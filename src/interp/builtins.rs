@@ -98,11 +98,22 @@ fn fs_err(what: &str, path: &str, e: std::io::Error) -> String {
 }
 
 /// The IoError text that refuses a file's name for the NUL it holds, None
-/// for another name (the runtime library's `__nul_error`): the NUL is
-/// written `\0`.
+/// for another name (the runtime library's `__nul_error`, names.pat): the
+/// NUL is written `\0`.
 pub(crate) fn nul_err(what: &str, path: &str) -> Option<String> {
     let sep = if what.is_empty() { "" } else { " " };
-    path.contains('\0').then(|| format!("{}{}{}: file name contained an unexpected NUL byte", what, sep, path.replace('\0', "\\0")))
+    nul_refused(&format!("{}{}{}", what, sep, path), "file")
+}
+
+/// The same for a host's name, which `what` holds (`connect host:80`;
+/// `__nul_host_error`).
+pub(crate) fn nul_host_err(what: &str) -> Option<String> {
+    nul_refused(what, "host")
+}
+
+/// `what` refused for the NUL it holds in the name of a `kind`, or None.
+fn nul_refused(what: &str, kind: &str) -> Option<String> {
+    what.contains('\0').then(|| format!("{}: {} name contained an unexpected NUL byte", what.replace('\0', "\\0"), kind))
 }
 
 /// Ok(v), or Err(IoError(msg)): a std.fs function's result.

@@ -1,5 +1,5 @@
 # names: read_parquet write_parquet
-# calls: dataframe filename
+# calls: dataframe names
 """Parquet I/O for std.dataframe, via the Arrow C Data Interface.
 
 `read_parquet(path)` reads a parquet file into a DataFrame: the parquet

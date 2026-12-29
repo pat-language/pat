@@ -1,5 +1,5 @@
 # names: tls_connect tls_upgrade tls_listen TlsConn TlsListener
-# calls: net fmt filename
+# calls: net fmt names
 """std.net's TLS connections, in every mode but wasm: mbedTLS
 (runtime/vendor/mbedtls) over a non-blocking socket, through the C
 functions of runtime/c/tls.c. The interpreter runs this same module over
@@ -326,8 +326,11 @@ def __tls_open(
     ca_file: a PEM file of CAs trusted besides the system's ("": none).
     deadline: a perf_counter() time to give up at (negative: none).
     returns: the connection.
-    throws IoError: the connection or its handshake failed.
+    throws IoError: the connection or its handshake failed, or the host
+        holds a NUL (it is refused, not looked up).
     """
+    if __name_holds_nul(host):
+        raise __nul_host_error(f"connect {host}:{port}")
     if tls and __name_holds_nul(ca_file):
         raise __nul_error(f"tls {host}:{port}: cannot read the CA file", ca_file)
     var fd = 0
@@ -371,7 +374,7 @@ def tls_connect(host: str, port: int, ca_file: str = "") -> Future[TlsConn] thro
     returns: the future connection.
     throws IoError: never at the call (the future raises it: the
         connection, or its handshake, failed — `tls example.org:443:
-        certificate verify failed: ...`).
+        certificate verify failed: ...`; or the host holds a NUL).
     """
     return __tls_connect(host, port, ca_file)
 
@@ -386,9 +389,11 @@ async def __tls_upgrade(fd: int, host: str, ca_file: str, timeout: float) -> Tls
     returns: the connection.
     throws IoError: the handshake failed, or timed out.
     """
-    if __name_holds_nul(ca_file):
+    if __name_holds_nul(host) or __name_holds_nul(ca_file):
         unsafe:
             __c_close(int32(fd))
+        if __name_holds_nul(host):
+            raise __nul_host_error(f"tls {host}")
         raise __nul_error(f"tls {host}: cannot read the CA file", ca_file)
     var h = 0
     unsafe:
@@ -436,9 +441,11 @@ def tls_listen(host: str, port: int, cert_file: str, key_file: str) -> Result[Tl
     port: the port (0: any free port).
     cert_file: the certificate chain, PEM (the server's first).
     key_file: its private key, PEM.
-    returns: the listener, or an IoError (a socket's, or a file that
-        does not read).
+    returns: the listener, or an IoError (a socket's, a file that does
+        not read, or a host that holds a NUL).
     """
+    if __name_holds_nul(host):
+        return Err(__nul_host_error(f"listen {host}:{port}"))
     if __name_holds_nul(cert_file):
         return Err(__nul_error("tls_listen: cannot read the certificate", cert_file))
     if __name_holds_nul(key_file):

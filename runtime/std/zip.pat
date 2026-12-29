@@ -1,5 +1,5 @@
 # names: zip_open ZipReader ZipEntry ZipEntryReader
-# calls: fs filename
+# calls: fs names
 """std.zip: reading zip archives (Python's `zipfile.ZipFile` for
 reading), in every mode. The archive is read in place with `pread`: its
 central directory once, at `zip_open`, then each entry's bytes when they
