@@ -1,0 +1,56 @@
+URLs refused
+http: a space or a control character in the URL: http://127.0.0.1:PORT/a HTTP/1.1\r\nX-Added: yes\r\nX: 
+http: a space or a control character in the URL: http://127.0.0.1:PORT/a\nX-Added: yes
+http: a space or a control character in the URL: http://127.0.0.1:PORT/a b
+http: a space or a control character in the URL: http://127.0.0.1:PORT/a?b\0c
+http: a space or a control character in the URL: http://127.0.0.1:PORT/a\tb
+http: a space or a control character in the URL: http://127.0.0.1:PORT/a\x1b\x7f
+http: a space or a control character in the URL: http://127.0.0.1:PORT/a#b c
+http: a space or a control character in the URL: http://127.0.0.1:PORT/é\r
+http: a space or a control character in the URL: http://127.0.0.1:PORT /
+http: a space or a control character in the URL: http://127.0.0.1:PORT\r\nX: y/
+http: a space or a control character in the URL: http://a b:PORT/
+http: a space or a control character in the URL:  http://127.0.0.1:PORT/
+http: a space or a control character in the URL: http://[::1\n]/
+http: a space or a control character in the URL: http://127.0.0.1:PORT/a b
+headers and methods refused
+http: a line break in the header X-V
+http: a line break in the header X-V
+http: a line break in the header X-V
+http: a control character in the header X-V
+http: a control character in the header X-V
+http: a control character in the header X-V
+http: a control character in the header X-V
+http: a control character in the header Host
+http: a control character in the header Content-Length
+http: a control character in the header Connection
+http: a control character in the header User-Agent
+http: a control character in the header Accept
+http: bad header name: X\r\nY
+http: bad header name: X\0Y
+http: bad header name: X Y
+http: bad header name: X:
+http: bad header name: 
+http: bad header name: É
+http: bad method: GET / HTTP/1.1\r\nX: y\r\n\r\nGET
+http: bad method: GE\0T
+http: bad method: G T
+http: bad method: 
+http: bad method: GET\n
+sent
+  got GET /a%20b?q=%0D%0A&r=é+1 HTTP/1.1\r\nHost: 127.0.0.1:PORT\r\nUser-Agent: pat\r\nAccept: */*\r\nConnection: close\r\n\r\n
+200
+  got GET /?q=/x HTTP/1.1\r\nHost: 127.0.0.1:PORT\r\nUser-Agent: pat\r\nAccept: */*\r\nConnection: close\r\n\r\n
+200
+  got GET / HTTP/1.1\r\nUser-Agent: pat\r\nAccept: */*\r\nX-V: a\tb c\r\nX-U: é\r\nHost: other\r\nConnection: close\r\n\r\n
+200
+redirects
+  got GET /first HTTP/1.1\r\nHost: 127.0.0.1:PORT\r\nUser-Agent: pat\r\nAccept: */*\r\nConnection: close\r\n\r\n
+http: a space or a control character in the URL: http://127.0.0.1:PORT/x\rX-Added: yes
+  got GET /first HTTP/1.1\r\nHost: 127.0.0.1:PORT\r\nUser-Agent: pat\r\nAccept: */*\r\nConnection: close\r\n\r\n
+http: a space or a control character in the URL: http://127.0.0.1:PORT/x y
+  got GET /first HTTP/1.1\r\nHost: 127.0.0.1:PORT\r\nUser-Agent: pat\r\nAccept: */*\r\nConnection: close\r\n\r\n
+http: a space or a control character in the URL: http://a\0b/
+  got GET /first HTTP/1.1\r\nHost: 127.0.0.1:PORT\r\nUser-Agent: pat\r\nAccept: */*\r\nConnection: close\r\n\r\n
+  got GET /x%20y?é HTTP/1.1\r\nHost: 127.0.0.1:PORT\r\nUser-Agent: pat\r\nAccept: */*\r\nConnection: close\r\n\r\n
+200

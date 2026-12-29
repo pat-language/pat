@@ -368,21 +368,33 @@ fn a_frame_or_a_figure_whose_name_holds_a_nul() {
 /// A host's name that holds a NUL is refused by every function of std that
 /// takes one, where the name before the NUL has a listener: `connect`,
 /// `tls_connect`, the host of a URL and of a redirect, `tls_upgrade` (which
-/// closes the connection), `listen` and `tls_listen`. `env_var` of such a
-/// name is None.
+/// closes the connection), `listen` and `tls_listen`; `http_request` says
+/// it of the whole URL. `env_var` of such a name is None.
 #[test]
 fn a_host_that_holds_a_nul() {
     let dir = Dir::new("nul_hosts", &data("nul_hosts.pat"));
     let mut want = String::new();
-    for what in "connect HOST:PORT|connect HOST:PORT|connect HOST:PORT|connect HOST:PORT|connect ::1\\0:PORT|connect HOST:80|tls HOST|+0|listen HOST:0|\
-                 listen HOST:0|connect HOST:9"
+    for what in "connect HOST:PORT|connect HOST:PORT|+URL http://HOST:PORT/|+URL https://HOST:PORT/|+URL http://[::1\\0]:PORT/|+URL http://HOST/|tls HOST|+0|listen HOST:0|\
+                 listen HOST:0|+URL http://HOST:9/"
         .split('|')
     {
         want += &match what.strip_prefix('+') {
-            Some(line) => format!("{}\n", line),
+            Some(line) => format!("{}\n", line.replace("URL", "http: a space or a control character in the URL:").replace("HOST", "127.0.0.1\\0.example")),
             None => format!("{}: host name contained an unexpected NUL byte\n", what.replace("HOST", "127.0.0.1\\0.example")),
         };
     }
     want += "Some(set) None None\n";
     check(&dir, (&want, "", true), |_| ());
+}
+
+/// A request of std.http has the lines that std.http writes and no other
+/// (tests/data/io/http_lines.pat): a URL, a redirect's too, that holds a
+/// space or a control character, a header's value that holds a control
+/// character other than a tab, a name or a method that is no token are
+/// IoErrors before anything is connected. The server prints what it reads:
+/// a tab, `%20`, bytes above 127, a query are sent as they are.
+#[test]
+fn a_request_has_its_own_lines_alone() {
+    let dir = Dir::new("http_lines", &data("http_lines.pat"));
+    check(&dir, (&data("http_lines.txt"), "", true), |_| ());
 }

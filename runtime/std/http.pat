@@ -78,13 +78,58 @@ class __HttpUrl:
     authority: str
     target: str
 
+def __http_control(b: int) -> bool:
+    """Is a byte a control character? One ends a line of a request, or is
+    read in different ways by different servers.
+
+    b: the byte.
+    returns: true for 0 to 31 and 127 (DEL).
+    """
+    return b < 32 or b == 127
+
+def __http_shown(text: str) -> str:
+    """A text for an error's message: on one line, and whole where a NUL
+    ends one.
+
+    text: it.
+    returns: its control characters written `\\r`, `\\n`, `\\t`, `\\0`,
+        `\\x1b`.
+    """
+    var out = ""
+    var done = 0
+    for i in range(text.byte_len()):
+        var b = int(text.byte(i))
+        if not __http_control(b):
+            continue
+        out += text.byte_slice(done, i)
+        done = i + 1
+        if b == 0:
+            out += "\\0"
+        elif b == 9:
+            out += "\\t"
+        elif b == 10:
+            out += "\\n"
+        elif b == 13:
+            out += "\\r"
+        else:
+            var digits = "0123456789abcdef"
+            out += "\\x" + digits.byte_slice(b // 16, b // 16 + 1) + digits.byte_slice(b % 16, b % 16 + 1)
+    return out + text.byte_slice(done, text.byte_len())
+
 def __http_url(url: str) -> __HttpUrl throws IoError:
-    """Take a URL apart.
+    """Take a URL apart. One that holds a space or a control character is
+    refused whole: the request line and `Host` are made of it, and such a
+    character would end them early.
 
     url: an http:// or https:// URL.
     returns: its parts.
-    throws IoError: another scheme, or no host.
+    throws IoError: a character that a URL does not have, another scheme,
+        or no host.
     """
+    for i in range(url.byte_len()):
+        var b = int(url.byte(i))
+        if b == 32 or __http_control(b):
+            raise IoError(f"http: a space or a control character in the URL: {__http_shown(url)}")
     var tls = url.starts_with("https://")
     if not tls and not url.starts_with("http://"):
         raise IoError(f"http: not an http:// or https:// URL: {url}")
@@ -217,15 +262,19 @@ def __http_head(
     length: the body's length (-1: no body and no Content-Length).
     returns: the text, through the blank line.
     throws IoError: a header name that is not a token, or a value with
-        a line break.
+        a control character other than a tab (RFC 9110, section 5.5).
     """
     var mine: set[str] = set()
     for name in headers.keys():
         if not __http_token(name):
-            raise IoError(f"http: bad header name: {name}")
+            raise IoError(f"http: bad header name: {__http_shown(name)}")
         var v = headers[name]
         if v.contains("\r") or v.contains("\n"):
             raise IoError(f"http: a line break in the header {name}")
+        for i in range(v.byte_len()):
+            var b = int(v.byte(i))
+            if b != 9 and __http_control(b):
+                raise IoError(f"http: a control character in the header {name}")
         mine.add(name.lower())
     var out = f"{method} {u.target} HTTP/1.1\r\n"
     if "host" not in mine:
@@ -588,12 +637,12 @@ async def http_request(
         empty: a download of any size in little memory ("": the body is
         read into `body`).
     returns: the response.
-    throws IoError: a bad URL (a host that holds a NUL is one) or
-        header, a connection, TLS or HTTP failure, a timeout, or more
-        than `max_redirects` redirects.
+    throws IoError: a bad URL (one with a space or a control character,
+        a redirect's too) or header, a connection, TLS or HTTP failure, a
+        timeout, or more than `max_redirects` redirects.
     """
     if not __http_token(method):
-        raise IoError(f"http: bad method: {method}")
+        raise IoError(f"http: bad method: {__http_shown(method)}")
     var all: list[uint8] = encode_utf8(body)
     for b in body_bytes:
         all.append(b)

@@ -1542,7 +1542,7 @@ The functions over native arrays (spec/types.md, *Native arrays*):
   server is asked, as they would read another name, the one before the
   NUL: `connect a\0b:80: host name contained an unexpected NUL byte`, the
   NUL written `\0` (`listen a\0b:80: ...`; `tls_upgrade`: `tls a\0b:
-  ...`; the host of an `http_request`'s URL: `connect a\0b:80: ...`)
+  ...`; an `http_request`'s URL: std.http)
 - `Listener.accept() -> Future[Conn]`, `Listener.port() -> int`,
   `Listener.close()`
 - `connect(host: str, port: int) -> Future[Conn]`
@@ -1683,12 +1683,18 @@ close`).
   - `url`: `http://host[:port]/path?query` or `https://...`; an IPv6
     address in brackets. A fragment is not sent. Credentials in the URL
     (`user:pass@`) are an IoError: send an `Authorization` header
-    (`"Basic " + b64encode(...)`, `"Bearer " + token`).
+    (`"Basic " + b64encode(...)`, `"Bearer " + token`). A URL that holds a
+    space or a control character (bytes 0 to 31, and 127), a redirect's
+    `Location` too, is an IoError before anything is sent, as such a
+    character would end the request line and start one of its own: `http: a
+    space or a control character in the URL: http://h/a\r\nX: y`. Write a
+    space `%20`. Other characters are sent as they are, in UTF-8.
   - `headers`: fields to send; each replaces the default of its name
     (case ignored): `Host`, `User-Agent: pat`, `Accept: */*`,
     `Content-Length` (sent when there is a body, or for POST, PUT and
     PATCH), `Connection: close`. A name that is not a token, or a value
-    holding a line break, is an IoError.
+    holding a line break, a NUL or another control character than a tab, is
+    an IoError.
   - The body is `body`'s UTF-8 bytes followed by `body_bytes`: give one
     of them. A JSON body: `body = json_dumps(v)`, `headers =
     {"Content-Type": "application/json"}`.
