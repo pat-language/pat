@@ -333,18 +333,96 @@ pub enum TypeKind {
 /// A File's reader: a file's own buffer, or standard input's (`stdin()`:
 /// the process's one buffer, which `read_line` reads too).
 pub enum FileReader {
-    Disk(std::io::BufReader<std::fs::File>),
+    Disk(DiskReader),
     Stdin,
     /// no stream: a child's started with `pipes = false`
     NoPipe,
 }
 
+/// A descriptor's bytes as pat_stream_read (runtime/c/platform.c) gives
+/// them: a failed read is an error, and a pty's master ends when its other
+/// side is closed (EIO on Linux).
+pub struct Source(std::fs::File);
+
+impl std::io::Read for Source {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        match self.0.read(buf) {
+            Err(e) if e.raw_os_error() == Some(5) && is_pty_master(&self.0) => Ok(0),
+            r => r,
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn is_pty_master(f: &std::fs::File) -> bool {
+    use std::os::unix::io::AsRawFd;
+    extern "C" {
+        fn ioctl(fd: std::ffi::c_int, request: std::ffi::c_ulong, ...) -> std::ffi::c_int;
+    }
+    const TIOCGPTN: std::ffi::c_ulong = 0x8004_5430;
+    let mut number: std::ffi::c_uint = 0;
+    unsafe { ioctl(f.as_raw_fd(), TIOCGPTN, &mut number as *mut std::ffi::c_uint) == 0 }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn is_pty_master(_f: &std::fs::File) -> bool {
+    false
+}
+
+/// An open file: its buffer, and the bytes a failed read had already taken
+/// from it, which the next read gives first.
+pub struct DiskReader {
+    from: std::io::BufReader<Source>,
+    held: Vec<u8>,
+}
+
+/// What `DiskReader::held` is, for standard input.
+static STDIN_HELD: std::sync::Mutex<Vec<u8>> = std::sync::Mutex::new(Vec::new());
+
+/// Add `held` and what `read` gives to `buf`; when it fails, what it gave
+/// stays in `held`.
+fn read_held(held: &mut Vec<u8>, buf: &mut Vec<u8>, read: impl FnOnce(&mut Vec<u8>) -> std::io::Result<usize>) -> std::io::Result<usize> {
+    read(held)?;
+    let n = held.len();
+    buf.append(held);
+    Ok(n)
+}
+
+/// `read_held` up to a delimiter, which `held` may have already (it was
+/// taken for the end).
+fn read_held_until(held: &mut Vec<u8>, buf: &mut Vec<u8>, delim: u8, read: impl FnOnce(&mut Vec<u8>) -> std::io::Result<usize>) -> std::io::Result<usize> {
+    if let Some(at) = held.iter().position(|b| *b == delim) {
+        buf.extend(held.drain(..=at));
+        return Ok(at + 1);
+    }
+    read_held(held, buf, read)
+}
+
+/// A read of standard input, given its `held`. Rust gives a descriptor 0 that is not
+/// open for reading as empty: a read of no byte tells it from the end.
+fn read_stdin(read: impl FnOnce(&mut std::io::StdinLock, &mut Vec<u8>) -> std::io::Result<usize>) -> std::io::Result<usize> {
+    extern "C" {
+        #[link_name = "read"]
+        fn read_fd(fd: std::ffi::c_int, to: *mut u8, n: usize) -> isize;
+    }
+    let mut held = STDIN_HELD.lock().unwrap_or_else(|e| e.into_inner());
+    let n = read(&mut std::io::stdin().lock(), &mut held)?;
+    if n == 0 && unsafe { read_fd(0, [0u8; 1].as_mut_ptr(), 0) } < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(n)
+}
+
 impl FileReader {
+    pub fn disk(f: std::fs::File) -> FileReader {
+        FileReader::Disk(DiskReader { from: std::io::BufReader::new(Source(f)), held: Vec::new() })
+    }
+
     pub fn read_until(&mut self, delim: u8, buf: &mut Vec<u8>) -> std::io::Result<usize> {
         use std::io::BufRead;
         match self {
-            FileReader::Disk(r) => r.read_until(delim, buf),
-            FileReader::Stdin => std::io::stdin().lock().read_until(delim, buf),
+            FileReader::Disk(r) => read_held_until(&mut r.held, buf, delim, |to| r.from.read_until(delim, to)),
+            FileReader::Stdin => read_stdin(|f, held| read_held_until(held, buf, delim, |to| f.read_until(delim, to))),
             FileReader::NoPipe => Ok(0),
         }
     }
@@ -352,8 +430,8 @@ impl FileReader {
     pub fn read_to_end(&mut self, buf: &mut Vec<u8>) -> std::io::Result<usize> {
         use std::io::Read;
         match self {
-            FileReader::Disk(r) => r.read_to_end(buf),
-            FileReader::Stdin => std::io::stdin().lock().read_to_end(buf),
+            FileReader::Disk(r) => read_held(&mut r.held, buf, |to| r.from.read_to_end(to)),
+            FileReader::Stdin => read_stdin(|f, held| read_held(held, buf, |to| f.read_to_end(to))),
             FileReader::NoPipe => Ok(0),
         }
     }
@@ -361,9 +439,18 @@ impl FileReader {
     pub fn write_all(&mut self, b: &[u8]) -> std::io::Result<()> {
         use std::io::Write;
         match self {
-            FileReader::Disk(r) => r.get_mut().write_all(b),
+            FileReader::Disk(r) => r.from.get_mut().0.write_all(b),
             FileReader::Stdin => Err(std::io::Error::new(std::io::ErrorKind::Other, "standard input is not writable")),
             FileReader::NoPipe => Err(std::io::Error::new(std::io::ErrorKind::Other, "no pipe")),
+        }
+    }
+
+    /// The descriptor (0 for standard input).
+    pub fn descriptor(&self) -> i32 {
+        use std::os::unix::io::AsRawFd;
+        match self {
+            FileReader::Disk(r) => r.from.get_ref().0.as_raw_fd(),
+            _ => 0,
         }
     }
 }

@@ -25,7 +25,6 @@ extern "C":
     fn __c_fflush(f: ptr[uint8]) -> int32
     fn __c_pat_files_settle()
     fn __c_fileno(f: ptr[uint8]) -> int32
-    fn __c_read(fd: int32, buf: ptr[uint8], n: int) -> int
     fn __c_fwrite(buf: ptr[uint8], size: int, n: int, f: ptr[uint8]) -> int
     fn __c_setvbuf(f: ptr[uint8], buf: ptr[uint8], mode: int32, size: int) -> int32
     fn __c_memchr(s: ptr[uint8], c: int32, n: int) -> ptr[uint8]
@@ -301,7 +300,9 @@ def __next_line(d: ptr[int]) -> int:
     it starts at the buffer's byte d[6].
 
     d: the reader's words.
-    returns: the line's length in bytes, -1 at the end of the file.
+    returns: the line's length in bytes, -1 at the end of the file, and
+        when a read failed (d[8] is its errno): the bytes read since the
+        last newline stay in the buffer, for a later read.
     """
     unsafe:
         var scanned = d[3]
@@ -319,7 +320,7 @@ def __next_line(d: ptr[int]) -> int:
             # what is scanned stays scanned once the buffer moves
             scanned = d[4] - d[3]
             if __fill(d) == 0:
-                if d[3] == d[4]:
+                if d[3] == d[4] or d[8] != 0:
                     return -1
                 d[6] = d[3]
                 d[3] = d[4]
@@ -344,8 +345,8 @@ def __line_or_error(d: ptr[int], what: str) -> Result[str, IoError]:
 
     d: the reader's words.
     what: how the error's text starts.
-    returns: the line, or the IoError of a read that failed after the
-        last whole line.
+    returns: the line, or the IoError of a read that failed before its
+        end.
     """
     unsafe:
         var n = __next_line(d)
@@ -355,22 +356,6 @@ def __line_or_error(d: ptr[int], what: str) -> Result[str, IoError]:
             return Ok("")
         var buf: ptr[uint8] = ptr_at(d[1])
         return Ok(__str_make_lossy(buf.offset(d[6]), n))
-
-def __read_all(f: ptr[uint8]) -> str:
-    """The rest of a stream as one string.
-
-    f: the stream (nothing read from it yet).
-    returns: the text.
-    """
-    unsafe:
-        var d = __read_words(int(__c_fileno(f)))
-        while __fill(d) > 0:
-            pass
-        var buf: ptr[uint8] = ptr_at(d[1])
-        var s = __str_make_lossy(buf, d[4])
-        buf.free()
-        d.free()
-        return s
 
 def __file_of(f: ptr[uint8]) -> File:
     """A File over a stream: writes through the stream's 64 KiB buffer
@@ -428,6 +413,11 @@ def __fs_read_file(path: str) -> Result[str, IoError]:
         __c_pat_fclose(f)
         var buf: ptr[uint8] = ptr_at(d[1])
         var n = d[4]
+        if d[8] != 0:
+            var e = d[8]
+            buf.free()
+            d.free()
+            return Err(__fs_error("read", path, e))
         if __c_pat_utf8_valid(buf, n) == 0:
             buf.free()
             d.free()
@@ -455,6 +445,11 @@ def __fs_read_bytes(path: str) -> Result[list[uint8], IoError]:
         __c_pat_fclose(f)
         var buf: ptr[uint8] = ptr_at(d[1])
         var n = d[4]
+        if d[8] != 0:
+            var e = d[8]
+            buf.free()
+            d.free()
+            return Err(__fs_error("read", path, e))
         var out: list[uint8] = __list_new()
         __list_reserve(out, n)
         for i in range(n):
@@ -476,16 +471,19 @@ def __fs_read_head(path: str, n: int) -> Result[list[uint8], IoError]:
         if fr < 0:
             return Err(__fs_error("read", path, -fr))
         var f: ptr[uint8] = ptr_at(fr)
-        var fd = __c_fileno(f)
+        var fd = int(__c_fileno(f))
         var want = n if n > 0 else 0
         var buf: ptr[uint8] = alloc(want + 1)
         var got = 0
-        while got < want:
-            var r = __c_read(fd, buf.offset(got), want - got)
-            if r <= 0:
-                break
-            got += r
+        var r = 1
+        while got < want and r > 0:
+            r = __c_pat_stream_read(fd, buf.offset(got), want - got)
+            if r > 0:
+                got += r
         __c_pat_fclose(f)
+        if r < 0:
+            buf.free()
+            return Err(__fs_error("read", path, -r))
         var out: list[uint8] = __list_new()
         __list_reserve(out, got)
         for i in range(got):

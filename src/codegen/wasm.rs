@@ -499,7 +499,7 @@ fn feature_of(symbol: &str) -> String {
     let s = symbol.trim_start_matches("pat_");
     if s.starts_with("py_") {
         "std.python".to_string()
-    } else if s.starts_with("gz_") || ["gzopen", "gzbuffer", "gzgets", "gzread", "gzwrite", "gzclose", "compress2", "compressBound", "crc32"].contains(&symbol) {
+    } else if s.starts_with("gz_") || ["gzopen", "gzbuffer", "gzgets", "gzread", "gzwrite", "gzclose", "gzerror", "compress2", "compressBound", "crc32"].contains(&symbol) {
         "std.gzip".to_string()
     } else if s.starts_with("sock_") || ["accept", "recv", "send", "getsockname"].contains(&symbol) {
         "std.net".to_string()
@@ -581,6 +581,7 @@ const LIBRARY_LIBC: &[(&str, Ty, &[Ty])] = &[
     ("dup", Ty::I32, &[Ty::I32]),
     ("gzbuffer", Ty::I32, &[Ty::Ptr, Ty::I32]),
     ("gzread", Ty::I32, &[Ty::Ptr, Ty::Ptr, Ty::I32]),
+    ("gzerror", Ty::Ptr, &[Ty::Ptr, Ty::Ptr]),
     ("gzwrite", Ty::I32, &[Ty::Ptr, Ty::Ptr, Ty::I32]),
     ("gzclose", Ty::I32, &[Ty::Ptr]),
     ("compressBound", Ty::I32, &[Ty::I32]),

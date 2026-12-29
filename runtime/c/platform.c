@@ -3045,12 +3045,30 @@ int64_t *pat_stdin_cell(void) {
     return &cell;
 }
 
-/* what a File of runtime/std/fs.pat reads next: how many bytes, 0 at the
- * end or after a failed read (a negative number would be its errno,
- * negated) */
+#ifdef __linux__
+#include <sys/ioctl.h>
+/* a pty's master, whose reads give EIO once the program at the other side
+ * has closed it */
+static int is_pty_master(int fd) {
+    unsigned int number;
+    return ioctl(fd, TIOCGPTN, &number) == 0;
+}
+#else
+static int is_pty_master(int fd) { (void)fd; return 0; }
+#endif
+
+/* what a File of runtime/std/fs.pat (and a plain file of std.gzip) reads
+ * next: how many bytes, 0 at the end, or the errno of a failed read,
+ * negated. A read that a signal interrupts starts again; a pty's master
+ * ends when its other side is closed. */
 int64_t pat_stream_read(int64_t fd, uint8_t *to, int64_t n) {
-    ssize_t r = read((int)fd, to, (size_t)n);
-    return r < 0 ? 0 : (int64_t)r;
+    for (;;) {
+        ssize_t r = read((int)fd, to, (size_t)n);
+        if (r >= 0) return (int64_t)r;
+        if (errno == EINTR) continue;
+        if (errno == EIO && is_pty_master((int)fd)) return 0;
+        return -(int64_t)(errno ? errno : EIO);
+    }
 }
 
 
@@ -4972,8 +4990,8 @@ static void proc_kill_reap(int64_t pid, int group) {
  * and out[4] its stderr. A child that stops reading its input has the
  * rest dropped (Python's communicate). 0; -1 when the time limit
  * expired: the child (its group) is killed with SIGKILL and reaped, and
- * nothing is returned; or the errno of a failed poll (the child killed
- * too). */
+ * nothing is returned; or the errno of a failed poll or read (the child
+ * killed too). */
 int64_t pat_proc_communicate(int64_t pid, const int64_t *io, int64_t *out) {
     int fds[3] = {(int)io[0], (int)io[1], (int)io[2]};
     const char *in = (const char *)(intptr_t)io[3];
@@ -5030,12 +5048,15 @@ int64_t pat_proc_communicate(int64_t pid, const int64_t *io, int64_t *out) {
                 ssize_t got = read(fds[i], chunk, sizeof chunk);
                 if (got > 0) {
                     proc_buf_add(&bufs[i], chunk, (size_t)got);
-                } else if (got == 0 || (errno != EAGAIN && errno != EINTR)) {
+                } else if (got == 0) {
                     close(fds[i]);
                     fds[i] = -1;
+                } else if (errno != EAGAIN && errno != EINTR) {
+                    err = errno;
                 }
             }
         }
+        if (err) break;
     }
     for (int i = 0; i < 3; i++)
         if (fds[i] >= 0) close(fds[i]);
@@ -5406,8 +5427,10 @@ int64_t pat_fs_list(const char *path, int64_t *out) {
     if (!d) return -(errno ? errno : 1);
     size_t cap = 4096, n = 0;
     char *buf = (char *)malloc(cap);
-    struct dirent *e;
-    while ((e = readdir(d)) != NULL) {
+    for (;;) {
+        errno = 0;
+        struct dirent *e = readdir(d);
+        if (!e) break;
         const char *s = e->d_name;
         if (s[0] == '.' && (s[1] == 0 || (s[1] == '.' && s[2] == 0))) continue;
         size_t k = strlen(s) + 1;
@@ -5418,7 +5441,12 @@ int64_t pat_fs_list(const char *path, int64_t *out) {
         memcpy(buf + n, s, k);
         n += k;
     }
+    int failed = errno;
     closedir(d);
+    if (failed) {
+        free(buf);
+        return -(int64_t)failed;
+    }
     out[0] = (int64_t)(intptr_t)buf;
     return (int64_t)n;
 }

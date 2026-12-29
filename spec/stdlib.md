@@ -343,7 +343,9 @@ sqrt` is allowed and redundant); a program's own definition of the name
   empty lines included, and ends at the end of input, where a loop on
   `read_line` cannot tell an empty line from the end. It reads the
   buffer `read_line` reads, so the two mix; its `close()` closes
-  standard input, and dropping it does not
+  standard input, and dropping it does not. A read that fails is
+  `read_line`'s `Err` (`read stdin: Input/output error (os error 5)`) and
+  a panic in the loop, as [a `File`'s](#stdfs)
 - `exit(code: int) -> Never` — end the program at once with that exit status,
   from any function: stdout, stderr and open files are flushed first; no
   `finally` block and no drop runs (C's `exit`, Python's `os._exit`
@@ -758,6 +760,17 @@ number is the system's (WASI's own on wasm).
   - `next(var self) -> Option[str]` — the next line without its
     newline, `None` at the end: a `File` is an iterator, and `for line
     in f` reads one line a pass (a file of any size in constant memory)
+  - a read that fails (a disk that goes away, a descriptor open for
+    writing) is the `Err` of `read_line`, `lines` and `read`, the
+    system's reason alone (`Input/output error (os error 5)`), and a
+    panic in `for line in f` and a comprehension, which have no other way
+    to say it (`RuntimeError: Input/output error (os error 5)`). What was
+    read before it and not given yet, the start of a line included, stays
+    for the next call, which reads again. The same holds of standard
+    input, of a child's output and of the readers over a file: std.gzip,
+    std.bgzf, `csv_reader`, std.table, std.zip. A read that a signal
+    interrupts goes on, and a terminal whose program has gone (a pty's
+    master) is at its end
   - `fileno(self) -> int` — the descriptor under the file (Python's
     `f.fileno()`), for a `poll` loop or a child's `pass_fds`; `0` for
     `stdin()`, and `fdopen(fd).fileno() == fd`. The `File` still owns
@@ -1173,6 +1186,11 @@ zlib 1.3.1 vendored in runtime/vendor/zlib).
   - `lines(self) -> Result[list[str], IoError]` — the remaining lines
   - `next(var self) -> Option[str]` — the next line, `None` at the end:
     `for line in g` streams the file one line a pass
+  - a read that fails is an error as [a `File`'s](#stdfs), and so is a
+    file that is damaged (`corrupt compressed data`) or that ends inside
+    its compressed data (`truncated compressed data`): the `Err` of
+    `read_line`, `lines` and `read`, a `RuntimeError` panic of `next` and
+    `skip_line`. The lines before the damage are given first
   - Reading in place, for a parser that keeps a few lines of many (a
     FASTQ sampler): the line last read by `next`, `read_line` or
     `skip_line` stays in the read buffer until the next read.
@@ -1217,7 +1235,8 @@ Each block's CRC is checked.
 - `BgzfReader` (closed on drop):
   - `read_line(var self) -> Result[str, IoError]` — without the newline;
     `""` at the end
-  - `next(var self) -> Option[str]` — `for line in r`
+  - `next(var self) -> Option[str]` — `for line in r`; a block that
+    cannot be read, or is damaged, panics with its `IoError`
   - `tell(self) -> int` — the virtual offset of the next unread byte
     (htslib's `bgzf_tell`)
   - `seek(var self, voffset: int) -> Result[none, IoError]` — to a

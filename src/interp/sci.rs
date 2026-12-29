@@ -621,10 +621,10 @@ pub(crate) fn regex_method(name: &str) -> Option<NativeMethod> {
 
 extern "C" {
     fn gzopen(path: *const c_char, mode: *const c_char) -> *mut c_void;
-    fn gzgets(f: *mut c_void, buf: *mut c_char, len: c_int) -> *mut c_char;
     fn gzread(f: *mut c_void, buf: *mut c_void, len: c_uint) -> c_int;
     fn gzwrite(f: *mut c_void, buf: *const c_void, len: c_uint) -> c_int;
     fn gzclose(f: *mut c_void) -> c_int;
+    fn gzerror(f: *mut c_void, number: *mut c_int) -> *const c_char;
     fn compressBound(len: c_ulong) -> c_ulong;
     fn compress2(dest: *mut u8, dest_len: *mut c_ulong, src: *const u8, src_len: c_ulong, level: c_int) -> c_int;
     fn crc32(crc: c_ulong, buf: *const u8, len: c_uint) -> c_ulong;
@@ -642,10 +642,62 @@ pub struct Gz {
 /// Reading (gzip, BGZF or plain text) or writing gzip through zlib's gz
 /// functions, or writing BGZF blocks.
 enum GzState {
-    Read(*mut c_void),
+    Read(GzReader),
     Write(*mut c_void),
     Bgzf(std::fs::File, Vec<u8>),
     Closed,
+}
+
+/// zlib's stream, and what was read of it but not given yet: `buf` from
+/// `at`.
+struct GzReader {
+    g: *mut c_void,
+    buf: Vec<u8>,
+    at: usize,
+}
+
+impl GzReader {
+    /// Read more into the buffer: the bytes read, 0 at the end; or what the
+    /// read failed with, worded as runtime/std/gz.pat's `__gz_failed`.
+    fn fill(&mut self) -> Result<usize, String> {
+        let mut chunk = [0u8; 65536];
+        let n = unsafe { gzread(self.g, chunk.as_mut_ptr() as *mut c_void, chunk.len() as c_uint) };
+        if n > 0 {
+            self.buf.drain(..std::mem::take(&mut self.at));
+            self.buf.extend_from_slice(&chunk[..n as usize]);
+            return Ok(n as usize);
+        }
+        let system = std::io::Error::last_os_error();
+        let mut number: c_int = 0;
+        unsafe { gzerror(self.g, &mut number) };
+        match number {
+            -1 => Err(system.to_string()),
+            -5 => Err("truncated compressed data".to_string()),
+            _ if n < 0 => Err("corrupt compressed data".to_string()),
+            _ => Ok(0),
+        }
+    }
+
+    /// The next line (without its newline, `\n` or `\r\n`); None at the
+    /// end. When a read fails, the bytes before it stay in the buffer.
+    fn line(&mut self) -> Result<Option<Vec<u8>>, String> {
+        let mut scanned = self.at;
+        loop {
+            if let Some(i) = self.buf[scanned..].iter().position(|b| *b == b'\n') {
+                let line = &self.buf[self.at..scanned + i];
+                // a CRLF line ends at its `\r` too
+                let line = line.strip_suffix(b"\r").unwrap_or(line).to_vec();
+                self.at = scanned + i + 1;
+                return Ok(Some(line));
+            }
+            let left = self.buf.len() - self.at;
+            if self.fill()? == 0 {
+                let rest = self.buf.split_off(self.at);
+                return Ok(if rest.is_empty() { None } else { Some(rest) });
+            }
+            scanned = self.at + left;
+        }
+    }
 }
 
 /// One BGZF block (a gzip member whose BC extra field holds its size);
@@ -675,41 +727,13 @@ impl Gz {
     /// marker).
     fn finish(&mut self) -> bool {
         match std::mem::replace(&mut self.state, GzState::Closed) {
-            GzState::Read(g) | GzState::Write(g) => unsafe { gzclose(g) == 0 },
+            GzState::Read(GzReader { g, .. }) | GzState::Write(g) => unsafe { gzclose(g) == 0 },
             GzState::Bgzf(mut f, block) => {
                 let ok = block.is_empty() || bgzf_block(&mut f, &block);
                 bgzf_block(&mut f, &[]) && ok
             }
             GzState::Closed => true,
         }
-    }
-
-    /// The next line (without its newline, `\n` or `\r\n`); None at the end. A NUL in
-    /// the text is a byte of the line: gzgets ends what it read with a
-    /// NUL and stops after a newline, so with the buffer filled with
-    /// newlines beforehand its last NUL is the end of the bytes read.
-    fn line(g: *mut c_void) -> Option<Vec<u8>> {
-        let mut out = Vec::new();
-        let mut chunk = [0u8; 8192];
-        let mut any = false;
-        loop {
-            chunk.fill(b'\n');
-            if unsafe { gzgets(g, chunk.as_mut_ptr() as *mut c_char, chunk.len() as c_int) }.is_null() {
-                break;
-            }
-            any = true;
-            let b = &chunk[..chunk.iter().rposition(|&c| c == 0).unwrap_or(0)];
-            if b.last() == Some(&b'\n') {
-                out.extend_from_slice(&b[..b.len() - 1]);
-                // a CRLF line ends at its `\r` too
-                if out.last() == Some(&b'\r') {
-                    out.pop();
-                }
-                return Some(out);
-            }
-            out.extend_from_slice(b);
-        }
-        if any { Some(out) } else { None }
     }
 }
 
@@ -731,7 +755,7 @@ pub(crate) fn bi_gz_open(_i: &mut Interp, args: Vec<Value>) -> InterpResult<Valu
             if g.is_null() {
                 None
             } else if mode.as_str() == "r" {
-                Some(GzState::Read(g))
+                Some(GzState::Read(GzReader { g, buf: Vec::new(), at: 0 }))
             } else {
                 Some(GzState::Write(g))
             }
@@ -755,33 +779,45 @@ fn gz_of(recv: &Value) -> &RefCell<Gz> {
     }
 }
 
-fn gz_reader(recv: &Value) -> Option<*mut c_void> {
-    match &gz_of(recv).borrow().state {
-        GzState::Read(g) => Some(*g),
-        _ => None,
+/// What `f` does with a GzFile's reader and the line it last gave (None
+/// again after a failed read); a GzFile not open for reading is a fault (a
+/// bug, not bad input).
+fn gz_reading<T>(recv: &Value, f: impl FnOnce(&mut GzReader, &mut Option<Vec<u8>>) -> T) -> InterpResult<T> {
+    let gz = &mut *gz_of(recv).borrow_mut();
+    match &mut gz.state {
+        GzState::Read(r) => {
+            gz.last = None;
+            Ok(f(r, &mut gz.last))
+        }
+        _ => Err(Signal::Panic(exception("RuntimeError", "the file is not open for reading"))),
     }
 }
 
-/// Reading a GzFile not open for reading is a fault (a bug, not bad
-/// input).
-fn not_reading() -> InterpResult<Value> {
-    Err(Signal::Panic(exception("RuntimeError", "the file is not open for reading")))
+/// The next line, kept as the last one.
+fn gz_next_line(recv: &Value) -> InterpResult<Result<Option<Vec<u8>>, String>> {
+    gz_reading(recv, |r, last| {
+        let l = r.line();
+        *last = l.clone().unwrap_or(None);
+        l
+    })
+}
+
+/// A failed read where there is no Result to give it in.
+fn gz_fault(why: String) -> Signal {
+    Signal::Panic(exception("RuntimeError", &why))
 }
 
 pub(crate) fn m_gz_read_line(_i: &mut Interp, recv: Value, _args: Vec<Value>) -> InterpResult<Value> {
-    let Some(g) = gz_reader(&recv) else { return not_reading() };
-    let l = Gz::line(g);
-    gz_of(&recv).borrow_mut().last = l.clone();
-    Ok(ok(str_val(&l.unwrap_or_default())))
+    Ok(match gz_next_line(&recv)? {
+        Ok(l) => ok(str_val(&l.unwrap_or_default())),
+        Err(why) => err("IoError", &why),
+    })
 }
 
 /// `g.skip_line()`: the next line's byte length, -1 at the end.
 pub(crate) fn m_gz_skip_line(_i: &mut Interp, recv: Value, _args: Vec<Value>) -> InterpResult<Value> {
-    let Some(g) = gz_reader(&recv) else { return not_reading() };
-    let l = Gz::line(g);
-    let n = l.as_ref().map(|l| l.len() as i64).unwrap_or(-1);
-    gz_of(&recv).borrow_mut().last = l;
-    Ok(Value::Int(n))
+    let l = gz_next_line(&recv)?.map_err(gz_fault)?;
+    Ok(Value::Int(l.map(|l| l.len() as i64).unwrap_or(-1)))
 }
 
 /// `g.line_byte(i)`: a byte of the line last read.
@@ -829,41 +865,35 @@ pub(crate) fn m_gz_line_text(_i: &mut Interp, recv: Value, _args: Vec<Value>) ->
 
 /// `g.next()`: the next line, None at the end (`for line in g`).
 pub(crate) fn m_gz_next(_i: &mut Interp, recv: Value, _args: Vec<Value>) -> InterpResult<Value> {
-    let Some(g) = gz_reader(&recv) else { return not_reading() };
-    let l = Gz::line(g);
-    gz_of(&recv).borrow_mut().last = l.clone();
-    Ok(match l {
+    Ok(match gz_next_line(&recv)?.map_err(gz_fault)? {
         Some(l) => super::enum_val("Option", "Some", vec![str_val(&l)]),
         None => super::enum_val("Option", "None", vec![]),
     })
 }
 
 pub(crate) fn m_gz_lines(_i: &mut Interp, recv: Value, _args: Vec<Value>) -> InterpResult<Value> {
-    let Some(g) = gz_reader(&recv) else { return not_reading() };
-    gz_of(&recv).borrow_mut().last = None;
-    let mut out = Vec::new();
-    while let Some(l) = Gz::line(g) {
-        out.push(str_val(&l));
-    }
-    Ok(ok(list_val(out)))
+    let lines = gz_reading(&recv, |r, _| {
+        let mut out = Vec::new();
+        while let Some(l) = r.line()? {
+            out.push(str_val(&l));
+        }
+        Ok::<_, String>(out)
+    })?;
+    Ok(match lines {
+        Ok(out) => ok(list_val(out)),
+        Err(why) => err("IoError", &why),
+    })
 }
 
 pub(crate) fn m_gz_read(_i: &mut Interp, recv: Value, _args: Vec<Value>) -> InterpResult<Value> {
-    let Some(g) = gz_reader(&recv) else { return not_reading() };
-    gz_of(&recv).borrow_mut().last = None;
-    let mut out = Vec::new();
-    let mut chunk = vec![0u8; 65536];
-    loop {
-        let n = unsafe { gzread(g, chunk.as_mut_ptr() as *mut c_void, chunk.len() as c_uint) };
-        if n < 0 {
-            return Ok(err("IoError", "corrupt compressed data"));
-        }
-        if n == 0 {
-            break;
-        }
-        out.extend_from_slice(&chunk[..n as usize]);
-    }
-    Ok(ok(str_val(&out)))
+    let rest = gz_reading(&recv, |r, _| {
+        while r.fill()? > 0 {}
+        Ok::<_, String>(r.buf.split_off(r.at))
+    })?;
+    Ok(match rest {
+        Ok(b) => ok(str_val(&b)),
+        Err(why) => err("IoError", &why),
+    })
 }
 
 pub(crate) fn m_gz_write(_i: &mut Interp, recv: Value, args: Vec<Value>) -> InterpResult<Value> {

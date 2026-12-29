@@ -310,9 +310,11 @@ def __bgzf_read_gzi(path: str) -> Result[list[(int, int)], IoError]:
     pairs; none when the file is missing.
 
     path: the index's path.
-    returns: the pairs, in file order, or an IoError when the index is
-        truncated.
+    returns: the pairs, in file order, or an IoError when the index
+        cannot be read or is truncated.
     """
+    if not exists(path):
+        return Ok([])
     match read_bytes(path):
         case Ok(b):
             try:
@@ -327,8 +329,8 @@ def __bgzf_read_gzi(path: str) -> Result[list[(int, int)], IoError]:
                 return Ok(out)
             except IoError as e:
                 return Err(e)
-        case Err(_):
-            return Ok([])
+        case Err(e):
+            return Err(e)
 
 def __bgzf_le(b: list[uint8], at: int, n: int, path: str) -> int throws IoError:
     """A little-endian unsigned integer of n bytes (at most 8) of an

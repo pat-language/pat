@@ -23,7 +23,7 @@ class CsvReader:
 
     def next(var self) -> Option[list[str]]:
         """`for rec in r`: the next record's fields, None at the end (a
-        read error ends the records too).
+        RuntimeError panic when a read fails, as a File's `next`).
 
         returns: the fields.
         """

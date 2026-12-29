@@ -18,11 +18,16 @@ extern "C":
     fn __c_gzread(gz: ptr[uint8], buf: ptr[uint8], n: uint32) -> int32
     fn __c_gzwrite(gz: ptr[uint8], buf: ptr[uint8], n: uint32) -> int32
     fn __c_gzclose(gz: ptr[uint8]) -> int32
+    fn __c_gzerror(gz: ptr[uint8], number: ptr[int32]) -> ptr[uint8]
     fn __c_compressBound(n: int) -> int
     fn __c_compress2(dest: ptr[uint8], dest_len: ptr[int], src: ptr[uint8], n: int, level: int32) -> int32
     fn __c_crc32(crc: int, buf: ptr[uint8], n: uint32) -> int
     fn __c_memchr(s: ptr[uint8], c: int32, n: int) -> ptr[uint8]
     fn __c_memmove(dest: ptr[uint8], src: ptr[uint8], n: int) -> ptr[uint8]
+
+# what a read of compressed data fails with, besides an errno
+GZ_CORRUPT = -1
+GZ_CUT = -2
 
 class GzFile:
     """A gzip or BGZF file: its words are zlib's stream (0 when none; a
@@ -30,7 +35,8 @@ class GzFile:
     plain file), the BGZF stdio stream (0 when none), the BGZF
     block, the block's length, the read buffer and its capacity, the
     first unread byte, the end of the data read, the last line's start,
-    the last line's length (-1 when there is none).
+    the last line's length (-1 when there is none), and what a read
+    failed with, until it is reported (`__gz_failed`).
 
     __d: the address of the words.
     """
@@ -47,12 +53,15 @@ class GzFile:
                 panic("RuntimeError: the file is not open for reading")
             var n = __gz_line(d)
             if n < 0:
+                if d[11] != 0:
+                    return Err(IoError(__gz_failed(d)))
                 return Ok("")
             return Ok(__gz_text(d, n))
 
     def next(var self) -> Option[str]:
         """`for line in g`: the next line without its newline, None at
-        the end (a RuntimeError panic when not reading).
+        the end (a RuntimeError panic when not reading, or when the read
+        fails: a loop has no other way to say it).
 
         returns: the line.
         """
@@ -62,12 +71,14 @@ class GzFile:
                 panic("RuntimeError: the file is not open for reading")
             var n = __gz_line(d)
             if n < 0:
+                if d[11] != 0:
+                    panic("RuntimeError: " + __gz_failed(d))
                 return None
             return Some(__gz_text(d, n))
 
     def skip_line(var self) -> int:
         """The next line passed over without making a string (a RuntimeError
-        panic when not reading).
+        panic when not reading, or when the read fails).
 
         returns: its length in bytes without the newline, -1 at the end.
         """
@@ -75,7 +86,10 @@ class GzFile:
             var d: ptr[int] = ptr_at(self.__d)
             if d[0] == 0 or d[1] == 0:
                 panic("RuntimeError: the file is not open for reading")
-            return __gz_line(d)
+            var n = __gz_line(d)
+            if n < 0 and d[11] != 0:
+                panic("RuntimeError: " + __gz_failed(d))
+            return n
 
     def line_byte(self, i: int) -> uint8:
         """A byte of the line last read (by `next`, `read_line` or
@@ -144,38 +158,28 @@ class GzFile:
                 if n < 0:
                     break
                 out.append(__gz_text(d, n))
+            if d[11] != 0:
+                return Err(IoError(__gz_failed(d)))
             return Ok(out)
 
     def read(self) -> Result[str, IoError]:
         """The rest of the file as one string.
 
-        returns: the text, or an IoError for corrupt data.
+        returns: the text, or an IoError: a read that failed, corrupt or
+            truncated data.
         """
         unsafe:
             var d: ptr[int] = ptr_at(self.__d)
             if d[0] == 0 or d[1] == 0:
                 panic("RuntimeError: the file is not open for reading")
-            # what the read buffer holds first
-            var n = d[8] - d[7]
-            var cap = 65536 + n
-            var buf: ptr[uint8] = alloc(cap)
-            var held: ptr[uint8] = ptr_at(d[5])
-            __c_memcpy(buf, held.offset(d[7]), n)
-            d[7] = d[8]
             d[10] = -1
-            while true:
-                if cap - n < 65536:
-                    buf = buf.resize(cap * 2)
-                    cap = cap * 2
-                var got = __gz_read_into(d, buf.offset(n), 65536)
-                if got < 0:
-                    buf.free()
-                    return Err(IoError("corrupt compressed data"))
-                if got == 0:
-                    break
-                n += got
-            var s = __str_make_lossy(buf, n)
-            buf.free()
+            while __gz_fill(d) > 0:
+                pass
+            if d[11] != 0:
+                return Err(IoError(__gz_failed(d)))
+            var buf: ptr[uint8] = ptr_at(d[5])
+            var s = __str_make_lossy(buf.offset(d[7]), d[8] - d[7])
+            d[7] = d[8]
             return Ok(s)
 
     def write(self, s: str) -> Result[none, IoError]:
@@ -238,7 +242,8 @@ def __gz_line(d: ptr[int]) -> int:
     the last line's.
 
     d: the file's words (reading).
-    returns: the line's length in bytes, -1 at the end.
+    returns: the line's length in bytes, -1 at the end or when a read
+        failed.
     """
     unsafe:
         var n = __gz_scan(d)
@@ -253,7 +258,8 @@ def __gz_scan(d: ptr[int]) -> int:
 
     d: the file's words (reading).
     returns: the line's length in bytes (it starts at the buffer's byte
-        d[9]), -1 at the end.
+        d[9]), -1 at the end, and when a read failed (d[11]): the bytes
+        read since the last newline stay in the buffer.
     """
     unsafe:
         var scanned = d[7]
@@ -271,7 +277,7 @@ def __gz_scan(d: ptr[int]) -> int:
             # what is scanned stays scanned once the buffer moves
             scanned = d[8] - d[7]
             if __gz_fill(d) == 0:
-                if d[7] == d[8]:
+                if d[7] == d[8] or d[11] != 0:
                     return -1
                 d[9] = d[7]
                 d[7] = d[8]
@@ -283,9 +289,12 @@ def __gz_fill(d: ptr[int]) -> int:
     its capacity doubled when less than 64 KB is free.
 
     d: the file's words (reading).
-    returns: the bytes read, 0 at the end (or on corrupt data).
+    returns: the bytes read, 0 at the end, or when a read failed: d[11]
+        then says with what.
     """
     unsafe:
+        if d[11] != 0:
+            return 0
         var buf: ptr[uint8] = ptr_at(d[5])
         var left = d[8] - d[7]
         if d[7] > 0:
@@ -303,23 +312,56 @@ def __gz_fill(d: ptr[int]) -> int:
         return got
 
 def __gz_read_into(d: ptr[int], buf: ptr[uint8], n: int) -> int:
-    """Read up to n bytes: a plain file's with `read(2)`, as File reads
-    (no copy out of zlib's buffer), a compressed one's inflated.
+    """Read up to n bytes: a plain file's as File reads them (no copy out
+    of zlib's buffer), a compressed one's inflated. What a read fails
+    with goes to d[11]: an errno, GZ_CORRUPT or GZ_CUT.
 
     d: the file's words (reading).
     buf: where to.
     n: how many at most.
-    returns: the bytes read, 0 at the end, -1 on an error or corrupt data.
+    returns: the bytes read, 0 at the end, -1 when the read failed.
     """
     unsafe:
         if d[1] == 2:
-            var got = __c_read(__c_fileno(ptr_at(d[0])), buf, n)
-            # on wasm32 (a 32-bit ssize_t) an error reads as more than
-            # was asked for
-            if got < 0 or got > n:
+            var got = __c_pat_stream_read(int(__c_fileno(ptr_at(d[0]))), buf, n)
+            if got < 0:
+                d[11] = -got
                 return -1
             return got
-        return int(__c_gzread(ptr_at(d[0]), buf, uint32(n)))
+        var got = int(__c_gzread(ptr_at(d[0]), buf, uint32(n)))
+        if got > 0:
+            return got
+        # zlib's word on it: Z_ERRNO is the system's error, Z_BUF_ERROR a
+        # file that ends inside its compressed data
+        var e = __c_pat_errno()
+        var number: ptr[int32] = alloc(1)
+        __c_gzerror(ptr_at(d[0]), number)
+        var why = int(number[0])
+        number.free()
+        if why == -1:
+            d[11] = e
+        elif why == -5:
+            d[11] = GZ_CUT
+        elif got < 0:
+            d[11] = GZ_CORRUPT
+        return 0 if d[11] == 0 else -1
+
+def __gz_failed(d: ptr[int]) -> str:
+    """The reason of a failed read, reported once.
+
+    d: the file's words.
+    returns: `Input/output error (os error 5)`, or what is wrong with the
+        compressed data.
+    """
+    unsafe:
+        var e = d[11]
+        d[11] = 0
+        if e == GZ_CORRUPT:
+            return "corrupt compressed data"
+        if e == GZ_CUT:
+            return "truncated compressed data"
+        var m = __c_strerror(int32(e))
+        return f"{__str_make_lossy(m, __c_strlen(m))} (os error {e})"
 
 def __gz_text(d: ptr[int], n: int) -> str:
     """The line `__gz_line` found, as a string.
@@ -428,7 +470,7 @@ def __gz_open(path: str, mode: str) -> Result[GzFile, IoError]:
         panic("TypeError: unknown gz_open mode (\"r\", \"w\" or \"bgzf\")")
     __files_settle()
     unsafe:
-        var d: ptr[int] = alloc(11)
+        var d: ptr[int] = alloc(12)
         d[10] = -1
         var line: ptr[uint8] = alloc(131072)
         d[5] = line.addr()
@@ -446,7 +488,7 @@ def __gz_open(path: str, mode: str) -> Result[GzFile, IoError]:
                 d[0] = __c_gzdopen(fd, "rb").addr()
                 d[1] = 1
             elif not f.is_null():
-                var got = __c_read(__c_fileno(f), line, 2)
+                var got = __c_pat_stream_read(int(__c_fileno(f)), line, 2)
                 if got == 2 and int(line[0]) == 31 and int(line[1]) == 139:
                     # gzip: zlib reads the same descriptor from its start
                     # (opening the path again would not: /dev/stdin on
@@ -463,8 +505,10 @@ def __gz_open(path: str, mode: str) -> Result[GzFile, IoError]:
                 else:
                     d[0] = f.addr()
                     d[1] = 2
-                    if got > 0 and got <= 2:
+                    if got > 0:
                         d[8] = got
+                    elif got < 0:
+                        d[11] = -got
         elif mode == "w":
             d[0] = __c_gzopen(path, "wb").addr()
         else:

@@ -288,6 +288,8 @@ def main() throws IoError:
   IoError]` and give `""` both for an empty line and at end of input:
   use them when the input says how many lines follow, `lines()` or
   `for` otherwise.
+- A read that fails (a disk that goes away) is the `Err` of these; in
+  `for line in f` it is a `RuntimeError` panic.
 - `open`, `read_file` return a `Result`: `?` needs the function to
   declare `throws IoError` (as `main() throws IoError:`), or take the
   value with `.unwrap()`, `.expect("msg")` or `.unwrap_or(default)`.

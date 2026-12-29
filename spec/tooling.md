@@ -1148,8 +1148,8 @@ number it has no text for shows as `Unknown error (os error 777)`.
   of the other systems. `stdin().write` and `stdin().fileno()` are refused.
 - A read that fails is the `Err` of `read_line()`, `lines()` and `read()`,
   and a panic in `for line in stdin()`, which has no other way to say it
-  (`RuntimeError: Input/output error (os error 5)`). The next call reads
-  again.
+  (`RuntimeError: Input/output error (os error 5)`), as on the other
+  systems. The next call reads again.
 - `flush()` has nothing to do: `print` hands its text over at once.
 
 - **`start_process` is written with `pipes = false`**, the word `false`

@@ -1753,9 +1753,8 @@ fn the_edios_sections_answer_as_the_hosts() {
     let edios = for_the_host(&dir.0, &src);
     let failing = |at: &str, errno: &str| answer(Command::new(&edios).env("READ_MOST", "4").env("READ_FAILS_AT", at).env("READ_FAILS", errno), b"one\ntwo");
     let input = |rest: &str| (format!("Ok(one)\n{}", rest), String::new(), Some(0));
-    // the third read fails: the text before it is a line, then the error
-    // comes, then the end
-    let third = |text: &str| input(&format!("Ok(two)\nErr(IoError(\"read stdin: {}\"))\nOk()\nOk() Ok([]) Ok()\n", text));
+    // the third read fails: the error comes, then the text before it
+    let third = |text: &str| input(&format!("Err(IoError(\"read stdin: {}\"))\nOk(two)\nOk()\nOk() Ok([]) Ok()\n", text));
     assert_eq!(failing("3", "5"), third("Input/output error (os error 5)"));
     assert_eq!(failing("3", "777"), third("Unknown error (os error 777)"));
     // of a File: the end is read once for each call before

@@ -41,11 +41,10 @@ pub(crate) fn bi_flush(interp: &mut Interp, _args: Vec<Value>) -> InterpResult<V
 /// `read_line() -> Result[str, IoError]`: one line from stdin (without
 /// the newline); the empty string at EOF.
 pub(crate) fn bi_read_line(interp: &mut Interp, _args: Vec<Value>) -> InterpResult<Value> {
-    use std::io::BufRead;
     // what was printed (a prompt) reaches stdout first
     interp.output_written(true);
     let mut line = Vec::new();
-    match std::io::stdin().lock().read_until(b'\n', &mut line) {
+    match FileReader::Stdin.read_until(b'\n', &mut line) {
         Ok(_) => Ok(enum_val("Result", "Ok", vec![Value::Str(Rc::new(text_line(&line)))])),
         Err(e) => Ok(enum_val("Result", "Err", vec![exception("IoError", &format!("read stdin: {}", e))])),
     }
@@ -126,9 +125,9 @@ pub(crate) fn bi_rename(_interp: &mut Interp, args: Vec<Value>) -> InterpResult<
 
 pub(crate) fn bi_list_dir(_interp: &mut Interp, args: Vec<Value>) -> InterpResult<Value> {
     let p = path_arg(&one_arg(args, "list_dir")?, "list_dir")?;
-    let r = std::fs::read_dir(&p).map_err(|e| fs_err("list", &p, e)).map(|rd| {
+    let names = std::fs::read_dir(&p).and_then(|rd| rd.map(|e| e.map(|e| e.file_name().into_encoded_bytes())).collect::<std::io::Result<Vec<Vec<u8>>>>());
+    let r = names.map_err(|e| fs_err("list", &p, e)).map(|mut names| {
         // sorted by bytes, as the compiled modes
-        let mut names: Vec<Vec<u8>> = rd.filter_map(|e| e.ok()).map(|e| e.file_name().into_encoded_bytes()).collect();
         names.sort();
         let items = names.into_iter().map(|n| Value::Str(Rc::new(String::from_utf8_lossy(&n).into_owned()))).collect();
         Value::List(Rc::new(std::cell::RefCell::new(items)))
@@ -284,7 +283,7 @@ pub(crate) fn bi_open(_interp: &mut Interp, args: Vec<Value>) -> InterpResult<Va
         Ok(f) => Ok(enum_val(
             "Result",
             "Ok",
-            vec![Value::Native(Rc::new(NativeVal::File(RefCell::new(Some(FileReader::Disk(std::io::BufReader::new(f)))))))],
+            vec![Value::Native(Rc::new(NativeVal::File(RefCell::new(Some(FileReader::disk(f))))))],
         )),
         Err(e) => Ok(enum_val(
             "Result",
@@ -734,7 +733,7 @@ pub(crate) fn bi_file_of(_interp: &mut Interp, args: Vec<Value>) -> InterpResult
         return Err(Signal::Panic(exception("RuntimeError", "__file_of: dup failed")));
     }
     let file = unsafe { std::fs::File::from_raw_fd(fd) };
-    Ok(Value::Native(Rc::new(NativeVal::File(RefCell::new(Some(FileReader::Disk(std::io::BufReader::new(file))))))))
+    Ok(Value::Native(Rc::new(NativeVal::File(RefCell::new(Some(FileReader::disk(file)))))))
 }
 
 /// `perf_counter() -> float` (std.time): seconds of a monotonic clock,
@@ -2474,7 +2473,6 @@ fn text_line(b: &[u8]) -> String {
 }
 
 pub(crate) fn m_file_read_line(_i: &mut Interp, recv: Value, _args: Vec<Value>) -> InterpResult<Value> {
-    use std::io::BufRead;
     with_file(&recv, |f| {
         let mut line = Vec::new();
         // spec: Result[str, IoError] (the empty string at EOF)
@@ -2489,7 +2487,6 @@ pub(crate) fn m_file_read_line(_i: &mut Interp, recv: Value, _args: Vec<Value>) 
 /// `f.next()`: the next line without its newline, None at the end (`for
 /// line in f`; a read error is a fault: a loop has no error channel).
 pub(crate) fn m_file_next(_i: &mut Interp, recv: Value, _args: Vec<Value>) -> InterpResult<Value> {
-    use std::io::BufRead;
     with_file(&recv, |f| {
         let mut line = Vec::new();
         match f.read_until(b'\n', &mut line) {
@@ -2514,10 +2511,8 @@ pub(crate) fn m_file_next_raw(_i: &mut Interp, recv: Value, _args: Vec<Value>) -
 }
 
 pub(crate) fn m_file_write(_i: &mut Interp, recv: Value, args: Vec<Value>) -> InterpResult<Value> {
-    use std::io::Write;
     let s = one_arg(args, "write")?;
     with_file(&recv, |f| {
-        // BufReader is read-only; write through to the inner File
         // spec: Result[none, IoError]
         match f.write_all(to_display(&s).as_bytes()) {
             Ok(()) => Ok(ok_val(Value::None)),
@@ -2528,7 +2523,6 @@ pub(crate) fn m_file_write(_i: &mut Interp, recv: Value, args: Vec<Value>) -> In
 
 /// `f.read()` — the rest of the file as one string
 pub(crate) fn m_file_read(_i: &mut Interp, recv: Value, _args: Vec<Value>) -> InterpResult<Value> {
-    use std::io::Read;
     with_file(&recv, |f| {
         let mut s = Vec::new();
         match f.read_to_end(&mut s) {
@@ -2540,7 +2534,6 @@ pub(crate) fn m_file_read(_i: &mut Interp, recv: Value, _args: Vec<Value>) -> In
 
 /// `f.lines()` — the remaining lines (without trailing newlines)
 pub(crate) fn m_file_lines(_i: &mut Interp, recv: Value, _args: Vec<Value>) -> InterpResult<Value> {
-    use std::io::BufRead;
     with_file(&recv, |f| {
         let mut out = Vec::new();
         loop {
@@ -2621,14 +2614,7 @@ fn err_val(e: Value) -> Value {
 /// `f.close()`: the file closes (a second close does nothing).
 /// `f.fileno()` — the descriptor under the file (0 for `stdin()`)
 pub(crate) fn m_file_fileno(_i: &mut Interp, recv: Value, _args: Vec<Value>) -> InterpResult<Value> {
-    use std::os::unix::io::AsRawFd;
-    with_file(&recv, |f| {
-        Ok(Value::Int(match f {
-            FileReader::Disk(r) => r.get_ref().as_raw_fd() as i64,
-            FileReader::Stdin => 0,
-            FileReader::NoPipe => unreachable!("with_file"),
-        }))
-    })
+    with_file(&recv, |f| Ok(Value::Int(f.descriptor() as i64)))
 }
 
 pub(crate) fn m_file_close(_i: &mut Interp, recv: Value, _args: Vec<Value>) -> InterpResult<Value> {
