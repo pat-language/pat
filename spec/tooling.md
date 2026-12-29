@@ -388,8 +388,9 @@ test failed. A file that does not load or check, or that defines a
 interpreter.
 
 `patc file.pat [-o out] [--release] [--no-overflow-checks] [--lib] [--pymodule] [--link name]
-[--target wasm|x86_64-linux|aarch64-linux|x86_64-freebsd|aarch64-none|x86_64-none|aarch64-edios]` compiles one entry (spec/ownership.md §9 for the
-library and Python outputs); `patfmt` formats files (spec/style.md); `pat-lsp` is the
+[--target wasm|x86_64-linux|aarch64-linux|x86_64-freebsd|aarch64-none|x86_64-none|aarch64-edios]
+[--platform]` compiles one entry (spec/ownership.md §9 for the
+library and Python outputs, "The platform module" for `--platform`); `patfmt` formats files (spec/style.md); `pat-lsp` is the
 language server (used by the VS Code extension in `editors/vscode/`):
 diagnostics as the code is edited (edits arrive incrementally), hover,
 go-to-definition, completion (after a dot, the members of the
@@ -1160,11 +1161,25 @@ def wait(child: int) -> int
 ```
 
 A parameter may have another name and a default value, for the module's own
-calls. patc checks each signature, says at once every function that is
-missing, and writes one object, which defines `pat_sys_args`,
-`pat_sys_read` and the others, and the module's own `export def`s. The
-system compiles it once and links it with each program's library. The rest
-of the module is its own: a function of any other name is private to it.
+calls. A function of any other name is private to the module.
+
+`--platform` says that the file is the platform module of the target's
+system:
+
+```
+patc platform.pat --target aarch64-edios --platform -o platform.o
+patc prog.pat --target aarch64-edios -o prog.a
+ld.lld -T program.ld start.o platform.o prog.a -o prog.elf
+```
+
+patc checks each signature, says at once every function that is missing,
+and writes one object (`-o` ends in `.o`). It defines `pat_sys_args`,
+`pat_sys_read` and the others, each the function of that name, and the
+module's own `export def`s; nothing else in it is seen outside. The system
+compiles the module once, and links the object with the library of each
+program, ahead of it: the module uses the runtime there. `start.o` and
+`program.ld`, the first instructions and the memory's layout, are the
+system's.
 
 The functions work before the program's own initialization, with what "An
 exported function called before the initialization" (above) has: numbers,
