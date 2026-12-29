@@ -59,11 +59,6 @@ extern "C":
     fn __c_pat_proc_setsid() -> int
     fn __c_pat_proc_signal(pid: int, sig: int) -> int
 
-# a stream of a child: on a pipe, or this process's own (the numbers of
-# files are 0 or more)
-__PROC_PIPE = -1
-__PROC_OWN = -4096
-
 class Process:
     """A child process. A stream that is this process's own (`pipes =
     false`) or a file given to `start_process` has no pipe: `send`, or an
@@ -248,8 +243,8 @@ def __proc_spawn(
     cwd: its working directory ("": this one).
     env: variables set for it.
     pass_fds: descriptors it gets open.
-    streams: what its stdin, stdout and stderr are: `__PROC_PIPE`,
-        `__PROC_OWN`, or a file's descriptor.
+    streams: what its stdin, stdout and stderr are: -1 a pipe, -4096
+        this process's own, else a file's descriptor.
     group: it leads a process group of its own.
     returns: its pid and the descriptors of its stdin, stdout and
         stderr (-1 for one without a pipe), or an IoError.
@@ -311,7 +306,8 @@ def __proc_files(stdin: File, stdout: File, stderr: File, other: int) -> Result[
     stdin: the file it reads.
     stdout: the file it writes.
     stderr: the file its errors go to.
-    other: what a stream without a file is (`__PROC_PIPE`, `__PROC_OWN`).
+    other: what a stream without a file is: -1 a pipe, -4096 this
+        process's own.
     returns: `__proc_spawn`'s `streams`, or an IoError: a file that it
         cannot have, or one that does not go back.
     """
@@ -325,7 +321,7 @@ def __proc_files(stdin: File, stdout: File, stderr: File, other: int) -> Result[
         var name = names[len(streams)]
         if no == -1:
             streams.append(other)
-        elif no >= 0 or no == __PROC_OWN:
+        elif no >= 0 or no == -4096:
             streams.append(no)
         else:
             var why = "is a closed file"
@@ -336,7 +332,7 @@ def __proc_files(stdin: File, stdout: File, stderr: File, other: int) -> Result[
             elif no == -5:
                 why = "is a process's stream that has no pipe"
             return Err(IoError(f"start_process: {name} {why}"))
-    if streams != [__PROC_PIPE, __PROC_PIPE, __PROC_PIPE]:
+    if streams != [-1, -1, -1]:
         __files_settle()
         var e = __file_back(stdin)
         if e != 0:
@@ -407,7 +403,7 @@ def __start_process_shared(
     stderr: the file its errors go to, or that.
     returns: the child, or an IoError.
     """
-    match __proc_files(stdin, stdout, stderr, __PROC_OWN):
+    match __proc_files(stdin, stdout, stderr, -4096):
         case Err(e):
             return Err(e)
         case Ok(streams):
@@ -440,7 +436,7 @@ def __start_process_alone(
         case None:
             pass
     var streams: list[int] = []
-    match __proc_files(stdin, stdout, stderr, __PROC_OWN):
+    match __proc_files(stdin, stdout, stderr, -4096):
         case Err(e):
             return Err(e)
         case Ok(s):
@@ -496,7 +492,7 @@ def start_process(
     """
     if not pipes:
         return __start_process_shared(argv, cwd, env, pass_fds, stdin, stdout, stderr)
-    match __proc_files(stdin, stdout, stderr, __PROC_PIPE):
+    match __proc_files(stdin, stdout, stderr, -1):
         case Err(e):
             return Err(e)
         case Ok(streams):
@@ -553,7 +549,7 @@ def run_process(
         after 2.5 s`; the child is reaped, its pipes closed).
     """
     var ms = __proc_ms(timeout)
-    match __proc_spawn(argv, cwd, env, pass_fds, [__PROC_PIPE, __PROC_PIPE, __PROC_PIPE], ms > 0):
+    match __proc_spawn(argv, cwd, env, pass_fds, [-1, -1, -1], ms > 0):
         case Err(e):
             return Err(e)
         case Ok(w):
