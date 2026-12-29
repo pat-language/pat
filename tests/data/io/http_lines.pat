@@ -123,8 +123,29 @@ async def run(l: Listener) -> none throws IoError:
 
     print("redirects")
     await moved(l, "/x\rX-Added: yes")
-    await moved(l, "/x y")
     await moved(l, "http://a\0b/")
+    for location in [
+        "/x y\tz",
+        "/x?y z\x7f",
+        "http://a b/",
+        "http://a b",
+        "http://a b?c d",
+        "//a b/c d",
+    ]:
+        await moved(l, location)
+    await moved(l, f"http://127.0.0.1 :{port}/")
+    for location in [
+        "/x y",
+        "/x  y z/?q=a b&r= c",
+        "x y",
+        "?q=a b",
+        "/x%20y z#a b",
+        f"http://127.0.0.1:{port}/c d?e f",
+        f"http://127.0.0.1:{port}?e f",
+        f"//127.0.0.1:{port}/c d",
+        "  /x y  ",
+    ]:
+        await moved(l, location, 1)
     await moved(l, "/x%20y?é#z", 1)
 
 def main() throws IoError:

@@ -226,6 +226,22 @@ def __http_join(base: str, location: str) -> str:
             last = i
     return origin + path.byte_slice(0, last + 1) + location
 
+def __http_spaces(url: str) -> str:
+    """A redirect's URL with each space after its host written `%20`, as
+    servers send such a Location and browsers follow it. A space in the
+    host stays, for `__http_url` to refuse.
+
+    url: an absolute URL.
+    returns: the URL to follow.
+    """
+    var i = url.find("://") + 3
+    while i < url.byte_len():
+        var b = url.byte(i)
+        if b == uint8(47) or b == uint8(63) or b == uint8(35):
+            break
+        i += 1
+    return url.byte_slice(0, i) + url.byte_slice(i, url.byte_len()).replace(" ", "%20")
+
 def __http_token(s: str) -> bool:
     """Is `s` an HTTP token (a method's or a header name's characters)?
 
@@ -683,7 +699,7 @@ async def http_request(
                         r.body = []
                     return r
                 hops += 1
-                target = __http_join(target, loc)
+                target = __http_spaces(__http_join(target, loc))
                 if r.status == 303 or (m == "POST" and (r.status == 301 or r.status == 302)):
                     if m != "HEAD":
                         m = "GET"

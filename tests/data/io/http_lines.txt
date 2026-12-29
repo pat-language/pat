@@ -46,11 +46,50 @@ sent
 200
 redirects
   got GET /first HTTP/1.1\r\nHost: 127.0.0.1:PORT\r\nUser-Agent: pat\r\nAccept: */*\r\nConnection: close\r\n\r\n
-http: a space or a control character in the URL: http://127.0.0.1:PORT/x\rX-Added: yes
-  got GET /first HTTP/1.1\r\nHost: 127.0.0.1:PORT\r\nUser-Agent: pat\r\nAccept: */*\r\nConnection: close\r\n\r\n
-http: a space or a control character in the URL: http://127.0.0.1:PORT/x y
+http: a space or a control character in the URL: http://127.0.0.1:PORT/x\rX-Added:%20yes
   got GET /first HTTP/1.1\r\nHost: 127.0.0.1:PORT\r\nUser-Agent: pat\r\nAccept: */*\r\nConnection: close\r\n\r\n
 http: a space or a control character in the URL: http://a\0b/
+  got GET /first HTTP/1.1\r\nHost: 127.0.0.1:PORT\r\nUser-Agent: pat\r\nAccept: */*\r\nConnection: close\r\n\r\n
+http: a space or a control character in the URL: http://127.0.0.1:PORT/x%20y\tz
+  got GET /first HTTP/1.1\r\nHost: 127.0.0.1:PORT\r\nUser-Agent: pat\r\nAccept: */*\r\nConnection: close\r\n\r\n
+http: a space or a control character in the URL: http://127.0.0.1:PORT/x?y%20z\x7f
+  got GET /first HTTP/1.1\r\nHost: 127.0.0.1:PORT\r\nUser-Agent: pat\r\nAccept: */*\r\nConnection: close\r\n\r\n
+http: a space or a control character in the URL: http://a b/
+  got GET /first HTTP/1.1\r\nHost: 127.0.0.1:PORT\r\nUser-Agent: pat\r\nAccept: */*\r\nConnection: close\r\n\r\n
+http: a space or a control character in the URL: http://a b
+  got GET /first HTTP/1.1\r\nHost: 127.0.0.1:PORT\r\nUser-Agent: pat\r\nAccept: */*\r\nConnection: close\r\n\r\n
+http: a space or a control character in the URL: http://a b?c%20d
+  got GET /first HTTP/1.1\r\nHost: 127.0.0.1:PORT\r\nUser-Agent: pat\r\nAccept: */*\r\nConnection: close\r\n\r\n
+http: a space or a control character in the URL: http://a b/c%20d
+  got GET /first HTTP/1.1\r\nHost: 127.0.0.1:PORT\r\nUser-Agent: pat\r\nAccept: */*\r\nConnection: close\r\n\r\n
+http: a space or a control character in the URL: http://127.0.0.1 :PORT/
+  got GET /first HTTP/1.1\r\nHost: 127.0.0.1:PORT\r\nUser-Agent: pat\r\nAccept: */*\r\nConnection: close\r\n\r\n
+  got GET /x%20y HTTP/1.1\r\nHost: 127.0.0.1:PORT\r\nUser-Agent: pat\r\nAccept: */*\r\nConnection: close\r\n\r\n
+200
+  got GET /first HTTP/1.1\r\nHost: 127.0.0.1:PORT\r\nUser-Agent: pat\r\nAccept: */*\r\nConnection: close\r\n\r\n
+  got GET /x%20%20y%20z/?q=a%20b&r=%20c HTTP/1.1\r\nHost: 127.0.0.1:PORT\r\nUser-Agent: pat\r\nAccept: */*\r\nConnection: close\r\n\r\n
+200
+  got GET /first HTTP/1.1\r\nHost: 127.0.0.1:PORT\r\nUser-Agent: pat\r\nAccept: */*\r\nConnection: close\r\n\r\n
+  got GET /x%20y HTTP/1.1\r\nHost: 127.0.0.1:PORT\r\nUser-Agent: pat\r\nAccept: */*\r\nConnection: close\r\n\r\n
+200
+  got GET /first HTTP/1.1\r\nHost: 127.0.0.1:PORT\r\nUser-Agent: pat\r\nAccept: */*\r\nConnection: close\r\n\r\n
+  got GET /first?q=a%20b HTTP/1.1\r\nHost: 127.0.0.1:PORT\r\nUser-Agent: pat\r\nAccept: */*\r\nConnection: close\r\n\r\n
+200
+  got GET /first HTTP/1.1\r\nHost: 127.0.0.1:PORT\r\nUser-Agent: pat\r\nAccept: */*\r\nConnection: close\r\n\r\n
+  got GET /x%20y%20z HTTP/1.1\r\nHost: 127.0.0.1:PORT\r\nUser-Agent: pat\r\nAccept: */*\r\nConnection: close\r\n\r\n
+200
+  got GET /first HTTP/1.1\r\nHost: 127.0.0.1:PORT\r\nUser-Agent: pat\r\nAccept: */*\r\nConnection: close\r\n\r\n
+  got GET /c%20d?e%20f HTTP/1.1\r\nHost: 127.0.0.1:PORT\r\nUser-Agent: pat\r\nAccept: */*\r\nConnection: close\r\n\r\n
+200
+  got GET /first HTTP/1.1\r\nHost: 127.0.0.1:PORT\r\nUser-Agent: pat\r\nAccept: */*\r\nConnection: close\r\n\r\n
+  got GET /?e%20f HTTP/1.1\r\nHost: 127.0.0.1:PORT\r\nUser-Agent: pat\r\nAccept: */*\r\nConnection: close\r\n\r\n
+200
+  got GET /first HTTP/1.1\r\nHost: 127.0.0.1:PORT\r\nUser-Agent: pat\r\nAccept: */*\r\nConnection: close\r\n\r\n
+  got GET /c%20d HTTP/1.1\r\nHost: 127.0.0.1:PORT\r\nUser-Agent: pat\r\nAccept: */*\r\nConnection: close\r\n\r\n
+200
+  got GET /first HTTP/1.1\r\nHost: 127.0.0.1:PORT\r\nUser-Agent: pat\r\nAccept: */*\r\nConnection: close\r\n\r\n
+  got GET /x%20y HTTP/1.1\r\nHost: 127.0.0.1:PORT\r\nUser-Agent: pat\r\nAccept: */*\r\nConnection: close\r\n\r\n
+200
   got GET /first HTTP/1.1\r\nHost: 127.0.0.1:PORT\r\nUser-Agent: pat\r\nAccept: */*\r\nConnection: close\r\n\r\n
   got GET /x%20y?é HTTP/1.1\r\nHost: 127.0.0.1:PORT\r\nUser-Agent: pat\r\nAccept: */*\r\nConnection: close\r\n\r\n
 200

@@ -1684,11 +1684,11 @@ close`).
     address in brackets. A fragment is not sent. Credentials in the URL
     (`user:pass@`) are an IoError: send an `Authorization` header
     (`"Basic " + b64encode(...)`, `"Bearer " + token`). A URL that holds a
-    space or a control character (bytes 0 to 31, and 127), a redirect's
-    `Location` too, is an IoError before anything is sent, as such a
-    character would end the request line and start one of its own: `http: a
-    space or a control character in the URL: http://h/a\r\nX: y`. Write a
-    space `%20`. Other characters are sent as they are, in UTF-8.
+    space or a control character (bytes 0 to 31, and 127) is an IoError
+    before anything is sent, as such a character would end the request
+    line and start one of its own: `http: a space or a control character
+    in the URL: http://h/a\r\nX: y`. Write a space `%20`. Other
+    characters are sent as they are, in UTF-8.
   - `headers`: fields to send; each replaces the default of its name
     (case ignored): `Host`, `User-Agent: pat`, `Accept: */*`,
     `Content-Length` (sent when there is a body, or for POST, PUT and
@@ -1716,7 +1716,10 @@ close`).
     than 5 redirects")`; 0: the redirect is the response). A 303, and a
     301 or 302 answering a POST, is followed by a GET without the body
     (and without its `Content-Type` and `Content-Length`); a 307 or 308
-    repeats the request.
+    repeats the request. The `Location` is absolute or relative to the URL
+    that sent it; a space in its path or its query is followed as `%20`,
+    and a space in its host or a control character anywhere is the IoError
+    of a URL that holds one.
     `Authorization` is not sent to another host than the first.
   - The response's body is framed by `Transfer-Encoding: chunked`, else
     `Content-Length`, else the end of the connection; none for HEAD,
