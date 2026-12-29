@@ -1694,7 +1694,12 @@ close`).
     `Content-Length` (sent when there is a body, or for POST, PUT and
     PATCH), `Connection: close`. A name that is not a token, or a value
     holding a line break, a NUL or another control character than a tab, is
-    an IoError.
+    an IoError. So is what would leave the body's end in doubt, before
+    anything is sent: a name given twice, in any case (`http: the header
+    host is given twice`), a `Transfer-Encoding`, and a `Content-Length`
+    other than the length in bytes of the body sent, in decimal digits
+    (`http: the header Content-Length is not the body's length, 24`). With
+    no body, or an empty one, that length is `0`, for every method.
   - The body is `body`'s UTF-8 bytes followed by `body_bytes`: give one
     of them. A JSON body: `body = json_dumps(v)`, `headers =
     {"Content-Type": "application/json"}`.
@@ -1710,7 +1715,8 @@ close`).
     followed, at most `max_redirects` times (more: `IoError("http: more
     than 5 redirects")`; 0: the redirect is the response). A 303, and a
     301 or 302 answering a POST, is followed by a GET without the body
-    (and without its `Content-Type`); a 307 or 308 repeats the request.
+    (and without its `Content-Type` and `Content-Length`); a 307 or 308
+    repeats the request.
     `Authorization` is not sent to another host than the first.
   - The response's body is framed by `Transfer-Encoding: chunked`, else
     `Content-Length`, else the end of the connection; none for HEAD,

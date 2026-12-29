@@ -252,17 +252,23 @@ def __http_head(
     u: __HttpUrl,
     headers: dict[str, str],
     length: int,
+    sends: bool,
 ) -> str throws IoError:
-    """A request's head: the request line and the header fields.
+    """A request's head: the request line and the header fields. It says
+    where the body ends once, with one Content-Length, so that every
+    server on the way reads the same request.
 
     method: the method.
     u: the URL's parts.
     headers: the caller's fields (they replace the defaults of the same
         name).
-    length: the body's length (-1: no body and no Content-Length).
+    length: the body's length.
+    sends: a Content-Length is sent, whether the caller gives one or not.
     returns: the text, through the blank line.
-    throws IoError: a header name that is not a token, or a value with
-        a control character other than a tab (RFC 9110, section 5.5).
+    throws IoError: a header name that is not a token, or given twice, a
+        value with a control character other than a tab (RFC 9110,
+        section 5.5), a Content-Length that is not the body's, a
+        Transfer-Encoding.
     """
     var mine: set[str] = set()
     for name in headers.keys():
@@ -275,7 +281,16 @@ def __http_head(
             var b = int(v.byte(i))
             if b != 9 and __http_control(b):
                 raise IoError(f"http: a control character in the header {name}")
-        mine.add(name.lower())
+        var lower = name.lower()
+        if lower in mine:
+            raise IoError(f"http: the header {name} is given twice")
+        if lower == "transfer-encoding":
+            raise IoError(
+                f"http: the header {name} is refused: the body is sent whole, with its length",
+            )
+        if lower == "content-length" and v != f"{length}":
+            raise IoError(f"http: the header {name} is not the body's length, {length}")
+        mine.add(lower)
     var out = f"{method} {u.target} HTTP/1.1\r\n"
     if "host" not in mine:
         out += f"Host: {u.authority}\r\n"
@@ -283,7 +298,7 @@ def __http_head(
         out += "User-Agent: pat\r\n"
     if "accept" not in mine:
         out += "Accept: */*\r\n"
-    if length >= 0 and "content-length" not in mine:
+    if sends and "content-length" not in mine:
         out += f"Content-Length: {length}\r\n"
     for name in headers.keys():
         var v = headers[name]
@@ -475,7 +490,7 @@ def __http_exchange(
     """
     var u = __http_url(url)
     var sends = len(body) > 0 or method == "POST" or method == "PUT" or method == "PATCH"
-    var head = __http_head(method, u, headers, len(body) if sends else -1)
+    var head = __http_head(method, u, headers, len(body), sends)
     var conn = __tls_open(u.host, u.port, u.tls, ca_file, __tls_deadline(timeout))
     conn.set_timeout(timeout)
     __tls_send_str(conn, head, __tls_deadline(timeout))
@@ -621,7 +636,9 @@ async def http_request(
     url: the URL (`http://host[:port]/path?query`, or https).
     headers: header fields to send (Authorization, Content-Type, ...);
         each replaces the default of its name (Host, User-Agent: pat,
-        Accept: */*, Content-Length, Connection: close).
+        Accept: */*, Content-Length, Connection: close). A name is given
+        once, in any case; a Content-Length is the body's length ("0"
+        without a body); Transfer-Encoding is refused.
     body: the body, as text (sent first).
     body_bytes: the body, as bytes (sent after `body`'s).
     timeout: the longest wait, in seconds, at any one point: the

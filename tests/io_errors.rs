@@ -398,3 +398,14 @@ fn a_request_has_its_own_lines_alone() {
     let dir = Dir::new("http_lines", &data("http_lines.pat"));
     check(&dir, (&data("http_lines.txt"), "", true), |_| ());
 }
+
+/// The headers that a program gives std.http leave no doubt on where the
+/// request ends (tests/data/io/http_length.pat): a name given twice in any
+/// case, a `Content-Length` that is not the body's, a `Transfer-Encoding`
+/// are IoErrors before anything is connected. The body's own length goes
+/// out once, and a redirect that drops the body drops it.
+#[test]
+fn a_request_says_its_length_once() {
+    let dir = Dir::new("http_length", &data("http_length.pat"));
+    check(&dir, (&data("http_length.txt"), "", true), |_| ());
+}

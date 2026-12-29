@@ -1,0 +1,66 @@
+refused
+http: the header host is given twice
+http: the header x-kEY is given twice
+http: the header content-length is given twice
+http: the header Content-Length is not the body's length, 24
+http: the header Content-Length is not the body's length, 24
+http: the header Content-Length is not the body's length, 24
+http: the header Content-Length is not the body's length, 24
+http: the header Content-Length is not the body's length, 24
+http: the header Content-Length is not the body's length, 24
+http: the header Content-Length is not the body's length, 24
+http: the header Content-Length is not the body's length, 24
+http: the header Content-Length is not the body's length, 24
+http: the header Content-Length is not the body's length, 24
+http: the header Content-Length is not the body's length, 24
+http: the header Content-Length is not the body's length, 24
+http: the header Content-Length is not the body's length, 24
+http: the header Content-Length is not the body's length, 24
+http: the header content-length is not the body's length, 2
+http: the header CONTENT-LENGTH is not the body's length, 3
+http: the header Content-Length is not the body's length, 0
+http: the header Content-Length is not the body's length, 0
+http: the header Content-Length is not the body's length, 0
+http: the header Content-Length is not the body's length, 0
+http: the header Transfer-Encoding is refused: the body is sent whole, with its length
+http: the header Transfer-Encoding is refused: the body is sent whole, with its length
+http: the header Transfer-Encoding is refused: the body is sent whole, with its length
+http: the header transfer-encoding is refused: the body is sent whole, with its length
+http: the header TRANSFER-ENCODING is refused: the body is sent whole, with its length
+sent
+  got POST / HTTP/1.1|Host: 127.0.0.1:PORT|User-Agent: pat|Accept: */*|content-length: 3|X-A: 1|Connection: close||é!
+200
+  got POST / HTTP/1.1|Host: 127.0.0.1:PORT|User-Agent: pat|Accept: */*|Content-Length: 3|Connection: close||é!
+200
+  got GET / HTTP/1.1|Host: 127.0.0.1:PORT|User-Agent: pat|Accept: */*|Content-Length: 0|Connection: close||
+200
+  got GET / HTTP/1.1|Host: 127.0.0.1:PORT|User-Agent: pat|Accept: */*|Connection: close||
+200
+  got POST / HTTP/1.1|Host: 127.0.0.1:PORT|User-Agent: pat|Accept: */*|Content-Length: 0|Connection: close||
+200
+  got POST / HTTP/1.1|Host: 127.0.0.1:PORT|User-Agent: pat|Accept: */*|Content-Length: 0|Connection: close||
+200
+  got DELETE / HTTP/1.1|Host: 127.0.0.1:PORT|User-Agent: pat|Accept: */*|Content-Length: 1|Connection: close||x
+200
+redirects
+  got POST / HTTP/1.1|Host: 127.0.0.1:PORT|User-Agent: pat|Accept: */*|Content-Length: 2|Connection: close||ab
+  got GET /next HTTP/1.1|Host: 127.0.0.1:PORT|User-Agent: pat|Accept: */*|Connection: close||
+200
+  got POST / HTTP/1.1|Host: 127.0.0.1:PORT|User-Agent: pat|Accept: */*|Content-Length: 2|Connection: close||ab
+  got GET /next HTTP/1.1|Host: 127.0.0.1:PORT|User-Agent: pat|Accept: */*|Connection: close||
+200
+  got POST / HTTP/1.1|Host: 127.0.0.1:PORT|User-Agent: pat|Accept: */*|Content-Length: 2|Connection: close||ab
+  got GET /next HTTP/1.1|Host: 127.0.0.1:PORT|User-Agent: pat|Accept: */*|Connection: close||
+200
+  got PUT / HTTP/1.1|Host: 127.0.0.1:PORT|User-Agent: pat|Accept: */*|Content-Length: 2|Connection: close||ab
+  got GET /next HTTP/1.1|Host: 127.0.0.1:PORT|User-Agent: pat|Accept: */*|Connection: close||
+200
+  got PUT / HTTP/1.1|Host: 127.0.0.1:PORT|User-Agent: pat|Accept: */*|Content-Length: 2|Connection: close||ab
+  got PUT /next HTTP/1.1|Host: 127.0.0.1:PORT|User-Agent: pat|Accept: */*|Content-Length: 2|Connection: close||ab
+200
+  got POST / HTTP/1.1|Host: 127.0.0.1:PORT|User-Agent: pat|Accept: */*|Content-Length: 2|Connection: close||ab
+  got POST /next HTTP/1.1|Host: 127.0.0.1:PORT|User-Agent: pat|Accept: */*|Content-Length: 2|Connection: close||ab
+200
+  got PUT / HTTP/1.1|Host: 127.0.0.1:PORT|User-Agent: pat|Accept: */*|Content-Length: 2|Connection: close||ab
+  got PUT /next HTTP/1.1|Host: 127.0.0.1:PORT|User-Agent: pat|Accept: */*|Content-Length: 2|Connection: close||ab
+200
