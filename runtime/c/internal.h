@@ -915,6 +915,7 @@ int64_t pat_stream_close(void *f);
 void pat_stream_watch(void *f, int64_t *word);
 int64_t pat_stream_number(void *f);
 int64_t pat_stream_room(void);
+char *pat_fs_error(const char *what, const char *path, int64_t n, int64_t e);
 int64_t pat_stream_write(void *f, const uint8_t *p, int64_t n);
 void *pat_fopen(const char *path, const char *mode);
 void *pat_fdopen(int32_t fd, const char *mode);

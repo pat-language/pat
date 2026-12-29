@@ -28,5 +28,8 @@ extern int64_t (*pat_stream_source)(int64_t file, uint8_t *to, int64_t n);
 extern void (*pat_files_send)(void);
 extern int64_t (*pat_files_close)(Stream *s);
 
+/* streams.c: the text of an error's number */
+char *strerror(int e);
+
 /* core.c: what the end of the program runs, whichever end it is */
 extern void (*pat_at_end)(void);

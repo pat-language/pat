@@ -5431,6 +5431,18 @@ int64_t pat_pty_reap(int64_t pid, int64_t fd, int64_t stop) {
 #include <dirent.h>
 #include <errno.h>
 
+/* The text of an IoError of runtime/std/fs.pat, malloc'd: `what path:
+ * reason (os error e)`, 5 (EIO) for an errno that is not positive. */
+char *pat_fs_error(const char *what, const char *path, int64_t n, int64_t e) {
+    int code = e > 0 ? (int)e : EIO;
+    const char *why = strerror(code);
+    size_t room = strlen(what) + (size_t)n + strlen(why) + 40;
+    char *text = malloc(room);
+    if (!text) pat_panic_msg("out of memory");
+    snprintf(text, room, "%s %.*s: %s (os error %d)", what, (int)n, path, why, code);
+    return text;
+}
+
 /* The functions below that take a path and `n`, its bytes, are also those of
  * a system pat knows by its platform module (freestanding/files.c). */
 

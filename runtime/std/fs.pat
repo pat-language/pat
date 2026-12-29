@@ -55,6 +55,7 @@ extern "C":
     fn __c_pat_fs_rename(src: str, n: int, dst: str, m: int) -> int
     fn __c_pat_fs_resolve(path: str) -> int
     fn __c_pat_errno() -> int
+    fn __c_pat_fs_error(what: str, path: str, n: int, e: int) -> ptr[uint8]
     fn __c_strerror(e: int32) -> ptr[uint8]
 
 class File:
@@ -279,17 +280,10 @@ def __fs_error(what: str, path: str, e: int) -> IoError:
     path: the path.
     e: the errno (5, EIO, when not positive), or 4096 for a name that
         holds a NUL, where the system cannot be asked.
-    returns: `what path: <strerror> (os error e)`.
+    returns: `what path: <strerror> (os error e)` (pat_fs_error).
     """
-    if e == 4096:
-        # (the message ends at a NUL: the name's is written)
-        var shown = path.replace("\0", "\\0")
-        return IoError(f"{what} {shown}: file name contained an unexpected NUL byte")
-    var code = e if e > 0 else 5
     unsafe:
-        var m = __c_strerror(int32(code))
-        var reason = __str_make_lossy(m, __c_strlen(m))
-        return IoError(f"{what} {path}: {reason} (os error {code})")
+        return IoError(__fs_c_text(__c_pat_fs_error(what, path, __str_bytes(path), e)))
 
 def __read_words(fd: int) -> ptr[int]:
     """A reader's words (see `File`) over a file descriptor, with an

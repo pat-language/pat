@@ -21,7 +21,7 @@ enum { TO_READ, TO_WRITE, TO_ADD, TO_LIST };
 #define E_BAD_FILE 9
 #define E_NO_MEMORY 12
 #define E_EXISTS 17
-/* a name that holds a NUL (runtime/std/fs.pat has its text) */
+/* a name that holds a NUL (pat_fs_error has its text) */
 #define E_NUL 4096
 
 static Stream *g_files; /* the files open for writing */
@@ -68,6 +68,29 @@ static int64_t close_file(Stream *s) {
     int64_t e = pat_sys_close(s->number);
     free(s);
     return kept ? kept : e < 0 ? e : 0;
+}
+
+static char *add(char *to, const char *text, size_t n) { return (char *)memcpy(to, text, n) + n; }
+
+/* The text of an IoError of runtime/std/fs.pat, malloc'd: `what path:
+ * reason (os error e)`. An exception's text ends at a NUL: the one of a
+ * name is written \0. */
+char *pat_fs_error(const char *what, const char *path, int64_t n, int64_t e) {
+    int64_t code = e > 0 ? e : E_IO;
+    const char *why = code == E_NUL ? "file name contained an unexpected NUL byte" : strerror((int)code);
+    char *text = malloc(strlen(what) + 2 * (size_t)n + strlen(why) + 40);
+    if (!text) pat_panic_msg("out of memory");
+    char *at = add(add(text, what, strlen(what)), " ", 1);
+    for (int64_t i = 0; i < n; i++) at = path[i] ? add(at, path + i, 1) : add(at, "\\0", 2);
+    at = add(add(at, ": ", 2), why, strlen(why));
+    if (code != E_NUL) {
+        char digits[20];
+        int k = 20;
+        for (int64_t c = code; c; c /= 10) digits[--k] = (char)('0' + c % 10);
+        at = add(add(add(at, " (os error ", 11), digits + k, (size_t)(20 - k)), ")", 1);
+    }
+    *at = 0;
+    return text;
 }
 
 static int has_nul(const char *name, int64_t n) { return (int64_t)strlen(name) != n; }
