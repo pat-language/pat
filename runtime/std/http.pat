@@ -1,5 +1,5 @@
 # names: http_request http_get HttpResponse
-# calls: tls crypto fmt fs
+# calls: tls crypto fmt fs filename
 """std.http: an HTTP/1.1 client, in every mode but wasm, over std.net's
 connections (runtime/std/tls.pat): TLS for https://, plain TCP for
 http://. One request per connection (`Connection: close`); a response's
@@ -473,6 +473,8 @@ def __http_exchange(
     var out: list[uint8] = []
     var f: ptr[uint8] = null()
     if to_file != "" and not (__http_moved(status) and fields.contains("location")):
+        if __name_holds_nul(to_file):
+            raise __nul_error("http:", to_file)
         unsafe:
             f = __c_pat_fopen(to_file, "wb")
             if f.is_null():

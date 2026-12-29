@@ -4055,6 +4055,17 @@ static const char *npy_descr(char k) {
     return NULL;
 }
 
+/* a path argument's IoError when the path holds a NUL, or NULL */
+static void *npy_name_err(void *path) {
+    const char *p = str_arg(path, "path");
+    int64_t n = str_meta((Obj *)path)->bytes;
+    if (!pat_name_has_nul(p, n)) return NULL;
+    char *text = pat_name_nul_text("", p, n);
+    void *r = pat_result_err(exception_text("IoError", text));
+    free(text);
+    return r;
+}
+
 static void *npy_err(const char *path, const char *what) {
     char msg[1024];
     snprintf(msg, sizeof msg, "%s: %s", path, what);
@@ -4064,6 +4075,8 @@ static void *npy_err(const char *path, const char *what) {
 /* save_npy(path, a) -> Result[none, IoError] */
 void *pat_save_npy(void *path, void *a) {
     files_settle();
+    void *bad = npy_name_err(path);
+    if (bad) return bad;
     const char *p = str_arg(path, "path");
     ArrayData *ad = array_of(a);
     const char *descr = npy_descr(ad->kind);
@@ -4210,6 +4223,8 @@ static FILE *npy_open(const char *p, char kind, int64_t rank, int64_t *shape, si
 }
 
 void *pat_load_npy(void *path, void *kind_box, void *rank_box) {
+    void *bad = npy_name_err(path);
+    if (bad) return bad;
     const char *p = str_arg(path, "path");
     char kind = (char)pat_unbox_int(kind_box);
     int64_t rank = pat_unbox_int(rank_box);
@@ -4252,6 +4267,8 @@ void *pat_map_npy(void *path, void *kind_box, void *rank_box) {
     if (ed->vid == VID_OK) array_of(ed->payload[0].p)->readonly = 1;
     return r;
 #else
+    void *bad = npy_name_err(path);
+    if (bad) return bad;
     const char *p = str_arg(path, "path");
     char kind = (char)pat_unbox_int(kind_box);
     int64_t rank = pat_unbox_int(rank_box);
@@ -5434,6 +5451,7 @@ int64_t pat_pty_reap(int64_t pid, int64_t fd, int64_t stop) {
 /* The text of an IoError of runtime/std/fs.pat, malloc'd: `what path:
  * reason (os error e)`, 5 (EIO) for an errno that is not positive. */
 char *pat_fs_error(const char *what, const char *path, int64_t n, int64_t e) {
+    if (e == PAT_E_NUL) return pat_name_nul_text(what, path, n);
     int code = e > 0 ? (int)e : EIO;
     const char *why = strerror(code);
     size_t room = strlen(what) + (size_t)n + strlen(why) + 40;
@@ -5443,13 +5461,13 @@ char *pat_fs_error(const char *what, const char *path, int64_t n, int64_t e) {
     return text;
 }
 
-/* The functions below that take a path and `n`, its bytes, are also those of
- * a system pat knows by its platform module (freestanding/files.c). */
+/* The functions below take a path and `n`, its bytes: one that holds a NUL
+ * is refused (PAT_E_NUL), as the system would read another name. Those of a
+ * system pat knows by its platform module are in freestanding/files.c. */
 
 /* Whether a path exists. */
 int64_t pat_fs_exists(const char *path, int64_t n) {
-    (void)n;
-    return access(path, F_OK) == 0;
+    return !pat_name_has_nul(path, n) && access(path, F_OK) == 0;
 }
 
 /* A file's metadata: out[0] its kind (1 a regular file, 2 a directory,
@@ -5457,7 +5475,7 @@ int64_t pat_fs_exists(const char *path, int64_t n) {
  * time in nanoseconds since the epoch. Symbolic links are followed. 0,
  * or the errno. */
 int64_t pat_fs_stat(const char *path, int64_t n, int64_t *out) {
-    (void)n;
+    if (pat_name_has_nul(path, n)) return PAT_E_NUL;
     struct stat st;
     if (stat(path, &st) != 0) return errno ? errno : -1;
     out[0] = S_ISREG(st.st_mode) ? 1 : S_ISDIR(st.st_mode) ? 2 : 3;
@@ -5472,7 +5490,8 @@ int64_t pat_fs_stat(const char *path, int64_t n, int64_t *out) {
 
 /* The same of a path itself, a symbolic link not followed: out[0] is 4
  * for a link. 0, or the errno. */
-int64_t pat_fs_lstat(const char *path, int64_t *out) {
+int64_t pat_fs_lstat(const char *path, int64_t n, int64_t *out) {
+    if (pat_name_has_nul(path, n)) return PAT_E_NUL;
     struct stat st;
     if (lstat(path, &st) != 0) return errno ? errno : -1;
     out[0] = S_ISLNK(st.st_mode) ? 4 : S_ISREG(st.st_mode) ? 1 : S_ISDIR(st.st_mode) ? 2 : 3;
@@ -5485,27 +5504,23 @@ int64_t pat_fs_lstat(const char *path, int64_t *out) {
     return 0;
 }
 
-/* A path made absolute, its links and `.`/`..` resolved (malloc'd), or
- * NULL with errno set when it does not exist. */
-char *pat_fs_realpath(const char *path) {
-    return realpath(path, NULL);
-}
-
 /* Whether a path is a symbolic link (not followed): 1, 0. */
-int64_t pat_fs_is_link(const char *path) {
+int64_t pat_fs_is_link(const char *path, int64_t n) {
     struct stat st;
-    return lstat(path, &st) == 0 && S_ISLNK(st.st_mode);
+    return !pat_name_has_nul(path, n) && lstat(path, &st) == 0 && S_ISLNK(st.st_mode);
 }
 
 /* A path's permission bits (st_mode & 07777), or -errno. */
-int64_t pat_fs_mode(const char *path) {
+int64_t pat_fs_mode(const char *path, int64_t n) {
+    if (pat_name_has_nul(path, n)) return -PAT_E_NUL;
     struct stat st;
     if (stat(path, &st) != 0) return -(errno ? errno : 1);
     return (int64_t)(st.st_mode & 07777);
 }
 
 /* Set a path's permission bits. 0, or the errno. */
-int64_t pat_fs_chmod(const char *path, int64_t mode) {
+int64_t pat_fs_chmod(const char *path, int64_t n, int64_t mode) {
+    if (pat_name_has_nul(path, n)) return PAT_E_NUL;
     return chmod(path, (mode_t)mode) == 0 ? 0 : (errno ? errno : -1);
 }
 
@@ -5518,7 +5533,7 @@ char *pat_fs_getcwd(void) {
  * directories above it too, and an existing directory is success (as
  * `mkdir -p`). 0, or the errno. */
 int64_t pat_fs_mkdir(const char *path, int64_t n, int64_t parents) {
-    (void)n;
+    if (pat_name_has_nul(path, n)) return PAT_E_NUL;
     if (!parents) return mkdir(path, 0777) == 0 ? 0 : (errno ? errno : -1);
     char *p = strdup(path);
     size_t len = strlen(p);
@@ -5543,7 +5558,7 @@ int64_t pat_fs_mkdir(const char *path, int64_t n, int64_t parents) {
  * in a malloc'd buffer whose address goes to out[0]. The bytes, or
  * minus the errno. */
 int64_t pat_fs_list(const char *path, int64_t bytes, int64_t *out) {
-    (void)bytes;
+    if (pat_name_has_nul(path, bytes)) return -PAT_E_NUL;
     DIR *d = opendir(path);
     if (!d) return -(errno ? errno : 1);
     size_t cap = 4096, n = 0;
@@ -5575,7 +5590,7 @@ int64_t pat_fs_list(const char *path, int64_t bytes, int64_t *out) {
 /* fopen: the stream's address, or minus the errno (std.fs words its
  * IoError with the system's reason); a directory is EISDIR. */
 int64_t pat_fs_fopen(const char *path, int64_t n, const char *mode) {
-    (void)n;
+    if (pat_name_has_nul(path, n)) return -PAT_E_NUL;
     FILE *f = pat_fopen(path, mode);
     if (!f) return -(errno ? errno : EIO);
     /* a directory opens for reading, but is not a file (Python's open) */
@@ -5588,13 +5603,21 @@ int64_t pat_fs_fopen(const char *path, int64_t n, const char *mode) {
 }
 
 /* remove (a file, or an empty directory): 0, or the errno. */
-int64_t pat_fs_remove(const char *path, int64_t n) { (void)n; return remove(path) == 0 ? 0 : (errno ? errno : EIO); }
+int64_t pat_fs_remove(const char *path, int64_t n) {
+    if (pat_name_has_nul(path, n)) return PAT_E_NUL;
+    return remove(path) == 0 ? 0 : (errno ? errno : EIO);
+}
 
 /* rename: 0, or the errno. */
-int64_t pat_fs_rename(const char *src, int64_t n, const char *dst, int64_t m) { (void)n, (void)m; return rename(src, dst) == 0 ? 0 : (errno ? errno : EIO); }
+int64_t pat_fs_rename(const char *src, int64_t n, const char *dst, int64_t m) {
+    if (pat_name_has_nul(src, n) || pat_name_has_nul(dst, m)) return PAT_E_NUL;
+    return rename(src, dst) == 0 ? 0 : (errno ? errno : EIO);
+}
 
-/* pat_fs_realpath's path as an address, or minus the errno. */
-int64_t pat_fs_resolve(const char *path) {
+/* A path made absolute, its links and `.`/`..` resolved: its address
+ * (malloc'd), or minus the errno (it does not exist). */
+int64_t pat_fs_resolve(const char *path, int64_t n) {
+    if (pat_name_has_nul(path, n)) return -PAT_E_NUL;
     char *p = realpath(path, NULL);
     if (!p) return -(errno ? errno : EIO);
     return (int64_t)(intptr_t)p;

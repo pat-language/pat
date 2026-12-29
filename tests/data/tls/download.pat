@@ -37,10 +37,15 @@ async def run(base: str) -> none throws IoError:
         await http_request("GET", base + "/big/10", to_file = "no/such/dir/out.bin")
     except IoError as e:
         print(e)
+    try:
+        await http_request("GET", base + "/big/10", to_file = "a\0b")
+    except IoError as e:
+        print(e.message())
+    print(exists("a"))
 
 def main() throws IoError:
     """Download from the server whose port is the argument.
 
-    throws IoError: TODO
+    throws IoError: a request failed.
     """
     block_on(run(f"http://127.0.0.1:{argv()[0]}"))

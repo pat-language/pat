@@ -43,13 +43,24 @@ fn compile(dir: &Dir, flags: &[&str], out: &str) -> Result<(), String> {
 
 /// The program in the interpreter, the JIT, a dev and a release build.
 fn modes(dir: &Dir) -> Vec<(&'static str, Command)> {
+    built_modes(dir, &[("dev", &[], "bin_dev"), ("release", &["--release"], "bin_release")])
+}
+
+/// The program in every mode but a release build.
+fn fast_modes(dir: &Dir) -> Vec<(&'static str, Command)> {
+    built_modes(dir, &[("dev", &[], "bin_dev")])
+}
+
+/// The program in the interpreter, the JIT and each build (its name, its
+/// flags, its file).
+fn built_modes(dir: &Dir, builds: &[(&'static str, &[&str], &str)]) -> Vec<(&'static str, Command)> {
     let mut out = Vec::new();
     for (mode, args) in [("interpreter", &["run", "--interp", "main.pat"][..]), ("JIT", &["run", "main.pat"][..])] {
         let mut c = Command::new(env!("CARGO_BIN_EXE_pat"));
         c.args(args);
         out.push((mode, c));
     }
-    for (mode, flags, bin) in [("dev", &[][..], "bin_dev"), ("release", &["--release"][..], "bin_release")] {
+    for &(mode, flags, bin) in builds {
         compile(dir, flags, bin).unwrap_or_else(|e| panic!("{}: {}", mode, e));
         out.push((mode, Command::new(dir.0.join(bin))));
     }
@@ -279,4 +290,77 @@ fn a_raising_function_given_to_another() {
     let odd = |n: i32| format!("ValueError(\"{} is odd\")", n);
     let want = format!("[1, 0, 2]\n[2, 4, 3]\n[2, 4]\ncomprehension {}\npar_map {}\n3\nmethod {}\n4\nname {}\n", odd(3), odd(3), odd(5), odd(7));
     check(&Dir::new("given_right", &src), (&want, "", true), |_| {});
+}
+
+/// A path that holds a NUL is refused by every function of std that takes
+/// one, with the same error in every mode and on wasm, the NUL written `\\0`:
+/// no file with the name before the NUL is made, read or changed.
+#[test]
+fn a_name_that_holds_a_nul() {
+    let dir = Dir::new("nul_names", &data("nul_names.pat"));
+    let refused = |what: &str| format!("{}: file name contained an unexpected NUL byte", what.replace("NAME", "ab\\0cd"));
+    let mut want = "false false false false\n".to_string();
+    for what in ["open NAME"; 3] {
+        want += &(refused(what) + "\n");
+    }
+    for what in "read NAME|read NAME|read NAME|write NAME|write NAME|remove NAME|mkdir NAME|makedirs NAME|makedirs NAME/e|rename NAME to c|\
+                 rename main.pat to NAME|list NAME|stat NAME|stat NAME|stat NAME|lstat NAME|realpath NAME|stat NAME|chmod NAME|readlink NAME|\
+                 remove_tree NAME"
+        .split('|')
+    {
+        want += &format!("Err(IoError(\"{}\"))\n", refused(what));
+    }
+    want += "[] []\n";
+    for what in "cannot open NAME|cannot open NAME|cannot open NAME|cannot open NAME|cannot open NAME.tbi|zip_open NAME".split('|') {
+        want += &(refused(what) + "\n");
+    }
+    for what in ["read NAME", "write NAME"] {
+        want += &format!("Err(IoError(\"{}\"))\n", refused(what));
+    }
+    for what in ["open NAME", "cannot open NAME", "cannot open NAME", "stat NAME"] {
+        want += &(refused(what) + "\n");
+    }
+    want += &format!("Err(IoError(\"{}\"))\n", refused("NAME"));
+    for what in ["NAME", "NAME"] {
+        want += &(refused(what) + "\n");
+    }
+    let want = format!("{want}false\nagain\n{want}kept\n");
+    let clean = || {
+        let _ = std::fs::remove_file(dir.0.join("ab"));
+    };
+    check(&dir, (&want, "", true), |_| clean());
+    clean();
+    if let Some((out, err)) = wasm(&dir) {
+        assert_eq!((out.as_str(), err.as_str()), (want.as_str(), ""), "wasm");
+    }
+}
+
+/// The same of the paths of sockets, descriptors and certificates.
+#[test]
+fn a_socket_or_a_certificate_whose_name_holds_a_nul() {
+    let dir = Dir::new("nul_places", &data("nul_places.pat"));
+    let mut want = String::new();
+    for what in "open_fd|open_fd|listen_unix_fd|connect_unix_fd|listen|listen|tls_listen: cannot read the certificate|tls_listen: cannot read the key|\
+                 connect|tls localhost:1: cannot read the CA file|tls localhost:1: cannot read the CA file|tls localhost: cannot read the CA file"
+        .split('|')
+    {
+        want += &format!("{} ab\\0cd: file name contained an unexpected NUL byte\n", what);
+    }
+    check(&dir, (&(want + "0\nfalse\n"), "", true), |_| ());
+}
+
+/// The same of std.dataframe and std.plot, whose release build takes a
+/// minute and more: the other modes.
+#[test]
+fn a_frame_or_a_figure_whose_name_holds_a_nul() {
+    let dir = Dir::new("nul_tables", &data("nul_tables.pat"));
+    let mut want = String::new();
+    for what in "read NAME|read NAME|write NAME|open NAME.svg|std.plot: cannot open NAME.png|std.plot: cannot open NAME.pdf".split('|') {
+        want += &format!("{}: file name contained an unexpected NUL byte\n", what.replace("NAME", "ab\\0cd"));
+    }
+    want += "false\n";
+    for (mode, mut c) in fast_modes(&dir) {
+        let o = c.output().unwrap();
+        assert_eq!((String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr)), (want.as_str().into(), "".into()), "{}", mode);
+    }
 }

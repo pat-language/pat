@@ -28,7 +28,6 @@ extern "C":
     fn __c_fileno(f: ptr[uint8]) -> int32
     fn __c_memchr(s: ptr[uint8], c: int32, n: int) -> ptr[uint8]
     fn __c_memmove(dest: ptr[uint8], src: ptr[uint8], n: int) -> ptr[uint8]
-    fn __c_remove(path: str) -> int32
     fn __c_pat_stdin_cell() -> ptr[int]
     fn __c_pat_stream_read(fd: int, to: ptr[uint8], n: int) -> int
     fn __c_pat_stream_write(f: ptr[uint8], text: ptr[uint8], n: int) -> int
@@ -42,18 +41,16 @@ extern "C":
     fn __c_pat_fs_stat(path: str, n: int, out: ptr[int]) -> int
     fn __c_pat_fs_mkdir(path: str, n: int, parents: int) -> int
     fn __c_pat_fs_list(path: str, n: int, out: ptr[int]) -> int
-    fn __c_rename(src: str, dst: str) -> int32
-    fn __c_pat_fs_realpath(path: str) -> ptr[uint8]
     fn __c_pat_fs_getcwd() -> ptr[uint8]
-    fn __c_pat_fs_mode(path: str) -> int
-    fn __c_pat_fs_is_link(path: str) -> int
-    fn __c_pat_fs_lstat(path: str, out: ptr[int]) -> int
-    fn __c_pat_fs_chmod(path: str, mode: int) -> int
+    fn __c_pat_fs_mode(path: str, n: int) -> int
+    fn __c_pat_fs_is_link(path: str, n: int) -> int
+    fn __c_pat_fs_lstat(path: str, n: int, out: ptr[int]) -> int
+    fn __c_pat_fs_chmod(path: str, n: int, mode: int) -> int
     fn __c_free(p: ptr[uint8])
     fn __c_pat_fs_fopen(path: str, n: int, mode: str) -> int
     fn __c_pat_fs_remove(path: str, n: int) -> int
     fn __c_pat_fs_rename(src: str, n: int, dst: str, m: int) -> int
-    fn __c_pat_fs_resolve(path: str) -> int
+    fn __c_pat_fs_resolve(path: str, n: int) -> int
     fn __c_pat_errno() -> int
     fn __c_pat_fs_error(what: str, path: str, n: int, e: int) -> ptr[uint8]
     fn __c_strerror(e: int32) -> ptr[uint8]
@@ -280,7 +277,8 @@ def __fs_error(what: str, path: str, e: int) -> IoError:
     path: the path.
     e: the errno (5, EIO, when not positive), or 4096 for a name that
         holds a NUL, where the system cannot be asked.
-    returns: `what path: <strerror> (os error e)` (pat_fs_error).
+    returns: `what path: <strerror> (os error e)`, or `what path: file
+        name contained an unexpected NUL byte` (pat_fs_error).
     """
     unsafe:
         return IoError(__fs_c_text(__c_pat_fs_error(what, path, __str_bytes(path), e)))
@@ -742,7 +740,7 @@ def __fs_lstat_path(path: str) -> Result[tuple[str, int, int], IoError]:
     __files_settle()
     unsafe:
         var out: ptr[int] = alloc(3)
-        return __fs_stat_made("lstat", path, __c_pat_fs_lstat(path, out), out)
+        return __fs_stat_made("lstat", path, __c_pat_fs_lstat(path, __str_bytes(path), out), out)
 
 def __fs_is_link(path: str) -> bool:
     """`is_link(path)`: a symbolic link (itself, not its target).
@@ -752,7 +750,7 @@ def __fs_is_link(path: str) -> bool:
     """
     __files_settle()
     unsafe:
-        return __c_pat_fs_is_link(path) == 1
+        return __c_pat_fs_is_link(path, __str_bytes(path)) == 1
 
 def __fs_is_file(path: str) -> bool:
     """`is_file(path)`: a regular file (a link to one included).
@@ -870,7 +868,7 @@ def __fs_realpath(path: str) -> Result[str, IoError]:
     """
     __files_settle()
     unsafe:
-        var r = __c_pat_fs_resolve(path)
+        var r = __c_pat_fs_resolve(path, __str_bytes(path))
         if r < 0:
             return Err(__fs_error("realpath", path, -r))
         return Ok(__fs_c_text(ptr_at(r)))
@@ -895,7 +893,7 @@ def __fs_file_mode(path: str) -> Result[int, IoError]:
     __files_settle()
     var m = 0
     unsafe:
-        m = __c_pat_fs_mode(path)
+        m = __c_pat_fs_mode(path, __str_bytes(path))
     if m < 0:
         return Err(__fs_error("stat", path, -m))
     return Ok(m)
@@ -910,7 +908,7 @@ def __fs_chmod(path: str, mode: int) -> Result[none, IoError]:
     __files_settle()
     var e = 0
     unsafe:
-        e = __c_pat_fs_chmod(path, mode)
+        e = __c_pat_fs_chmod(path, __str_bytes(path), mode)
     if e != 0:
         return Err(__fs_error("chmod", path, e))
     return Ok(none)

@@ -10830,7 +10830,9 @@ fn parquet_round_trip_in_every_mode() {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("p.pat"), PARQUET).unwrap();
-    let want = "[order: int, customer: str, amount: float]\n3 true\n";
+    let want = "[order: int, customer: str, amount: float]\n3 true\n\
+                write_parquet a\\0b: file name contained an unexpected NUL byte\n\
+                read_parquet a\\0b: file name contained an unexpected NUL byte\nfalse\n";
     let (ok, out, err) = pat(&dir, &["run", "p.pat"]);
     assert!(ok, "pat run: {}", err);
     assert_eq!(out, want, "pat run");
@@ -10868,6 +10870,16 @@ def main() throws IoError, ValueError:
     var back = read_parquet("sales.parquet")
     print(back.schema())
     print(back.height, back == df)
+    # a name that holds a NUL is refused
+    try:
+        write_parquet(df, "a\0b")
+    except IoError as e:
+        print(e.message())
+    try:
+        print(read_parquet("a\0b").height)
+    except IoError as e:
+        print(e.message())
+    print(exists("a"))
     remove("sales.csv")?
     remove("sales.parquet")?
 "#;
@@ -13679,7 +13691,7 @@ fn socket_addresses_in_every_mode() {
 /// against tests/data/tls/download_server.py): bodies framed by
 /// Content-Length and chunked written to the file with `body` empty, a
 /// followed redirect's target, a redirect returned as the response, a
-/// 404, and a file that cannot be created. Every mode std.http
+/// 404, a file that cannot be created and a name that holds a NUL. Every mode std.http
 /// supports. Skipped without python3.
 #[test]
 fn http_download_to_file_in_every_mode() {
@@ -13702,7 +13714,7 @@ fn http_download_to_file_in_every_mode() {
         .unwrap();
     let mut port = String::new();
     std::io::BufReader::new(server.stdout.take().unwrap()).read_line(&mut port).unwrap();
-    let want = "/big/3000000 200 0 3000000 0 [45, 46, 47]\n/chunked/3000000 200 0 3000000 0 [45, 46, 47]\n/redir 200 0 1000 0 [244, 245, 246]\n/redir 302 0 5 109 [118, 101, 100]\n/missing 404 0 2 110 []\nIoError(\"http: no/such/dir/out.bin: No such file or directory (os error 2)\")\n";
+    let want = "/big/3000000 200 0 3000000 0 [45, 46, 47]\n/chunked/3000000 200 0 3000000 0 [45, 46, 47]\n/redir 200 0 1000 0 [244, 245, 246]\n/redir 302 0 5 109 [118, 101, 100]\n/missing 404 0 2 110 []\nIoError(\"http: no/such/dir/out.bin: No such file or directory (os error 2)\")\nhttp: a\\0b: file name contained an unexpected NUL byte\nfalse\n";
     let mut failed = None;
     for (mode, mut c) in every_mode_commands(&dir, "download.pat") {
         let out = c.arg(port.trim()).output().unwrap();

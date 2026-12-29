@@ -1,5 +1,5 @@
 # names: zip_open ZipReader ZipEntry ZipEntryReader
-# calls: fs
+# calls: fs filename
 """std.zip: reading zip archives (Python's `zipfile.ZipFile` for
 reading), in every mode. The archive is read in place with `pread`: its
 central directory once, at `zip_open`, then each entry's bytes when they
@@ -648,6 +648,8 @@ def __zip_open(path: str) -> ZipReader throws IoError:
     returns: the reader.
     throws IoError: as `zip_open`.
     """
+    if __name_holds_nul(path):
+        raise __nul_error("zip_open", path)
     var where = f"zip_open {path}"
     var opened = __zip_open_fd(path, where)
     var fd = opened[0]

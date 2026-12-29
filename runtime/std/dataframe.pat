@@ -1,5 +1,5 @@
 # names: DataFrame Column DfExpr column lit_i lit_f lit_s lit_b read_df read_table write_df default_na_values
-# calls: csv stats
+# calls: csv stats filename
 """std.dataframe: columnar data frames (phase 1: eager, CSV, in memory).
 
 A `DataFrame` is named columns of equal length (R's data.frame shape,
@@ -2012,6 +2012,8 @@ def read_df(
     throws ValueError: a record has more fields than the header, a quote is left open at the end, `only` names no such column, or `sep` is not one such character.
     """
     var sb = __tab_sep(sep)
+    if __name_holds_nul(path):
+        raise __nul_error("read", path)
     if __native():
         return __read_df_native(path, only, sb, na_values, header)
     return __read_df_ref(read_file(path)?, only, sb, na_values, header)

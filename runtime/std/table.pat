@@ -1,5 +1,5 @@
 # names: LineReader line_reader ByteReader byte_reader byte_ranges LineIndex index_lines scan_floats scan_values
-# calls: fs builtins
+# calls: fs builtins filename
 """std.table: a delimited table's lines read fast, in every mode.
 
 A `LineReader` gives the lines that start in a byte range of a file,
@@ -204,6 +204,8 @@ def __table_open(path: str) -> int throws IoError:
     returns: its descriptor.
     throws IoError: the file cannot be opened.
     """
+    if __name_holds_nul(path):
+        raise __nul_error("cannot open", path)
     __files_settle()
     var fd = -1
     unsafe:

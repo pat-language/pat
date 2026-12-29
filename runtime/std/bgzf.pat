@@ -1,5 +1,5 @@
 # names: bgzf_open tabix_open BgzfReader Tabix
-# calls: fs crypto builtins
+# calls: fs crypto builtins filename
 """std.bgzf: random access into BGZF files (htslib's blocked gzip:
 `.vcf.gz`, `.bed.gz`, BAM's container) and tabix region queries, in
 every mode. A block is read and inflated by the runtime's
@@ -277,6 +277,8 @@ def bgzf_open(path: str) -> Result[BgzfReader, IoError]:
         file cannot be opened or does not start with a BGZF block (a plain
         gzip file is read with gz_open).
     """
+    if __name_holds_nul(path):
+        return Err(__nul_error("cannot open", path))
     __files_settle()
     unsafe:
         var f = __c_pat_fopen(path, "rb")

@@ -1,5 +1,5 @@
 # names: connect listen connect_unix listen_unix Conn Listener
-# calls: fs fmt
+# calls: fs fmt filename
 """std.net in Pat (typed MIR, milestone 17) for the compiled modes (the
 interpreter keeps its own, the reference; TLS and std.http, the same
 modules in every mode, are runtime/std/tls.pat and http.pat): TCP over
@@ -323,6 +323,8 @@ def __net_listen_unix(path: str) -> Result[Listener, IoError]:
     path: the socket's path (an existing one is an error: remove it).
     returns: the Listener, or an IoError.
     """
+    if __name_holds_nul(path):
+        return Err(__nul_error("listen", path))
     var fd = 0
     unsafe:
         fd = __c_pat_sock_open_unix(path, 1)
@@ -339,6 +341,8 @@ def __net_listen_unix_mode(path: str, mode: int) -> Result[Listener, IoError]:
     mode: its permission bits (0o600: its owner alone connects).
     returns: the Listener, or an IoError.
     """
+    if __name_holds_nul(path):
+        return Err(__nul_error("listen", path))
     var fd = 0
     unsafe:
         fd = __c_pat_sock_listen_unix_mode(path, mode)
@@ -353,6 +357,8 @@ async def __net_connect_unix(path: str) -> Conn throws IoError:
     returns: the Conn.
     throws IoError: the connection failed.
     """
+    if __name_holds_nul(path):
+        raise __nul_error("connect", path)
     var fd = 0
     unsafe:
         fd = __c_pat_sock_open_unix(path, 0)

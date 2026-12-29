@@ -1,5 +1,5 @@
 # names: readlink glob remove_tree
-# calls: fs
+# calls: fs filename
 """std.fs's `readlink`, `glob` and `remove_tree`: the same pat in the
 interpreter and every compiled mode, `readlink` and `remove_tree` over
 the C runtime (`pat_fs_readlink`; `pat_fs_lstat`, `pat_fs_list`,
@@ -11,7 +11,7 @@ extern "C":
     fn __c_strerror(e: int32) -> ptr[uint8]
     fn __c_strlen(s: ptr[uint8]) -> int
     fn __c_free(p: ptr[uint8])
-    fn __c_pat_fs_lstat(path: str, out: ptr[int]) -> int
+    fn __c_pat_fs_lstat(path: str, n: int, out: ptr[int]) -> int
     fn __c_pat_fs_list(path: str, n: int, out: ptr[int]) -> int
     fn __c_pat_fs_remove(path: str, n: int) -> int
 
@@ -24,6 +24,8 @@ def readlink(path: str) -> Result[str, IoError]:
     returns: the target, or an IoError (`readlink x: Invalid argument (os
         error 22)` for a path that is not a link).
     """
+    if __name_holds_nul(path):
+        return Err(__nul_error("readlink", path))
     unsafe:
         var out: ptr[int] = alloc(1)
         var n = __c_pat_fs_readlink(path, out)
@@ -50,6 +52,8 @@ def remove_tree(path: str) -> Result[none, IoError]:
         file that is not a directory is `Not a directory (os error
         20)`. What was removed before stays removed.
     """
+    if __name_holds_nul(path):
+        return Err(__nul_error("remove_tree", path))
     var kind = __rt_kind(path)
     if kind < 0:
         return Err(__rt_error(path, -kind))
@@ -81,7 +85,7 @@ def __rt_kind(path: str) -> int:
     """
     unsafe:
         var out: ptr[int] = alloc(3)
-        var e = __c_pat_fs_lstat(path, out)
+        var e = __c_pat_fs_lstat(path, path.byte_len(), out)
         var kind = out[0]
         out.free()
         if e != 0:

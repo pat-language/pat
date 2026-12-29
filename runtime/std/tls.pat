@@ -1,5 +1,5 @@
 # names: tls_connect tls_upgrade tls_listen TlsConn TlsListener
-# calls: net fmt
+# calls: net fmt filename
 """std.net's TLS connections, in every mode but wasm: mbedTLS
 (runtime/vendor/mbedtls) over a non-blocking socket, through the C
 functions of runtime/c/tls.c. The interpreter runs this same module over
@@ -328,6 +328,8 @@ def __tls_open(
     returns: the connection.
     throws IoError: the connection or its handshake failed.
     """
+    if tls and __name_holds_nul(ca_file):
+        raise __nul_error(f"tls {host}:{port}: cannot read the CA file", ca_file)
     var fd = 0
     unsafe:
         fd = __c_pat_sock_connect_for(host, port, __tls_left(deadline))
@@ -384,6 +386,10 @@ async def __tls_upgrade(fd: int, host: str, ca_file: str, timeout: float) -> Tls
     returns: the connection.
     throws IoError: the handshake failed, or timed out.
     """
+    if __name_holds_nul(ca_file):
+        unsafe:
+            __c_close(int32(fd))
+        raise __nul_error(f"tls {host}: cannot read the CA file", ca_file)
     var h = 0
     unsafe:
         __c_pat_sock_prepare(fd)
@@ -433,6 +439,10 @@ def tls_listen(host: str, port: int, cert_file: str, key_file: str) -> Result[Tl
     returns: the listener, or an IoError (a socket's, or a file that
         does not read).
     """
+    if __name_holds_nul(cert_file):
+        return Err(__nul_error("tls_listen: cannot read the certificate", cert_file))
+    if __name_holds_nul(key_file):
+        return Err(__nul_error("tls_listen: cannot read the key", key_file))
     var cfg = 0
     unsafe:
         cfg = __c_pat_tls_server_config(cert_file, key_file)

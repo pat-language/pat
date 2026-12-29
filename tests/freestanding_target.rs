@@ -1956,7 +1956,7 @@ fn a_name_of_edios_holds_no_nul() {
     let got = in_a_new_directory(&bin, &here, &[("TRACE", "1")], "");
     assert!(!got.1.lines().any(|l| !l.starts_with("args") && !["open 0", "read 0", "close 0"].contains(&l) && !l.starts_with("read ")), "{}", got.1);
     let o = Command::new(env!("CARGO_BIN_EXE_pat")).args(["run", "--interp"]).arg(dir.0.join("p.pat")).current_dir(&here).output().unwrap();
-    assert_eq!(got.0, String::from_utf8_lossy(&o.stdout).replace('\0', "\\0"), "{}", String::from_utf8_lossy(&o.stderr));
+    assert_eq!(got.0, String::from_utf8_lossy(&o.stdout), "{}", String::from_utf8_lossy(&o.stderr));
     assert!(got.0.contains("file name contained an unexpected NUL byte"));
 }
 

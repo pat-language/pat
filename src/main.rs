@@ -62,9 +62,10 @@ fn main() -> ExitCode {
                 output = Some(args[i].clone());
             }
             "-h" | "--help" => {
-                eprintln!("usage: patc <file.pat> [--tokens] [--ast] [--hir] [--check] [-o <out>] [--release] [--no-overflow-checks] [--lib] [--pymodule] [--link <name>] [--target {}] [--web] [--offline]", patc::codegen::target_names().replace(", ", "|"));
+                eprintln!("usage: patc <file.pat> [--tokens] [--ast] [--hir] [--check] [-o <out>] [--release] [--no-overflow-checks] [--lib] [--pymodule] [--link <name>] [--target {}] [--platform] [--web] [--offline]", patc::codegen::target_names().replace(", ", "|"));
                 eprintln!("  --target aarch64-none, x86_64-none: no operating system; -o <out>.a writes a static library, -o <out>.o the program's object (spec/tooling.md)");
                 eprintln!("  --target aarch64-edios: a program of edios, a small operating system; the same outputs");
+                eprintln!("  --platform: the file is the platform module of the target's system; -o <out>.o writes its object (spec/tooling.md)");
                 return ExitCode::SUCCESS;
             }
             _ if path.is_none() => path = Some(arg.to_string()),

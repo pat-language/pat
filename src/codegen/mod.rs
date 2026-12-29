@@ -556,6 +556,7 @@ pub(crate) const RUNTIME_LIBRARY: &[(&str, &str)] = &[
     ("runtime/core/str.pat", include_str!("../../runtime/core/str.pat")),
     ("runtime/core/value.pat", include_str!("../../runtime/core/value.pat")),
     ("runtime/std/args.pat", include_str!("../../runtime/std/args.pat")),
+    ("runtime/std/filename.pat", include_str!("../../runtime/std/filename.pat")),
     ("runtime/std/fs.pat", include_str!("../../runtime/std/fs.pat")),
     ("runtime/std/fspath.pat", include_str!("../../runtime/std/fspath.pat")),
     ("runtime/std/csv.pat", include_str!("../../runtime/std/csv.pat")),
@@ -991,9 +992,9 @@ fn module_decl(src: &str) -> (Vec<&str>, Vec<&str>) {
 
 /// The modules of a runtime/std file whose stem is not its module's name
 /// (std.csv is csv.pat and csvreader.pat; builtins.pat and fmt.pat are the
-/// prelude's, of no module).
+/// prelude's and filename.pat the library's own, of no module).
 const FILE_MODULES: &[(&str, &[&str])] =
-    &[("csvreader", &["csv"]), ("fspath", &["fs"]), ("gz", &["gzip", "gz"]), ("gzmem", &["gzip", "gz"]), ("floatfmt", &["str"]), ("tls", &["net"]), ("builtins", &[]), ("fmt", &[])];
+    &[("csvreader", &["csv"]), ("fspath", &["fs"]), ("gz", &["gzip", "gz"]), ("gzmem", &["gzip", "gz"]), ("floatfmt", &["str"]), ("tls", &["net"]), ("builtins", &[]), ("filename", &[]), ("fmt", &[])];
 
 /// The names each std module gives `from std.X import`, read from
 /// where pat defines them: the module-level names of the runtime/std
@@ -1729,7 +1730,7 @@ pub fn with_runtime_library(hir: &crate::hir::HirModule) -> Result<crate::hir::H
 /// intrinsics, e.g. std.dataframe): the interpreter, which has native
 /// builtins for the intrinsic-based modules (std.csv, std.array, ...),
 /// takes these from the library.
-pub const PAT_STD_MODULES: &[&str] = &["builtins", "crypto", "stats", "datetime", "dataframe", "plot", "json", "process", "bgzf", "csvreader", "random", "hash", "floatfmt", "math", "yaml", "toml", "table", "parquet", "future", "tls", "http", "fspath", "gzmem", "zip"];
+pub const PAT_STD_MODULES: &[&str] = &["builtins", "filename", "crypto", "stats", "datetime", "dataframe", "plot", "json", "process", "bgzf", "csvreader", "random", "hash", "floatfmt", "math", "yaml", "toml", "table", "parquet", "future", "tls", "http", "fspath", "gzmem", "zip"];
 
 /// A program with the std modules of `stems` it names prepended (see
 /// PAT_STD_MODULES).

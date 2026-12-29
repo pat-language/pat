@@ -486,7 +486,7 @@ impl Interp {
                     s.set_nonblocking(true).ok();
                     Ok(sock_value(Sock::UnixConn(s)))
                 }
-                Err(e) => Err(io_error(&format!("connect {}: {}", path, e))),
+                Err(e) => Err(io_error(&super::builtins::nul_err("connect", path).unwrap_or_else(|| format!("connect {}: {}", path, e)))),
             },
             AioFuture::Accept(l) => self.aio_accept(l),
             AioFuture::Read(c, n, bytes, timeout) => self.aio_read(c, *n, *bytes, *timeout),
@@ -658,6 +658,9 @@ pub(crate) fn bi_listen_unix(_interp: &mut Interp, args: Vec<Value>) -> InterpRe
         [Value::Str(p), Value::Int(m)] => (p.clone(), Some(*m)),
         _ => return Err(type_error("listen_unix(path: str, mode: int)".to_string())),
     };
+    if let Some(text) = super::builtins::nul_err("listen", &p) {
+        return Ok(enum_val("Result", "Err", vec![exception("IoError", &text)]));
+    }
     let bound = match mode {
         None => std::os::unix::net::UnixListener::bind(p.as_str()),
         Some(m) => listen_unix_mode(p.as_str(), m),

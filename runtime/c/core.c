@@ -708,6 +708,28 @@ void *pat_box_str(const char *s) {
     return box_str_n(c, (int64_t)n, -1);
 }
 
+/* Does a file's name of n bytes hold a NUL? The system would read it up to
+ * there: another file's name. */
+int pat_name_has_nul(const char *name, int64_t n) { return memchr(name, 0, (size_t)n) != NULL; }
+
+/* The text of the IoError for such a name, malloc'd: `what name: file name
+ * contained an unexpected NUL byte` (without `what ` when it is empty). An
+ * exception's text ends at a NUL: the name's is written \0. */
+char *pat_name_nul_text(const char *what, const char *name, int64_t n) {
+    static const char why[] = ": file name contained an unexpected NUL byte";
+    size_t k = strlen(what);
+    char *text = malloc(k + 1 + 2 * (size_t)n + sizeof why);
+    if (!text) out_of_memory();
+    memcpy(text, what, k);
+    if (k) text[k++] = ' ';
+    for (int64_t i = 0; i < n; i++) {
+        if (!name[i]) text[k++] = '\\';
+        text[k++] = name[i] ? name[i] : '0';
+    }
+    memcpy(text + k, why, sizeof why);
+    return text;
+}
+
 /* a string literal's box, immortal (the program's pat_init makes each
  * of its literals' boxes and keeps it in a word the compiled code
  * loads): its n bytes, NULs included */

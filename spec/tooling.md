@@ -1244,9 +1244,8 @@ They answer as on the other systems, their errors' texts included.
   that caused the sending goes on.
 - **A read** fills a buffer of 4096 bytes, which grows with the longest
   line. A file opened to be read has no page.
-- **A name that holds a NUL** is refused before the system is asked: `open
-  a\0b: file name contained an unexpected NUL byte`; `exists`, `is_file` and
-  `is_dir` are false.
+- **A name that holds a NUL** is refused before the system is asked, as
+  everywhere (spec/stdlib.md, "std.fs").
 - `File.fileno()`, and of std.fs `chmod`, `file_mode`, `is_link`, `lstat`,
   `realpath` and `getcwd`, are refused.
 

@@ -756,6 +756,12 @@ pub(crate) fn bi_gz_open(_i: &mut Interp, args: Vec<Value>) -> InterpResult<Valu
     let a = args_n(args, 2, "gz_open")?;
     let path = str_of(&a[0], "path")?;
     let mode = str_of(&a[1], "mode")?;
+    if !matches!(mode.as_str(), "r" | "w" | "bgzf") {
+        return Err(type_error("unknown gz_open mode (\"r\", \"w\" or \"bgzf\")".to_string()));
+    }
+    if let Some(text) = super::builtins::nul_err("cannot open", &path) {
+        return Ok(err("IoError", &text));
+    }
     let p = cstring(&path)?;
     let gz = match mode.as_str() {
         "r" | "w" => {
@@ -769,8 +775,7 @@ pub(crate) fn bi_gz_open(_i: &mut Interp, args: Vec<Value>) -> InterpResult<Valu
                 Some(GzState::Write(g))
             }
         }
-        "bgzf" => std::fs::File::create(path.as_str()).ok().map(|f| GzState::Bgzf(f, Vec::with_capacity(BGZF_BLOCK))),
-        _ => return Err(type_error("unknown gz_open mode (\"r\", \"w\" or \"bgzf\")".to_string())),
+        _ => std::fs::File::create(path.as_str()).ok().map(|f| GzState::Bgzf(f, Vec::with_capacity(BGZF_BLOCK))),
     };
     Ok(match gz {
         Some(state) => ok(Value::Native(Rc::new(NativeVal::Gz(RefCell::new(Gz { state, last: None, failed: false }))))),

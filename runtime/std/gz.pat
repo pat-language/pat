@@ -1,5 +1,5 @@
 # names: gz_open
-# calls: fs
+# calls: fs filename
 """std.gzip in Pat (typed MIR, milestone 6) for the compiled modes (the
 interpreter keeps its own, the reference), over zlib: reading gzip, BGZF
 (concatenated gzip members) through zlib's gz functions and plain text
@@ -503,6 +503,8 @@ def __gz_open(path: str, mode: str) -> Result[GzFile, IoError]:
     """
     if mode != "r" and mode != "w" and mode != "bgzf":
         panic("TypeError: unknown gz_open mode (\"r\", \"w\" or \"bgzf\")")
+    if __name_holds_nul(path):
+        return Err(__nul_error("cannot open", path))
     __files_settle()
     unsafe:
         var d: ptr[int] = alloc(12)

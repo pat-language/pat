@@ -244,7 +244,6 @@ const C_FNS: &[(&str, &[Cap])] = &[
     ("pat_fs_stat", &[FsRead]),
     ("pat_fs_lstat", &[FsRead]),
     ("pat_fs_list", &[FsRead]),
-    ("pat_fs_realpath", &[FsRead]),
     ("pat_fs_resolve", &[FsRead]),
     ("pat_fs_readlink", &[FsRead]),
     ("pat_zip_open", &[FsRead]),

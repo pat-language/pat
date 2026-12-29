@@ -21,8 +21,6 @@ enum { TO_READ, TO_WRITE, TO_ADD, TO_LIST };
 #define E_BAD_FILE 9
 #define E_NO_MEMORY 12
 #define E_EXISTS 17
-/* a name that holds a NUL (pat_fs_error has its text) */
-#define E_NUL 4096
 
 static Stream *g_files; /* the files open for writing */
 
@@ -73,34 +71,29 @@ static int64_t close_file(Stream *s) {
 static char *add(char *to, const char *text, size_t n) { return (char *)memcpy(to, text, n) + n; }
 
 /* The text of an IoError of runtime/std/fs.pat, malloc'd: `what path:
- * reason (os error e)`. An exception's text ends at a NUL: the one of a
- * name is written \0. */
+ * reason (os error e)`. */
 char *pat_fs_error(const char *what, const char *path, int64_t n, int64_t e) {
+    if (e == PAT_E_NUL) return pat_name_nul_text(what, path, n);
     int64_t code = e > 0 ? e : E_IO;
-    const char *why = code == E_NUL ? "file name contained an unexpected NUL byte" : strerror((int)code);
-    char *text = malloc(strlen(what) + 2 * (size_t)n + strlen(why) + 40);
+    const char *why = strerror((int)code);
+    char *text = malloc(strlen(what) + (size_t)n + strlen(why) + 40);
     if (!text) pat_panic_msg("out of memory");
-    char *at = add(add(text, what, strlen(what)), " ", 1);
-    for (int64_t i = 0; i < n; i++) at = path[i] ? add(at, path + i, 1) : add(at, "\\0", 2);
+    char *at = add(add(add(text, what, strlen(what)), " ", 1), path, (size_t)n);
     at = add(add(at, ": ", 2), why, strlen(why));
-    if (code != E_NUL) {
-        char digits[20];
-        int k = 20;
-        for (int64_t c = code; c; c /= 10) digits[--k] = (char)('0' + c % 10);
-        at = add(add(add(at, " (os error ", 11), digits + k, (size_t)(20 - k)), ")", 1);
-    }
+    char digits[20];
+    int k = 20;
+    for (int64_t c = code; c; c /= 10) digits[--k] = (char)('0' + c % 10);
+    at = add(add(add(at, " (os error ", 11), digits + k, (size_t)(20 - k)), ")", 1);
     *at = 0;
     return text;
 }
-
-static int has_nul(const char *name, int64_t n) { return (int64_t)strlen(name) != n; }
 
 /* a call's errno, 0 when it went well */
 static int64_t errno_of(int64_t result) { return result < 0 ? -result : 0; }
 
 /* the stream's address, or an error; the mode is "r", "w" or "a" */
 int64_t pat_fs_fopen(const char *path, int64_t n, const char *mode) {
-    if (has_nul(path, n)) return -E_NUL;
+    if (pat_name_has_nul(path, n)) return -PAT_E_NUL;
     pat_stream_source = pat_sys_read;
     pat_files_send = send_all;
     pat_files_close = close_file;
@@ -153,7 +146,7 @@ int64_t pat_stream_write(void *f, const uint8_t *p, int64_t n) {
 /* out: the kind (1 a file, 2 a directory, 3 anything else), the size, the
  * time in nanoseconds. 0, or the errno. */
 int64_t pat_fs_stat(const char *path, int64_t n, int64_t *out) {
-    return has_nul(path, n) ? E_NUL : errno_of(pat_sys_about(path, n, out));
+    return pat_name_has_nul(path, n) ? PAT_E_NUL : errno_of(pat_sys_about(path, n, out));
 }
 
 int64_t pat_fs_exists(const char *path, int64_t n) {
@@ -164,7 +157,7 @@ int64_t pat_fs_exists(const char *path, int64_t n) {
 /* with parents, the missing directories above it too, and a directory
  * that exists is success. 0, or the errno. */
 int64_t pat_fs_mkdir(const char *path, int64_t n, int64_t parents) {
-    if (has_nul(path, n)) return E_NUL;
+    if (pat_name_has_nul(path, n)) return PAT_E_NUL;
     if (!parents) return errno_of(pat_sys_mkdir(path, n));
     while (n > 1 && path[n - 1] == '/') n--;
     for (int64_t i = 1; i <= n; i++) {
@@ -177,17 +170,17 @@ int64_t pat_fs_mkdir(const char *path, int64_t n, int64_t parents) {
 }
 
 int64_t pat_fs_remove(const char *path, int64_t n) {
-    return has_nul(path, n) ? E_NUL : errno_of(pat_sys_remove(path, n));
+    return pat_name_has_nul(path, n) ? PAT_E_NUL : errno_of(pat_sys_remove(path, n));
 }
 
 int64_t pat_fs_rename(const char *src, int64_t n, const char *dst, int64_t m) {
-    return has_nul(src, n) || has_nul(dst, m) ? E_NUL : errno_of(pat_sys_rename(src, n, dst, m));
+    return pat_name_has_nul(src, n) || pat_name_has_nul(dst, m) ? PAT_E_NUL : errno_of(pat_sys_rename(src, n, dst, m));
 }
 
 /* a directory's names but `.` and `..`, each ended by a zero, in a malloc'd
  * block whose address goes to out[0]: their bytes, or an error */
 int64_t pat_fs_list(const char *path, int64_t n, int64_t *out) {
-    if (has_nul(path, n)) return -E_NUL;
+    if (pat_name_has_nul(path, n)) return -PAT_E_NUL;
     int64_t dir = pat_sys_open(path, n, TO_LIST);
     if (dir < 0) return dir;
     int64_t room = PAGE, all = 0, got = 0;

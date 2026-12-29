@@ -1,5 +1,5 @@
 # names: read_parquet write_parquet
-# calls: dataframe
+# calls: dataframe filename
 """Parquet I/O for std.dataframe, via the Arrow C Data Interface.
 
 `read_parquet(path)` reads a parquet file into a DataFrame: the parquet
@@ -88,6 +88,8 @@ def read_parquet(path: str) -> DataFrame throws IoError, ValueError:
     """
     if not __native():
         raise IoError("read_parquet needs a compiled program (patc links the parquet shim)")
+    if __name_holds_nul(path):
+        raise __nul_error("read_parquet", path)
     var stream = 0
     var rows = 0
     unsafe:
@@ -223,6 +225,8 @@ def write_parquet(df: DataFrame, path: str) throws IoError:
     """
     if not __native():
         raise IoError("write_parquet needs a compiled program (patc links the parquet shim)")
+    if __name_holds_nul(path):
+        raise __nul_error("write_parquet", path)
     if df.names.len() == 0:
         raise IoError("write_parquet: the frame has no columns")
     __df_must(__df_fault(df))

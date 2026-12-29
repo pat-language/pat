@@ -1,5 +1,5 @@
 # names: Figure Axes Layer colormap pcoa_from_dist
-# calls: stats
+# calls: stats filename
 """std.plot: scientific graphs in pure pat, written as SVG, PNG or PDF.
 
 A `Figure` holds `Axes`; an axes holds `Layer`s (line, scatter, bars,
@@ -107,6 +107,9 @@ def __pbuf_save(b: ptr[int], path: str) throws IoError:
     path: the file (created or truncated).
     throws IoError: it cannot be opened, or not written whole.
     """
+    if __name_holds_nul(path):
+        __pbuf_free(b)
+        raise __nul_error("std.plot: cannot open", path)
     unsafe:
         var f = __c_pat_fopen(path, "wb")
         if f.addr() == 0:

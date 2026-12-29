@@ -398,6 +398,13 @@ void *pat_class_new(const char *class_name, const char *field_names, int64_t nfi
 void *pat_clone(void *v);
 
 void pat_panic_msg(const char *msg);
+/* The errno the functions of runtime/std/fs.pat give for a name that holds
+ * a NUL, which no system uses (pat_fs_error has its text). */
+#define PAT_E_NUL 4096
+/* core.c: a file's name of n bytes: does it hold a NUL, and the text of the
+ * IoError that refuses it. */
+int pat_name_has_nul(const char *name, int64_t n);
+char *pat_name_nul_text(const char *what, const char *name, int64_t n);
 /* pat_panic_msg of a text the caller hands over (malloc'd, or a panic's
  * text as the runtime keeps it: freed by pat_panic_text_free) */
 void pat_panic_take(char *m);

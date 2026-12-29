@@ -1,7 +1,7 @@
 # names: start_process run_process env_var set_env unset_env interrupt_process getuid pipe fdopen close_fd Process ProcessOutput
 # names: poll_fds read_fd read_fd_bytes write_fd write_fd_bytes set_blocking socketpair open_fd read_at write_at
 # names: listen_unix_fd connect_unix_fd accept_fd exe_path getpid setsid signal_process process_exists
-# calls: fs fmt
+# calls: fs fmt filename
 """std.process for the compiled modes: child processes on pipes, and the
 environment. A child's stdin, stdout and stderr are `File`s (std.fs):
 `Process.send` writes to its stdin and flushes (a `write` alone stays
@@ -783,6 +783,8 @@ def open_fd(
         how = 2
     elif mode != "r":
         panic("TypeError: unknown open_fd mode `" + mode + "`")
+    if __name_holds_nul(path):
+        return Err(__nul_error("open_fd", path))
     unsafe:
         var fd = __c_pat_fd_open(path, how, perm, 1 if follow else 0)
         if fd < 0:
@@ -842,6 +844,8 @@ def listen_unix_fd(path: str) -> Result[int, IoError]:
     returns: the descriptor, or an IoError (`listen_unix_fd p: Address
         already in use (os error 48)`).
     """
+    if __name_holds_nul(path):
+        return Err(__nul_error("listen_unix_fd", path))
     unsafe:
         var fd = __c_pat_fd_listen_unix(path)
         if fd < 0:
@@ -856,6 +860,8 @@ def connect_unix_fd(path: str) -> Result[int, IoError]:
     returns: the descriptor, or an IoError (no such file, or connection
         refused: nothing listens there).
     """
+    if __name_holds_nul(path):
+        return Err(__nul_error("connect_unix_fd", path))
     unsafe:
         var fd = __c_pat_fd_connect_unix(path)
         if fd < 0:

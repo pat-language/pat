@@ -1297,9 +1297,17 @@ fn npy_err(path: &str, what: &str) -> Value {
     enum_val("Result", "Err", vec![exception("IoError", &format!("{}: {}", path, what))])
 }
 
+/// The Err of a .npy file's name that holds a NUL, None for another name.
+fn npy_name_err(path: &str) -> Option<Value> {
+    super::builtins::nul_err("", path).map(|text| enum_val("Result", "Err", vec![exception("IoError", &text)]))
+}
+
 pub(crate) fn bi_save_npy(_i: &mut Interp, args: Vec<Value>) -> InterpResult<Value> {
     arity(&args, 2, "save_npy")?;
     let Value::Str(path) = &args[0] else { return Err(type_error("save_npy() path must be str".to_string())) };
+    if let Some(bad) = npy_name_err(path) {
+        return Ok(bad);
+    }
     let a = array_of(&args[1]);
     let Some(descr) = npy_descr(a.kind) else { return Ok(npy_err(path, "bfloat16 has no .npy dtype")) };
     let dims: Vec<String> = a.shape.iter().map(|d| d.to_string()).collect();
@@ -1400,6 +1408,9 @@ pub(crate) fn bi_load_npy(_i: &mut Interp, args: Vec<Value>) -> InterpResult<Val
     let Value::Str(path) = &args[0] else { return Err(type_error("load_npy() path must be str".to_string())) };
     let kind = int_of(&args[1])? as u8 as char;
     let rank = int_of(&args[2])?;
+    if let Some(bad) = npy_name_err(path) {
+        return Ok(bad);
+    }
     let Ok(bytes) = std::fs::read(path.as_str()) else { return Ok(npy_err(path, "cannot open")) };
     if bytes.len() < 8 || &bytes[..6] != b"\x93NUMPY" {
         return Ok(npy_err(path, "not a .npy file"));

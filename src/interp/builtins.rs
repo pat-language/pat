@@ -79,7 +79,7 @@ pub(crate) fn bi_remove(_interp: &mut Interp, args: Vec<Value>) -> InterpResult<
     };
     match removed {
         Ok(()) => Ok(enum_val("Result", "Ok", vec![Value::None])),
-        Err(e) => Ok(enum_val("Result", "Err", vec![exception("IoError", &format!("remove {}: {}", path, e))])),
+        Err(e) => Ok(enum_val("Result", "Err", vec![exception("IoError", &fs_err("remove", &path, e))])),
     }
 }
 
@@ -94,7 +94,15 @@ fn path_arg(v: &Value, f: &str) -> InterpResult<String> {
 /// The IoError text of a failed std.fs operation, as the compiled modes
 /// word it: `read /etc/shadow: Permission denied (os error 13)`.
 fn fs_err(what: &str, path: &str, e: std::io::Error) -> String {
-    format!("{} {}: {}", what, path, e)
+    nul_err(what, path).unwrap_or_else(|| format!("{} {}: {}", what, path, e))
+}
+
+/// The IoError text that refuses a file's name for the NUL it holds, None
+/// for another name (the runtime library's `__nul_error`): the NUL is
+/// written `\0`.
+pub(crate) fn nul_err(what: &str, path: &str) -> Option<String> {
+    let sep = if what.is_empty() { "" } else { " " };
+    path.contains('\0').then(|| format!("{}{}{}: file name contained an unexpected NUL byte", what, sep, path.replace('\0', "\\0")))
 }
 
 /// Ok(v), or Err(IoError(msg)): a std.fs function's result.

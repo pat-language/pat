@@ -741,6 +741,15 @@ denied (os error 13)`. The operations: `open`, `read` (`read_file`,
 `remove_tree` (with the path that failed, inside the tree). The
 number is the system's (WASI's own on wasm).
 
+**A path that holds a NUL** is refused by every function of std that
+takes one, in every mode, as the system would read another file's name,
+the one before the NUL: `open a\0b: file name contained an unexpected NUL
+byte`, the NUL written `\0`. Nothing is opened or made. `exists`,
+`is_file`, `is_dir` and `is_link` are false, and `glob` finds nothing. So
+are the paths of the modules that read or write a format (`gz_open`:
+`cannot open a\0b: ...`), of Unix sockets, of descriptors (`open_fd`) and
+of std.net's certificates.
+
 - `File`: `open(path: str, mode: str = "r") -> Result[File, IoError]`
   — `"r"` reads, `"w"` writes (truncating), `"a"` appends; `open(path)`
   reads, as Python's; a directory is `IoError("open d: Is a directory
