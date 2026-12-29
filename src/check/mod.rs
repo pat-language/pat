@@ -519,6 +519,8 @@ pub struct ExprTypes {
     /// `g(n)` of `def g(x: float)`, `n < 2.5`): the MIR converts each
     /// with `float(e)` (src/mir_typer.rs), so every mode sees a float
     widened: HashSet<(Span, u8, usize)>,
+    /// the values of `with` items that the block closes (`close_at_end`)
+    closed_at_end: HashMap<(Span, u8, usize), &'static str>,
     /// the named locals a store or an `own` parameter takes without the
     /// `move` keyword, as the borrow checker marks them moved
     /// (spec/ownership.md §2, §4): the MIR hands each over as `move`
@@ -608,6 +610,18 @@ impl ExprTypes {
         self.widened.insert(Self::key(e));
     }
 
+    /// Mark a `with` item's value whose file the block closes at its end,
+    /// by the runtime library's function `end`.
+    pub(crate) fn close_at_end(&mut self, e: &HirExpr, end: &'static str) {
+        self.closed_at_end.insert(Self::key(e), end);
+    }
+
+    /// The function that closes this `with` item's file at the end of the
+    /// block (None: a value of another type, which is only dropped).
+    pub fn closed_at_end(&self, e: &HirExpr) -> Option<&'static str> {
+        self.closed_at_end.get(&Self::key(e)).copied()
+    }
+
     /// Mark a name the borrow checker found moved by its use here.
     pub(crate) fn note_move(&self, e: &HirExpr) {
         if let HirExprKind::Name(n) = &e.kind {
@@ -693,6 +707,7 @@ impl ExprTypes {
         self.layout_consts.extend(other.layout_consts);
         self.table_ptrs.extend(other.table_ptrs);
         self.widened.extend(other.widened);
+        self.closed_at_end.extend(other.closed_at_end);
         self.moved.get_mut().extend(other.moved.into_inner());
     }
 
@@ -5683,6 +5698,20 @@ impl Checker {
                                 }
                                 other => other,
                             };
+                            // a file is closed at the end of the block,
+                            // which can fail as `close` can (a `with`
+                            // names its item: the other scopes bind a
+                            // hidden name)
+                            let end = match self.resolve_unq(&v) {
+                                Type::Class(c, _) if c == "File" => Some("__file_end"),
+                                Type::Class(c, _) if c == "GzFile" => Some("__gz_file_end"),
+                                _ => None,
+                            };
+                            if let Some(end) = end.filter(|_| !name.starts_with("__moved")) {
+                                let error = Type::Error("IoError".into());
+                                self.check_error_context(&error, "the end of a `with` on a file, which closes it,", value.span)?;
+                                self.expr_types.close_at_end(value, end);
+                            }
                             if *mutable {
                                 self.define_mono(name, v);
                             } else {

@@ -82,7 +82,7 @@ class Process:
                 return Err(e)
             case Ok(_):
                 __files_settle()
-                return Ok(none)
+                return self.stdin.__flushed()
 
     def kill(self):
         """End it (SIGKILL)."""

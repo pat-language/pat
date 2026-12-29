@@ -9,10 +9,11 @@ prelude names.
 A write goes to the stream's buffer; every operation that opens, reads,
 tests or removes a file first flushes all the streams, so the program
 sees its own writes as the interpreter's unbuffered ones (no system call
-a write, as Python). A read goes through the File's own buffer, filled
-by `read(2)` (what is there, never waiting for more: a pipe or a
-terminal reads a line as it comes); a line is found with `memchr` and
-copied once, into its string.
+a write, as Python). A flush that fails there leaves its errno with the
+stream: the file's next write, or its close, reports it. A read goes
+through the File's own buffer, filled by `read(2)` (what is there, never
+waiting for more: a pipe or a terminal reads a line as it comes); a line
+is found with `memchr` and copied once, into its string.
 
 A failed operation's IoError names it, the path and the system's
 reason, as std.process words an errno: `read /etc/shadow: Permission
@@ -33,6 +34,9 @@ extern "C":
     fn __c_remove(path: str) -> int32
     fn __c_pat_stdin_cell() -> ptr[int]
     fn __c_pat_stream_read(fd: int, to: ptr[uint8], n: int) -> int
+    fn __c_pat_stream_write(f: ptr[uint8], text: ptr[uint8], n: int) -> int
+    fn __c_pat_stream_watch(f: ptr[uint8], word: ptr[int])
+    fn __c_pat_stream_close(f: ptr[uint8]) -> int
     fn __c_pat_stdio(which: int) -> ptr[uint8]
     fn __c_pat_utf8_valid(p: ptr[uint8], n: int) -> int
     fn __c_pat_fs_stat(path: str, out: ptr[int]) -> int
@@ -59,8 +63,8 @@ class File:
     of the bytes in it, the file descriptor, where the last line read
     starts, 1 for standard input's (`stdin()`: the reader
     `read_line` reads too, kept for the program's life) and 2 for a
-    child's started without pipes, and the errno of a read that failed,
-    until it is reported.
+    child's started without pipes, and the errno of a read or a flush
+    that failed, until it is reported.
 
     __d: the address of the words.
     """
@@ -81,18 +85,29 @@ class File:
         """Write a string.
 
         s: the string.
-        returns: Ok, or the IoError of a failed write.
+        returns: Ok, or the IoError of a failed write: this one, or an
+            earlier one the buffer had taken.
         """
         unsafe:
             var d: ptr[int] = ptr_at(self.__d)
             if d[0] == 0:
                 __no_stream(d)
-            var n = __str_bytes(s)
-            if __c_fwrite(__str_text(s), 1, n, ptr_at(d[0])) != n:
-                var e = __c_pat_errno()
-                var m = __c_strerror(int32(e))
-                var reason = __str_make_lossy(m, __c_strlen(m))
-                return Err(IoError(f"write: {reason} (os error {e})"))
+            if d[8] == 0:
+                d[8] = __c_pat_stream_write(ptr_at(d[0]), __str_text(s), __str_bytes(s))
+            if d[8] != 0:
+                return Err(IoError("write: " + __reason(d)))
+            return Ok(none)
+
+    def __flushed(self) -> Result[none, IoError]:
+        """Whether a flush of every stream wrote this one's text
+        (`Process.send`).
+
+        returns: Ok, or the IoError of a failed write.
+        """
+        unsafe:
+            var d: ptr[int] = ptr_at(self.__d)
+            if d[8] != 0:
+                return Err(IoError("write: " + __reason(d)))
             return Ok(none)
 
     def read(self) -> Result[str, IoError]:
@@ -107,7 +122,7 @@ class File:
             while __fill(d) > 0:
                 pass
             if d[8] != 0:
-                return Err(IoError(__read_failed(d)))
+                return Err(IoError(__reason(d)))
             var buf: ptr[uint8] = ptr_at(d[1])
             var s = __str_make_lossy(buf.offset(d[3]), d[4] - d[3])
             d[3] = d[4]
@@ -130,7 +145,7 @@ class File:
                 var buf: ptr[uint8] = ptr_at(d[1])
                 out.append(__str_make_lossy(buf.offset(d[6]), n))
             if d[8] != 0:
-                return Err(IoError(__read_failed(d)))
+                return Err(IoError(__reason(d)))
             return Ok(out)
 
     def next(var self) -> Option[str]:
@@ -147,7 +162,7 @@ class File:
             var n = __next_line(d)
             if n < 0:
                 if d[8] != 0:
-                    panic("RuntimeError: " + __read_failed(d))
+                    panic("RuntimeError: " + __reason(d))
                 return None
             var buf: ptr[uint8] = ptr_at(d[1])
             return Some(__str_make_lossy(buf.offset(d[6]), n))
@@ -165,7 +180,7 @@ class File:
                 __no_stream(d)
             if __next_line(d) < 0:
                 if d[8] != 0:
-                    panic("RuntimeError: " + __read_failed(d))
+                    panic("RuntimeError: " + __reason(d))
                 return None
             var buf: ptr[uint8] = ptr_at(d[1])
             return Some(__str_make_lossy(buf.offset(d[6]), d[3] - d[6]))
@@ -183,14 +198,23 @@ class File:
                 __no_stream(d)
             return int(__c_fileno(ptr_at(d[0])))
 
-    def close(self):
-        """Close the file (a later read or write is a RuntimeError
-        panic)."""
+    def close(self) -> Result[none, IoError]:
+        """Write what the buffer holds and close the file (a later read or
+        write is a RuntimeError panic).
+
+        returns: Ok (a second close too), or the IoError of a failed
+            write or close; the file is closed all the same.
+        """
         unsafe:
             var d: ptr[int] = ptr_at(self.__d)
-            if d[0] != 0:
-                __c_pat_fclose(ptr_at(d[0]))
-                d[0] = 0
+            if d[0] == 0:
+                return Ok(none)
+            var e = __c_pat_stream_close(ptr_at(d[0]))
+            d[0] = 0
+            if e == 0:
+                return Ok(none)
+            d[8] = e if e > 0 else -e
+            return Err(IoError(("write: " if e > 0 else "close: ") + __reason(d)))
 
     @trait(Display)
     def fmt(self) -> str:
@@ -237,6 +261,16 @@ def __files_settle():
     """Flush every stream (see the module's docstring)."""
     unsafe:
         __c_pat_files_settle()
+
+def __write_error(e: int) -> IoError:
+    """The IoError of a failed write to an open file.
+
+    e: the errno.
+    returns: `write: <strerror> (os error e)`.
+    """
+    unsafe:
+        var m = __c_strerror(int32(e))
+        return IoError(f"write: {__str_make_lossy(m, __c_strlen(m))} (os error {e})")
 
 def __fs_error(what: str, path: str, e: int) -> IoError:
     """The IoError of a failed operation on a path.
@@ -327,10 +361,23 @@ def __next_line(d: ptr[int]) -> int:
                 return d[4] - d[6]
             scanned = scanned + d[3]
 
-def __read_failed(d: ptr[int]) -> str:
-    """The reason of a reader's failed read, reported once.
+def __file_end(f: File) -> none throws IoError:
+    """The end of a `with` block that holds the file: it is closed.
+    Standard input stays open, as when `stdin()` is dropped.
 
-    d: the reader's words (the last is the errno).
+    f: the file.
+    throws IoError: as `close`.
+    """
+    unsafe:
+        var d: ptr[int] = ptr_at(f.__d)
+        if d[7] == 1:
+            return
+    f.close()?
+
+def __reason(d: ptr[int]) -> str:
+    """The reason of a failed read, or write, reported once.
+
+    d: the file's words (the last is the errno).
     returns: `Input/output error (os error 5)`.
     """
     unsafe:
@@ -352,7 +399,7 @@ def __line_or_error(d: ptr[int], what: str) -> Result[str, IoError]:
         var n = __next_line(d)
         if n < 0:
             if d[8] != 0:
-                return Err(IoError(what + __read_failed(d)))
+                return Err(IoError(what + __reason(d)))
             return Ok("")
         var buf: ptr[uint8] = ptr_at(d[1])
         return Ok(__str_make_lossy(buf.offset(d[6]), n))
@@ -368,6 +415,7 @@ def __file_of(f: ptr[uint8]) -> File:
         __c_setvbuf(f, null(), int32(0), 65536)
         var d = __read_words(int(__c_fileno(f)))
         d[0] = f.addr()
+        __c_pat_stream_watch(f, d.offset(8))
         return File(d.addr())
 
 def __fs_open(path: str, mode: str) -> Result[File, IoError]:

@@ -272,7 +272,7 @@ fn block_mut(b: &mut crate::mir::MirBlock, f: &mut dyn FnMut(&mut MirExpr)) {
 fn stmt_mut(s: &mut crate::mir::MirStmt, f: &mut dyn FnMut(&mut MirExpr)) {
     use crate::mir::MirStmtKind as K;
     match &mut s.kind {
-        K::Let { value, .. } | K::LetUnwrap { value, .. } | K::Raise { value } | K::Expr { expr: value } => f(value),
+        K::Let { value, .. } | K::LetUnwrap { value, .. } | K::CloseAtEnd { end: value, .. } | K::Raise { value } | K::Expr { expr: value } => f(value),
         K::Assign { target, value } | K::AugAssign { target, value, .. } => {
             f(target);
             f(value);
@@ -369,7 +369,7 @@ pub fn each_stmt_expr(s: &crate::mir::MirStmt, f: &mut dyn FnMut(&MirExpr)) {
     use crate::mir::MirStmtKind as K;
     let mut block = |b: &crate::mir::MirBlock, f: &mut dyn FnMut(&MirExpr)| b.stmts.iter().for_each(|s| each_stmt_expr(s, f));
     match &s.kind {
-        K::Let { value, .. } | K::LetUnwrap { value, .. } | K::Raise { value } | K::Expr { expr: value } => value.walk(f),
+        K::Let { value, .. } | K::LetUnwrap { value, .. } | K::CloseAtEnd { end: value, .. } | K::Raise { value } | K::Expr { expr: value } => value.walk(f),
         K::Assign { target, value } | K::AugAssign { target, value, .. } => {
             target.walk(f);
             value.walk(f);
@@ -481,7 +481,7 @@ fn census(m: &crate::mir::MirModule, pick: &mut dyn FnMut(&MirExpr) -> bool, ski
     }
     fn stmt(s: &MirStmt, out: &mut C) {
         match &s.kind {
-            K::Let { value, .. } | K::LetUnwrap { value, .. } | K::Raise { value } | K::Expr { expr: value } => expr(value, out),
+            K::Let { value, .. } | K::LetUnwrap { value, .. } | K::CloseAtEnd { end: value, .. } | K::Raise { value } | K::Expr { expr: value } => expr(value, out),
             K::Assign { target, value } | K::AugAssign { target, value, .. } => {
                 expr(target, out);
                 expr(value, out);

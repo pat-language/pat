@@ -694,7 +694,6 @@ pub(crate) fn bi_file_of(_interp: &mut Interp, args: Vec<Value>) -> InterpResult
     use std::os::fd::FromRawFd;
     extern "C" {
         fn fileno(f: *mut std::ffi::c_void) -> std::ffi::c_int;
-        fn fclose(f: *mut std::ffi::c_void) -> std::ffi::c_int;
         fn fcntl(fd: std::ffi::c_int, cmd: std::ffi::c_int, ...) -> std::ffi::c_int;
         fn close(fd: std::ffi::c_int) -> std::ffi::c_int;
     }
@@ -716,7 +715,7 @@ pub(crate) fn bi_file_of(_interp: &mut Interp, args: Vec<Value>) -> InterpResult
         let f = p.addr() as *mut std::ffi::c_void;
         let orig = fileno(f);
         let tmp = fcntl(orig, F_DUPFD_CLOEXEC, 0 as std::ffi::c_int);
-        fclose(f);
+        super::ffi::stream_close(f);
         if tmp < 0 {
             tmp
         } else {
@@ -2611,26 +2610,48 @@ fn err_val(e: Value) -> Value {
     enum_val("Result", "Err", vec![e])
 }
 
-/// `f.close()`: the file closes (a second close does nothing).
 /// `f.fileno()` — the descriptor under the file (0 for `stdin()`)
 pub(crate) fn m_file_fileno(_i: &mut Interp, recv: Value, _args: Vec<Value>) -> InterpResult<Value> {
     with_file(&recv, |f| Ok(Value::Int(f.descriptor() as i64)))
 }
 
+/// `f.close()`: the file closes (a second close does nothing). A write
+/// goes straight to the system here, so closing alone can fail.
 pub(crate) fn m_file_close(_i: &mut Interp, recv: Value, _args: Vec<Value>) -> InterpResult<Value> {
-    match recv {
+    Ok(match file_close(&recv) {
+        Ok(()) => ok_val(Value::None),
+        Err(why) => err_val(exception("IoError", &why)),
+    })
+}
+
+/// Close the File behind a value, or say why it cannot be.
+fn file_close(recv: &Value) -> Result<(), String> {
+    let Value::Native(n) = recv else { unreachable!() };
+    let NativeVal::File(f) = n.as_ref() else { unreachable!() };
+    let mut f = f.borrow_mut();
+    // (a child's stream that this process does not hold has nothing to
+    // close)
+    if matches!(*f, Some(FileReader::NoPipe)) {
+        return Ok(());
+    }
+    f.take().map_or(Ok(()), |f| f.close()).map_err(|e| format!("close: {}", e))
+}
+
+/// `f.__flushed()` (std.process): a write goes straight to the system here.
+pub(crate) fn m_file_flushed(_i: &mut Interp, _recv: Value, _args: Vec<Value>) -> InterpResult<Value> {
+    Ok(ok_val(Value::None))
+}
+
+/// The end of a `with` block that holds a File or a GzFile: it is closed.
+/// Standard input stays open, as when `stdin()` is dropped.
+pub(crate) fn close_at_end(v: &Value) -> Result<(), String> {
+    match v {
         Value::Native(n) => match n.as_ref() {
-            NativeVal::File(f) => {
-                // (a child's stream that this process does not hold has
-                // nothing to close)
-                let mut f = f.borrow_mut();
-                if !matches!(*f, Some(FileReader::NoPipe)) {
-                    f.take();
-                }
-                Ok(Value::None)
-            }
-            _ => unreachable!(),
+            NativeVal::File(f) if matches!(*f.borrow(), Some(FileReader::Stdin)) => Ok(()),
+            NativeVal::File(_) => file_close(v),
+            NativeVal::Gz(g) => g.borrow_mut().finish(),
+            _ => Ok(()),
         },
-        _ => unreachable!(),
+        _ => Ok(()),
     }
 }

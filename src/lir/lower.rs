@@ -43,12 +43,15 @@ use std::collections::{HashMap, HashSet};
 struct DropScope {
     /// each owning slot, with its layout when it holds an enum's aggregate
     slots: Vec<(StackSlot, Option<u32>)>,
+    /// each file a `with` closes where its block ends, and the function
+    /// that does
+    closes: Vec<(VarSlot, crate::mir::MirExpr)>,
     loop_depth: usize,
 }
 
 impl DropScope {
     fn new(_drops: &[String], loop_depth: usize) -> DropScope {
-        DropScope { slots: Vec::new(), loop_depth }
+        DropScope { slots: Vec::new(), closes: Vec::new(), loop_depth }
     }
 }
 
@@ -148,6 +151,11 @@ struct VarSlot {
 }
 
 type Vars = HashMap<String, VarSlot>;
+
+/// The hidden locals of a `with` on a file: the file its end closes, and
+/// the value of a `return` out of it.
+const WITH_FILE: &str = "__with_file";
+const WITH_VALUE: &str = "__with_value";
 
 /// A `var` enum argument's place held in a box, written back after the
 /// call: the aggregate the callee wrote (`slot`, bound as `value` for
@@ -7910,12 +7918,45 @@ impl<M: Module> Codegen<M> {
         }
         if !*terminated {
             let i = self.drop_scopes.len() - 1;
+            self.close_with_files(builder, i, vars, loops)?;
             self.emit_scope_drops(builder, i)?;
         }
         self.drop_scopes.pop();
         Ok(())
     }
 
+
+    /// The end of the `with` blocks of the drop scopes from `from` on (the
+    /// innermost first), on a path no error takes: each file still held is
+    /// closed, the last first. An error of a close leaves the function (or
+    /// the `try` body, a function of its own) by the unwinding drops,
+    /// which close the files left.
+    fn close_with_files(&mut self, builder: &mut FunctionBuilder, from: usize, vars: &Vars, loops: &mut Vec<(Block, Block)>) -> Result<(), String> {
+        for i in (from..self.drop_scopes.len()).rev() {
+            for (vs, end) in self.drop_scopes[i].closes.clone().into_iter().rev() {
+                // a file moved out, or deleted, left its slot NULL
+                let held = self.slot_load(builder, vs);
+                let (close_b, next_b) = (builder.create_block(), builder.create_block());
+                builder.ins().brif(held, close_b, &[], next_b, &[]);
+                builder.switch_to_block(close_b);
+                let mut vars = vars.clone();
+                vars.insert(WITH_FILE.to_string(), vs);
+                let mir = |kind, ty| crate::mir::MirExpr { ty, kind, span: Default::default() };
+                let file = mir(MirExprKind::Name(WITH_FILE.to_string()), None);
+                let call = MirExprKind::Call { func: Box::new(end), args: vec![file], keywords: vec![] };
+                let close = MirStmt { kind: MirStmtKind::Expr { expr: mir(call, Some(crate::check::Type::None)) }, span: Default::default() };
+                self.lower_stmt(builder, &close, &mut vars, &mut false, loops)?;
+                builder.ins().jump(next_b, &[]);
+                builder.switch_to_block(next_b);
+            }
+        }
+        Ok(())
+    }
+
+    /// The first drop scope that a `break` or a `continue` leaves.
+    fn loop_exit_scope(&self, loops_len: usize) -> usize {
+        self.drop_scopes.iter().rposition(|s| s.loop_depth < loops_len).map_or(0, |i| i + 1)
+    }
 
     fn lower_stmt(
         &mut self,
@@ -8386,6 +8427,28 @@ impl<M: Module> Codegen<M> {
                 let none_call = matches!(&expr.kind, MirExprKind::Call { func, .. } if matches!(&func.kind, MirExprKind::Name(f) if self.func_none.contains(f) && !vars.contains_key(f)));
                 if !none_call && !matches!(expr.ty, Some(crate::check::Type::None)) {
                     self.release_tv(builder, expr, tv, vars)?;
+                }
+            }
+            // out of a `with` on a file: the value first, then the files
+            // closed, then the return
+            MirStmtKind::Return { value } if self.drop_scopes.iter().any(|s| !s.closes.is_empty()) => {
+                let span = stmt.span;
+                let mut vars = vars.clone();
+                self.drop_scopes.push(DropScope::new(&[], loops.len()));
+                let value = match value {
+                    Some(v) if !matches!(v.kind, MirExprKind::Int(_) | MirExprKind::Float(_) | MirExprKind::Bool(_) | MirExprKind::Str(_) | MirExprKind::None) => {
+                        let bind = MirStmtKind::Let { mutable: false, name: WITH_VALUE.to_string(), value: v.clone() };
+                        self.lower_stmt(builder, &MirStmt { kind: bind, span }, &mut vars, terminated, loops)?;
+                        Some(crate::mir::MirExpr { ty: v.ty.clone(), kind: MirExprKind::Name(WITH_VALUE.to_string()), span: v.span })
+                    }
+                    v => v.clone(),
+                };
+                self.close_with_files(builder, 0, &vars, loops)?;
+                let closes: Vec<_> = self.drop_scopes.iter_mut().map(|s| std::mem::take(&mut s.closes)).collect();
+                self.lower_stmt(builder, &MirStmt { kind: MirStmtKind::Return { value }, span }, &mut vars, terminated, loops)?;
+                self.drop_scopes.pop();
+                for (s, c) in self.drop_scopes.iter_mut().zip(closes) {
+                    s.closes = c;
                 }
             }
             MirStmtKind::Return { value } if self.current_returns_result && matches!(self.current_ret_repr, Repr::Enum(_)) => {
@@ -9030,8 +9093,13 @@ impl<M: Module> Codegen<M> {
                 vars.insert(name.clone(), vs);
                 self.register_drop(builder, name, vs.slot)?;
             }
+            MirStmtKind::CloseAtEnd { name, end } => {
+                let vs = *vars.get(name).ok_or("a `with` without its file")?;
+                self.drop_scopes.last_mut().ok_or("a `with` outside a block")?.closes.push((vs, end.clone()));
+            }
             MirStmtKind::Break => {
                 let (_, break_b) = *loops.last().ok_or("break outside loop")?;
+                self.close_with_files(builder, self.loop_exit_scope(loops.len()), vars, loops)?;
                 self.pop_try_frames_for_loop_exit(builder, loops.len())?;
                 self.emit_drops_for_loop_exit(builder, loops.len())?;
                 builder.ins().jump(break_b, &[]);
@@ -9039,6 +9107,7 @@ impl<M: Module> Codegen<M> {
             }
             MirStmtKind::Continue => {
                 let (cont_b, _) = *loops.last().ok_or("continue outside loop")?;
+                self.close_with_files(builder, self.loop_exit_scope(loops.len()), vars, loops)?;
                 self.pop_try_frames_for_loop_exit(builder, loops.len())?;
                 self.emit_drops_for_loop_exit(builder, loops.len())?;
                 builder.ins().jump(cont_b, &[]);

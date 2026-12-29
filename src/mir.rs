@@ -93,6 +93,11 @@ pub enum MirStmtKind<E = MirExpr> {
     /// A `with` binding: bind the `Ok` value of a `Result`; an `Err`
     /// raises at the `with`.
     LetUnwrap { mutable: bool, name: String, value: E },
+    /// After a `with` binding of a file: the block closes it where it ends,
+    /// a `return`, a `break` or a `continue` out of it included (an error
+    /// or a panic leaves by the drops alone). `end` names the runtime
+    /// library's function that closes it and raises.
+    CloseAtEnd { name: String, end: E },
     /// `to` is a shared borrow of `from` (not owned, never dropped).
     BorrowRef { mutable: bool, from: String, to: String },
     /// Transfer ownership: `to` owns the value, `from` is invalidated.
@@ -1848,12 +1853,20 @@ impl Lowerer<'_> {
         let span = stmt.span;
         let kind = match &stmt.kind {
             HirStmtKind::Binding { mutable, name, value, .. } => {
+                let end = self.types.and_then(|t| t.closed_at_end(value));
                 let value = self.lower_expr(out, value, true)?;
                 if unwrap {
                     // a `with` scope: every binding binds the Ok value of
                     // a Result (an Err raises at the `with`)
                     self.declare(name, true);
-                    MirStmtKind::LetUnwrap { mutable: *mutable, name: name.clone(), value }
+                    let bind = MirStmtKind::LetUnwrap { mutable: *mutable, name: name.clone(), value };
+                    match end {
+                        Some(end) => {
+                            out.push(mir_stmt(bind, span));
+                            MirStmtKind::CloseAtEnd { name: name.clone(), end: name_expr(end, span) }
+                        }
+                        None => bind,
+                    }
                 } else if !*mutable && (if self.function { self.is_local(name) } else { self.in_any_scope(name) }) {
                     // `x = ...` assigns to the nearest enclosing binding;
                     // in a function one to the module's is an `Assign`

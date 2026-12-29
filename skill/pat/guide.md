@@ -295,6 +295,10 @@ def main() throws IoError:
   value with `.unwrap()`, `.expect("msg")` or `.unwrap_or(default)`.
 - `print` writes stdout, `eprint` stderr (stdout is flushed first).
   `write_file(path, text)?` writes a file; `argv()` gives the arguments.
+- To write piece by piece: `with var f = open(path, "w"):` and
+  `f.write(text)?`. The end of the block closes the file and raises the
+  `IoError` of a text that could not be written; without a `with`, end
+  with `f.close()?`.
 
 ## Collections
 

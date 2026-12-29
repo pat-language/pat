@@ -749,8 +749,18 @@ number is the system's (WASI's own on wasm).
   - `write(var self, s: str) -> Result[none, IoError]` — buffered: the
     text reaches the file when it is closed (or dropped, or the program
     ends), or when the program next opens, reads, tests or removes a
-    file — so the program always sees its own writes
-  - closed on drop (RAII)
+    file — so the program always sees its own writes. A write that fails
+    (a full disk, a pipe nobody reads) is an `IoError`: `write: No space
+    left on device (os error 28)`. With the buffer it may be a later
+    operation that meets it: the file's next `write`, or its `close`, says
+    it, once, wherever the flush was made. The interpreter writes at once:
+    the error is the `write`'s own
+  - `close(var self) -> Result[none, IoError]` — what the buffer holds is
+    written and the file closed, even when it is an error (`write: ...`,
+    or `close: ...` when the system fails the close itself). A second
+    close is `Ok`
+  - closed at the end of a [`with`](ownership.md#6-with-raii), which raises
+    `close`'s error, and on drop (RAII), which cannot say one
   - `read(var self) -> Result[str, IoError]` — the rest of the file
   - a line ends at `\n` or `\r\n`, and `lines`, `next`, `read_line`
     (and `GzFile`'s) remove either, as Python's text mode does; a lone
@@ -1180,7 +1190,8 @@ zlib 1.3.1 vendored in runtime/vendor/zlib).
   writes BGZF: 65,280-byte blocks, each a gzip member with the `BC` extra
   field, then the standard end-of-file block (the BGZF layout of the
   SAM/BAM specification, §4.1)
-- `GzFile` (closed on drop; the BGZF end marker is written then too):
+- `GzFile` (closed at the end of a `with` and on drop, as [a
+  `File`](#stdfs); the BGZF end marker is written then too):
   - `read_line(self) -> Result[str, IoError]` — without the newline; `""`
     at the end
   - `lines(self) -> Result[list[str], IoError]` — the remaining lines
@@ -1206,8 +1217,12 @@ zlib 1.3.1 vendored in runtime/vendor/zlib).
     - `line_text(self) -> str` — all of it as a new string (`""` when
       there is none)
   - `read(self) -> Result[str, IoError]` — the rest
-  - `write(self, s: str) -> Result[none, IoError]`
-  - `close(self)`
+  - `write(self, s: str) -> Result[none, IoError]` — compressed and
+    buffered: an error may come from a later `write`, or from `close`
+  - `close(self) -> Result[none, IoError]` — what is left is written and
+    the file closed; the error of a write that failed, unless a `write`
+    said it (`write: No space left on device (os error 28)`). A second
+    close is `Ok`
   - reading a file opened for writing (or the reverse), or a closed one,
     panics with a `RuntimeError` ([a fault](types.md#what-try-catches))
 - `gzip(b: list[uint8], level: int = 6) -> list[uint8]` — bytes
@@ -1755,7 +1770,8 @@ runtime's C functions).
 - `Process`: `stdin`, `stdout`, `stderr` (`File`s), `pid`
   - `send(self, text: str) -> Result[none, IoError]` — write to its stdin
     and flush (a plain `stdin.write` stays in the buffer): a line sent,
-    then `stdout.read_line()`, is one exchange
+    then `stdout.read_line()`, is one exchange. To a child that ended, it
+    is an `IoError` (`write: Broken pipe (os error 32)`)
   - `kill(self)` — SIGKILL
   - `interrupt(self)` — SIGINT (`pat kernel` stops the cell it runs)
   - `wait(self) -> int` — its stdin closed, then its exit status (128 +

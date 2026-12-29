@@ -138,6 +138,20 @@ fn runtime_stand_in(sym: &str) -> usize {
     }
 }
 
+/// Close a stream that `pat_fdopen` made, with the runtime's function (it
+/// keeps a record of the streams open for writing).
+///
+/// # Safety
+/// `f` is such a stream, open.
+pub(crate) unsafe fn stream_close(f: *mut c_void) {
+    let addr = match dlsym(RTLD_DEFAULT, c"pat_fclose".as_ptr()) as usize {
+        0 => runtime_stand_in("pat_fclose"),
+        at => at,
+    };
+    let close: extern "C" fn(*mut c_void) -> c_int = std::mem::transmute(addr);
+    close(f);
+}
+
 /// Resolve an `extern "C"` declaration to a callable value.
 pub(crate) fn resolve(f: &ExternFn) -> InterpResult<Value> {
     let mut params = Vec::new();

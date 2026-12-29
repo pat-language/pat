@@ -23,6 +23,8 @@ int64_t pat_stream_read(int64_t fd, uint8_t *to, int64_t n) {
 }
 
 int32_t pat_fclose(void *f) { (void)f; return 0; }
+int64_t pat_stream_close(void *f) { (void)f; return 0; }
+void pat_stream_watch(void *f, int64_t *word) { (void)f; (void)word; }
 
 __attribute__((weak)) int fflush(void *f) { (void)f; return 0; }
 

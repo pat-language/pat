@@ -36,7 +36,8 @@ class GzFile:
     block, the block's length, the read buffer and its capacity, the
     first unread byte, the end of the data read, the last line's start,
     the last line's length (-1 when there is none), and what a read
-    failed with, until it is reported (`__gz_failed`).
+    failed with, until it is reported (`__gz_failed`), or whether a write
+    that failed was reported.
 
     __d: the address of the words.
     """
@@ -186,19 +187,20 @@ class GzFile:
         """Write a string.
 
         s: the string.
-        returns: Ok, or an IoError.
+        returns: Ok, or the IoError of a failed write.
         """
         unsafe:
             var d: ptr[int] = ptr_at(self.__d)
             var t = __str_text(s)
             var n = __str_bytes(s)
-            var ok = true
+            var e = 0
             if d[0] != 0 and d[1] == 0:
-                ok = n == 0 or int(__c_gzwrite(ptr_at(d[0]), t, uint32(n))) == n
+                if n > 0 and int(__c_gzwrite(ptr_at(d[0]), t, uint32(n))) != n:
+                    e = __gz_errno()
             elif d[2] != 0:
                 var block: ptr[uint8] = ptr_at(d[3])
                 var at = 0
-                while at < n and ok:
+                while at < n and e == 0:
                     var k = n - at
                     if 65280 - d[4] < k:
                         k = 65280 - d[4]
@@ -207,18 +209,28 @@ class GzFile:
                     d[4] = d[4] + k
                     at += k
                     if d[4] == 65280:
-                        ok = __bgzf_block(ptr_at(d[2]), block, d[4])
+                        e = __bgzf_block(ptr_at(d[2]), block, d[4])
                         d[4] = 0
             else:
                 panic("RuntimeError: the file is not open for writing")
-            if not ok:
-                return Err(IoError("write failed"))
+            if e != 0:
+                d[11] = 1
+                return Err(__write_error(e))
             return Ok(none)
 
-    def close(self):
-        """Flush and close (a BGZF stream gets its end marker)."""
+    def close(self) -> Result[none, IoError]:
+        """Write what is left and close (a BGZF stream gets its end
+        marker).
+
+        returns: Ok (a second close too), or the IoError of a write that
+            failed and that `write` did not report; the file is closed all
+            the same.
+        """
         unsafe:
-            __gz_finish(ptr_at(self.__d))
+            var e = __gz_finish(ptr_at(self.__d))
+            if e != 0:
+                return Err(__write_error(e))
+            return Ok(none)
 
     @trait(Display)
     def fmt(self) -> str:
@@ -236,6 +248,14 @@ class GzFile:
             var line: ptr[uint8] = ptr_at(d[5])
             line.free()
             d.free()
+
+def __gz_file_end(g: GzFile) -> none throws IoError:
+    """The end of a `with` block that holds the file: it is closed.
+
+    g: the file.
+    throws IoError: as `close`.
+    """
+    g.close()?
 
 def __gz_line(d: ptr[int]) -> int:
     """The next line in the read buffer (`__gz_scan`), its length kept as
@@ -374,14 +394,14 @@ def __gz_text(d: ptr[int], n: int) -> str:
         var buf: ptr[uint8] = ptr_at(d[5])
         return __str_make_lossy(buf.offset(d[9]), n)
 
-def __bgzf_block(f: ptr[uint8], data: ptr[uint8], n: int) -> bool:
+def __bgzf_block(f: ptr[uint8], data: ptr[uint8], n: int) -> int:
     """Write one BGZF block: a gzip member of raw deflate data whose BC
     extra field holds the member's size.
 
     f: the stdio stream.
     data: the block's bytes.
     n: how many (0: the end marker).
-    returns: whether it was written.
+    returns: 0, or the errno of a failed write.
     """
     unsafe:
         var bound = __c_compressBound(n)
@@ -391,7 +411,8 @@ def __bgzf_block(f: ptr[uint8], data: ptr[uint8], n: int) -> bool:
         if int(__c_compress2(z, zl, data, n, int32(-1))) != 0:
             z.free()
             zl.free()
-            return false
+            # zlib has no room to work in: ENOMEM
+            return 12
         # a zlib stream: a 2-byte header, raw deflate, a 4-byte adler32
         var dl = zl[0] - 6
         zl.free()
@@ -423,40 +444,53 @@ def __bgzf_block(f: ptr[uint8], data: ptr[uint8], n: int) -> bool:
         for i in range(4):
             h[18 + i] = uint8((crc >> (8 * i)) & 255)
             h[22 + i] = uint8((n >> (8 * i)) & 255)
-        var ok = (
-            __c_fwrite(h, 1, 18, f) == 18
-            and __c_fwrite(z.offset(2), 1, dl, f) == dl
-            and __c_fwrite(h.offset(18), 1, 8, f) == 8
-        )
+        var e = __c_pat_stream_write(f, h, 18)
+        if e == 0:
+            e = __c_pat_stream_write(f, z.offset(2), dl)
+        if e == 0:
+            e = __c_pat_stream_write(f, h.offset(18), 8)
         h.free()
         z.free()
-        return ok
+        return e
 
-def __gz_finish(d: ptr[int]) -> bool:
+def __gz_errno() -> int:
+    """The errno of a write that just failed.
+
+    returns: the system's number, or EIO's when it gave none.
+    """
+    unsafe:
+        var e = __c_pat_errno()
+        return e if e != 0 else 5
+
+def __gz_finish(d: ptr[int]) -> int:
     """Close a file: zlib's stream, or a BGZF stream after its last block
     and the end marker.
 
     d: the file's words.
-    returns: whether everything was written.
+    returns: 0, or the errno of a write that failed and was not reported.
     """
     unsafe:
-        var ok = true
+        var e = 0
         if d[0] != 0 and d[1] == 2:
-            ok = int(__c_pat_fclose(ptr_at(d[0]))) == 0
+            __c_pat_fclose(ptr_at(d[0]))
             d[0] = 0
         if d[0] != 0:
-            ok = int(__c_gzclose(ptr_at(d[0]))) == 0
+            var reading = d[1] != 0
+            if int(__c_gzclose(ptr_at(d[0]))) != 0 and not reading:
+                e = __gz_errno()
             d[0] = 0
         if d[2] != 0:
             var f: ptr[uint8] = ptr_at(d[2])
             var block: ptr[uint8] = ptr_at(d[3])
-            if d[4] > 0:
-                ok = __bgzf_block(f, block, d[4]) and ok
-            ok = __bgzf_block(f, block, 0) and ok
-            ok = int(__c_pat_fclose(f)) == 0 and ok
+            if d[4] > 0 and d[11] == 0:
+                e = __bgzf_block(f, block, d[4])
+            if e == 0 and d[11] == 0:
+                e = __bgzf_block(f, block, 0)
+            if int(__c_pat_fclose(f)) != 0 and e == 0:
+                e = __gz_errno()
             d[2] = 0
             block.free()
-        return ok
+        return e if d[11] == 0 else 0
 
 def __gz_open(path: str, mode: str) -> Result[GzFile, IoError]:
     """`gz_open(path, mode)`: "r" reads gzip, BGZF or plain text; "w"

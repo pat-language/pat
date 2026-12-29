@@ -241,11 +241,67 @@ static pthread_mutex_t g_streams_mu = PTHREAD_MUTEX_INITIALIZER;
 #define STREAMS_UNLOCK() ((void)0)
 #endif
 
+/* The streams open for writing, under the same lock, each with the errno of
+ * a flush that failed when no write of its own was there to report it: in
+ * *word when the stream is a File's (its error word, runtime/std/fs.pat),
+ * else in err. The stream's next write or its close reports it. */
+typedef struct Writer {
+    FILE *f;
+    int64_t *word;
+    int64_t err;
+    struct Writer *next;
+} Writer;
+static Writer *g_writers;
+
+#ifdef __APPLE__
+#define DROP_BUFFER(f) ((void)fpurge(f))
+#else
+#include <stdio_ext.h>
+#define DROP_BUFFER(f) __fpurge(f)
+#endif
+
+/* After a failed write: what the buffer still holds goes, so that the
+ * failure is one error on every system (the C libraries differ on what the
+ * next flush does with it). */
+static void drop_unwritten(FILE *f) {
+    DROP_BUFFER(f);
+    clearerr(f);
+}
+
+static Writer **writer_of(FILE *f) {
+    Writer **at = &g_writers;
+    while (*at && (*at)->f != f) at = &(*at)->next;
+    return at;
+}
+
 /* Flush every stream. */
 void pat_files_settle(void) {
     STREAMS_LOCK();
+    for (Writer *w = g_writers; w; w = w->next) {
+        errno = 0;
+        if (fflush(w->f) == 0) continue;
+        int64_t *kept = w->word ? w->word : &w->err;
+        if (!*kept) *kept = errno ? errno : EIO;
+        drop_unwritten(w->f);
+    }
     fflush(NULL);
     STREAMS_UNLOCK();
+}
+
+/* A File over the stream: `word` is its error word, while it is open. */
+void pat_stream_watch(void *f, int64_t *word) {
+    STREAMS_LOCK();
+    Writer *w = *writer_of((FILE *)f);
+    if (w) w->word = word;
+    STREAMS_UNLOCK();
+}
+
+/* A File's write: 0, or the errno. */
+int64_t pat_stream_write(void *f, const uint8_t *p, int64_t n) {
+    if (fwrite(p, 1, (size_t)n, (FILE *)f) == (size_t)n) return 0;
+    int64_t e = errno ? errno : EIO;
+    drop_unwritten((FILE *)f);
+    return e;
 }
 
 /* fdopen, never at the same time as pat_files_settle:
@@ -256,6 +312,14 @@ void *pat_fdopen(int32_t fd, const char *mode) {
     STREAMS_LOCK();
     FILE *f = fdopen(fd, mode);
     int e = errno;
+    if (f && (mode[0] != 'r' || strchr(mode, '+'))) {
+        Writer *w = (Writer *)calloc(1, sizeof *w);
+        if (w) {
+            w->f = f;
+            w->next = g_writers;
+            g_writers = w;
+        }
+    }
     STREAMS_UNLOCK();
     errno = e;
     return f;
@@ -284,12 +348,37 @@ void *pat_fopen(const char *path, const char *mode) {
     return f;
 }
 
-/* fclose, never at the same time as pat_files_settle. */
-int32_t pat_fclose(void *f) {
+/* Close a stream, never at the same time as pat_files_settle: 0, the errno
+ * of a write that failed (the last flush, or an earlier one not reported
+ * yet), or the errno of the close itself, negated. */
+int64_t pat_stream_close(void *f) {
     STREAMS_LOCK();
+    int64_t kept = 0;
+    Writer **at = writer_of((FILE *)f), *w = *at;
+    if (w) {
+        kept = w->word ? *w->word : w->err;
+        *at = w->next;
+        free(w);
+        errno = 0;
+        if (fflush((FILE *)f) != 0) {
+            if (!kept) kept = errno ? errno : EIO;
+            drop_unwritten((FILE *)f);
+        }
+    }
+    errno = 0;
     int r = fclose((FILE *)f);
+    int64_t e = r == 0 ? 0 : errno ? errno : EIO;
     STREAMS_UNLOCK();
-    return r;
+    return kept ? kept : -e;
+}
+
+/* fclose, never at the same time as pat_files_settle: 0, or -1 and errno,
+ * for a flush made earlier too. */
+int32_t pat_fclose(void *f) {
+    int64_t e = pat_stream_close(f);
+    if (e == 0) return 0;
+    errno = (int)(e > 0 ? e : -e);
+    return -1;
 }
 
 #if !defined(__wasi__) || defined(PAT_WASM_CORO)

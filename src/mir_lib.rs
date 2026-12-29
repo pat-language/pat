@@ -329,6 +329,35 @@ fn lift_jumps(ss: &mut Vec<MirStmt>, flag: &str) {
     }
 }
 
+/// Does a `with` in these statements close a file where it ends (which
+/// may raise after a `return`, a `break` or a `continue` out of it)?
+fn closes_files(ss: &[MirStmt]) -> bool {
+    use MirStmtKind as K;
+    ss.iter().any(|s| match &s.kind {
+        K::CloseAtEnd { .. } => true,
+        K::If { body, elifs, orelse, .. } => {
+            closes_files(&body.stmts) || elifs.iter().any(|(_, b)| closes_files(&b.stmts)) || orelse.as_ref().is_some_and(|b| closes_files(&b.stmts))
+        }
+        K::While { body, .. } | K::For { body, .. } | K::Block { block: body } | K::Unsafe { body } => closes_files(&body.stmts),
+        K::Try { body, handlers, orelse, finally } => {
+            closes_files(&body.stmts)
+                || handlers.iter().any(|h| closes_files(&h.body.stmts))
+                || orelse.as_ref().is_some_and(|b| closes_files(&b.stmts))
+                || finally.as_ref().is_some_and(|b| closes_files(&b.stmts))
+        }
+        _ => false,
+    })
+}
+
+/// A handler of a `try` starts with `flag = none`: the exit the body had
+/// begun (`lift_returns`, `lift_jumps`) was ended by the error.
+fn forget_exit(handlers: &mut [crate::mir::MirHandler], flag: MirExpr, none: MirExpr) {
+    for h in handlers {
+        let set = MirStmtKind::Assign { target: flag.clone(), value: none.clone() };
+        h.body.stmts.insert(0, MirStmt { kind: set, span: flag.span });
+    }
+}
+
 /// Does a `return` of the enclosing function occur in these statements
 /// (not in a nested function's)?
 fn has_return(ss: &[MirStmt]) -> bool {
@@ -1736,7 +1765,7 @@ impl Rewriter<'_> {
             }
             K::Try { body, handlers, orelse, finally } => {
                 self.block(body);
-                for h in handlers {
+                for h in handlers.iter_mut() {
                     self.block(&mut h.body);
                 }
                 if let Some(b) = orelse {
@@ -1748,6 +1777,7 @@ impl Rewriter<'_> {
                 // a `return` in the body (the backends lift the body into
                 // a function of its own): the value and a flag, set there,
                 // returned here after the `try`
+                let closes = closes_files(&body.stmts);
                 if has_return(&body.stmts) {
                     self.counter += 1;
                     let (value, flag) = (format!("__tryv{}", self.counter), format!("__tryf{}", self.counter));
@@ -1758,16 +1788,26 @@ impl Rewriter<'_> {
                     let mut with_value = false;
                     lift_returns(&mut body.stmts, &value, &flag, &mut with_value);
                     let jump_check = self.lift_try_jumps(body, span, out);
+                    if closes {
+                        forget_exit(handlers, name(&flag, Type::Bool), bool_e(false));
+                        if let Some((j, _)) = &jump_check {
+                            forget_exit(handlers, name(j, Type::Int), MirExpr { kind: MirExprKind::Int(0), ty: Some(Type::Int), span });
+                        }
+                    }
                     out.push(s);
                     let ret = MirStmt { kind: K::Return { value: with_value.then(|| name(&value, Type::Any)) }, span };
                     let then = MirBlock { stmts: vec![ret], drops: vec![] };
                     out.push(MirStmt { kind: K::If { cond: name(&flag, Type::Bool), body: then, elifs: vec![], orelse: None }, span });
-                    if let Some(j) = jump_check {
+                    if let Some((_, j)) = jump_check {
                         out.push(j);
                     }
                     return;
                 }
-                if let Some(j) = self.lift_try_jumps(body, span, out) {
+                if let Some((flag, j)) = self.lift_try_jumps(body, span, out) {
+                    if closes {
+                        let int = |kind| MirExpr { kind, ty: Some(Type::Int), span };
+                        forget_exit(handlers, int(MirExprKind::Name(flag)), int(MirExprKind::Int(0)));
+                    }
                     out.push(s);
                     out.push(j);
                     return;
@@ -1781,8 +1821,8 @@ impl Rewriter<'_> {
 
     /// A `try` body's `break`s and `continue`s (the body is lifted into a
     /// function of its own): a flag set there, declared before the `try`;
-    /// the jump made after it (the statement returned).
-    fn lift_try_jumps(&mut self, body: &mut MirBlock, span: crate::lexer::Span, out: &mut Vec<MirStmt>) -> Option<MirStmt> {
+    /// the jump made after it (the flag and the statement returned).
+    fn lift_try_jumps(&mut self, body: &mut MirBlock, span: crate::lexer::Span, out: &mut Vec<MirStmt>) -> Option<(String, MirStmt)> {
         use MirStmtKind as K;
         if !has_loop_jump(&body.stmts) {
             return None;
@@ -1801,7 +1841,8 @@ impl Rewriter<'_> {
         };
         let brk = MirBlock { stmts: vec![MirStmt { kind: K::Break, span }], drops: vec![] };
         let cont = MirBlock { stmts: vec![MirStmt { kind: K::Continue, span }], drops: vec![] };
-        Some(MirStmt { kind: K::If { cond: is(1), body: brk, elifs: vec![(is(2), cont)], orelse: None }, span })
+        let jump = MirStmt { kind: K::If { cond: is(1), body: brk, elifs: vec![(is(2), cont)], orelse: None }, span };
+        Some((flag, jump))
     }
 
     /// `for x in xs` over a list, and `for kv in d.items()` (`keys()`,

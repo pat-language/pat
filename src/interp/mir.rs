@@ -170,7 +170,10 @@ impl Interp {
     /// list — on every exit path (normal, return, break/continue,
     /// exception unwinding).
     fn exec_mir_block(&mut self, env: &Rc<Env>, block: &MirBlock) -> InterpResult<()> {
-        let result = self.exec_mir_stmts(env, &block.stmts);
+        let mut result = self.exec_mir_stmts(env, &block.stmts);
+        if matches!(block.stmts.first(), Some(MirStmt { kind: MirStmtKind::LetUnwrap { .. }, .. })) {
+            result = self.close_with_files(env, block, result);
+        }
         // a panic poisons the locks still held, before any guard drops
         if matches!(result, Err(Signal::Panic(_))) {
             self.poison_held_locks();
@@ -191,6 +194,25 @@ impl Interp {
             Some(p) if !unwinding => Err(p),
             _ => result,
         }
+    }
+
+    /// The end of a `with` block, unless an error or a panic leaves it: its
+    /// files still held are closed, the last first. An error of a close
+    /// takes the place of the block's outcome; the files left are then
+    /// closed by their drops.
+    fn close_with_files(&mut self, env: &Rc<Env>, block: &MirBlock, result: InterpResult<()>) -> InterpResult<()> {
+        if matches!(result, Err(Signal::Raise(_) | Signal::Panic(_))) {
+            return result;
+        }
+        for s in block.stmts.iter().rev() {
+            let MirStmtKind::CloseAtEnd { name, .. } = &s.kind else { continue };
+            let Some(Err(why)) = env.own_value(name).map(|f| super::builtins::close_at_end(&f)) else { continue };
+            if let Err(Signal::Return(v)) = result {
+                self.drop_held(vec![v]);
+            }
+            return Err(Signal::Raise(exception("IoError", &why)));
+        }
+        result
     }
 
     fn exec_mir_stmts(&mut self, env: &Rc<Env>, stmts: &[MirStmt]) -> InterpResult<()> {
@@ -269,6 +291,8 @@ impl Interp {
                 env.define_with(name, v, *mutable, true);
                 Ok(())
             }
+            // (read at the end of the block: close_with_files)
+            MirStmtKind::CloseAtEnd { .. } => Ok(()),
             MirStmtKind::BorrowRef { mutable, from, to } => {
                 let v = env.get(from)?;
                 env.define_with(to, v, *mutable, false);

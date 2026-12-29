@@ -445,6 +445,29 @@ with var f = open("data.txt", "r"):   # f: File; an IoError raises here
     ...
 ```
 
+A `File` and a `GzFile` are closed at the end of the block, and a close
+that fails (the last of the text could not be written) raises its
+`IoError` there, as Python's `with` does:
+
+- The error is one of the function's: declared in `throws` or caught by an
+  enclosing `try`, whether the `with` opens the file or takes one already
+  open.
+- `return`, `break` and `continue` out of the block come after the close:
+  a `return`'s value is computed, the file closed, the error raised if there
+  is one, then the function returns.
+- Several files are closed in reverse order, each one even when another
+  fails; the first error is the one raised.
+- An error raised in the block goes on, and a panic too: the files are
+  closed, and what their close says is dropped.
+- A file closed by hand in the block, moved out of it or `del`eted is no
+  longer the `with`'s. Standard input (`stdin()`) stays open.
+
+Every other value is dropped at the end of the block, and that alone: a
+`close` method of a class of the program, or of another type of the
+library, is not called. A file that is only dropped is closed without a
+word: nothing raises there, so a program that must know its text was
+written uses `with`, or `f.close()?`.
+
 ## 7. Closures
 
 - A closure captures the locals it names. A module-level binding is read

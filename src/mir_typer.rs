@@ -257,6 +257,12 @@ impl<'a> Typer<'a> {
                 self.bind(name, t);
                 K::LetUnwrap { mutable: *mutable, name: name.clone(), value }
             }
+            K::CloseAtEnd { name, end } => {
+                let mut end = self.expr(end);
+                let file = self.lookup(name).unwrap_or(Type::Any);
+                end.ty = Some(Type::Function(vec![file], Box::new(Type::None)));
+                K::CloseAtEnd { name: name.clone(), end }
+            }
             K::BorrowRef { mutable, from, to } => {
                 let t = self.lookup(from);
                 self.bind(to, t);

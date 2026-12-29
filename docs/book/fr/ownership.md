@@ -353,7 +353,7 @@ drop r1
 after del
 ```
 
-Ici `r2` est détruit à la fin du bloc `with`, `f` (le fichier) est fermé au même moment, et `del r` détruit `r1` immédiatement. Si l'expression du `with` est un `Result[T, E]`, le `with` déballe le `Ok` — un `Err` lève l'erreur sur place, comme le fait `open` en Python.
+Ici `r2` est détruit à la fin du bloc `with`, `f` (le fichier) est fermé au même moment (un texte qui n'a pas pu être écrit y lève son `IoError`), et `del r` détruit `r1` immédiatement. Si l'expression du `with` est un `Result[T, E]`, le `with` déballe le `Ok` — un `Err` lève l'erreur sur place, comme le fait `open` en Python.
 
 ## `Copy` et `Clone` : ce qui se copie tout seul
 

@@ -4684,7 +4684,7 @@ impl TableScan<'_> {
                 }
             }
             K::Block { block } | K::Unsafe { body: block } => self.block(block),
-            K::Break | K::Continue | K::Pass | K::Import { .. } | K::ImportFrom { .. } | K::TraitDef(_) | K::Extern { .. } => {}
+            K::CloseAtEnd { .. } | K::Break | K::Continue | K::Pass | K::Import { .. } | K::ImportFrom { .. } | K::TraitDef(_) | K::Extern { .. } => {}
         }
     }
 

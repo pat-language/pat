@@ -903,7 +903,8 @@ carries the error's report, and nothing catches it.
   `match` on it. `?` unwraps `Ok` and raises `Err`, converting the error via
   `From`; `?` bridges the value channel into the declared channel.
 - `with` on a `Result` binds the `Ok` value; an `Err` raises at the `with`
-  (declared).
+  (declared). On a `File` or a `GzFile` it raises the `IoError` of the
+  close too, at the end of the block ([ownership.md §6](ownership.md#6-with-raii)).
 - `try` / `except` / `else` / `finally` — zero-cost (table-based unwinding);
   the happy path is free. `except Type as e:` catches by type; bare
   `except:` catches all *declared* errors that can escape the block. The

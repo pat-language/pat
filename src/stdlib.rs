@@ -97,7 +97,7 @@ pub const RT_METHODS: &[RtMethod] = &[
     RtMethod { ty: "GzFile", name: "lines", sig: "fn() -> Result[list[str], IoError]" },
     RtMethod { ty: "GzFile", name: "read", sig: "fn() -> Result[str, IoError]" },
     RtMethod { ty: "GzFile", name: "write", sig: "fn(str) -> Result[none, IoError]" },
-    RtMethod { ty: "GzFile", name: "close", sig: "fn() -> none" },
+    RtMethod { ty: "GzFile", name: "close", sig: "fn() -> Result[none, IoError]" },
 ];
 
 /// The function named `name`, if the table has one.

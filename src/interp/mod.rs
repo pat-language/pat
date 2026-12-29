@@ -342,7 +342,35 @@ pub enum FileReader {
 /// A descriptor's bytes as pat_stream_read (runtime/c/platform.c) gives
 /// them: a failed read is an error, and a pty's master ends when its other
 /// side is closed (EIO on Linux).
-pub struct Source(std::fs::File);
+pub struct Source(std::mem::ManuallyDrop<std::fs::File>);
+
+impl Source {
+    fn new(f: std::fs::File) -> Source {
+        Source(std::mem::ManuallyDrop::new(f))
+    }
+
+    /// Close the descriptor; the error is the system's (EBADF for one that
+    /// the program closed under the file).
+    fn close(self) -> std::io::Result<()> {
+        let done = self.end();
+        std::mem::forget(self);
+        done
+    }
+
+    fn end(&self) -> std::io::Result<()> {
+        use std::os::unix::io::AsRawFd;
+        extern "C" {
+            fn close(fd: std::ffi::c_int) -> std::ffi::c_int;
+        }
+        if unsafe { close(self.0.as_raw_fd()) } == 0 { Ok(()) } else { Err(std::io::Error::last_os_error()) }
+    }
+}
+
+impl Drop for Source {
+    fn drop(&mut self) {
+        let _ = self.end();
+    }
+}
 
 impl std::io::Read for Source {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
@@ -415,7 +443,7 @@ fn read_stdin(read: impl FnOnce(&mut std::io::StdinLock, &mut Vec<u8>) -> std::i
 
 impl FileReader {
     pub fn disk(f: std::fs::File) -> FileReader {
-        FileReader::Disk(DiskReader { from: std::io::BufReader::new(Source(f)), held: Vec::new() })
+        FileReader::Disk(DiskReader { from: std::io::BufReader::new(Source::new(f)), held: Vec::new() })
     }
 
     pub fn read_until(&mut self, delim: u8, buf: &mut Vec<u8>) -> std::io::Result<usize> {
@@ -442,6 +470,14 @@ impl FileReader {
             FileReader::Disk(r) => r.from.get_mut().0.write_all(b),
             FileReader::Stdin => Err(std::io::Error::new(std::io::ErrorKind::Other, "standard input is not writable")),
             FileReader::NoPipe => Err(std::io::Error::new(std::io::ErrorKind::Other, "no pipe")),
+        }
+    }
+
+    /// Close the file; its error is the system's.
+    pub fn close(self) -> std::io::Result<()> {
+        match self {
+            FileReader::Disk(r) => r.from.into_inner().close(),
+            _ => Ok(()),
         }
     }
 
@@ -725,6 +761,11 @@ impl Env {
     /// list may name bindings already moved on some path.
     fn take_if_present(self: &Rc<Env>, name: &str) -> Option<Value> {
         self.vars.borrow_mut().get_mut(name).and_then(|s| s.value.take())
+    }
+
+    /// The value a binding of this scope still holds.
+    fn own_value(self: &Rc<Env>, name: &str) -> Option<Value> {
+        self.vars.borrow().get(name).and_then(|s| s.value.clone())
     }
 
     /// Take every value still in this scope's slots (the scope is

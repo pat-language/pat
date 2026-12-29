@@ -637,6 +637,8 @@ pub struct Gz {
     state: GzState,
     /// the line last read (`line_byte`, `line_text`); None when none
     last: Option<Vec<u8>>,
+    /// a write that failed was reported: `close` does not say it again
+    failed: bool,
 }
 
 /// Reading (gzip, BGZF or plain text) or writing gzip through zlib's gz
@@ -702,14 +704,14 @@ impl GzReader {
 
 /// One BGZF block (a gzip member whose BC extra field holds its size);
 /// the empty block is the end-of-file marker.
-fn bgzf_block(f: &mut std::fs::File, data: &[u8]) -> bool {
+fn bgzf_block(f: &mut std::fs::File, data: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
     let empty = [0u8; 1];
     let src = if data.is_empty() { &empty[..] } else { data };
     let mut zl = unsafe { compressBound(data.len() as c_ulong) };
     let mut z = vec![0u8; zl as usize];
     if unsafe { compress2(z.as_mut_ptr(), &mut zl, src.as_ptr(), data.len() as c_ulong, -1) } != 0 {
-        return false;
+        return Err(std::io::Error::from_raw_os_error(12)); // ENOMEM
     }
     // a zlib stream is a 2-byte header, raw deflate, a 4-byte adler32
     let deflate = &z[2..zl as usize - 4];
@@ -719,27 +721,34 @@ fn bgzf_block(f: &mut std::fs::File, data: &[u8]) -> bool {
     let crc = unsafe { crc32(0, src.as_ptr(), data.len() as c_uint) } as u32;
     let mut t = crc.to_le_bytes().to_vec();
     t.extend_from_slice(&(data.len() as u32).to_le_bytes());
-    f.write_all(&h).is_ok() && f.write_all(deflate).is_ok() && f.write_all(&t).is_ok()
+    f.write_all(&h)?;
+    f.write_all(deflate)?;
+    f.write_all(&t)
 }
 
 impl Gz {
     /// Flush and close (a BGZF stream gets its last block and the end
-    /// marker).
-    fn finish(&mut self) -> bool {
-        match std::mem::replace(&mut self.state, GzState::Closed) {
-            GzState::Read(GzReader { g, .. }) | GzState::Write(g) => unsafe { gzclose(g) == 0 },
-            GzState::Bgzf(mut f, block) => {
-                let ok = block.is_empty() || bgzf_block(&mut f, &block);
-                bgzf_block(&mut f, &[]) && ok
+    /// marker), or what a write failed with.
+    pub(crate) fn finish(&mut self) -> Result<(), String> {
+        let done = match std::mem::replace(&mut self.state, GzState::Closed) {
+            GzState::Read(GzReader { g, .. }) => {
+                unsafe { gzclose(g) };
+                Ok(())
             }
-            GzState::Closed => true,
-        }
+            GzState::Write(g) if unsafe { gzclose(g) } != 0 => Err(std::io::Error::last_os_error()),
+            GzState::Bgzf(mut f, block) if !self.failed => {
+                let last = if block.is_empty() { Ok(()) } else { bgzf_block(&mut f, &block) };
+                last.and_then(|()| bgzf_block(&mut f, &[]))
+            }
+            _ => Ok(()),
+        };
+        if self.failed { Ok(()) } else { done.map_err(|e| format!("write: {}", e)) }
     }
 }
 
 impl Drop for Gz {
     fn drop(&mut self) {
-        self.finish();
+        let _ = self.finish();
     }
 }
 
@@ -764,7 +773,7 @@ pub(crate) fn bi_gz_open(_i: &mut Interp, args: Vec<Value>) -> InterpResult<Valu
         _ => return Err(type_error("unknown gz_open mode (\"r\", \"w\" or \"bgzf\")".to_string())),
     };
     Ok(match gz {
-        Some(state) => ok(Value::Native(Rc::new(NativeVal::Gz(RefCell::new(Gz { state, last: None }))))),
+        Some(state) => ok(Value::Native(Rc::new(NativeVal::Gz(RefCell::new(Gz { state, last: None, failed: false }))))),
         None => err("IoError", &format!("cannot open {}", path)),
     })
 }
@@ -899,32 +908,42 @@ pub(crate) fn m_gz_read(_i: &mut Interp, recv: Value, _args: Vec<Value>) -> Inte
 pub(crate) fn m_gz_write(_i: &mut Interp, recv: Value, args: Vec<Value>) -> InterpResult<Value> {
     let s = str_of(&one_arg(args, "write")?, "s")?;
     let mut gz = gz_of(&recv).borrow_mut();
-    let ok_write = match &mut gz.state {
+    let written = match &mut gz.state {
         GzState::Write(g) => {
-            s.is_empty() || unsafe { gzwrite(*g, s.as_ptr() as *const c_void, s.len() as c_uint) } == s.len() as c_int
+            if s.is_empty() || unsafe { gzwrite(*g, s.as_ptr() as *const c_void, s.len() as c_uint) } == s.len() as c_int {
+                Ok(())
+            } else {
+                Err(std::io::Error::last_os_error())
+            }
         }
         GzState::Bgzf(f, block) => {
-            let mut ok = true;
+            let mut done = Ok(());
             let mut rest = s.as_bytes();
-            while !rest.is_empty() && ok {
+            while !rest.is_empty() && done.is_ok() {
                 let k = (BGZF_BLOCK - block.len()).min(rest.len());
                 block.extend_from_slice(&rest[..k]);
                 rest = &rest[k..];
                 if block.len() == BGZF_BLOCK {
-                    ok = bgzf_block(f, block);
+                    done = bgzf_block(f, block);
                     block.clear();
                 }
             }
-            ok
+            done
         }
         _ => return Err(Signal::Panic(exception("RuntimeError", "the file is not open for writing"))),
     };
-    Ok(if ok_write { ok(Value::None) } else { err("IoError", "write failed") })
+    gz.failed |= written.is_err();
+    Ok(match written {
+        Ok(()) => ok(Value::None),
+        Err(e) => err("IoError", &format!("write: {}", e)),
+    })
 }
 
 pub(crate) fn m_gz_close(_i: &mut Interp, recv: Value, _args: Vec<Value>) -> InterpResult<Value> {
-    gz_of(&recv).borrow_mut().finish();
-    Ok(Value::None)
+    Ok(match gz_of(&recv).borrow_mut().finish() {
+        Ok(()) => ok(Value::None),
+        Err(why) => err("IoError", &why),
+    })
 }
 
 pub(crate) fn gz_method(name: &str) -> Option<NativeMethod> {

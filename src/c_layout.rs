@@ -308,7 +308,7 @@ impl Pass<'_> {
                 orelse.iter_mut().chain(finally).for_each(|b| self.block(b));
             }
             S::Block { block } | S::Unsafe { body: block } => self.block(block),
-            S::BorrowRef { .. } | S::Move { .. } | S::Del { .. } | S::Break | S::Continue | S::Pass | S::Import { .. } | S::ImportFrom { .. } | S::TraitDef(_) | S::Extern { .. } => {}
+            S::BorrowRef { .. } | S::Move { .. } | S::Del { .. } | S::CloseAtEnd { .. } | S::Break | S::Continue | S::Pass | S::Import { .. } | S::ImportFrom { .. } | S::TraitDef(_) | S::Extern { .. } => {}
         }
     }
 

@@ -353,7 +353,7 @@ drop r1
 after del
 ```
 
-Here `r2` is destroyed at the end of the `with` block, `f` (the file) is closed at the same moment, and `del r` destroys `r1` immediately. If the `with` expression is a `Result[T, E]`, the `with` unwraps the `Ok` — an `Err` raises the error on the spot, as `open` does in Python.
+Here `r2` is destroyed at the end of the `with` block, `f` (the file) is closed at the same moment (a text that could not be written raises its `IoError` there), and `del r` destroys `r1` immediately. If the `with` expression is a `Result[T, E]`, the `with` unwraps the `Ok` — an `Err` raises the error on the spot, as `open` does in Python.
 
 ## `Copy` and `Clone`: what copies itself
 

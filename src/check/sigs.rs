@@ -499,6 +499,9 @@ pub(crate) fn builtin_method_n(vt: &Type, name: &str, arity: Option<usize>) -> O
             "__next_raw" => Some(sig(vec![], Type::Option(Box::new(Type::Str)))),
             // the descriptor under the file (`poll`, a child's `pass_fds`)
             "fileno" => Some(sig(vec![], Type::Int)),
+            // `close`, and whether a flush of every stream wrote its text
+            // (std.process)
+            "close" | "__flushed" => Some(sig(vec![], Type::Result(Box::new(Type::None), Box::new(Type::Error("IoError".into()))))),
             "read_line" => Some(sig(
                 vec![],
                 Type::Result(Box::new(Type::Str), Box::new(Type::Error("IoError".into()))),
@@ -507,7 +510,6 @@ pub(crate) fn builtin_method_n(vt: &Type, name: &str, arity: Option<usize>) -> O
                 vec![Type::Str],
                 Type::Result(Box::new(Type::None), Box::new(Type::Error("IoError".into()))),
             )),
-            "close" => Some(sig(vec![], Type::None)),
             "read" => Some(sig(
                 vec![],
                 Type::Result(Box::new(Type::Str), Box::new(Type::Error("IoError".into()))),

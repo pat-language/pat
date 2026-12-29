@@ -1,7 +1,9 @@
 //! A read or a write that fails is an error of the program, in every mode.
 //! The failures here are real ones, that need no privilege and no disk of
 //! their own: a read of a directory, of a descriptor open for writing, of a
-//! pipe that would have to wait, a compressed file cut short.
+//! pipe that would have to wait, a compressed file cut short; a write under
+//! a limit on the size of files or to a pipe nobody reads, a descriptor
+//! closed under its file (and /dev/full on Linux).
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -150,4 +152,106 @@ fn a_gzip_file_cut_short_is_an_error() {
 fn a_signal_and_a_hangup_are_no_errors() {
     let dir = Dir::new("resumed", &data("resumed.pat"));
     check(&dir, ("Ok(late)\n0\nOk(typed)\nOk([])\n", "", true), |_| ());
+}
+
+/// The program under a limit that no file may grow (its output is a pipe):
+/// each write fails with EFBIG.
+fn no_growth(c: &Command) -> Command {
+    let mut sh = Command::new("sh");
+    sh.args(["-c", "trap '' XFSZ; ulimit -f 0; exec \"$@\"", "sh"]).arg(c.get_program()).args(c.get_args()).stdin(Stdio::null());
+    if let Some(d) = c.get_current_dir() {
+        sh.current_dir(d);
+    }
+    sh
+}
+
+/// What tests/data/io/writes.pat says of a file that takes nothing.
+fn nothing_written(path: &str, why: &str) -> String {
+    let compressed = |mode: &str| format!("{} IoError(\"write: {}\")\ntrue false Ok(none)\n", mode, why);
+    format!("with IoError(\"write: {}\")\nwrite, close true false Ok(none)\n", why)
+        + &["write_file", "write_bytes", "write_csv"].map(|w| format!("{} Err(IoError(\"write {}: {}\"))\n", w, path, why)).concat()
+        + &compressed("w")
+        + &compressed("bgzf")
+}
+
+/// Each writer of std on a file that cannot grow: an error, said once, by
+/// the write, by `close` or by the end of a `with`; on wasm too.
+#[test]
+fn a_write_that_fails() {
+    let dir = Dir::new("writes", &data("writes.pat"));
+    let want = nothing_written("out.txt", "File too large (os error 27)");
+    for (mode, c) in modes(&dir) {
+        let o = no_growth(&c).arg("out.txt").output().unwrap();
+        assert_eq!((String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr)), (want.as_str().into(), "".into()), "{}", mode);
+    }
+    if wasm(&dir).is_some() {
+        let mut c = Command::new("wasmtime");
+        c.args(["run", "--dir", ".", "main.wasm"]).current_dir(&dir.0);
+        let o = no_growth(&c).arg("out.txt").output().unwrap();
+        // (WASI's number)
+        assert_eq!(String::from_utf8_lossy(&o.stdout), nothing_written("out.txt", "File too large (os error 22)"), "wasm");
+    }
+}
+
+/// The same on a full disk.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_write_to_a_full_disk() {
+    let dir = Dir::new("full", &data("writes.pat"));
+    check(&dir, (&nothing_written("/dev/full", "No space left on device (os error 28)"), "", true), |c| {
+        c.arg("/dev/full");
+    });
+}
+
+/// A file whose text another operation flushes, and loses: the file's next
+/// write says it, or its close, once; the other files are not concerned.
+/// `Process.send` to a child that ended. (The interpreter writes at once:
+/// the error is the write's own.)
+#[test]
+fn a_flush_that_failed_is_said_once() {
+    let dir = Dir::new("pipe", &data("broken_pipe.pat"));
+    let (no, ok) = ("Err(IoError(\"write: Broken pipe (os error 32)\"))", "Ok(none)");
+    let end = format!("{no}\n{ok}\n{ok} {ok}\nOk(fine\nmore\n)\n{no}\n{no}\n0\n");
+    for (mode, mut c) in modes(&dir) {
+        let o = c.output().unwrap();
+        let want = if mode == "interpreter" {
+            format!("{no}\n{ok} {ok}\ntrue false\n{no}\n{ok}\n{ok} {ok}\n{end}")
+        } else {
+            format!("{ok}\n{no} {ok}\ntrue false\n{no}\n{ok}\n{no} {ok}\n{end}")
+        };
+        assert_eq!((String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr)), (want.into(), "".into()), "{}", mode);
+    }
+}
+
+/// The end of a `with` on a file whose close fails (its descriptor closed
+/// under it): the block ended, left by `return` (its value computed first),
+/// `break` or `continue`; the block's own error; several files, the last
+/// closed first; a file closed by hand, moved, deleted, returned; inside and
+/// around a `try`; a value of a type parameter or of a class with a `close`
+/// method, only dropped.
+#[test]
+fn a_with_closes_its_files() {
+    let dir = Dir::new("with", &data("with_files.pat"));
+    let why = "IoError(\"close: Bad file descriptor (os error 9)\")";
+    let want = format!(
+        "in normal\n{why}\ncomputed value\n{why}\ndrop n0\nbreak {why}\ndrop n0\ncontinue {why}\n\
+         value ValueError(\"the block's\")\nseveral\n{why}\ntrue\nErr({why})\nOk(none)\nafter by hand\n\
+         1\nafter moved\n1\nmaybe true\nmaybe {why}\nOk()\nhandler {why}\nfinally\n\
+         loop handler 1\nloop handler 2\nloop handler 3\n3\ncomputed 5\ninner finally\naround {why}\n\
+         3\nshadow {why}\nopened\nopened {why}\nheld\ndrop box\nheld\nasync {why}\n\
+         2.5 None Some(some) [a, b]\nOk(l1)\nOk(l2)\ndiscarded\ndiscarded {why}\n"
+    );
+    std::fs::write(dir.0.join("lines"), "l1\nl2\n").unwrap();
+    check(&dir, (&want, "", true), |c| {
+        c.stdin(std::fs::File::open(dir.0.join("lines")).unwrap());
+    });
+}
+
+/// A `with` on a file already open, in a function that declares no IoError.
+#[test]
+fn a_with_on_an_open_file_declares_its_error() {
+    let src = "\"\"\"A test.\"\"\"\n\ndef f(g: own File):\n    \"\"\"F.\n\n    g: the file.\n    \"\"\"\n    with h = move g:\n        print(1)\n\ndef main():\n    \"\"\"Main.\"\"\"\n    print(2)\n";
+    let e = compile(&Dir::new("undeclared", src), &[], "bin").unwrap_err();
+    let want = "main.pat:8:14: error: the end of a `with` on a file, which closes it, can raise `IoError` but the function declares `throws nothing` (and no enclosing `try` catches it)";
+    assert!(e.contains(want), "{}", e);
 }

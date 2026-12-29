@@ -756,7 +756,7 @@ mod tests {
             K::For { .. } => ("binds and nests", true),
             K::If { .. } | K::While { .. } | K::Block { .. } | K::Unsafe { .. } => ("nests", true),
             K::Assign { .. } | K::AugAssign { .. } | K::Assert { .. } | K::Return { .. } | K::Raise { .. } | K::Expr { .. } | K::Panic { .. } | K::Break | K::Continue | K::Pass => ("leaf", true),
-            K::LetUnwrap { .. } | K::Move { .. } | K::Del { .. } | K::Import { .. } | K::ImportFrom { .. } | K::FuncDef(_) | K::ClassDef(_) | K::EnumDef(_) | K::TraitDef(_) | K::OperatorDef { .. } | K::Try { .. } | K::Extern { .. } => ("kept out", false),
+            K::LetUnwrap { .. } | K::CloseAtEnd { .. } | K::Move { .. } | K::Del { .. } | K::Import { .. } | K::ImportFrom { .. } | K::FuncDef(_) | K::ClassDef(_) | K::EnumDef(_) | K::TraitDef(_) | K::OperatorDef { .. } | K::Try { .. } | K::Extern { .. } => ("kept out", false),
         }
     }
 
