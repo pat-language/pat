@@ -40,6 +40,13 @@
 void *pat_stack_map(size_t bytes);
 void pat_stack_unmap(void *stack, size_t bytes);
 
+#ifdef _WIN32
+/* The lowest address the stack that holds `in` has memory at (win.c):
+ * the stack grows below it, a guard page at a time, as the thread's own
+ * does, where the thread says it runs on that stack (its TEB). */
+void *pat_stack_limit(void *in);
+#endif
+
 /* A stack of CORO_STACK_SIZE bytes, one that was given back or a new one;
  * what an earlier context wrote is still there. */
 void *pat_stack_take(void);
@@ -89,7 +96,11 @@ int pat_catch_call(void (*fn)(void *), void *arg, char **msg);
 /* the end of a panic under a boundary (t_catch is set) */
 _Noreturn void pat_catch_panic(const char *msg);
 #else
+#ifdef _WIN32
+#include "win_jump.h"
+#else
 #include <setjmp.h>
+#endif
 /* what the end of a panic jumps to (platform.c's pat_panic_end; without an
  * operating system pat_panic_caught, the text then core.c's own), its text
  * in t_panic_msg */

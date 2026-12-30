@@ -194,6 +194,26 @@ __asm__(
     "  add sp, sp, #176\n  ret\n"
     ".p2align 2\n.globl " ASM_NAME(pat_context_boot) "\n" ASM_NAME(pat_context_boot) ":\n"
     "  mov x0, x19\n  blr x20\n  brk #0\n");
+#elif defined(_WIN32) && defined(__x86_64__)
+/* Windows's convention keeps rdi, rsi and xmm6 to xmm15 too. The thread's
+ * TEB (gs) says which stack it runs on: its base, its limit and where its
+ * reservation starts go with it, as a fiber's do, so the system grows it
+ * and __chkstk and exceptions find it. */
+__asm__(
+    ".text\n.p2align 4\n.globl pat_coro_switch\npat_coro_switch:\n"
+    "  pushq %rbp\n  pushq %rbx\n  pushq %rdi\n  pushq %rsi\n  pushq %r12\n  pushq %r13\n  pushq %r14\n  pushq %r15\n"
+    "  pushq %gs:0x1478\n  pushq %gs:0x10\n  pushq %gs:0x08\n"
+    "  subq $160, %rsp\n"
+    "  movaps %xmm6, (%rsp)\n  movaps %xmm7, 16(%rsp)\n  movaps %xmm8, 32(%rsp)\n  movaps %xmm9, 48(%rsp)\n  movaps %xmm10, 64(%rsp)\n"
+    "  movaps %xmm11, 80(%rsp)\n  movaps %xmm12, 96(%rsp)\n  movaps %xmm13, 112(%rsp)\n  movaps %xmm14, 128(%rsp)\n  movaps %xmm15, 144(%rsp)\n"
+    "  movq %rsp, (%rcx)\n  movq %rdx, %rsp\n"
+    "  movaps (%rsp), %xmm6\n  movaps 16(%rsp), %xmm7\n  movaps 32(%rsp), %xmm8\n  movaps 48(%rsp), %xmm9\n  movaps 64(%rsp), %xmm10\n"
+    "  movaps 80(%rsp), %xmm11\n  movaps 96(%rsp), %xmm12\n  movaps 112(%rsp), %xmm13\n  movaps 128(%rsp), %xmm14\n  movaps 144(%rsp), %xmm15\n"
+    "  addq $160, %rsp\n"
+    "  popq %gs:0x08\n  popq %gs:0x10\n  popq %gs:0x1478\n"
+    "  popq %r15\n  popq %r14\n  popq %r13\n  popq %r12\n  popq %rsi\n  popq %rdi\n  popq %rbx\n  popq %rbp\n  ret\n"
+    ".p2align 4\n.globl pat_context_boot\npat_context_boot:\n"
+    "  movq %r12, %rcx\n  subq $32, %rsp\n  call *%r13\n  ud2\n"); /* 32 bytes: the callee's own */
 #elif defined(__x86_64__)
 __asm__(
     ".text\n.p2align 4\n.globl " ASM_NAME(pat_coro_switch) "\n" ASM_NAME(pat_coro_switch) ":\n"
@@ -217,6 +237,15 @@ void *pat_context_on(void *stack, size_t bytes, void (*entry)(void *), void *arg
     frame[0] = arg;                        /* x19 */
     frame[1] = (void *)entry;              /* x20 */
     frame[11] = pat_context_boot;          /* x30: where the first switch returns */
+#elif defined(_WIN32)
+    void **frame = (void **)(top - 256);
+    memset(frame, 0, 256);
+    frame[20] = (void *)top;               /* the TEB's: the stack's base, */
+    frame[21] = pat_stack_limit(frame);    /* its limit */
+    frame[22] = stack;                     /* and its reservation's start */
+    frame[25] = (void *)entry;             /* r13 */
+    frame[26] = arg;                       /* r12 */
+    frame[31] = pat_context_boot;          /* the return address */
 #else
     void **frame = (void **)(top - 56);
     memset(frame, 0, 56);
