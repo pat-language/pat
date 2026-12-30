@@ -38,7 +38,7 @@ class GzFile:
     first unread byte, the end of the data read, the last line's start,
     the last line's length (-1 when there is none), and what a read
     failed with, until it is reported (`__gz_failed`), or whether a write
-    that failed was reported.
+    that failed was reported, and the errno of zlib's first failed read.
 
     __d: the address of the words.
     """
@@ -360,7 +360,11 @@ def __gz_read_into(d: ptr[int], buf: ptr[uint8], n: int) -> int:
         var why = int(number[0])
         number.free()
         if why == -1:
-            d[11] = e
+            # zlib asks the system no more after a failure: its number is
+            # the first one's
+            if d[12] == 0:
+                d[12] = e
+            d[11] = d[12]
         elif why == -5:
             d[11] = GZ_CUT
         elif got < 0:
@@ -507,7 +511,7 @@ def __gz_open(path: str, mode: str) -> Result[GzFile, IoError]:
         return Err(__nul_error("cannot open", path))
     __files_settle()
     unsafe:
-        var d: ptr[int] = alloc(12)
+        var d: ptr[int] = alloc(13)
         d[10] = -1
         var line: ptr[uint8] = alloc(131072)
         d[5] = line.addr()
