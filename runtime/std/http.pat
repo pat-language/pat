@@ -209,16 +209,19 @@ def __http_same_place(first: __HttpUrl, u: __HttpUrl) -> bool:
         return u.port == first.port
     return u.tls and u.port == 443 and first.port == 80
 
-def __http_join(base: str, location: str) -> str:
+def __http_join(url: str, location: str) -> str:
     """A redirect's Location resolved against the URL that sent it.
 
-    base: the URL answered.
-    location: the Location header (absolute, scheme-relative,
-        host-relative or path-relative).
-    returns: the absolute URL.
+    url: the URL answered; its fragment has no part in it.
+    location: the Location header (absolute, its scheme in any case,
+        scheme-relative, host-relative or path-relative).
+    returns: the absolute URL, its scheme in lower case.
     """
-    if location.starts_with("http://") or location.starts_with("https://"):
-        return location
+    for scheme in ["http://", "https://"]:
+        if location.lower().starts_with(scheme):
+            return scheme + location.byte_slice(scheme.byte_len(), location.byte_len())
+    var hash = url.find("#")
+    var base = url if hash < 0 else url.byte_slice(0, hash)
     var scheme_end = base.find("://")
     if location.starts_with("//"):
         return base.byte_slice(0, scheme_end + 1) + location
@@ -236,6 +239,8 @@ def __http_join(base: str, location: str) -> str:
         path = path.byte_slice(0, qi)
     if location.starts_with("?"):
         return origin + path + location
+    if path == "":
+        path = "/"
     var last = 0
     for i in range(path.byte_len()):
         if path.byte(i) == uint8(47):

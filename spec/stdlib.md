@@ -1680,15 +1680,15 @@ close`).
   a request and its response, of any status (a 404 is a response, not
   an error).
   - `method`: GET, POST, PUT, DELETE, HEAD, PATCH or any other token.
-  - `url`: `http://host[:port]/path?query` or `https://...`; an IPv6
-    address in brackets. A fragment is not sent. Credentials in the URL
-    (`user:pass@`) are an IoError: send an `Authorization` header
-    (`"Basic " + b64encode(...)`, `"Bearer " + token`). A URL that holds a
-    space or a control character (bytes 0 to 31, and 127) is an IoError
-    before anything is sent, as such a character would end the request
-    line and start one of its own: `http: a space or a control character
-    in the URL: http://h/a\r\nX: y`. Write a space `%20`. Other
-    characters are sent as they are, in UTF-8.
+  - `url`: `http://host[:port]/path?query` or `https://...`, the scheme in
+    lower case; an IPv6 address in brackets. A fragment is not sent.
+    Credentials in the URL (`user:pass@`) are an IoError: send an
+    `Authorization` header (`"Basic " + b64encode(...)`, `"Bearer " +
+    token`). A URL that holds a space or a control character (bytes 0 to
+    31, and 127) is an IoError before anything is sent, as such a character
+    would end the request line and start one of its own: `http: a space or
+    a control character in the URL: http://h/a\r\nX: y`. Write a space
+    `%20`. Other characters are sent as they are, in UTF-8.
   - `headers`: fields to send; each replaces the default of its name
     (case ignored): `Host`, `User-Agent: pat`, `Accept: */*`,
     `Content-Length` (sent when there is a body, or for POST, PUT and
@@ -1711,15 +1711,15 @@ close`).
     out"`, `"connect host:port: Operation timed out (os error 60)"`.
     Resolving the host name (`getaddrinfo`) blocks the thread and has
     the system's own limits.
-  - Redirects: a 301, 302, 303, 307 or 308 with a `Location` is
-    followed, at most `max_redirects` times (more: `IoError("http: more
-    than 5 redirects")`; 0: the redirect is the response). A 303, and a
-    301 or 302 answering a POST, is followed by a GET without the body
-    (and without its `Content-Type` and `Content-Length`); a 307 or 308
-    repeats the request. The `Location` is absolute or relative to the URL
-    that sent it; a space in its path or its query is followed as `%20`,
-    and a space in its host or a control character anywhere is the IoError
-    of a URL that holds one.
+  - Redirects: a 301, 302, 303, 307 or 308 with a `Location` is followed,
+    at most `max_redirects` times (more: `IoError("http: more than 5
+    redirects")`; 0: the redirect is the response). A 303, and a 301 or 302
+    answering a POST, is followed by a GET without the body (and without
+    its `Content-Type` and `Content-Length`); a 307 or 308 repeats the
+    request. The `Location` is absolute, its scheme in any case, or
+    relative to the URL that sent it, without that URL's fragment; a space
+    in its path or its query is followed as `%20`, and a space in its host
+    or a control character anywhere is the IoError of a URL that holds one.
     At another place than the first URL's, and from then on,
     `Authorization`, `Cookie`, `Proxy-Authorization` and `Host` are not
     sent (the new URL's own `Host` is). A place is a scheme, a host and a

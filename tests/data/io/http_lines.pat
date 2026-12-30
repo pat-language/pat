@@ -62,18 +62,24 @@ async def sent(l: Listener, path: str, headers: dict[str, str] = {}) -> none thr
     """
     await gather([serve(l, ["HTTP/1.1 200 OK\r\n"]), ask(l.port(), path, headers)])
 
-async def moved(l: Listener, location: str, answers: int = 0) -> none throws IoError:
+async def moved(
+    l: Listener,
+    location: str,
+    answers: int = 0,
+    path: str = "/first",
+) -> none throws IoError:
     """A request that is redirected.
 
     l: the server's listener.
     location: where to.
     answers: how many requests follow the first.
+    path: what follows the port in the first URL.
     throws IoError: the exchange failed.
     """
     var all = [f"HTTP/1.1 302 Found\r\nLocation: {location}\r\n"]
     for i in range(answers):
         all.append("HTTP/1.1 200 OK\r\n")
-    await gather([serve(l, all), ask(l.port(), "/first")])
+    await gather([serve(l, all), ask(l.port(), path)])
 
 async def run(l: Listener) -> none throws IoError:
     """Every case.
@@ -96,7 +102,12 @@ async def run(l: Listener) -> none throws IoError:
         "\r\nX: y/",
     ]:
         await ask(port, path)
-    for url in [f"http://a b:{port}/", f" http://127.0.0.1:{port}/", "http://[::1\n]/"]:
+    for url in [
+        f"http://a b:{port}/",
+        f" http://127.0.0.1:{port}/",
+        "http://[::1\n]/",
+        f"HTTP://127.0.0.1:{port}/",
+    ]:
         try:
             await http_request("GET", url)
         except IoError as e:
@@ -147,6 +158,21 @@ async def run(l: Listener) -> none throws IoError:
     ]:
         await moved(l, location, 1)
     await moved(l, "/x%20y?é#z", 1)
+    for path, location in [
+        ("/a/b#c/d", "next"),
+        ("/a/b#c?d/e", "next"),
+        ("/a/b?q=/c#d/e", "next"),
+        ("/a/b#c?d", "?q"),
+        ("/a/b#c/d", "/next"),
+        ("#c/d", "next"),
+        ("?q=/c", "next"),
+        ("?q", "?r"),
+        ("", "next"),
+        ("/a/b", f"HTTP://127.0.0.1:{port}/two"),
+        ("/a/b", f"hTTp://127.0.0.1:{port}?é#c/d"),
+        ("/a/b", f"Http://A b:{port}/two"),
+    ]:
+        await moved(l, location, 0 if " " in location else 1, path)
 
 def main() throws IoError:
     """Run.

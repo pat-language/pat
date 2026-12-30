@@ -12,6 +12,7 @@ http: a space or a control character in the URL: http://127.0.0.1:PORT\r\nX: y/
 http: a space or a control character in the URL: http://a b:PORT/
 http: a space or a control character in the URL:  http://127.0.0.1:PORT/
 http: a space or a control character in the URL: http://[::1\n]/
+http: not an http:// or https:// URL: HTTP://127.0.0.1:PORT/
 http: a space or a control character in the URL: http://127.0.0.1:PORT/a b
 headers and methods refused
 http: a line break in the header X-V
@@ -93,3 +94,38 @@ http: a space or a control character in the URL: http://127.0.0.1 :PORT/
   got GET /first HTTP/1.1\r\nHost: 127.0.0.1:PORT\r\nUser-Agent: pat\r\nAccept: */*\r\nConnection: close\r\n\r\n
   got GET /x%20y?é HTTP/1.1\r\nHost: 127.0.0.1:PORT\r\nUser-Agent: pat\r\nAccept: */*\r\nConnection: close\r\n\r\n
 200
+  got GET /a/b HTTP/1.1\r\nHost: 127.0.0.1:PORT\r\nUser-Agent: pat\r\nAccept: */*\r\nConnection: close\r\n\r\n
+  got GET /a/next HTTP/1.1\r\nHost: 127.0.0.1:PORT\r\nUser-Agent: pat\r\nAccept: */*\r\nConnection: close\r\n\r\n
+200
+  got GET /a/b HTTP/1.1\r\nHost: 127.0.0.1:PORT\r\nUser-Agent: pat\r\nAccept: */*\r\nConnection: close\r\n\r\n
+  got GET /a/next HTTP/1.1\r\nHost: 127.0.0.1:PORT\r\nUser-Agent: pat\r\nAccept: */*\r\nConnection: close\r\n\r\n
+200
+  got GET /a/b?q=/c HTTP/1.1\r\nHost: 127.0.0.1:PORT\r\nUser-Agent: pat\r\nAccept: */*\r\nConnection: close\r\n\r\n
+  got GET /a/next HTTP/1.1\r\nHost: 127.0.0.1:PORT\r\nUser-Agent: pat\r\nAccept: */*\r\nConnection: close\r\n\r\n
+200
+  got GET /a/b HTTP/1.1\r\nHost: 127.0.0.1:PORT\r\nUser-Agent: pat\r\nAccept: */*\r\nConnection: close\r\n\r\n
+  got GET /a/b?q HTTP/1.1\r\nHost: 127.0.0.1:PORT\r\nUser-Agent: pat\r\nAccept: */*\r\nConnection: close\r\n\r\n
+200
+  got GET /a/b HTTP/1.1\r\nHost: 127.0.0.1:PORT\r\nUser-Agent: pat\r\nAccept: */*\r\nConnection: close\r\n\r\n
+  got GET /next HTTP/1.1\r\nHost: 127.0.0.1:PORT\r\nUser-Agent: pat\r\nAccept: */*\r\nConnection: close\r\n\r\n
+200
+  got GET / HTTP/1.1\r\nHost: 127.0.0.1:PORT\r\nUser-Agent: pat\r\nAccept: */*\r\nConnection: close\r\n\r\n
+  got GET /next HTTP/1.1\r\nHost: 127.0.0.1:PORT\r\nUser-Agent: pat\r\nAccept: */*\r\nConnection: close\r\n\r\n
+200
+  got GET /?q=/c HTTP/1.1\r\nHost: 127.0.0.1:PORT\r\nUser-Agent: pat\r\nAccept: */*\r\nConnection: close\r\n\r\n
+  got GET /next HTTP/1.1\r\nHost: 127.0.0.1:PORT\r\nUser-Agent: pat\r\nAccept: */*\r\nConnection: close\r\n\r\n
+200
+  got GET /?q HTTP/1.1\r\nHost: 127.0.0.1:PORT\r\nUser-Agent: pat\r\nAccept: */*\r\nConnection: close\r\n\r\n
+  got GET /?r HTTP/1.1\r\nHost: 127.0.0.1:PORT\r\nUser-Agent: pat\r\nAccept: */*\r\nConnection: close\r\n\r\n
+200
+  got GET / HTTP/1.1\r\nHost: 127.0.0.1:PORT\r\nUser-Agent: pat\r\nAccept: */*\r\nConnection: close\r\n\r\n
+  got GET /next HTTP/1.1\r\nHost: 127.0.0.1:PORT\r\nUser-Agent: pat\r\nAccept: */*\r\nConnection: close\r\n\r\n
+200
+  got GET /a/b HTTP/1.1\r\nHost: 127.0.0.1:PORT\r\nUser-Agent: pat\r\nAccept: */*\r\nConnection: close\r\n\r\n
+  got GET /two HTTP/1.1\r\nHost: 127.0.0.1:PORT\r\nUser-Agent: pat\r\nAccept: */*\r\nConnection: close\r\n\r\n
+200
+  got GET /a/b HTTP/1.1\r\nHost: 127.0.0.1:PORT\r\nUser-Agent: pat\r\nAccept: */*\r\nConnection: close\r\n\r\n
+  got GET /?é HTTP/1.1\r\nHost: 127.0.0.1:PORT\r\nUser-Agent: pat\r\nAccept: */*\r\nConnection: close\r\n\r\n
+200
+  got GET /a/b HTTP/1.1\r\nHost: 127.0.0.1:PORT\r\nUser-Agent: pat\r\nAccept: */*\r\nConnection: close\r\n\r\n
+http: a space or a control character in the URL: http://A b:PORT/two

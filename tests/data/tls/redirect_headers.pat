@@ -126,7 +126,7 @@ async def run(all: Servers) -> none throws IoError:
         (
             "the same place, TLS",
             "https://localhost:S/",
-            [("s", "https://LocalHost:S/two"), ("s", "")],
+            [("s", "HTTPS://LocalHost:S/two"), ("s", "")],
         ),
         ("another host", "http://localhost:A/", [("a", "http://127.0.0.1:A/two"), ("a", "")]),
         ("another port", "http://localhost:A/", [("a", "http://localhost:B/two"), ("b", "")]),
