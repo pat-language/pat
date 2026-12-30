@@ -15046,3 +15046,20 @@ fn a_refused_print_ends_the_program() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Without zlib's header, the error of a build says what to install.
+#[test]
+fn a_missing_zlib_header_is_named() {
+    let dir = std::env::temp_dir().join(format!("pat_cli_no_zlib_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("main.pat"), "\"\"\"A.\"\"\"\n\ndef main():\n    \"\"\"Run.\"\"\"\n    print(1)\n").unwrap();
+    // a compiler that finds every header but that one
+    std::fs::write(dir.join("nozlib"), "#!/bin/sh\ncase \" $* \" in\n*' -c '*) echo \"platform.h:21:10: fatal error: zlib.h: No such file or directory\" >&2; exit 1;;\nesac\nexec cc \"$@\"\n").unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(dir.join("nozlib"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    let o = Command::new(env!("CARGO_BIN_EXE_patc")).args(["main.pat", "-o", "main"]).env("CC", dir.join("nozlib")).current_dir(&dir).output().unwrap();
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert!(!o.status.success() && err.contains("finds no `zlib.h`") && err.contains("apt install zlib1g-dev") && !err.contains("fatal error"), "{}", err);
+    let _ = std::fs::remove_dir_all(&dir);
+}

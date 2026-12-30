@@ -939,7 +939,7 @@ fn shim_file(kind: &str, name: &str) -> Result<PathBuf, String> {
     }
     std::fs::create_dir_all(root.join("target")).map_err(|e| format!("cannot create the target dir: {}", e))?;
     let tmp = root.join("target").join(format!("{}.{}.tmp", name, crate::unique_tag()));
-    std::fs::copy(&built, &tmp).map_err(|e| format!("cannot copy the std.{} shim: {}", kind, e))?;
+    copy_contents(&built, &tmp).map_err(|e| format!("cannot copy the std.{} shim: {}", kind, e))?;
     if std::fs::rename(&tmp, &lib).is_err() {
         let _ = std::fs::remove_file(&tmp);
         if lib.exists() {
@@ -2203,15 +2203,51 @@ pub(crate) fn is_builtin_type_name(name: &str) -> bool {
     )
 }
 
+/// Copy a file's bytes, the permissions left to the system: a Windows
+/// folder seen from WSL2 refuses to have them set, as `std::fs::copy` does.
+fn copy_contents(from: &Path, to: &Path) -> std::io::Result<()> {
+    std::fs::write(to, std::fs::read(from)?)
+}
+
+/// Compile a file of the runtime. zlib's header is the one it needs beside
+/// the C library's: when the system has none, the error says what to
+/// install.
+fn cc_runtime(args: &[String]) -> Result<(), String> {
+    let mut c = cc_command();
+    let name = c.get_program().to_string_lossy().to_string();
+    let out = c.args(args).stdout(std::process::Stdio::inherit()).output().map_err(|e| format!("cannot run {}: {}", name, e))?;
+    let text = String::from_utf8_lossy(&out.stderr);
+    if !out.status.success() && header_not_found(&text, "zlib.h") {
+        return Err(format!(
+            "{} finds no `zlib.h`, the header of zlib, which a built program needs: install it (`apt install zlib1g-dev` on Debian and Ubuntu, `dnf install zlib-devel` on Fedora)",
+            name
+        ));
+    }
+    eprint!("{}", text);
+    cc_status(out.status, &name, args)
+}
+
+/// Whether a C compiler's messages say that it did not find this header:
+/// clang writes `'zlib.h' file not found`, gcc `fatal error: zlib.h: ` and
+/// the system's words. A place in the header itself has its path before it.
+fn header_not_found(messages: &str, header: &str) -> bool {
+    messages.lines().any(|l| l.contains(&format!("'{}'", header)) || l.contains(&format!(" {}:", header)) || l.contains(&format!(" {} :", header)))
+}
+
 fn cc(args: &[&str]) -> Result<(), String> {
     let mut c = cc_command();
     let name = c.get_program().to_string_lossy().to_string();
     let status = c.args(args).status().map_err(|e| format!("cannot run {}: {}", name, e))?;
+    cc_status(status, &name, args)
+}
+
+fn cc_status<S: AsRef<str>>(status: std::process::ExitStatus, name: &str, args: &[S]) -> Result<(), String> {
     if !status.success() {
         let how = match status.code() {
             Some(c) => format!("exit status {}", c),
             None => "killed by a signal".to_string(),
         };
+        let args: Vec<&str> = args.iter().map(|a| a.as_ref()).collect();
         return Err(format!("{} failed ({}): {} {}", name, how, name, args.join(" ")));
     }
     Ok(())
@@ -3279,7 +3315,7 @@ fn compile_runtime(runtime_os: &[PathBuf], lib: bool, build: RtBuild) -> Result<
             let mut a = args.clone();
             a.push("-o".to_string());
             a.push(out.to_string_lossy().to_string());
-            cc(&a.iter().map(|s| s.as_str()).collect::<Vec<_>>())
+            cc_runtime(&a)
         })?;
     }
     Ok(())
@@ -3354,7 +3390,7 @@ pub(crate) fn cached_c_object(src: &Path, compiler: &[String], args: &[String], 
             let _ = std::fs::remove_file(&tmp);
         }
     }
-    std::fs::copy(&cached, obj).map_err(|e| format!("cannot copy {} to {}: {}", cached.display(), obj.display(), e))?;
+    copy_contents(&cached, obj).map_err(|e| format!("cannot copy {} to {}: {}", cached.display(), obj.display(), e))?;
     Ok(())
 }
 
@@ -10948,6 +10984,15 @@ def main():
         let (_, err, code) = compile_and_run("edges2", src);
         assert_eq!(code, 1);
         assert_eq!(err, "panic: IndexError: list index out of bounds\n");
+    }
+
+    /// A header a compiler did not find, told from an error inside it.
+    #[test]
+    fn a_missing_header_is_recognised() {
+        for text in ["platform.h:21:10: fatal error: 'zlib.h' file not found", "platform.h:21:10: fatal error: zlib.h: No such file or directory", "platform.h:21:10: erreur fatale : zlib.h : Aucun fichier"] {
+            assert!(header_not_found(&format!("In file included from core.c:9:\n{}\n   21 | #include <zlib.h>\n", text), "zlib.h"), "{}", text);
+        }
+        assert!(!header_not_found("/usr/include/zlib.h:12:3: error: unknown type name\n   21 | #include <zlib.h>\n", "zlib.h"));
     }
 
     /// The runtime's objects are compiled once per (sources, compiler,
