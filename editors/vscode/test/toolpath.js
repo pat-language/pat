@@ -6,6 +6,8 @@
 
 const assert = require("assert");
 const Module = require("module");
+const fs = require("fs");
+const os = require("os");
 const path = require("path");
 const child_process = require("child_process");
 
@@ -59,8 +61,26 @@ async function main() {
         const r = ext.checkToolPath(bad);
         assert.ok(r.error && r.error.includes("pat.toolPath"), `refused: ${bad}`);
     }
-    assert.strictEqual(ext.toolCommand("", "patfmt"), "patfmt");
-    assert.strictEqual(ext.toolCommand(abs, "patfmt"), path.join(abs, "patfmt"));
+    assert.strictEqual(ext.toolCommand("", "patfmt", "linux"), "patfmt");
+    assert.strictEqual(ext.toolCommand(abs, "patfmt", "linux"), path.join(abs, "patfmt"));
+
+    // Windows: `.exe` files, found in the PATH's absolute directories only.
+    assert.strictEqual(ext.toolCommand(abs, "patfmt", "win32"), path.join(abs, "patfmt.exe"));
+    const bin = fs.mkdtempSync(path.join(os.tmpdir(), "pat toolpath é"));
+    for (const tool of ["patfmt.exe", "pat-lsp.exe"]) {
+        fs.writeFileSync(path.join(bin, tool), "");
+    }
+    const PATH = process.env.PATH;
+    process.env.PATH = [path.join(bin, "none"), bin, abs].join(path.delimiter);
+    assert.strictEqual(ext.toolCommand("", "patfmt", "win32"), path.join(bin, "patfmt.exe"));
+    assert.throws(() => ext.toolCommand("", "pat", "win32"), /pat\.exe is not on the PATH/);
+    const cwd = process.cwd();
+    process.chdir(bin);
+    assert.strictEqual(ext.findOnPath("patfmt.exe", ["", ".", path.basename(bin)].join(path.delimiter)), undefined);
+    process.chdir(cwd);
+    assert.strictEqual(ext.findOnPath("patfmt.exe", `"${bin}"`), path.join(bin, "patfmt.exe"));
+    const onPath = (tool) => (process.platform === "win32" ? path.join(bin, `${tool}.exe`) : tool);
+    const under = (dir, tool) => path.join(dir, process.platform === "win32" ? `${tool}.exe` : tool);
 
     // A relative value (as a hostile repository would set): no tool runs.
     setting = "tools";
@@ -78,14 +98,16 @@ async function main() {
     // An absolute value: pat-lsp is started from it, patfmt is run from it.
     setting = abs;
     ext.activate({ subscriptions: [] });
-    assert.deepStrictEqual(clients, [path.join(abs, "pat-lsp")]);
+    assert.deepStrictEqual(clients, [under(abs, "pat-lsp")]);
     await ext.formatText("x = 1\n", abs).catch(() => {});
-    assert.deepStrictEqual(spawned, [path.join(abs, "patfmt")]);
+    assert.deepStrictEqual(spawned, [under(abs, "patfmt")]);
 
     // Empty: the PATH.
     setting = "";
     ext.activate({ subscriptions: [] });
-    assert.strictEqual(clients[1], "pat-lsp");
+    assert.strictEqual(clients[1], onPath("pat-lsp"));
+    process.env.PATH = PATH;
+    fs.rmSync(bin, { recursive: true });
 
     console.log("toolpath: all checks passed");
 }

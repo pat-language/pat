@@ -25,11 +25,26 @@ export PATH="$PWD/pat-<version>-<platform>/bin:$PATH"
 ```
 
 Archives exist for macOS on Apple silicon and Linux x86-64; on other
-platforms, build pat from source (`cargo build --release` in a clone of
-<https://github.com/pat-language/pat>). The extension finds the tools on
+platforms, Windows included, build pat from source (`cargo build
+--release` in a clone of <https://github.com/pat-language/pat>). The
+extension finds the tools on
 the PATH, or in the directory set in the `pat.toolPath` setting (for
 example the `bin/` of an extracted release). When it cannot start them, it
 offers a link to the releases.
+
+## Windows
+
+The extension works on Windows 10 and 11 (x86-64) with `patfmt.exe` and
+`pat-lsp.exe`: highlighting, formatting (a file keeps its line ends),
+diagnostics, hover and go to definition, as on the other systems. Put the
+directory that holds them on the PATH, or in `pat.toolPath`, for example
+`"pat.toolPath": "C:\\pat\\target\\release"`.
+
+In a terminal, `pat check`, `pat fmt` and `pat new` work, and programs run
+in pat's interpreter: `pat run --interp hello.pat`. Compiling programs
+(`pat run` without `--interp`, `pat build`) is not supported on Windows
+yet; inside WSL (Windows Subsystem for Linux) pat is complete, with the
+Linux archive.
 
 ## Settings
 

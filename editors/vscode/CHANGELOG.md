@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Works on Windows: `patfmt.exe` and `pat-lsp.exe` are found on the PATH
+  or in `pat.toolPath`; the README says what pat does there.
+
 ## 0.7.11
 
 - Published with pat v0.7.11, by the release's tag.

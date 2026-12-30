@@ -11,10 +11,15 @@
 // `pat.toolPath` is a machine setting: only the user sets it, a
 // workspace's .vscode/settings.json cannot. A value that is not an
 // absolute path is refused and no tool is run.
+//
+// On Windows the tools are `.exe` files, looked for in the PATH's
+// directories here: the system would look in the current directory first,
+// which is the workspace's, and a repository would choose the program.
 
 "use strict";
 
 const { spawn } = require("child_process");
+const fs = require("fs");
 const path = require("path");
 const { LanguageClient, TransportKind } = require("vscode-languageclient/node");
 
@@ -40,14 +45,37 @@ function checkToolPath(value) {
 }
 
 /// The command for `tool`: under the checked `pat.toolPath` directory, or
-/// the bare name (found on the PATH). Throws the setting's message when
-/// the value is refused.
-function toolCommand(toolPathValue, tool) {
+/// the bare name (found on the PATH; on Windows, its file there). Throws
+/// the setting's message when the value is refused, and on Windows an
+/// error when the PATH has no such tool.
+function toolCommand(toolPathValue, tool, platform = process.platform) {
     const r = checkToolPath(toolPathValue);
     if (r.error) {
         throw new Error(r.error);
     }
-    return r.dir ? path.join(r.dir, tool) : tool;
+    if (platform !== "win32") {
+        return r.dir ? path.join(r.dir, tool) : tool;
+    }
+    const exe = `${tool}.exe`;
+    if (r.dir) {
+        return path.join(r.dir, exe);
+    }
+    const found = findOnPath(exe, process.env.PATH || "");
+    if (!found) {
+        throw new Error(`${exe} is not on the PATH`);
+    }
+    return found;
+}
+
+/// The file named `exe` in the first of the PATH's directories that has
+/// one, the entries that are not absolute paths left out; undefined when
+/// none has.
+function findOnPath(exe, value) {
+    const dirs = value.split(path.delimiter).map((d) => d.replace(/^"(.*)"$/, "$1"));
+    return dirs
+        .filter((d) => path.isAbsolute(d))
+        .map((d) => path.join(d, exe))
+        .find((f) => fs.existsSync(f));
 }
 
 /// Run `tool args...` with `input` on stdin; resolves to {code, stdout, stderr}.
@@ -122,17 +150,8 @@ function activate(context) {
         });
         return;
     }
-    const server = toolCommand(checked.dir, "pat-lsp");
-    const serverOptions = {
-        run: { command: server, transport: TransportKind.stdio },
-        debug: { command: server, transport: TransportKind.stdio },
-    };
-    const clientOptions = {
-        documentSelector: [{ scheme: "file", language: "pat" }],
-    };
-    client = new LanguageClient("pat", "pat language server", serverOptions, clientOptions);
     const RELEASES = "https://github.com/pat-language/pat/releases/latest";
-    client.start().catch(async (e) => {
+    const cannotStart = async (e) => {
         const pick = await vscode.window.showErrorMessage(
             `pat-lsp could not start (${e.message}). Install pat and put its bin/ on the PATH, or set pat.toolPath.`,
             "Download pat",
@@ -143,7 +162,23 @@ function activate(context) {
         } else if (pick === "Open settings") {
             vscode.commands.executeCommand("workbench.action.openSettings", "pat.toolPath");
         }
-    });
+    };
+    let server;
+    try {
+        server = toolCommand(checked.dir, "pat-lsp");
+    } catch (e) {
+        cannotStart(e);
+        return;
+    }
+    const serverOptions = {
+        run: { command: server, transport: TransportKind.stdio },
+        debug: { command: server, transport: TransportKind.stdio },
+    };
+    const clientOptions = {
+        documentSelector: [{ scheme: "file", language: "pat" }],
+    };
+    client = new LanguageClient("pat", "pat language server", serverOptions, clientOptions);
+    client.start().catch(cannotStart);
     context.subscriptions.push({ dispose: () => client && client.stop() });
 }
 
@@ -151,4 +186,4 @@ function deactivate() {
     return client ? client.stop() : undefined;
 }
 
-module.exports = { activate, deactivate, formatText, checkToolPath, toolCommand };
+module.exports = { activate, deactivate, formatText, checkToolPath, toolCommand, findOnPath };
