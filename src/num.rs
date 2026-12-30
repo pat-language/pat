@@ -780,7 +780,25 @@ pub fn math2(name: &str, a: f64, b: f64) -> f64 {
 /// A three-float std.math function: `fma(a, b, c)`, a * b + c rounded
 /// once.
 pub fn math3(_name: &str, a: f64, b: f64, c: f64) -> f64 {
+    // (mul_add is the C library's fma, or the processor's)
+    #[cfg(windows)]
+    return libm::fma(a, b, c);
+    #[cfg(not(windows))]
     a.mul_add(b, c)
+}
+
+/// `__builtin_fma` of std.math's C code on Windows (runtime/c/win_fma.h):
+/// rounded once, which MinGW-w64's `fma` is not.
+#[cfg(windows)]
+#[no_mangle]
+pub extern "C" fn pat_win_fma(x: f64, y: f64, z: f64) -> f64 {
+    libm::fma(x, y, z)
+}
+
+#[cfg(windows)]
+#[no_mangle]
+pub extern "C" fn pat_win_fmaf(x: f32, y: f32, z: f32) -> f32 {
+    libm::fmaf(x, y, z)
 }
 
 /// A std.math float predicate.

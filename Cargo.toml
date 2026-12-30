@@ -40,3 +40,7 @@ serde_json = "1"
 zmij = "1"
 target-lexicon = "0.13.5"
 corosensei = "0.3"
+
+[target.'cfg(windows)'.dependencies]
+# a fused multiply-add rounded once, which MinGW-w64's is not (src/num.rs)
+libm = "0.2"

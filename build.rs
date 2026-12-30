@@ -8,6 +8,133 @@ use std::path::PathBuf;
 use std::process::Command;
 
 fn main() {
+    println!("cargo:rerun-if-changed=build.rs");
+    // the source tree, where a build in the repository finds the
+    // runtime's sources (src/codegen/mod.rs, pat_home); none for a
+    // release archive's binaries (tools/dist.sh sets PAT_DIST), which
+    // find them beside themselves
+    println!("cargo:rerun-if-env-changed=PAT_DIST");
+    let source_dir = if std::env::var_os("PAT_DIST").is_some() { String::new() } else { std::env::var("CARGO_MANIFEST_DIR").unwrap_or_default() };
+    println!("cargo:rustc-env=PAT_SOURCE_DIR={}", source_dir);
+    let out = PathBuf::from(std::env::var("OUT_DIR").expect("OUT_DIR"));
+    // Windows: the interpreter only, without the C runtime
+    let windows = std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows");
+    if windows {
+        // the main thread's stack as macOS and Linux give it: 8 MB
+        let msvc = std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc");
+        println!("cargo:rustc-link-arg-bins={}", if msvc { "/STACK:8388608" } else { "-Wl,--stack,8388608" });
+    } else {
+        jit_runtime(&out);
+    }
+    // std.math's correctly rounded functions (CORE-MATH's, every .c file
+    // under runtime/vendor/core-math/src) and runtime/c/math.c (a float32
+    // element's): one static library linked into the crate, so the
+    // interpreter (src/num.rs) and the JIT's code (by address,
+    // src/codegen/clif.rs) call the very functions a compiled program
+    // links. Compiled in parallel. Plain flags: PAT_CFLAGS's sanitizer
+    // would need its runtime in every binary and test linking the crate.
+    let cm_root = PathBuf::from("runtime/vendor/core-math/src");
+    println!("cargo:rerun-if-changed={}", cm_root.display());
+    println!("cargo:rerun-if-changed=runtime/c/math.c");
+    println!("cargo:rerun-if-changed=runtime/c/erfinv.c");
+    let mut cm_srcs = Vec::new();
+    c_files(&cm_root, &mut cm_srcs);
+    cm_srcs.sort();
+    cm_srcs.push(PathBuf::from("runtime/c/math.c"));
+    // std.math's erfinv, erfcinv, ndtr and ndtri (on CORE-MATH's erfc.c)
+    cm_srcs.push(PathBuf::from("runtime/c/erfinv.c"));
+    // the C library's regex_t layout, for the interpreter's std.re
+    println!("cargo:rerun-if-changed=runtime/c/regex_layout.c");
+    cm_srcs.push(PathBuf::from("runtime/c/regex_layout.c"));
+    // Windows has neither a POSIX regex nor zlib: musl's (TRE) and zlib,
+    // both vendored
+    let tre = PathBuf::from("runtime/vendor/tre/src");
+    if windows {
+        for dir in ["runtime/c/tre", "runtime/c/win_fma.h", "runtime/vendor/tre", "runtime/vendor/zlib"] {
+            println!("cargo:rerun-if-changed={}", dir);
+        }
+        for dir in ["runtime/c/tre", "runtime/vendor/tre/src", "runtime/vendor/zlib"] {
+            c_files(std::path::Path::new(dir), &mut cm_srcs);
+        }
+    }
+    let cm_lib = out.join("libpat_math.a");
+    let mut cm_objs = Vec::new();
+    let mut jobs = Vec::new();
+    for (i, src) in cm_srcs.iter().enumerate() {
+        let obj = out.join(format!("pat_math{}.o", i));
+        let mut cmd = Command::new("cc");
+        cmd.args(["-O2", "-fPIC", "-c"]).arg(src).arg("-o").arg(&obj);
+        if windows {
+            cmd.args(["-Iruntime/c/tre", "-Iruntime/vendor/tre/include"]);
+            if src.starts_with(&tre) {
+                cmd.args(["-include", "runtime/c/tre/prelude.h"]);
+            } else {
+                cmd.args(["-include", "runtime/c/win_fma.h"]);
+            }
+        }
+        jobs.push((src.clone(), cmd));
+        cm_objs.push(obj);
+    }
+    compile_bounded(jobs, "CORE-MATH");
+    let _ = std::fs::remove_file(&cm_lib);
+    let status = Command::new("ar").arg("rcs").arg(&cm_lib).args(&cm_objs).status().expect("cannot run ar");
+    assert!(status.success(), "archiving CORE-MATH failed");
+    println!("cargo:rustc-link-search=native={}", out.display());
+    println!("cargo:rustc-link-lib=static=pat_math");
+    if !windows {
+        // std.gzip (the runtime's and the interpreter's)
+        println!("cargo:rustc-link-lib=z");
+        parquet_shim();
+    }
+    // the pat commit this binary was built from, so a project's
+    // `[pat] commit` pin can be compared against it
+    // (`PAT_BUILD_COMMIT` names it for a build outside a git checkout:
+    // tools/dist_docker.sh's copy of the tree)
+    println!("cargo:rerun-if-env-changed=PAT_BUILD_COMMIT");
+    let commit = std::env::var("PAT_BUILD_COMMIT").ok().filter(|c| !c.is_empty()).or_else(|| Command::new("git")
+        .args(["rev-parse", "HEAD"])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .and_then(|o| String::from_utf8(o.stdout).ok())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty()))
+        .unwrap_or_else(|| "unknown".to_string());
+    // rebuilt when the commit changes: HEAD (a checkout), the branch's
+    // ref (a commit moves it, not HEAD) and packed-refs; each where git
+    // keeps it (a worktree's .git is a file), and only an existing path
+    // (cargo takes a missing one as changed on every build)
+    let git_path = |p: &str| -> Option<String> {
+        Command::new("git")
+            .args(["rev-parse", "--git-path", p])
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .and_then(|o| String::from_utf8(o.stdout).ok())
+            .map(|s| s.trim().to_string())
+    };
+    let mut watch = vec!["HEAD".to_string(), "packed-refs".to_string()];
+    if let Some(r) = Command::new("git")
+        .args(["symbolic-ref", "-q", "HEAD"])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .and_then(|o| String::from_utf8(o.stdout).ok())
+    {
+        watch.push(r.trim().to_string());
+    }
+    for w in &watch {
+        if let Some(path) = git_path(w) {
+            if PathBuf::from(&path).exists() {
+                println!("cargo:rerun-if-changed={}", path);
+            }
+        }
+    }
+    println!("cargo:rustc-env=PAT_BUILD_COMMIT={}", commit);
+}
+
+/// The C runtime for `pat`'s JIT, linked into the `pat` binary.
+fn jit_runtime(out: &std::path::Path) {
     let srcs = [PathBuf::from("runtime/c/core.c"), PathBuf::from("runtime/c/dataframe.c"), PathBuf::from("runtime/c/platform.c")];
     for s in &srcs {
         println!("cargo:rerun-if-changed={}", s.display());
@@ -22,17 +149,8 @@ fn main() {
     println!("cargo:rerun-if-changed=runtime/c/text.h");
     // Ryu's sources, which core.c includes (runtime/vendor/ryu)
     println!("cargo:rerun-if-changed=runtime/vendor/ryu");
-    println!("cargo:rerun-if-changed=build.rs");
-    // the source tree, where a build in the repository finds the
-    // runtime's sources (src/codegen/mod.rs, pat_home); none for a
-    // release archive's binaries (tools/dist.sh sets PAT_DIST), which
-    // find them beside themselves
-    println!("cargo:rerun-if-env-changed=PAT_DIST");
-    let source_dir = if std::env::var_os("PAT_DIST").is_some() { String::new() } else { std::env::var("CARGO_MANIFEST_DIR").unwrap_or_default() };
-    println!("cargo:rustc-env=PAT_SOURCE_DIR={}", source_dir);
     // the C objects' minimum macOS (tools/dist.sh sets it)
     println!("cargo:rerun-if-env-changed=MACOSX_DEPLOYMENT_TARGET");
-    let out = PathBuf::from(std::env::var("OUT_DIR").expect("OUT_DIR"));
     let lib = out.join("libpat_runtime_jit.a");
     let mut objs = Vec::new();
     for (i, src) in srcs.iter().enumerate() {
@@ -53,7 +171,7 @@ fn main() {
     // interpreter's FFI resolve its functions. The flags and the source
     // list are codegen's (src/codegen/mod.rs, MBEDTLS_SRC_DIRS,
     // mbedtls_flags), which compiles the same into a program's archive.
-    objs.extend(tls_objects(&out));
+    objs.extend(tls_objects(out));
     let _ = std::fs::remove_file(&lib);
     let mut ar = Command::new("ar");
     ar.arg("rcs").arg(&lib);
@@ -101,90 +219,6 @@ fn main() {
             }
         }
     }
-    // std.math's correctly rounded functions (CORE-MATH's, every .c file
-    // under runtime/vendor/core-math/src) and runtime/c/math.c (a float32
-    // element's): one static library linked into the crate, so the
-    // interpreter (src/num.rs) and the JIT's code (by address,
-    // src/codegen/clif.rs) call the very functions a compiled program
-    // links. Compiled in parallel. Plain flags: PAT_CFLAGS's sanitizer
-    // would need its runtime in every binary and test linking the crate.
-    let cm_root = PathBuf::from("runtime/vendor/core-math/src");
-    println!("cargo:rerun-if-changed={}", cm_root.display());
-    println!("cargo:rerun-if-changed=runtime/c/math.c");
-    println!("cargo:rerun-if-changed=runtime/c/erfinv.c");
-    let mut cm_srcs = Vec::new();
-    c_files(&cm_root, &mut cm_srcs);
-    cm_srcs.sort();
-    cm_srcs.push(PathBuf::from("runtime/c/math.c"));
-    // std.math's erfinv, erfcinv, ndtr and ndtri (on CORE-MATH's erfc.c)
-    cm_srcs.push(PathBuf::from("runtime/c/erfinv.c"));
-    // the C library's regex_t layout, for the interpreter's std.re
-    println!("cargo:rerun-if-changed=runtime/c/regex_layout.c");
-    cm_srcs.push(PathBuf::from("runtime/c/regex_layout.c"));
-    let cm_lib = out.join("libpat_math.a");
-    let mut cm_objs = Vec::new();
-    let mut jobs = Vec::new();
-    for (i, src) in cm_srcs.iter().enumerate() {
-        let obj = out.join(format!("pat_math{}.o", i));
-        let mut cmd = Command::new("cc");
-        cmd.args(["-O2", "-fPIC", "-c"]).arg(src).arg("-o").arg(&obj);
-        jobs.push((src.clone(), cmd));
-        cm_objs.push(obj);
-    }
-    compile_bounded(jobs, "CORE-MATH");
-    let _ = std::fs::remove_file(&cm_lib);
-    let status = Command::new("ar").arg("rcs").arg(&cm_lib).args(&cm_objs).status().expect("cannot run ar");
-    assert!(status.success(), "archiving CORE-MATH failed");
-    println!("cargo:rustc-link-search=native={}", out.display());
-    println!("cargo:rustc-link-lib=static=pat_math");
-    // std.gzip (the runtime's and the interpreter's)
-    println!("cargo:rustc-link-lib=z");
-    parquet_shim();
-    // the pat commit this binary was built from, so a project's
-    // `[pat] commit` pin can be compared against it
-    // (`PAT_BUILD_COMMIT` names it for a build outside a git checkout:
-    // tools/dist_docker.sh's copy of the tree)
-    println!("cargo:rerun-if-env-changed=PAT_BUILD_COMMIT");
-    let commit = std::env::var("PAT_BUILD_COMMIT").ok().filter(|c| !c.is_empty()).or_else(|| Command::new("git")
-        .args(["rev-parse", "HEAD"])
-        .output()
-        .ok()
-        .filter(|o| o.status.success())
-        .and_then(|o| String::from_utf8(o.stdout).ok())
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty()))
-        .unwrap_or_else(|| "unknown".to_string());
-    // rebuilt when the commit changes: HEAD (a checkout), the branch's
-    // ref (a commit moves it, not HEAD) and packed-refs; each where git
-    // keeps it (a worktree's .git is a file), and only an existing path
-    // (cargo takes a missing one as changed on every build)
-    let git_path = |p: &str| -> Option<String> {
-        Command::new("git")
-            .args(["rev-parse", "--git-path", p])
-            .output()
-            .ok()
-            .filter(|o| o.status.success())
-            .and_then(|o| String::from_utf8(o.stdout).ok())
-            .map(|s| s.trim().to_string())
-    };
-    let mut watch = vec!["HEAD".to_string(), "packed-refs".to_string()];
-    if let Some(r) = Command::new("git")
-        .args(["symbolic-ref", "-q", "HEAD"])
-        .output()
-        .ok()
-        .filter(|o| o.status.success())
-        .and_then(|o| String::from_utf8(o.stdout).ok())
-    {
-        watch.push(r.trim().to_string());
-    }
-    for w in &watch {
-        if let Some(path) = git_path(w) {
-            if PathBuf::from(&path).exists() {
-                println!("cargo:rerun-if-changed={}", path);
-            }
-        }
-    }
-    println!("cargo:rustc-env=PAT_BUILD_COMMIT={}", commit);
 }
 
 /// mbedTLS's sources (the directories src/codegen/mod.rs's
