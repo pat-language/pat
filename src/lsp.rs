@@ -495,12 +495,12 @@ fn linked_name(m: &modules::LoadedModule, hir: &HirModule, name: &str, qualifier
 }
 
 fn module_of<'a>(program: &'a Program, file: &Path) -> Option<(usize, &'a modules::LoadedModule)> {
-    let want = file.canonicalize().unwrap_or_else(|_| file.to_path_buf());
+    let want = crate::paths::canonical_or_same(file);
     program
         .modules
         .iter()
         .enumerate()
-        .find(|(_, m)| m.path.canonicalize().unwrap_or_else(|_| m.path.clone()) == want)
+        .find(|(_, m)| crate::paths::canonical_or_same(&m.path) == want)
 }
 
 /// The runtime library's file `i` as a loaded module (keyed `std.<stem>`),
@@ -524,10 +524,10 @@ fn module_view<'a>(program: &'a Program, file: &Path) -> Option<(usize, std::bor
     if let Some((i, m)) = module_of(program, file) {
         return Some((i, std::borrow::Cow::Borrowed(m)));
     }
-    let want = file.canonicalize().unwrap_or_else(|_| file.to_path_buf());
+    let want = crate::paths::canonical_or_same(file);
     for i in 0..crate::codegen::RUNTIME_LIBRARY.len() {
         let p = crate::codegen::runtime_source_path(i);
-        if p == file || p.canonicalize().unwrap_or_else(|_| p.clone()) == want {
+        if p == file || crate::paths::canonical_or_same(&p) == want {
             let m = library_module(i, file)?;
             return Some((crate::codegen::library_file_id(i), std::borrow::Cow::Owned(m)));
         }
@@ -1384,7 +1384,7 @@ mod tests {
         let h = hover(&a, &entry, Pos { line, character: ch }).unwrap();
         assert!(h.contains("class Figure"), "{}", h);
         let def = definition(&a, &entry, Pos { line, character: ch }).unwrap();
-        assert_eq!(def.path.canonicalize().unwrap(), plot.canonicalize().unwrap(), "{:?}", def.path);
+        assert_eq!(crate::paths::canonical(&def.path).unwrap(), crate::paths::canonical(&plot).unwrap(), "{:?}", def.path);
         assert_eq!(def.line, class_line, "{:?}", def);
         // on the import line's `Figure` too
         let iline = main.lines().position(|l| l.contains("from std.plot")).unwrap();
@@ -1397,7 +1397,7 @@ mod tests {
         let h = hover(&a, &plot, Pos { line: sline, character: sch }).unwrap();
         assert!(h.contains("class Figure"), "{}", h);
         let def = definition(&a, &plot, Pos { line: sline, character: sch }).unwrap();
-        assert_eq!(def.path.canonicalize().unwrap(), plot.canonicalize().unwrap(), "{:?}", def.path);
+        assert_eq!(crate::paths::canonical(&def.path).unwrap(), crate::paths::canonical(&plot).unwrap(), "{:?}", def.path);
         assert_eq!(def.line, class_line, "{:?}", def);
         // rename refuses a std name
         let err = rename(&a, &entry, Pos { line, character: ch }, "Canvas").unwrap_err();

@@ -33,6 +33,7 @@ pub mod num;
 pub mod module_vars;
 pub mod modules;
 pub mod parser;
+pub mod paths;
 pub mod project;
 pub mod repl;
 pub mod stdlib;
@@ -57,11 +58,15 @@ pub fn phase_time(what: &str, t0: std::time::Instant) {
 /// user placed there in advance is never written through): None when
 /// none can be made.
 pub fn private_temp_dir(prefix: &str) -> Option<std::path::PathBuf> {
-    use std::os::unix::fs::DirBuilderExt;
+    #[cfg_attr(windows, allow(unused_mut))]
+    let mut made = std::fs::DirBuilder::new();
+    // (on Windows the temporary directory is the user's own)
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut made, 0o700);
     let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.subsec_nanos());
     for _ in 0..100 {
         let d = std::env::temp_dir().join(format!("{}-{}-{}", prefix, unique_tag(), nanos));
-        match std::fs::DirBuilder::new().mode(0o700).create(&d) {
+        match made.create(&d) {
             Ok(()) => return Some(d),
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
             Err(_) => return None,

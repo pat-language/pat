@@ -159,6 +159,10 @@ impl Native {
     /// Build the crate and the C library (each one's check makes a fresh
     /// build quick): the static libraries and the shared ones.
     pub fn build(&self) -> Result<(Vec<PathBuf>, Vec<PathBuf>), String> {
+        #[cfg(windows)]
+        if cfg!(windows) {
+            return Err(crate::interp::win::unsupported_text(&format!("the native library of {} (`[native]`)", self.root.display())));
+        }
         let _lock = self.build_lock()?;
         let (a, so) = self.paths();
         self.announce(a.iter().chain(&so).any(|p| !p.exists()));
@@ -492,7 +496,7 @@ pub fn package_of(dir: &Path) -> Result<Option<Project>, ProjectError> {
         if parent.join(MANIFEST).exists() {
             let p = load_project(parent)?;
             let entry = p.root.join(&p.entry);
-            if entry.starts_with(dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf())) {
+            if entry.starts_with(crate::paths::canonical_or_same(dir)) {
                 return Ok(Some(p));
             }
         }
@@ -743,7 +747,7 @@ pub fn load_project(root: &Path) -> Result<Project, ProjectError> {
                         return Err(err(format!("`{}` goes with `git` or `github`, not `path`", k)));
                     }
                     let dir = root.join(get("path").unwrap());
-                    let dir = dir.canonicalize().map_err(|e| err(format!("{} ({})", dir.display(), e)))?;
+                    let dir = crate::paths::canonical(&dir).map_err(|e| err(format!("{} ({})", dir.display(), e)))?;
                     deps.push((dep.clone(), dir));
                 }
                 [src] => {
@@ -780,7 +784,7 @@ pub fn load_project(root: &Path) -> Result<Project, ProjectError> {
                     if Path::new(&dir).components().any(|c| !matches!(c, std::path::Component::Normal(_))) {
                         return Err(err(format!("dir `{}` must be a path inside the repository", dir)));
                     }
-                    let base = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+                    let base = crate::paths::canonical_or_same(root);
                     let (url, id) = crate::deps::normalize(&url, &base);
                     git_deps.push(GitDep { name: dep.clone(), url, id, at, dir });
                 }
@@ -805,7 +809,7 @@ pub fn load_project(root: &Path) -> Result<Project, ProjectError> {
             let lib = BuildOpts::get_str(n, "lib")
                 .ok_or_else(|| ProjectError { path: path.clone(), message: "missing `lib` in [native] (the crate's [lib] name)".to_string() })?;
             let err = |message: String| ProjectError { path: path.clone(), message };
-            let base = root.canonicalize().map_err(|e| err(format!("{} ({})", root.display(), e)))?;
+            let base = crate::paths::canonical(root).map_err(|e| err(format!("{} ({})", root.display(), e)))?;
             let c_list = BuildOpts::get_list(n, "c");
             // a crate when one is named, or by default when there are no C files
             let crate_dir = match BuildOpts::get_str(n, "crate") {
@@ -816,7 +820,7 @@ pub fn load_project(root: &Path) -> Result<Project, ProjectError> {
             let dir = match crate_dir {
                 Some(d) => {
                     let dir = root.join(&d);
-                    Some(dir.canonicalize().map_err(|e| err(format!("[native] crate: {} ({})", dir.display(), e)))?)
+                    Some(crate::paths::canonical(&dir).map_err(|e| err(format!("[native] crate: {} ({})", dir.display(), e)))?)
                 }
                 None => None,
             };
@@ -845,7 +849,7 @@ pub fn load_project(root: &Path) -> Result<Project, ProjectError> {
         }
         None => None,
     };
-    let root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+    let root = crate::paths::canonical_or_same(root);
     Ok(Project { root, name, entry: PathBuf::from(entry), description, pat_commit, pat_version, deps, git_deps, build, native })
 }
 
@@ -1017,7 +1021,7 @@ pub fn dependency_roots_locked(
             let sub = load_project(&pkg)?;
             // the import root: the directory of the package's entry
             let dir = sub.root.join(&sub.entry).parent().map(|d| d.to_path_buf()).unwrap_or_else(|| sub.root.clone());
-            let dir = dir.canonicalize().unwrap_or(dir);
+            let dir = crate::paths::canonical_or_same(&dir);
             if bound(&roots, &g.name, &dir)? {
                 continue;
             }
@@ -1098,7 +1102,7 @@ pub fn project_files(project: &Project) -> Vec<PathBuf> {
     /// tests' package does, `{ path = "../src" }`).
     fn other_package(dir: &Path, own: &[PathBuf]) -> bool {
         let Ok(sub) = load_project(dir) else { return true };
-        !sub.deps.iter().any(|(_, d)| own.contains(&d.canonicalize().unwrap_or_else(|_| d.clone())))
+        !sub.deps.iter().any(|(_, d)| own.contains(&crate::paths::canonical_or_same(d)))
     }
     fn walk(root: &Path, own: &[PathBuf], dir: &Path, out: &mut Vec<PathBuf>) {
         let Ok(rd) = std::fs::read_dir(dir) else { return };
@@ -1119,7 +1123,7 @@ pub fn project_files(project: &Project) -> Vec<PathBuf> {
     }
     let mut out = Vec::new();
     // the project's own source: its root and its entry's directory
-    let canon = |d: &Path| d.canonicalize().unwrap_or_else(|_| d.to_path_buf());
+    let canon = |d: &Path| crate::paths::canonical_or_same(d);
     let mut own = vec![canon(&project.root)];
     if let Some(parent) = project.root.join(&project.entry).parent() {
         own.push(canon(parent));
@@ -1241,7 +1245,7 @@ mod tests {
         let p = load_project(&d).unwrap();
         let n = p.native.clone().unwrap();
         assert_eq!(n.lib, "geo_native");
-        assert_eq!(n.dir, Some(d.join("native").canonicalize().unwrap()));
+        assert_eq!(n.dir, Some(crate::paths::canonical(&d.join("native")).unwrap()));
         assert_eq!(n.frameworks, vec!["AppKit".to_string()]);
         assert_eq!(n.libs, vec!["objc".to_string()]);
         // not fork-safe unless the manifest says `fork_safe = "true"`,

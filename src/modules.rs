@@ -176,9 +176,9 @@ pub fn load_program_with_extras(
 ) -> Result<Program, LoadError> {
     let root = entry.parent().map(|p| p.to_path_buf()).unwrap_or_else(|| PathBuf::from("."));
     let mut loader = Loader { done: HashMap::new(), keys: HashMap::new(), in_progress: Vec::new(), order: Vec::new(), read, roots: roots.to_vec(), missing };
-    let entry_canon = entry.canonicalize().ok();
+    let entry_canon = crate::paths::canonical(entry).ok();
     for (path, dep, dir) in extras {
-        if path.canonicalize().ok() == entry_canon {
+        if crate::paths::canonical(path).ok() == entry_canon {
             continue;
         }
         let rel = path.strip_prefix(dir).unwrap_or(path).with_extension("");
@@ -258,7 +258,7 @@ impl<'a> Loader<'a> {
                     format!(
                         "cannot import `{}`: no file {} (modules resolve from their package's directory)",
                         dep_key,
-                        pkg.dir.join(dotted.join("/")).with_extension("pat").display()
+                        dotted.iter().fold(pkg.dir.clone(), |d, n| d.join(n)).with_extension("pat").display()
                     ),
                 ));
             };
@@ -312,7 +312,7 @@ impl<'a> Loader<'a> {
     /// Load `path` (and its imports) under `key` unless it is loaded
     /// already; the key it is loaded under.
     fn load(&mut self, path: &Path, key: String, pkg: Package, from: Option<(&Path, Span)>) -> Result<String, LoadError> {
-        let canon = path.canonicalize().map_err(|e| match from {
+        let canon = crate::paths::canonical(path).map_err(|e| match from {
             Some((importer, span)) => LoadError::at(importer, span, format!("cannot import `{}`: {} ({})", key, path.display(), e)),
             None => LoadError { path: path.to_path_buf(), line: 0, col: 0, message: format!("cannot read: {}", e) },
         })?;

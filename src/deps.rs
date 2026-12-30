@@ -32,16 +32,10 @@ pub fn offline() -> bool {
     OFFLINE.load(Ordering::Relaxed) || std::env::var("PAT_OFFLINE").map(|v| !v.is_empty() && v != "0").unwrap_or(false)
 }
 
-/// The git cache: `$XDG_CACHE_HOME/pat/git`, else `~/.cache/pat/git`.
+/// The git cache: `$XDG_CACHE_HOME/pat/git`, else `~/.cache/pat/git`
+/// (on Windows `%LOCALAPPDATA%/pat/git`).
 pub fn cache_root() -> PathBuf {
-    std::env::var("XDG_CACHE_HOME")
-        .ok()
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| std::env::var("HOME").ok().filter(|v| !v.is_empty()).map(|h| PathBuf::from(h).join(".cache")))
-        .unwrap_or_else(std::env::temp_dir)
-        .join("pat")
-        .join("git")
+    crate::paths::user_cache_dir().join("pat").join("git")
 }
 
 // ---------------------------------------------------------------- versions
@@ -156,7 +150,7 @@ pub fn normalize(url: &str, base: &Path) -> (String, String) {
     // a local path
     let p = Path::new(url);
     let abs = if p.is_absolute() { p.to_path_buf() } else { base.join(p) };
-    let abs = abs.canonicalize().unwrap_or_else(|_| lexical(&abs));
+    let abs = crate::paths::canonical(&abs).unwrap_or_else(|_| lexical(&abs));
     let s = abs.to_string_lossy().to_string();
     let id = trim(s.trim_start_matches('/'));
     (s, id)
@@ -686,7 +680,7 @@ fn local_path_names(top: &Project) -> Result<HashSet<String>, ProjectError> {
 /// `pkg_dir`, and its path dependencies', which stay inside its
 /// repository `checkout`).
 fn package_requirements(checkout: &Path, pkg_dir: &Path, from: &str) -> Result<Vec<Req>, String> {
-    let checkout = checkout.canonicalize().unwrap_or_else(|_| checkout.to_path_buf());
+    let checkout = crate::paths::canonical_or_same(checkout);
     if !pkg_dir.join(MANIFEST).is_file() {
         return Err(format!("{}: no {} in {}", from, MANIFEST, pkg_dir.display()));
     }
@@ -993,7 +987,7 @@ pub fn locked_package(lock: Option<&Lock>, g: &GitDep) -> Result<(PathBuf, PathB
     if !co.is_dir() {
         return Err(format!("dependency `{}` ({} {}) is not fetched: run `pat fetch`", g.name, g.id, p.at.label(&p.commit)));
     }
-    let co = co.canonicalize().unwrap_or(co);
+    let co = crate::paths::canonical_or_same(&co);
     Ok((co.join(&p.dir), co))
 }
 
@@ -1003,7 +997,7 @@ pub fn locked_package(lock: Option<&Lock>, g: &GitDep) -> Result<(PathBuf, PathB
 pub fn fetched_build_dir(dir: &Path) -> Option<PathBuf> {
     let root = cache_root();
     let src = root.join("src");
-    let src = src.canonicalize().unwrap_or(src);
+    let src = crate::paths::canonical_or_same(&src);
     let rel = dir.strip_prefix(&src).ok()?;
     let mut out = PathBuf::new();
     for c in rel.components() {

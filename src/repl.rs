@@ -164,11 +164,7 @@ fn history_path() -> Option<std::path::PathBuf> {
             return Some(std::path::PathBuf::from(p));
         }
     }
-    let home = std::env::var("HOME").ok()?;
-    if home.is_empty() {
-        return None;
-    }
-    Some(std::path::PathBuf::from(home).join(".pat_history"))
+    Some(crate::paths::home_dir()?.join(".pat_history"))
 }
 
 /// Load the history file: the entries (blank lines skipped, consecutive
@@ -450,10 +446,19 @@ fn redraw(prompt: &str, line: &[u8], cursor: usize) {
 /// printed by any part of the program still comes out as `\r\n` and the
 /// prompts never cascade down the right margin (`stty raw` would clear
 /// opost and cause exactly that).
+#[cfg(unix)]
 const EDIT_FLAGS: [&str; 10] = [
     "-icanon", "-echo", "-isig", "-ixon", "opost", "onlcr", "min", "1", "time", "0",
 ];
 
+/// The lines come from the Windows console, which edits them itself
+/// (arrows, history).
+#[cfg(windows)]
+fn enable_raw_mode() -> Option<String> {
+    None
+}
+
+#[cfg(unix)]
 fn enable_raw_mode() -> Option<String> {
     // stty operates on stdin, so the child must inherit the terminal —
     // Command::output() would give it a null stdin and stty would fail,

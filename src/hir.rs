@@ -921,7 +921,7 @@ fn embed_call(name: &str, args: &[Expr], keywords: &[(String, Expr)], span: Span
             path = dir.join(&rel);
         }
     }
-    let real = std::fs::canonicalize(&path).map_err(|e| at(format!("`{}`: cannot read {}: {}", name, path.display(), e)))?;
+    let real = crate::paths::canonical(&path).map_err(|e| at(format!("`{}`: cannot read {}: {}", name, path.display(), e)))?;
     let root = embed_root(caller_dir.as_deref());
     if !root.as_ref().is_some_and(|r| real.starts_with(r)) {
         let shown = root.map(|r| r.display().to_string()).unwrap_or_else(|| "the program's directory".to_string());
@@ -956,7 +956,7 @@ fn embed_call(name: &str, args: &[Expr], keywords: &[(String, Expr)], span: Span
 /// for a source without a file).
 fn embed_root(caller_dir: Option<&std::path::Path>) -> Option<std::path::PathBuf> {
     let dir = match caller_dir {
-        Some(d) if !d.as_os_str().is_empty() => std::fs::canonicalize(d).ok()?,
+        Some(d) if !d.as_os_str().is_empty() => crate::paths::canonical(d).ok()?,
         _ => std::env::current_dir().ok()?,
     };
     if let Some(p) = dir.ancestors().find(|a| a.join("pat.toml").is_file()) {
@@ -964,7 +964,7 @@ fn embed_root(caller_dir: Option<&std::path::Path>) -> Option<std::path::PathBuf
     }
     let entry_dir = crate::modules::entry_file_name()
         .and_then(|f| std::path::Path::new(&f).parent().map(|d| if d.as_os_str().is_empty() { std::path::PathBuf::from(".") } else { d.to_path_buf() }))
-        .and_then(|d| std::fs::canonicalize(d).ok());
+        .and_then(|d| crate::paths::canonical(&d).ok());
     match entry_dir {
         Some(e) if dir.starts_with(&e) => Some(e),
         _ => Some(dir),

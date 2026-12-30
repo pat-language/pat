@@ -432,7 +432,7 @@ struct Loaded {
 }
 
 fn canon(p: &Path) -> PathBuf {
-    p.canonicalize().unwrap_or_else(|_| p.to_path_buf())
+    crate::paths::canonical_or_same(p)
 }
 
 /// Load, link and check the entry with every module of the project and

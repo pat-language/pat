@@ -856,7 +856,7 @@ pub fn pat_home() -> PathBuf {
         }
         let beside = std::env::current_exe()
             .ok()
-            .and_then(|e| e.canonicalize().ok())
+            .and_then(|e| crate::paths::canonical(&e).ok())
             .and_then(|e| Some(e.parent()?.parent()?.join("lib/pat")))
             .unwrap_or_else(|| PathBuf::from("lib/pat"));
         let source = env!("PAT_SOURCE_DIR");
@@ -882,13 +882,7 @@ pub(crate) fn cache_dir() -> PathBuf {
     if home_is_source_tree() {
         return pat_home().join("target");
     }
-    std::env::var("XDG_CACHE_HOME")
-        .ok()
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| std::env::var("HOME").ok().filter(|v| !v.is_empty()).map(|h| PathBuf::from(h).join(".cache")))
-        .unwrap_or_else(std::env::temp_dir)
-        .join("pat")
+    crate::paths::user_cache_dir().join("pat")
 }
 
 /// One of a shim's build files (the archive or the shared library) of
@@ -1231,10 +1225,7 @@ pub fn runtime_source_path(i: usize) -> PathBuf {
     if let Some(dir) = runtime_dir() {
         return dir.join(rel);
     }
-    let cache = std::env::var("XDG_CACHE_HOME").ok().filter(|v| !v.is_empty()).map(PathBuf::from)
-        .or_else(|| std::env::var("HOME").ok().map(|h| PathBuf::from(h).join(".cache")))
-        .unwrap_or_else(std::env::temp_dir);
-    let out = cache.join("pat-lsp").join(rel);
+    let out = crate::paths::user_cache_dir().join("pat-lsp").join(rel);
     if !out.is_file() {
         if let Some(parent) = out.parent() {
             let _ = std::fs::create_dir_all(parent);
