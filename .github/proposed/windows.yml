@@ -1,0 +1,89 @@
+# PROPOSED, NOT ENABLED: GitHub runs the workflows of .github/workflows
+# only. Moving this file there enables it.
+#
+# Windows (x86-64): pat-lsp, patfmt and the interpreter, the part of pat
+# that runs there (spec/tooling.md, "Windows"). A Linux job runs every
+# example in the interpreter, the reference; the Windows job builds pat,
+# runs the tests of what Windows has, and compares its examples' outputs
+# with the reference.
+#
+# The tests left out compile programs (the JIT, native builds), run
+# POSIX tools (`sh`, a signal, a terminal) or have no part in the
+# interpreter.
+name: Windows
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  reference:
+    name: the interpreter's outputs on Linux
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+      - run: sudo apt-get update && sudo apt-get install -y clang zlib1g-dev
+      - name: Rust toolchain (rust-toolchain.toml's)
+        run: rustup toolchain install "$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)" --profile minimal
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --release --bin pat
+      - run: tools/interp_outputs.sh outputs
+      - uses: actions/upload-artifact@v4
+        with:
+          name: interpreter-outputs
+          path: outputs
+
+  windows:
+    needs: reference
+    runs-on: windows-latest
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: The GNU toolchain (its C compiler builds zlib, TRE and CORE-MATH)
+        run: |
+          channel=$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)
+          rustup toolchain install "$channel-x86_64-pc-windows-gnu" --profile minimal --force-non-host
+          echo "RUSTUP_TOOLCHAIN=$channel-x86_64-pc-windows-gnu" >> "$GITHUB_ENV"
+          # the runner's MinGW-w64
+          echo 'C:\mingw64\bin' >> "$GITHUB_PATH"
+          [ -e /c/mingw64/bin/cc.exe ] || cp /c/mingw64/bin/gcc.exe /c/mingw64/bin/cc.exe
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: The C compiler
+        run: cc --version && ar --version
+
+      - name: Build
+        run: cargo build --release
+
+      - name: Test (what Windows has)
+        run: |
+          cargo test --release --no-fail-fast --lib -- --skip codegen::
+          cargo test --release --no-fail-fast --test lsp --test interp_system \
+            --test float_text --test log_correctly_rounded --test math_correctly_rounded
+
+      - name: Every example, compared with Linux's interpreter
+        uses: actions/download-artifact@v4
+        with:
+          name: interpreter-outputs
+          path: reference
+      - run: tools/interp_outputs.sh outputs reference
+
+      - name: The VS Code extension's own checks
+        run: node editors/vscode/test/toolpath.js

@@ -251,7 +251,8 @@ dir = ""
 #### The cache
 
 Fetched repositories live in `$XDG_CACHE_HOME/pat/git` (else
-`~/.cache/pat/git`), shared by every project:
+`~/.cache/pat/git`, on Windows `%LOCALAPPDATA%\pat\git`), shared by
+every project:
 
 - `git/db/<url>.git`: a bare clone, fetched again only when a needed tag
   or commit is missing from it.
@@ -405,7 +406,8 @@ Figure` resolves: hover and go-to-definition reach the library's
 source on disk (the runtime dir found from `$PAT_RUNTIME`, an
 ancestor of the `pat-lsp` executable — a build in the repo — or the
 support files, "Installation and support files"; else the sources are
-materialized under `~/.cache/pat-lsp/`), and a std file
+materialized under `~/.cache/pat-lsp/`, on Windows
+`%LOCALAPPDATA%\pat-lsp\`), and a std file
 opened in the editor resolves its own names. Rename refuses a
 standard-library name. An edited document is analyzed once its edits
 stop for 150 ms, and hover, go-to-definition, completion and rename
@@ -1442,8 +1444,8 @@ pat-<version>-<triple>/
 and works from any directory. What a build compiles once (the runtime's
 objects, mimalloc, zlib for wasm, a split release build's modules) is
 cached in the source tree's `target/` for a build in the repository,
-else in `$XDG_CACHE_HOME/pat` (default `~/.cache/pat`): an installation's
-own directory stays read-only.
+else in `$XDG_CACHE_HOME/pat` (default `~/.cache/pat`, on Windows
+`%LOCALAPPDATA%\pat`): an installation's own directory stays read-only.
 
 External tools: `pat run`, `pat run --interp`, the REPL, `pat test`,
 `patfmt` and `pat-lsp` need none. `patc` and `pat build` compile the C
@@ -1464,13 +1466,49 @@ into a fresh directory, hides the source tree, and runs every mode
 `pat build`, std.parquet, std.gpu, `patfmt`, `pat-lsp`) against the
 interpreter's output.
 
+## Windows
+
+On Windows 10 and 11 (x86-64), pat serves writing, checking and
+interpreting programs:
+
+- `pat-lsp`, `patfmt`, `pat check`, `pat fmt`, `pat new`, `pat fetch`,
+  `pat update`, `pat audit`, `patc --check` work as on the other systems
+  (git dependencies need `git` on the `PATH`);
+- programs run in the interpreter: `pat run --interp`, `pat test
+  --interp`, `pat repl --interp` (the lines edited by the console);
+- the interpreter has the language and the std modules, those below
+  aside. `std.re` is TRE, the engine of musl (runtime/vendor/tre), over
+  UTF-8 text.
+
+Everything else ends with one error naming it, `... is not supported on
+Windows yet`:
+
+- the JIT (`pat run`, `pat test`, `pat repl` without `--interp`) and the
+  notebook kernel, `pat build` and `patc -o`, a package's `[native]`
+  library;
+- in a program: `std.process`'s child processes, `std.pty`, TLS and
+  `std.http` (whose `http` runs over the same code), `std.python` and a
+  file's descriptor (`fileno`) are a panic where they are used; a file's
+  permission bits (`file_mode`, `chmod`) and Unix domain sockets give
+  their `Result`'s `IoError`.
+
+A path takes `\` or `/`; `std.fs`'s paths join with `/`, which Windows
+reads. `glob`'s pattern separates directories with `/`: there `\` is no
+separator. A text file is read and written byte for byte: a line that ends
+with `\r\n` keeps its `\r`. `patfmt` and `pat fmt` keep a file's line ends
+(`\r\n` when its first line has them). `--link name` looks for `name.dll`,
+then `libname.dll`.
+
+Building pat takes a C compiler on the `PATH` as `cc` with `ar` (a
+MinGW-w64 gcc) and Rust's `x86_64-pc-windows-gnu` toolchain.
+
 ## Environment
 
 | Variable | Effect |
 |---|---|
 | `PAT_HOME` | the support files' directory (the C runtime's sources, the shims), in place of `<exe>/../lib/pat` or the source tree ("Installation and support files") |
 | `PAT_OFFLINE` | when set (not `0`), a fetch of a git dependency is an error, as with `--offline`; the cache and `pat.lock` are used as they are |
-| `XDG_CACHE_HOME` | the cache's parent directory: git dependencies go under `$XDG_CACHE_HOME/pat/git` (default `~/.cache/pat/git`) |
+| `XDG_CACHE_HOME` | the cache's parent directory: git dependencies go under `$XDG_CACHE_HOME/pat/git` (default `~/.cache/pat/git`, on Windows `%LOCALAPPDATA%\pat\git`) |
 | `PAT_THREADS` | the task pool's worker count (default: the CPU count) |
 | `PAT_CFLAGS` | extra flags for the C compiler and linker when `patc` builds the runtime and links a program, added after the default flags (the last `-O` wins), e.g. `-fsanitize=address -g` |
 | `PAT_MEMSTATS` | when set, a compiled program prints its live value counts per kind at exit |
