@@ -19,6 +19,22 @@ pub fn format_source(src: &str) -> Result<String, String> {
     format_with(src, true)
 }
 
+/// A text to format, its line ends read when `keep`: the text with `\n`
+/// alone, and whether its lines end with `\r\n` (as its first one does).
+/// The formatter writes `\n`; a file keeps its own line ends on Windows,
+/// where git and the editors write `\r\n` (`with_line_ends`).
+pub fn read_line_ends(src: String, keep: bool) -> (String, bool) {
+    if keep && src.split_inclusive('\n').next().is_some_and(|l| l.ends_with("\r\n")) {
+        return (src.replace("\r\n", "\n"), true);
+    }
+    (src, false)
+}
+
+/// A formatted text with the line ends `read_line_ends` found.
+pub fn with_line_ends(text: String, crlf: bool) -> String {
+    if crlf { text.replace('\n', "\r\n") } else { text }
+}
+
 /// Format a snippet (a ` ```pat ` block of a Markdown file): the same
 /// layout, with docstrings normalized where written and never added —
 /// a snippet is an excerpt, not a module.
@@ -1781,6 +1797,24 @@ mod tests {
     }
 
     use super::*;
+
+    /// A file with `\r\n` line ends formats as the same file with `\n`,
+    /// and keeps its line ends when asked to.
+    #[test]
+    fn a_file_keeps_its_line_ends() {
+        let src = "\"\"\"M.\n\nMore.\n\"\"\"\n\ndef  f( ):\n    \"\"\"F.\"\"\"\n    var s = \"\"\"a\nb\"\"\"\n    print(s)  # é\n";
+        let formatted = format_source(src).unwrap();
+        assert_ne!(formatted, src);
+        let (text, crlf) = read_line_ends(src.replace('\n', "\r\n"), true);
+        assert!(crlf && text == src);
+        assert_eq!(with_line_ends(format_source(&text).unwrap(), crlf), formatted.replace('\n', "\r\n"));
+        for (given, keep) in [("a\nb\r\n", true), ("a", true), ("", true), ("a\r\n", false)] {
+            assert_eq!(read_line_ends(given.to_string(), keep), (given.to_string(), false));
+        }
+        let md = "# T\n\n```pat\nx  = 1\n```\n";
+        let (text, crlf) = read_line_ends(md.replace('\n', "\r\n"), true);
+        assert_eq!(with_line_ends(format_markdown(&text).0, crlf), "# T\r\n\r\n```pat\r\nx = 1\r\n```\r\n");
+    }
 
     /// Every example is as the formatter writes it (and so formatting
     /// it again changes nothing).

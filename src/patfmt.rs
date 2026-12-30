@@ -67,15 +67,16 @@ fn main() -> ExitCode {
                 }
             }
         };
+        let (text, crlf) = patc::fmt::read_line_ends(src.clone(), cfg!(windows));
         let out = if path.ends_with(".md") || path.ends_with(".markdown") {
-            let (out, errors) = patc::fmt::format_markdown(&src);
+            let (out, errors) = patc::fmt::format_markdown(&text);
             for e in &errors {
                 eprintln!("{}:{}", path, e);
                 status = ExitCode::FAILURE;
             }
             out
         } else {
-            match patc::fmt::format_source(&src) {
+            match patc::fmt::format_source(&text) {
                 Ok(o) => o,
                 Err(e) => {
                     eprintln!("{}:{}", path, e);
@@ -84,6 +85,7 @@ fn main() -> ExitCode {
                 }
             }
         };
+        let out = patc::fmt::with_line_ends(out, crlf);
         if check {
             if out != src {
                 println!("{}", path);

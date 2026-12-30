@@ -57,6 +57,7 @@ fn main() {
     let _ = init;
     let mut server = Server {
         docs: HashMap::new(),
+        uris: HashMap::new(),
         published: HashMap::new(),
         last_good: HashMap::new(),
         generation: 0,
@@ -106,6 +107,10 @@ fn main() {
 struct Server {
     /// open documents: path → text
     docs: HashMap<PathBuf, String>,
+    /// the URI the editor gave each open document, by its canonical path
+    /// (Windows only: one file has several, `file:///C:/a` and
+    /// `file:///c%3A/a`, and the editor knows its own)
+    uris: HashMap<PathBuf, Url>,
     /// per entry: the files diagnostics were published for (cleared
     /// on the next analysis)
     published: HashMap<PathBuf, HashSet<PathBuf>>,
@@ -141,12 +146,24 @@ fn panic_text(p: &(dyn std::any::Any + Send)) -> String {
     }
 }
 
+#[cfg(unix)]
 fn path_of(uri: &Url) -> Option<PathBuf> {
     uri.to_file_path().ok()
 }
 
+#[cfg(unix)]
 fn url_of(path: &Path) -> Option<Url> {
-    Url::from_file_path(path.canonicalize().unwrap_or_else(|_| path.to_path_buf())).ok()
+    Url::from_file_path(patc::paths::canonical_or_same(path)).ok()
+}
+
+#[cfg(windows)]
+fn path_of(uri: &Url) -> Option<PathBuf> {
+    patc::paths::windows_path_of_uri(uri.as_str()).map(PathBuf::from)
+}
+
+#[cfg(windows)]
+fn url_of(path: &Path) -> Option<Url> {
+    Url::parse(&patc::paths::uri_of_windows_path(patc::paths::canonical_or_same(path).to_str()?)?).ok()
 }
 
 /// A 1-based line, a 1-based column and a length, in characters, as the
@@ -168,12 +185,17 @@ fn pos_of(text: &str, p: Position) -> patc::lsp::Pos {
 /// The editor's buffers as a reader: a file's text when it is open.
 fn reader(docs: &HashMap<PathBuf, String>) -> impl Fn(&Path) -> Option<String> + '_ {
     move |p: &Path| {
-        let want = p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
-        docs.iter().find(|(k, _)| k.canonicalize().unwrap_or_else(|_| (*k).clone()) == want).map(|(_, t)| t.clone())
+        let want = patc::paths::canonical_or_same(p);
+        docs.iter().find(|(k, _)| patc::paths::canonical_or_same(k) == want).map(|(_, t)| t.clone())
     }
 }
 
 impl Server {
+    /// A file's URI: the editor's own when the document is open.
+    fn url_of(&self, path: &Path) -> Option<Url> {
+        self.uris.get(&patc::paths::canonical_or_same(path)).cloned().or_else(|| url_of(path))
+    }
+
     /// A file's text: the editor's buffer when it is open, else the
     /// file's.
     fn text_of(&self, path: &Path) -> String {
@@ -250,13 +272,13 @@ impl Server {
         let mut by_file: HashMap<PathBuf, Vec<Diagnostic>> = HashMap::new();
         if let Some(p) = &a.program {
             for m in &p.modules {
-                by_file.entry(m.path.canonicalize().unwrap_or_else(|_| m.path.clone())).or_default();
+                by_file.entry(patc::paths::canonical_or_same(&m.path)).or_default();
             }
         }
-        by_file.entry(entry.canonicalize().unwrap_or_else(|_| entry.to_path_buf())).or_default();
+        by_file.entry(patc::paths::canonical_or_same(entry)).or_default();
         let mut texts: HashMap<PathBuf, String> = HashMap::new();
         for d in &a.diagnostics {
-            let key = d.path.canonicalize().unwrap_or_else(|_| d.path.clone());
+            let key = patc::paths::canonical_or_same(&d.path);
             let text = texts.entry(key.clone()).or_insert_with(|| self.text_of(&d.path));
             let range = range_of(text, d.line, d.col, d.len);
             by_file.entry(key).or_default().push(Diagnostic {
@@ -270,7 +292,7 @@ impl Server {
                 ..Default::default()
             });
         }
-        let entry_key = entry.canonicalize().unwrap_or_else(|_| entry.to_path_buf());
+        let entry_key = patc::paths::canonical_or_same(entry);
         let previous = self.published.remove(&entry_key).unwrap_or_default();
         for old in previous {
             by_file.entry(old).or_default();
@@ -278,7 +300,7 @@ impl Server {
         self.published.insert(entry_key, by_file.keys().cloned().collect());
         let mut out = Vec::new();
         for (path, diags) in by_file {
-            if let Some(uri) = url_of(&path) {
+            if let Some(uri) = self.url_of(&path) {
                 let params = PublishDiagnosticsParams { uri, diagnostics: diags, version: None };
                 out.push(Notification::new(notification::PublishDiagnostics::METHOD.to_string(), params));
             }
@@ -291,6 +313,9 @@ impl Server {
             notification::DidOpenTextDocument::METHOD => {
                 if let Ok(p) = serde_json::from_value::<DidOpenTextDocumentParams>(n.params) {
                     if let Some(path) = path_of(&p.text_document.uri) {
+                        if cfg!(windows) {
+                            self.uris.insert(patc::paths::canonical_or_same(&path), p.text_document.uri);
+                        }
                         self.docs.insert(path.clone(), p.text_document.text);
                         self.changed();
                         self.pending.remove(&path);
@@ -333,6 +358,7 @@ impl Server {
                 if let Ok(p) = serde_json::from_value::<DidCloseTextDocumentParams>(n.params) {
                     if let Some(path) = path_of(&p.text_document.uri) {
                         self.docs.remove(&path);
+                        self.uris.remove(&patc::paths::canonical_or_same(&path));
                         self.changed();
                         self.pending.remove(&path);
                         self.cache.remove(&path);
@@ -374,7 +400,7 @@ impl Server {
                     let a = self.analyze(&path);
                     let pos = pos_of(&self.text_of(&path), tdp.position);
                     let loc = patc::lsp::definition(&a, &path, pos)?;
-                    let uri = url_of(&loc.path)?;
+                    let uri = self.url_of(&loc.path)?;
                     let range = range_of(&self.text_of(&loc.path), loc.line, loc.col, loc.len);
                     Some(GotoDefinitionResponse::Scalar(Location { uri, range }))
                 });
@@ -433,7 +459,7 @@ impl Server {
                     Ok(edits) => {
                         let mut changes: HashMap<Url, Vec<TextEdit>> = HashMap::new();
                         for e in edits {
-                            if let Some(uri) = url_of(&e.path) {
+                            if let Some(uri) = self.url_of(&e.path) {
                                 let range = range_of(&self.text_of(&e.path), e.line, e.col, e.len);
                                 changes.entry(uri).or_default().push(TextEdit {
                                     range,

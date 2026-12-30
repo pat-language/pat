@@ -115,7 +115,11 @@ impl Lsp {
 }
 
 fn file_uri(p: &Path) -> String {
-    format!("file://{}", p.canonicalize().unwrap().display())
+    let p = patc::paths::canonical(p).unwrap();
+    if cfg!(windows) {
+        return patc::paths::uri_of_windows_path(p.to_str().unwrap()).unwrap();
+    }
+    format!("file://{}", p.display())
 }
 
 #[test]
@@ -384,5 +388,87 @@ fn ranges_count_utf16_units() {
     let r = lsp.response(id, &mut notes);
     assert_eq!(r["result"]["range"]["start"]["line"].as_u64(), Some(2), "{}", r);
     lsp.stop();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The forms in which an editor writes one file's URI. VS Code escapes
+/// the drive's colon and writes its letter in lower case.
+fn uri_forms(p: &Path) -> Vec<String> {
+    let p = patc::paths::canonical(p).unwrap();
+    let p = p.to_str().unwrap();
+    if cfg!(windows) {
+        let uri = patc::paths::uri_of_windows_path(p).unwrap();
+        let (drive, rest) = uri.strip_prefix("file:///").unwrap().split_once(':').unwrap();
+        let low = drive.to_lowercase();
+        return vec![uri.clone(), format!("file:///{}%3A{}", low, rest), format!("file:///{}%3a{}", drive, rest), format!("file:///{}:{}", low, rest)];
+    }
+    vec![format!("file://{}", p.replace(' ', "%20").replace('é', "%C3%A9"))]
+}
+
+/// A project in a directory whose name holds a space and an accent, its
+/// files with `\n` or `\r\n` line ends: diagnostics under the editor's own
+/// URI, hover, definition in another file and in the standard library, and
+/// the formatter on the same files.
+#[test]
+fn a_path_with_a_space_and_an_accent() {
+    let dir = scratch("été d'un projet");
+    std::fs::create_dir_all(dir.join("mes formes")).unwrap();
+    std::fs::write(dir.join("pat.toml"), "[package]\nname = \"demo\"\nentry = \"main.pat\"\n").unwrap();
+    let geo = "\"\"\"Shapes.\"\"\"\n\ndef twice(n: int) -> int:\n    \"\"\"Double.\n\n    n: the number.\n    returns: 2n.\n    \"\"\"\n    return n * 2\n";
+    let main = "\"\"\"é.\"\"\"\n\nfrom geo import twice\nfrom std.stats import mean\n\ndef main():\n    \"\"\"Run.\"\"\"\n    var n: int = \"été\"\n    print(twice(n), mean([1.0]))\n";
+    let good = main.replace("\"été\"", "21");
+    for ends in ["\n", "\r\n"] {
+        let on_disk = |text: &str| text.replace('\n', ends);
+        std::fs::write(dir.join("geo.pat"), on_disk(geo)).unwrap();
+        std::fs::write(dir.join("main.pat"), on_disk(&good)).unwrap();
+        for (uri, geo_uri) in uri_forms(&dir.join("main.pat")).into_iter().zip(uri_forms(&dir.join("geo.pat"))) {
+            let mut lsp = Lsp::start().ready();
+            lsp.open(&uri, &on_disk(main));
+            let diags = lsp.diagnostics_for(&uri);
+            assert_eq!(diags.len(), 1, "{}: {:?}", uri, diags);
+            assert_eq!(diags[0]["range"]["start"]["line"].as_u64(), Some(7), "{:?}", diags);
+            lsp.notify("textDocument/didChange", json!({"textDocument": {"uri": uri, "version": 2}, "contentChanges": [{"text": on_disk(&good)}]}));
+            assert_eq!(lsp.diagnostics_for(&uri), Vec::<Value>::new(), "{}", uri);
+
+            let line = good.lines().position(|l| l.contains("print(")).unwrap();
+            let at = |what: &str| json!({"textDocument": {"uri": uri}, "position": {"line": line, "character": good.lines().nth(line).unwrap().find(what).unwrap()}});
+            let mut notes = Vec::new();
+            let id = lsp.request("textDocument/hover", at("twice"));
+            let r = lsp.response(id, &mut notes);
+            let md = r["result"]["contents"]["value"].as_str().unwrap_or("");
+            assert!(md.contains("def twice(n: int) -> int") && md.contains("Double."), "{}", r);
+
+            // a file that is not open: its canonical URI
+            let id = lsp.request("textDocument/definition", at("twice"));
+            let r = lsp.response(id, &mut notes);
+            assert_eq!(r["result"]["uri"].as_str(), Some(uri_forms(&dir.join("geo.pat"))[0].as_str()), "{}", r);
+            assert_eq!(r["result"]["range"]["start"]["line"].as_u64(), Some(2));
+
+            let id = lsp.request("textDocument/definition", at("mean"));
+            let r = lsp.response(id, &mut notes);
+            let std_uri = r["result"]["uri"].as_str().unwrap_or("");
+            assert!(std_uri.starts_with("file:///") && std_uri.ends_with(".pat") && std_uri.contains("/std/"), "{}", r);
+
+            // opened, the other file goes by the editor's URI
+            lsp.open(&geo_uri, &on_disk(geo));
+            assert_eq!(lsp.diagnostics_for(&geo_uri), Vec::<Value>::new());
+            let id = lsp.request("textDocument/definition", at("twice"));
+            let r = lsp.response(id, &mut notes);
+            assert_eq!(r["result"]["uri"].as_str(), Some(geo_uri.as_str()), "{}", r);
+            lsp.stop();
+        }
+
+        // the formatter, on the file and on the buffer
+        let messy = good.replace("var n: int = 21", "var n : int=21");
+        let file = dir.join("main.pat");
+        let formatted = good.replace('\n', if cfg!(windows) { ends } else { "\n" });
+        std::fs::write(&file, on_disk(&messy)).unwrap();
+        let out = Command::new(env!("CARGO_BIN_EXE_patfmt")).arg("-w").arg(&file).output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), formatted);
+        let mut child = Command::new(env!("CARGO_BIN_EXE_patfmt")).arg("-").stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+        child.stdin.take().unwrap().write_all(on_disk(&messy).as_bytes()).unwrap();
+        assert_eq!(String::from_utf8(child.wait_with_output().unwrap().stdout).unwrap(), formatted);
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }
