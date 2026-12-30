@@ -13,7 +13,8 @@ asks for it.
 | `runtime/vendor/mbedtls/` | Mbed TLS 4.1.2 with TF-PSA-Crypto, TLS and X.509 (<https://www.trustedfirmware.org/projects/mbed-tls/>), for std.net's TLS and std.http | Apache-2.0 OR GPL-2.0-or-later, used under Apache-2.0 (`LICENSE`, `tf-psa-crypto/LICENSE`) |
 | `runtime/vendor/mimalloc/` | mimalloc 2.1.7 (<https://github.com/microsoft/mimalloc>) | MIT (`LICENSE`) |
 | `runtime/vendor/ryu/` | Ryu, shortest float-to-decimal (<https://github.com/ulfjack/ryu>) | Apache-2.0 or BSL-1.0, at your option (`LICENSE-Apache2`, `LICENSE-Boost`) |
-| `runtime/vendor/zlib/` | zlib 1.3.1 (<https://zlib.net/>), wasm target only | zlib licence (`LICENSE`) |
+| `runtime/vendor/tre/` | TRE, the POSIX regular expressions of musl 1.2.5 (<https://musl.libc.org/>), Windows only | BSD-2-Clause (in its files), musl's changes MIT (`COPYRIGHT`) |
+| `runtime/vendor/zlib/` | zlib 1.3.1 (<https://zlib.net/>), wasm target and Windows only | zlib licence (`LICENSE`) |
 
 Each directory's `VENDORED.md` names the exact version and any local
 patch.
