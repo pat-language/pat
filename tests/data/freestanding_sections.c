@@ -56,8 +56,8 @@ _Noreturn void pat_panic_end(char *text) {
 /* The system under tests/data/freestanding_platform.pat: one function, its
  * calls by number. An error is the host's errno under Linux's number,
  * negated. */
-enum { ARGS, READ, OPEN, WRITE, CLOSE, ABOUT, MKDIR, REMOVE, RENAME, CLOCK, START, WAIT, BACK };
-static const char *const NAMES[] = {"args", "read", "open", "write", "close", "about", "mkdir", "remove", "rename", "clock", "start", "wait", "back"};
+enum { ARGS, READ, OPEN, WRITE, CLOSE, ABOUT, MKDIR, REMOVE, RENAME, CLOCK, START, WAIT, BACK, POLL };
+static const char *const NAMES[] = {"args", "read", "open", "write", "close", "about", "mkdir", "remove", "rename", "clock", "start", "wait", "back", "poll"};
 #define OWN (-4096)
 
 /* an open file or directory; its number is its place, from 0 */
@@ -206,9 +206,18 @@ static int childs(int64_t file, int own, int writes) {
 /* a program that shows its texts: its status is the second, `none` is no
  * program and `odd` an error without a text; `copy` shows its input after
  * them, as many bytes as its status, and `!` with its errors. Its files
- * are closed at its end. */
+ * are closed at its end. `slow` still runs the first two times it is asked;
+ * `lost` is a child the system does not know. A status is given once. */
 static int64_t g_status[16];
-static int g_children;
+static int g_children, g_running[16];
+
+static int64_t sys_ended(int64_t child, int waits) {
+    if (child < 40 || child >= 40 + g_children) return -ECHILD;
+    if (!waits && g_running[child - 40]-- > 0) return OWN;
+    int64_t status = g_status[child - 40];
+    g_status[child - 40] = -ECHILD;
+    return status;
+}
 
 static int64_t sys_start(const char *texts, int64_t n, int64_t input, int64_t output, int64_t errors) {
     int in = childs(input, 0, 0), out = childs(output, 1, 1), err = childs(errors, 2, 1);
@@ -216,7 +225,8 @@ static int64_t sys_start(const char *texts, int64_t n, int64_t input, int64_t ou
     if (strcmp(texts, "none") == 0) return -ENOENT;
     if (strcmp(texts, "odd") == 0) return -777;
     int64_t second = (int64_t)strlen(texts) + 1;
-    g_status[g_children] = second < n ? atol(texts + second) : 0;
+    g_status[g_children] = strcmp(texts, "lost") == 0 ? -ECHILD : second < n ? atol(texts + second) : 0;
+    g_running[g_children] = strcmp(texts, "slow") == 0 ? 2 : 0;
     for (int64_t i = 0; i < n; i++) put(out, texts[i] ? texts + i : "|", 1);
     put(out, "\n", 1);
     if (strcmp(texts, "copy") == 0) {
@@ -249,7 +259,8 @@ static int64_t answer(int64_t call, int64_t a, int64_t b, int64_t c, int64_t d, 
     case RENAME: return sys_rename(a, b, c, d);
     case CLOCK: return now += 1500000000; /* 1.5 s after the last look */
     case START: return sys_start((const char *)(intptr_t)a, b, c, d, e);
-    case WAIT: return a < 40 || a >= 40 + g_children ? -ECHILD : g_status[a - 40];
+    case WAIT: return sys_ended(a, 1);
+    case POLL: return sys_ended(a, 0);
     case BACK: return sys_back(a, b);
     default: _exit(93);
     }

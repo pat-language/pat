@@ -1137,7 +1137,7 @@ defines the second:
 | stdin | `stdin()`, `read_line()` | `read` |
 | files | `open`, `read_file`, `write_file`, `exists`, `remove`; of std.fs `read_bytes`, `write_bytes`, `read_head`, `list_dir`, `is_dir`, `is_file`, `file_size`, `mtime`, `stat`, `mkdir`, `makedirs`, `rename` | `open`, `read`, `write`, `close`, `about`, `mkdir`, `remove`, `rename` |
 | clock | `perf_counter()` | `clock` |
-| process | `start_process(argv, pipes = false)`, with `stdin`, `stdout` and `stderr` or not, the `Process`'s `wait()` and `pid` | `start`, `wait`, `back` |
+| process | `start_process(argv, pipes = false)`, with `stdin`, `stdout` and `stderr` or not, the `Process`'s `wait()`, `poll()` and `pid` | `start`, `wait`, `poll`, `back` |
 
 ### The platform module
 
@@ -1158,6 +1158,7 @@ def rename(name: ptr[uint8], n: int, to: ptr[uint8], m: int) -> int
 def clock() -> int
 def start(texts: ptr[uint8], n: int, input: int, output: int, errors: int) -> int
 def wait(child: int) -> int
+def poll(child: int) -> int
 ```
 
 A parameter may have another name and a default value, for the module's own
@@ -1172,14 +1173,16 @@ patc prog.pat --target aarch64-edios -o prog.a
 ld.lld -T program.ld start.o platform.o prog.a -o prog.elf
 ```
 
-patc checks each signature, says at once every function that is missing,
-and writes one object (`-o` ends in `.o`). It defines `pat_sys_args`,
-`pat_sys_read` and the others, each the function of that name, and the
-module's own `export def`s; nothing else in it is seen outside. The system
-compiles the module once, and links the object with the library of each
-program, ahead of it: the module uses the runtime there. `start.o` and
-`program.ld`, the first instructions and the memory's layout, are the
-system's.
+patc checks each signature, says at once every function that is missing (a
+version of pat may ask for more than the one before), and writes one object
+(`-o` ends in `.o`). It defines `pat_sys_args`, `pat_sys_read` and the
+others, each the function of that name, and the module's own `export def`s;
+nothing else in it is seen outside. The system compiles the module once, and
+links the object with the library of each program, ahead of it: the module
+uses the runtime there. An object compiled before one of the functions was
+asked for still links, with `--gc-sections`, with the programs that do not
+reach that function. `start.o` and `program.ld`, the first instructions and
+the memory's layout, are the system's.
 
 The functions work before the program's own initialization, with what "An
 exported function called before the initialization" (above) has: numbers,
@@ -1232,6 +1235,9 @@ What each function does:
   still this program's.
 - `wait` waits for the child's end; it gives its status, 0 to 255, or 256
   when the system ended it.
+- `poll` says without waiting whether the child ended: its status as `wait`
+  gives it, or -4096 while it runs. After any other answer, and after
+  `wait`, the library asks about that child no more.
 - `back` moves a file that is read, or standard input (file -4096), back by
   `n` bytes, that were read from it and that the program has not used, for
   the child that reads them next. It is called before `start`. It gives 0,
@@ -1312,7 +1318,8 @@ They answer as on the other systems, their errors' texts included.
 
 - `wait()` gives the system's status as it is, 256 for a child that the
   system ended, where another system gives 128 + the signal; -1 is an error
-  of the module's `wait`. `kill`, `interrupt`, `poll` and `wait_timeout` are
+  of the module's `wait` or `poll`. `poll()` gives the same in `Some`, and
+  `None` while the child runs. `kill`, `interrupt` and `wait_timeout` are
   refused.
 
 What the system does not have is refused at its place, as above; the

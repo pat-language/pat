@@ -19,6 +19,7 @@ CLOCK = 9
 START = 10
 WAIT = 11
 BACK = 12
+POLL = 13
 
 def ask(call: int, a: int = 0, b: int = 0, c: int = 0, d: int = 0, e: int = 0) -> int:
     """Ask the system.
@@ -158,6 +159,15 @@ def wait(child: int) -> int:
     """
     unsafe:
         return ask(WAIT, child)
+
+def poll(child: int) -> int:
+    """Ask whether a program ended.
+
+    child: its number.
+    returns: its status, -4096 while it runs, or an error.
+    """
+    unsafe:
+        return ask(POLL, child)
 
 def back(file: int, n: int) -> int:
     """Move a file back.

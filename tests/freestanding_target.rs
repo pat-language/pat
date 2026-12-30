@@ -1556,7 +1556,7 @@ const USES: &[(&str, &str, &str)] = &[
     ("stdin", "", "print(read_line())\nfor line in stdin():\n    print(line)\nflush()"),
     ("files", "", "print(read_file(\"x\"))"),
     ("clock", "from std.time import perf_counter", "print(perf_counter() >= 0.0)"),
-    ("process", "from std.process import start_process", "match start_process([\"a\", \"b\"], pipes = false):\n    case Ok(q):\n        var p = move q\n        print(p.pid, p.wait())\n    case Err(e):\n        print(e)"),
+    ("process", "from std.process import start_process", "match start_process([\"a\", \"b\"], pipes = false):\n    case Ok(q):\n        var p = move q\n        print(p.pid, p.poll(), p.wait())\n    case Err(e):\n        print(e)"),
 ];
 
 /// A program of `main`'s lines.
@@ -1652,7 +1652,8 @@ fn what_edios_lacks_is_refused_by_its_name() {
         ("from std.process import start_process", "print(start_process([\"ls\"], cwd = \"/\", stdin = stdin(), pipes = false).is_ok())", "std.process (`start_process` with `cwd`, `env` or `pass_fds`)"),
         ("from std.process import start_process", "print(start_process([\"ls\"], pass_fds = [3], pipes = false).is_ok())", "std.process (`start_process` with `cwd`, `env` or `pass_fds`)"),
         ("from std.process import start_process", "start_process([\"ls\"], pipes = false).unwrap().kill()", "std.process"),
-        ("from std.process import start_process", "print(start_process([\"ls\"], pipes = false).unwrap().poll())", "std.process"),
+        ("from std.process import start_process", "start_process([\"ls\"], pipes = false).unwrap().interrupt()", "std.process"),
+        ("from std.process import start_process", "print(start_process([\"ls\"], pipes = false).unwrap().wait_timeout(1.0))", "std.process"),
         ("from std.process import getpid", "print(getpid())", "std.process (`getpid`)"),
         ("from std.process import env_var", "print(env_var(\"HOME\"))", "std.process (`env_var`)"),
         ("from std.process import read_fd", "print(read_fd(0, 10))", "std.process (`read_fd`)"),
@@ -1807,6 +1808,50 @@ fn a_program_of_edios_starts_others() {
     let (out, err, code) = answer(&mut Command::new(for_the_host(&dir.0, &src)), b"");
     assert_eq!((out.as_str(), code), ("g|\n0\n", Some(1)), "{}", err);
     assert_eq!(err, "panic: RuntimeError: the process has no pipes (it was started with pipes = false)\n");
+}
+
+/// `poll()` says whether a child of a program of edios ended, without
+/// waiting. Its status is asked for until the system gives it, by `poll()`
+/// or by `wait()`, and the `Process` has it from then on.
+#[test]
+fn a_program_of_edios_asks_whether_a_child_ended() {
+    let dir = Dir::new("edios_polls");
+    let body = "var a = start_process([\"slow\", \"7\"], pipes = false).unwrap()\nvar b = start_process([\"slow\", \"256\"], pipes = false).unwrap()\n\
+        print(a.poll(), b.poll(), a.poll(), a.poll(), a.poll(), a.wait(), a.poll())\nprint(b.wait(), b.poll(), b.wait(), b.poll())\n\
+        for argv in [[\"x\"], [\"lost\"]]:\n    var c = start_process(argv, pipes = false).unwrap()\n    print(c.poll(), c.wait(), c.poll())\n    var d = start_process(argv, pipes = false).unwrap()\n    print(d.wait(), d.poll(), d.wait())";
+    let bin = for_the_host(&dir.0, &main_of("from std.process import start_process", body));
+    let (out, err, code) = answer(Command::new(&bin).env("TRACE", "1"), b"");
+    let want = "slow|7|\nslow|256|\nNone None None Some(7) Some(7) 7 Some(7)\n256 Some(256) 256 Some(256)\n\
+        x|\nSome(0) 0 Some(0)\nx|\n0 Some(0) 0\nlost|\nSome(-1) -1 Some(-1)\nlost|\n-1 Some(-1) -1\n";
+    assert_eq!((out.as_str(), code), (want, Some(0)), "{}", err);
+    let calls = "start 40, start 41, poll -4096, poll -4096, poll -4096, poll 7, wait 256, start 42, poll 0, start 43, wait 0, start 44, poll -10, start 45, wait -10";
+    assert_eq!(err.lines().collect::<Vec<_>>().join(", "), calls);
+}
+
+/// A platform module compiled before a function was in its section: a
+/// program that does not reach the function is linked with it when the
+/// linker drops what nothing reaches (`--gc-sections`); one that does is
+/// refused by the linker, which names it.
+#[test]
+fn a_program_of_edios_links_without_a_function_it_does_not_reach() {
+    let Some(ld) = lld() else {
+        eprintln!("no ld.lld here: the link is not checked");
+        return;
+    };
+    let dir = Dir::new("edios_links");
+    let (system, obj, out) = (dir.0.join("system.c"), dir.0.join("system.o"), dir.0.join("p.elf"));
+    let gives: String = sections().into_values().flatten().collect::<BTreeSet<_>>().iter().filter(|f| *f != "pat_sys_poll").map(|f| format!("long long {}(void) {{ return 0; }}\n", f)).collect();
+    std::fs::write(&system, format!("{}{}", KERNEL, gives)).unwrap();
+    run(Command::new(clang()).args(["--target=aarch64-none-elf", "-O2", "-ffreestanding", "-fno-builtin", "-w", "-c"]).arg(&system).arg("-o").arg(&obj));
+    for (asks, drops, links) in [("p.wait()", true, true), ("p.poll()", true, false), ("p.wait()", false, false)] {
+        let (src, lib) = (dir.0.join("p.pat"), dir.0.join("p.a"));
+        std::fs::write(&src, main_of("from std.process import start_process", &format!("var p = start_process([\"a\"], pipes = false).unwrap()\nprint({})", asks))).unwrap();
+        patc("aarch64-edios", &src, &lib, &[]).unwrap();
+        let o = Command::new(&ld).args(drops.then_some("--gc-sections")).args(["-u", "pat_start"]).args([&obj, &lib]).arg("-o").arg(&out).output().unwrap();
+        let says = String::from_utf8_lossy(&o.stderr);
+        assert_eq!(o.status.success(), links, "{}, --gc-sections {}: {}", asks, drops, says);
+        assert!(links || says.matches("undefined symbol").count() == 1 && says.contains("undefined symbol: pat_sys_poll"), "{}", says);
+    }
 }
 
 /// A file given to a child of a program of edios (tests/data/
@@ -2026,13 +2071,13 @@ fn a_platform_module_gives_the_functions_of_its_system() {
     std::fs::remove_file(&obj).unwrap();
 
     let line = |text: &str| good.lines().position(|l| l.starts_with(text)).unwrap() + 1;
-    let without = good.replace("def clock(", "def clocks(").replace("def back(", "def backs(");
+    let without = good.replace("def clock(", "def clocks(").replace("def poll(", "def polls(").replace("def back(", "def backs(");
     let e = refused(&without);
     assert!(e.contains("m.pat: error: the platform module lacks:"), "{}", e);
     std::fs::write(&file, &without).unwrap();
     let o = Command::new(env!("CARGO_BIN_EXE_patc")).args(["--target", "aarch64-edios", PLATFORM_FLAG]).arg(&file).arg("-o").arg(&obj).output().unwrap();
     let all = String::from_utf8_lossy(&o.stderr).to_string();
-    assert!(all.contains("\n    def clock() -> int\n    def back(file: int, n: int) -> int"), "{}", all);
+    assert!(all.contains("\n    def clock() -> int\n    def poll(child: int) -> int\n    def back(file: int, n: int) -> int"), "{}", all);
     for (from, to, says) in [
         ("def mkdir(name: ptr[uint8], n: int)", "def mkdir(name: ptr[uint8], n: int32)", "the platform module's `mkdir` is `def mkdir(name: ptr[uint8], n: int) -> int`"),
         ("def mkdir(name: ptr[uint8], n: int)", "def mkdir(name: str, n: int)", "the platform module's `mkdir` is `def mkdir(name: ptr[uint8], n: int) -> int`"),

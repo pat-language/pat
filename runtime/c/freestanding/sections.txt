@@ -56,7 +56,7 @@ rename(name: ptr[uint8], n: int, to: ptr[uint8], m: int) -> int
 clock() -> int
 
 # start_process(argv, pipes = false), with files as stdin, stdout and
-# stderr, its Process's wait() and pid
+# stderr, its Process's wait(), poll() and pid
 [process]
 # Starts a program. texts is n bytes: the program, then its arguments, each
 # a text ended by a zero. input, output and errors are the numbers of open
@@ -67,6 +67,10 @@ start(texts: ptr[uint8], n: int, input: int, output: int, errors: int) -> int
 # Waits for a child to end. Gives its status, 0 to 255, or 256 when the
 # system ended it.
 wait(child: int) -> int
+# Whether a child ended, without waiting: its status as `wait` gives it, or
+# -4096 while it runs. After any other answer, and after `wait`, this child
+# is asked about no more.
+poll(child: int) -> int
 # Moves a file open for reading, or standard input (file -4096), back by n
 # bytes, which were read and which the program has not used: a child reads
 # them. Gives 0, or an error for what cannot go back (29 for a console).

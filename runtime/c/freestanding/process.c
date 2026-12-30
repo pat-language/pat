@@ -1,12 +1,14 @@
 /* The section `process` (sections.txt): std.process's start_process with
- * `pipes = false`, and wait(). */
+ * `pipes = false`, wait() and poll(). */
 #include "../internal.h"
 #include "streams.h"
 
 #define E_CANNOT_SEEK 29 /* Linux's number */
+#define RUNNING (-4096)  /* pat_sys_poll's, of a child that has not ended */
 
 int64_t pat_sys_start(const char *texts, int64_t n, int64_t input, int64_t output, int64_t errors);
 int64_t pat_sys_wait(int64_t child);
+int64_t pat_sys_poll(int64_t child);
 int64_t pat_sys_back(int64_t file, int64_t n);
 
 /* `count` texts, each ended by a zero, and the numbers of the child's
@@ -34,4 +36,10 @@ int64_t pat_stream_back(int64_t file, int64_t n) {
 int64_t pat_proc_wait(int64_t child) {
     int64_t status = pat_sys_wait(child);
     return status < 0 ? -1 : status;
+}
+
+/* the same without waiting; -2 while the child runs */
+int64_t pat_proc_poll(int64_t child) {
+    int64_t status = pat_sys_poll(child);
+    return status == RUNNING ? -2 : status < 0 ? -1 : status;
 }
