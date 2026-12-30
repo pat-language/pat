@@ -1,0 +1,3 @@
+# Every file is stored and checked out byte for byte: a checkout on Windows
+# has the line ends the tests and the embedded standard library expect.
+* -text
