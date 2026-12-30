@@ -603,6 +603,82 @@ v0.1.0 and v0.3.0:
   all inputs; read_df on one thread is about 2 times slower than
   pandas' C engine.
 
+- **v0.7.11** (unreleased): programs without an operating system, effects
+  checked by the compiler, files whose every failure is said, and stricter
+  HTTP.
+  - *Programs without an operating system*: `patc --target aarch64-none`
+    and `x86_64-none` give an ELF static library or object, written
+    without `ar` or a linker, for a kernel, a boot loader or a device.
+    The program's boot code gives a short, listed set of functions
+    (runtime/c/freestanding/program.txt) and may replace the allocator,
+    the console and the memory functions with `export def`s of its own.
+    What needs a system (files, sockets, tasks, clocks) is refused at the
+    place that uses it. Module variables of constant value are
+    initialised data, constant tables are readable from the first
+    instruction, and each `p[i]` of a `ptr[T]` is one access of `T`'s
+    width.
+  - *`--target aarch64-edios`*: the same core with sections of std over a
+    platform module written in pat (`--platform`): arguments, standard
+    input, files, std.fs, a clock, and processes with
+    `start_process(..., pipes = false)`, files given as a child's streams,
+    `wait()` and `poll()` (spec/tooling.md).
+  - *Effects*: `@no_alloc` and `@no_panic` on a function are checked
+    through everything it reaches, overflow and bounds included; the error
+    shows the way to what it refuses (spec/effects.md). `-> Never` is the
+    type of a function that does not return.
+  - *std.ptr*: `p.read_volatile(i)` and `p.write_volatile(i, v)`;
+    `@c_layout` classes with the C compiler's layout, read and written in
+    place through a `ptr`, with `size_of` and `offset_of`;
+    `static_alloc(n, align = N)`; `ptr_of(TABLE)`, the address of constant
+    data; `alloc[T](n)`, `ptr_at[T](a)` and `null[T]()`.
+  - *Integers and constants*: `x.swap_bytes()` and `uint8.wrapping(x)`;
+    module constants fold (`PAGE = 1 << 12`), and a list of them, a
+    `list("...")` or an `embed_bytes(...)` is constant data. Fixed-width
+    integers and pointers cross `extern "C"` and `export def` in
+    registers, without a box.
+  - *Language*: `_` is a discard, bound any number of times. A trait's
+    `throws` is seen through a bound. An unknown decorator is an error
+    that names the known ones.
+  - *std.process*: `start_process` takes open files as `stdin`, `stdout`
+    and `stderr`, and `pipes = false` gives the child this process's own
+    streams. A child starts with SIGPIPE at its default, and its arguments
+    and variables reach it whole, whatever their bytes.
+  - *Files*: a read that fails is an `IoError` on every system, with what
+    was read before kept for the next call. A write that fails is said
+    once, by the next write, by `close()` (now a `Result`) or by `with`.
+  - *Security*: a NUL in a path, a host, an environment variable's name or
+    a child's argument is refused where C would have cut the text there.
+    `http_request` refuses a URL or a header that would add lines to the
+    request, a header given twice, a `Content-Length` that is not the
+    body's and a `Transfer-Encoding`. A redirect to another scheme, host or
+    port no longer carries `Authorization`, `Cookie`,
+    `Proxy-Authorization` or `Host`; http to https of one host on the
+    default ports is no other place.
+  - *Tests and formatting*: `@panics("text")` marks a test that must end in
+    a panic. `patfmt` keeps a block's comments at their members and each
+    escape as it was written.
+  - *Speed*: `s += c` of a char appends in place: 200,000 appends take
+    9 ms in release, from 2.6 s.
+  - *Fixes*: a store through a pointer to a small `@copy` class, a `var`
+    argument that is a dict's element (`f(d[k])`), a library's modules
+    initialised at its first exported call, `uint64(0) ** n`, a text
+    beyond ASCII with a NUL inside, `alloc` with no memory left (a panic,
+    where a null was written through), a space in a redirect's address.
+
+  **Behaviour changes.** `x = ...` in a function assigns its module's
+  `var x` wherever that `var` is written, and an annotated `x: T = ...`
+  is a local (spec/modules.md). `File.close()` and `GzFile.close()`
+  return `Result[none, IoError]`, and the end of a `with` on a file raises
+  the error of its close. A function that raises is refused where a
+  parameter's type says that it raises nothing, `map`, `filter`,
+  `sorted(key=)` and the methods of Option and Result included. A call
+  through a bound raises what the trait declares. A panic runs no
+  `finally`, in the interpreter as in compiled code. An unknown decorator,
+  an `export def` without a result type, and an `alloc` or `ptr_at` whose
+  element type nothing gives are compile errors. A read that the
+  system refuses is an `IoError`, where some were an end of file.
+  `http_request` refuses a space in a URL: write `%20`.
+
 - **v0.7.10** (2026-12-23, tag `v0.7.10`): TLS and HTTPS, a FreeBSD
   target, pandas' sorts and joins, facets and PDF figures, and an audit's
   fixes.
