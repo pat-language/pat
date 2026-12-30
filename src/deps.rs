@@ -626,6 +626,11 @@ fn git(db: Option<&Path>, args: &[&str]) -> Result<String, String> {
 
 fn git_env(db: Option<&Path>, args: &[&str], env: &[(&str, &Path)]) -> Result<String, String> {
     let mut cmd = Command::new("git");
+    if cfg!(windows) {
+        // Git for Windows writes `\r\n` in a checked-out text file: a
+        // dependency's sources are its commit's, byte for byte
+        cmd.args(["-c", "core.autocrlf=false", "-c", "core.eol=lf"]);
+    }
     if let Some(db) = db {
         cmd.arg("--git-dir").arg(db);
     }
