@@ -603,9 +603,9 @@ v0.1.0 and v0.3.0:
   all inputs; read_df on one thread is about 2 times slower than
   pandas' C engine.
 
-- **v0.7.11** (unreleased): programs without an operating system, effects
-  checked by the compiler, files whose every failure is said, and stricter
-  HTTP.
+- **v0.7.11** (2026-12-30, tag `v0.7.11`): programs without an operating
+  system, effects checked by the compiler, files whose every failure is
+  said, and stricter HTTP.
   - *Programs without an operating system*: `patc --target aarch64-none`
     and `x86_64-none` give an ELF static library or object, written
     without `ar` or a linker, for a kernel, a boot loader or a device.
