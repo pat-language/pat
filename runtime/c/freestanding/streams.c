@@ -59,6 +59,9 @@ void pat_stream_watch(void *f, int64_t *word) { ((Stream *)f)->word = word; }
 
 __attribute__((weak)) int fflush(void *f) { (void)f; return 0; }
 
+/* `flush()`: the program's own fflush where it has one */
+void pat_console_flush(void) { fflush(pat_stdio(1)); }
+
 /* Linux's numbers, with the C library's words */
 __attribute__((weak)) char *strerror(int e) {
     static const struct { int e; const char *text; } texts[] = {

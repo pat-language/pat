@@ -1394,7 +1394,8 @@ fn run_file(path: Option<&String>, script_args: &[String], interp_mode: bool, en
             ExitCode::from(interp.exit_code.unwrap_or(0) as u8)
         }
         Err(sig) => {
-            interp.emit_output();
+            // the program's own error is the one to report
+            let _ = interp.write_output();
             // panics are reported at the runtime boundary, without the
             // "error:" prefix (they are not catchable declared errors)
             let msg = interp.signal_message(&sig);

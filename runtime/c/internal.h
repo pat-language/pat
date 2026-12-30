@@ -940,6 +940,8 @@ void *pat_stdio(int64_t which);
 #define CONSOLE_ERR 2
 #define CONSOLE_ERR_MORE 3
 void pat_console_write(int64_t which, const char *p, int64_t n);
+/* what was printed reaches standard output now */
+void pat_console_flush(void);
 /* the process ends with that status, what was written shown (`cold`, as
  * the C library's exit is to the compiler: the code before it is kept out
  * of the way) */

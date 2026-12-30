@@ -1487,23 +1487,35 @@ impl Interp {
 
     /// Drain the buffered output (the REPL flushes after each snippet).
     /// Write the buffered stdout and the `eprint` lines to the real
-    /// streams, in program order; clears both buffers.
+    /// streams, in program order; clears both buffers. When standard
+    /// output refuses it, a program (`live`) ends as a compiled one does.
     pub fn emit_output(&mut self) {
+        let Err(e) = self.write_output() else { return };
+        if self.live && e.kind() != std::io::ErrorKind::WouldBlock {
+            eprintln!("error: print: {}", e);
+            std::process::exit(1);
+        }
+    }
+
+    /// `emit_output`, the first error of standard output given back: the
+    /// `eprint` lines are written all the same.
+    pub fn write_output(&mut self) -> std::io::Result<()> {
         use std::io::Write;
         let out = std::mem::take(&mut *self.out.borrow_mut());
         let err = std::mem::take(&mut *self.err.borrow_mut());
         let mut pos = 0;
         let stdout = std::io::stdout();
         let mut so = stdout.lock();
+        let mut result = Ok(());
         for (at, line) in err {
             let at = at.min(out.len());
-            let _ = so.write_all(out[pos..at].as_bytes());
-            let _ = so.flush();
+            let wrote = so.write_all(out[pos..at].as_bytes()).and_then(|_| so.flush());
+            result = result.and(wrote);
             eprint!("{}", line);
             pos = at;
         }
-        let _ = so.write_all(out[pos..].as_bytes());
-        let _ = so.flush();
+        let wrote = so.write_all(out[pos..].as_bytes()).and_then(|_| so.flush());
+        result.and(wrote)
     }
 
     pub fn take_output(&mut self) -> String {

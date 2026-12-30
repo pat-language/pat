@@ -14988,3 +14988,61 @@ fn a_modules_local_is_apart_from_its_importers_var() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A command run through a shell that ignores SIGPIPE, as a service's
+/// parent may; its output is what `script` does with it.
+fn through_shell(c: &Command, script: &str) -> std::process::Output {
+    let mut sh = Command::new("sh");
+    sh.args(["-c", &format!("trap '' PIPE; {}", script), "sh"]).arg(c.get_program()).args(c.get_args());
+    if let Some(d) = c.get_current_dir() {
+        sh.current_dir(d);
+    }
+    sh.stdin(std::process::Stdio::null()).output().unwrap()
+}
+
+/// A program whose printed text is refused says so and ends with status 1:
+/// at a print, at an `eprint` or a `flush()` after one, and at its end.
+#[test]
+fn a_refused_print_ends_the_program() {
+    let dir = std::env::temp_dir().join(format!("pat_cli_refused_print_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    // (the count bounds a program that would go on)
+    let programs = [
+        ("many", "    for i in range(3000000):\n        print(i)\n    eprint(\"went on\")\n", ""),
+        ("task", "    t = spawn many()\n    print(t.join())\n    eprint(\"went on\")\n", ""),
+        ("noted", "    print(\"a\")\n    eprint(\"noted\")\n    eprint(\"went on\")\n", "noted\n"),
+        ("flushed", "    print(\"a\")\n    flush()\n    eprint(\"went on\")\n", ""),
+        ("last", "    print(\"a\")\n", ""),
+        ("exits", "    print(\"a\")\n    exit(0)\n", ""),
+    ];
+    for (name, body, before) in programs {
+        let many = "def many() -> int:\n    \"\"\"Print.\n\n    returns: how many.\n    \"\"\"\n    for i in range(3000000):\n        print(i)\n    return 1\n\n";
+        let src = format!("\"\"\"Print.\"\"\"\n\n{}def main():\n    \"\"\"Run.\"\"\"\n{}", if name == "task" { many } else { "" }, body);
+        std::fs::write(dir.join("main.pat"), src).unwrap();
+        for (mode, c) in every_mode_commands(&dir, "main.pat") {
+            // the reader has left when the program starts
+            let o = through_shell(&c, "{ sleep 0.2; \"$@\"; echo \"status $?\" >&2; } | :");
+            let err = String::from_utf8_lossy(&o.stderr);
+            assert_eq!(err, format!("{}error: print: Broken pipe (os error 32)\nstatus 1\n", before), "{} {}", name, mode);
+            if cfg!(target_os = "linux") {
+                let o = through_shell(&c, "\"$@\" > /dev/full; echo \"status $?\" >&2");
+                let err = String::from_utf8_lossy(&o.stderr);
+                assert_eq!(err, format!("{}error: print: No space left on device (os error 28)\nstatus 1\n", before), "{} {}", name, mode);
+            }
+        }
+    }
+    // the program's own error is the one reported; no standard output is
+    // no error
+    for (body, script, want) in [
+        ("    print(\"a\")\n    print([1][2])\n", "{ sleep 0.2; \"$@\"; echo \"status $?\" >&2; } | :", "panic: IndexError: list index out of bounds\nstatus 1\n"),
+        ("    print(\"a\")\n    eprint(\"went on\")\n", "\"$@\" >&-; echo \"status $?\" >&2", "went on\nstatus 0\n"),
+    ] {
+        std::fs::write(dir.join("main.pat"), format!("\"\"\"Print.\"\"\"\n\ndef main():\n    \"\"\"Run.\"\"\"\n{}", body)).unwrap();
+        for (mode, c) in every_mode_commands(&dir, "main.pat") {
+            let o = through_shell(&c, script);
+            assert_eq!(String::from_utf8_lossy(&o.stderr), want, "{} {}", mode, body);
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

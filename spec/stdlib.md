@@ -323,7 +323,14 @@ sqrt` is allowed and redundant); a program's own definition of the name
 - `print(args...)` — each argument must implement `Display`; space-separated,
   newline-terminated. Python's `end=` and `sep=` are compile errors: a
   print writes one whole line (build the text first, or write it through
-  a `File`)
+  a `File`). When standard output refuses what was printed (its reader has
+  left, the disk is full), the program ends with status 1 and `error:
+  print: Broken pipe (os error 32)` on stderr, at that print or at the
+  next moment the buffer is written, the program's end included. In a
+  shell's `program | head`, a compiled program is ended by the system's
+  `SIGPIPE` first, silently. A program started without a standard output
+  goes on. In a library (`patc --lib`), a refused print is dropped:
+  standard output is the host program's
 - `eprint(args...)` — like `print`, to stderr (stdout is flushed first,
   so the two streams interleave in program order). Standard error is
   unbuffered in every mode, the interpreter's included: each line is

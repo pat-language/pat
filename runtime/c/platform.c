@@ -135,13 +135,58 @@ static void *sync_value_box(void *b, int *fresh) {
  * output (1) or standard error (2) */
 void *pat_stdio(int64_t which) { return which == 0 ? (void *)stdin : which == 2 ? (void *)stderr : (void *)stdout; }
 
+/* Standard output refused what the program printed (`e`, the errno): its
+ * reader has left, the disk is full. The program says so and ends, with
+ * status 1. One started without a standard output goes on, as does one
+ * whose output only asks to wait; in a library, standard output is the
+ * host program's, and so is what follows from its errors. */
+static void out_refused(int e) {
+    clearerr(stdout);
+#if !defined(PAT_LIB) || defined(PAT_JIT)
+    if (e == EBADF || e == EAGAIN || e == EINTR) return;
+#ifndef __wasi__
+    static int ending = 0;
+    if (__atomic_exchange_n(&ending, 1, __ATOMIC_ACQ_REL))
+        for (;;) pause(); /* another task's print is ending the program */
+#endif
+    if (e == 0) e = EIO;
+    fprintf(stderr, "error: print: %s (os error %d)\n", strerror(e), e);
+    exit(1);
+#else
+    (void)e;
+#endif
+}
+
+/* What was printed goes before a report on standard error, which is written
+ * whatever comes of it: a refusal is kept for out_after_report
+ * (glibc's next fflush would succeed, the text dropped). */
+static int g_refused = 0;
+static void out_before_report(void) {
+    errno = 0;
+    if (fflush(stdout)) __atomic_store_n(&g_refused, errno ? errno : EIO, __ATOMIC_RELAXED);
+}
+
+static void out_after_report(void) {
+    int e = __atomic_exchange_n(&g_refused, 0, __ATOMIC_RELAXED);
+    if (e) out_refused(e);
+}
+
+/* What was printed reaches standard output now, or the program ends. */
+void pat_console_flush(void) {
+    out_before_report();
+    out_after_report();
+}
+
 void pat_console_write(int64_t which, const char *p, int64_t n) {
+    errno = 0;
     if (which == CONSOLE_OUT) {
-        fwrite(p, 1, (size_t)n, stdout);
+        if (fwrite(p, 1, (size_t)n, stdout) != (size_t)n) out_refused(errno);
         return;
     }
-    if (which == CONSOLE_ERR) fflush(stdout);
+    if (which == CONSOLE_ERR) out_before_report();
     if (n) fwrite(p, 1, (size_t)n, stderr);
+    /* (no byte: a report's text follows) */
+    if (which == CONSOLE_ERR && n) out_after_report();
 }
 
 void pat_exit_now(int64_t code) { exit((int)code); }
@@ -284,8 +329,11 @@ void pat_files_settle(void) {
         if (!*kept) *kept = errno ? errno : EIO;
         drop_unwritten(w->f);
     }
+    errno = 0;
+    int refused = fflush(stdout) ? (errno ? errno : EIO) : 0;
     fflush(NULL);
     STREAMS_UNLOCK();
+    if (refused) out_refused(refused);
 }
 
 /* What a read asks for: a stream's descriptor; and the size of a File's
@@ -1583,7 +1631,7 @@ static void local_report(Coro *c) {
     if (c->awaited || !ro || ro->tag != TAG_ENUM) return;
     EnumData *ed = (EnumData *)ro->u.e;
     if (ed->vid != VID_ERR) return;
-    fflush(stdout);
+    out_before_report();
     pat_error_report("detached future failed: ", ed->npayload > 0 ? ed->payload[0].p : pat_box_none());
 }
 
@@ -2144,7 +2192,7 @@ static void gen_free(void *gd) {
     if (g->state == GEN_SUSPENDED) {
         void *e = gen_close(g);
         if (e) {
-            fflush(stdout);
+            out_before_report();
             pat_error_report("generator closed with an error: ", e);
             pat_release(e);
         }
@@ -2737,7 +2785,7 @@ static void pat_tasks_finish(void) {
     g_draining = 1;
     pthread_mutex_unlock(&g_pool_mu);
     for (TaskData *t = g_all_head; t; t = t->all_next) task_wait(t);
-    fflush(stdout);
+    out_before_report();
     for (TaskData *t = g_all_head; t; t = t->all_next) {
         if (t->joined) continue;
         if (t->panic) {
@@ -3585,6 +3633,7 @@ void *pat_argv(void) {
 /* exit(code): stdout and stderr flushed (the files' buffers too), then
  * the process ends with that status */
 void pat_exit(int64_t code) {
+    pat_console_flush();
     fflush(NULL);
     exit((int)code);
 }
@@ -4422,7 +4471,7 @@ static int pat_run_program(int argc, char **argv, Word (*mainf)(void), int64_t t
     }
     pat_release(r);
     pat_mem_report();
-    fflush(stdout);
+    pat_console_flush();
     return code & 0xff;
 }
 

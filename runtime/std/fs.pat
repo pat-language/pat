@@ -23,7 +23,7 @@ denied (os error 13)`.
 extern "C":
     fn __c_pat_fopen(path: str, mode: str) -> ptr[uint8]
     fn __c_pat_fclose(f: ptr[uint8]) -> int32
-    fn __c_fflush(f: ptr[uint8]) -> int32
+    fn __c_pat_console_flush()
     fn __c_pat_files_settle()
     fn __c_fileno(f: ptr[uint8]) -> int32
     fn __c_memchr(s: ptr[uint8], c: int32, n: int) -> ptr[uint8]
@@ -872,7 +872,7 @@ def __fs_list_dir(path: str) -> Result[list[str], IoError]:
 def __io_flush():
     """`flush()`: what `print` wrote reaches standard output now."""
     unsafe:
-        __c_fflush(__c_pat_stdio(1))
+        __c_pat_console_flush()
 
 def __io_stdin_words() -> ptr[int]:
     """Standard input's reader, made at its first read and kept for the
