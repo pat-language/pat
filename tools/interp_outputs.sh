@@ -5,9 +5,9 @@
 #   tools/interp_outputs.sh DIR              # DIR/<example>.txt: stdout, stderr, exit status
 #   tools/interp_outputs.sh DIR REFERENCE    # and compare with another run's
 #
-# With REFERENCE, prints each example that differs, but for those it
-# names on Windows as refused there. Exit status: 0 when all the others
-# match. PAT names the pat to run (default: target/release/pat).
+# With REFERENCE, prints each example that differs. On Windows, those of
+# what it has not yet are named with their error. Exit status: 0 when all
+# the others match. PAT names the pat to run (default: target/release/pat).
 set -u
 out=$1
 reference=${2:-}
@@ -16,8 +16,10 @@ out=$(cd "$out" && pwd)
 [ -z "$reference" ] || reference=$(cd "$reference" && pwd) || exit 2
 cd "$(dirname "$0")/../examples" || exit 2
 PAT=${PAT:-../target/release/pat}
-windows=
-case "$(uname -s)" in MINGW*|MSYS*|Windows*) windows=1;; esac
+# the examples of what Windows has not yet: TLS (which std.http runs over)
+# and std.python
+refused=
+case "$(uname -s)" in MINGW*|MSYS*|Windows*) refused=" async_tasks python ";; esac
 
 # an output without what may differ: a benchmark's measured time, and the
 # system's own words for a missing file
@@ -42,7 +44,7 @@ for f in *.pat; do
   if cmp -s "$out/$n.want" "$out/$n.got"; then same=1; fi
   rm -f "$out/$n.want" "$out/$n.got"
   [ -z "$same" ] || continue
-  if [ -n "$windows" ] && grep -q "is not supported on Windows yet" "$out/$n.txt"; then
+  if [ "${refused#* $n }" != "$refused" ] && grep -q "is not supported on Windows yet" "$out/$n.txt"; then
     echo "$n: refused: $(grep "is not supported on Windows yet" "$out/$n.txt")"
     continue
   fi
