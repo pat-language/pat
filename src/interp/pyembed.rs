@@ -40,6 +40,10 @@ fn load() -> InterpResult<Rc<Py>> {
     if let Some(p) = PY.with(|c| c.borrow().clone()) {
         return Ok(p);
     }
+    #[cfg(windows)]
+    if cfg!(windows) {
+        return Err(win::unsupported("std.python"));
+    }
     let mut handle = None;
     if let Ok(env) = std::env::var("PAT_LIBPYTHON") {
         if !env.is_empty() {

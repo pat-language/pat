@@ -30,6 +30,8 @@
 //!   pat repl                    same as above
 //!   pat repl --interp           the REPL on the interpreter
 
+#[cfg(windows)]
+use patc::interp::win;
 use patc::interp::{Interp, Signal};
 use patc::project;
 use std::collections::HashSet;
@@ -38,6 +40,8 @@ use std::process::ExitCode;
 
 const USAGE: &str = "usage: pat run [--interp] <file.pat> [args] | pat run [--interp] [args] | pat new <name> | pat build [--release] [--web] | pat check | pat fmt | pat test [--interp] [files] | pat fetch | pat update [name] | pat audit [--json] [--deny caps] [--diff OLD_LOCK] | pat [repl] | pat kernel (--offline: no fetching)";
 
+/// What the C runtime linked into `pat` gives (build.rs).
+#[cfg(unix)]
 extern "C" {
     /// The runtime's entry for a program compiled in memory (platform.c,
     /// PAT_JIT): the registrations, `main`, an escaping error reported,
@@ -78,7 +82,84 @@ extern "C" {
     fn _exit(code: i32) -> !;
 }
 
+/// Windows has no JIT and no C runtime yet: what `pat test --interp` asks
+/// of the runtime for a test that expects a panic, as platform.c does it.
+#[cfg(windows)]
+mod expected {
+    use std::ffi::{c_char, CStr};
+    use std::sync::Mutex;
+
+    static TEXT: Mutex<Option<String>> = Mutex::new(None);
+
+    extern "C" {
+        fn atexit(f: extern "C" fn()) -> i32;
+        fn _exit(code: i32) -> !;
+    }
+
+    fn take() -> Option<String> {
+        TEXT.lock().unwrap_or_else(|e| e.into_inner()).take()
+    }
+
+    fn unexpected_end(expected: &str, what: &str) -> ! {
+        eprintln!("expected a panic whose message contains \"{}\": {}", expected, what);
+        unsafe { _exit(1) }
+    }
+
+    /// Any end of the process but that panic's is a failure.
+    extern "C" fn test_end() {
+        if let Some(expected) = take() {
+            unexpected_end(&expected, "the test ended without it");
+        }
+    }
+
+    pub unsafe fn pat_expect_panic(text: *const c_char) {
+        *TEXT.lock().unwrap_or_else(|e| e.into_inner()) = Some(CStr::from_ptr(text).to_string_lossy().into_owned());
+        atexit(test_end);
+    }
+
+    /// The panic that ends the test: does its message hold the text?
+    pub unsafe fn pat_test_panicked(message: *const c_char) -> i32 {
+        let Some(expected) = take() else { return 0 };
+        if !CStr::from_ptr(message).to_string_lossy().contains(&expected) {
+            unexpected_end(&expected, "the panic says something else");
+        }
+        1
+    }
+}
+
+#[cfg(windows)]
+use expected::{pat_expect_panic, pat_test_panicked};
+
+/// Why a command line cannot be served on Windows, where only the
+/// interpreter runs programs; None for one that can.
+#[cfg(windows)]
+fn refused(args: &[String]) -> Option<String> {
+    let interp = |command: &str| Some(format!("{}: use `{} --interp`", win::unsupported_text(&format!("`{}` without `--interp`", command)), command));
+    match args.first().map(|s| s.as_str()) {
+        Some("run") => {
+            // the options before the file (`main`'s own reading of them)
+            let mut i = 1;
+            while i < args.len() {
+                match args[i].as_str() {
+                    "--interp" => return None,
+                    "--link" => i += 1,
+                    _ => break,
+                }
+                i += 1;
+            }
+            interp("pat run")
+        }
+        Some("test") if !args.iter().any(|a| a == "--interp") => interp("pat test"),
+        Some("repl") if args.get(1).map_or(false, |a| a == "--interp") => None,
+        Some("repl") | None => interp("pat repl"),
+        Some("build") => Some(format!("{}: run the program with `pat run --interp`", win::unsupported_text("`pat build`"))),
+        Some("kernel") => Some(win::unsupported_text("`pat kernel`")),
+        _ => None,
+    }
+}
+
 /// The runtime linked into `pat`, for the notebook engine.
+#[cfg(unix)]
 fn notebook_runtime() -> patc::notebook::Runtime {
     patc::notebook::Runtime {
         run: |i, m| unsafe { pat_jit_repl(i, m) },
@@ -101,6 +182,11 @@ fn main() -> ExitCode {
     if let Some(k) = args.iter().take_while(|a| !a.ends_with(".pat")).position(|a| a == "--offline") {
         args.remove(k);
         patc::deps::set_offline();
+    }
+    #[cfg(windows)]
+    if let Some(why) = refused(&args) {
+        eprintln!("error: {}", why);
+        return ExitCode::FAILURE;
     }
     match args.first().map(|s| s.as_str()) {
         Some("run") => {
@@ -166,7 +252,9 @@ fn main() -> ExitCode {
         Some("update") => cmd_update(args.get(1)),
         Some("test") => cmd_test(&args[1..]),
         Some("repl") if args.get(1).map(|a| a == "--interp").unwrap_or(false) => patc::repl::run(patc::repl::Backend::Interp),
+        #[cfg(unix)]
         Some("kernel") => patc::notebook::kernel(notebook_runtime()),
+        #[cfg(unix)]
         Some("repl") | None => patc::repl::run(patc::repl::Backend::Jit(&|init, main| unsafe { pat_jit_repl(init, main) })),
         _ => {
             eprintln!("{}", USAGE);
@@ -276,7 +364,9 @@ fn cmd_new(name: Option<&String>) -> ExitCode {
         eprintln!("usage: pat new <name>");
         return ExitCode::FAILURE;
     };
-    match project::new_project(Path::new(name), name) {
+    // on Windows a path (`C:\src\geo`) names its package by its last part
+    let package = if cfg!(windows) { Path::new(name).file_name().and_then(|n| n.to_str()).unwrap_or(name) } else { name };
+    match project::new_project(Path::new(name), package) {
         Ok(()) => {
             println!("created {}/ (pat.toml, src/main.pat, tests/, .gitignore)", name);
             ExitCode::SUCCESS
@@ -497,14 +587,14 @@ fn cmd_check() -> ExitCode {
     // harness with its own pat.toml) loads with that project's
     // dependencies: resolve and fetch them once, as for this one
     let mut prepared: HashSet<PathBuf> = HashSet::new();
-    prepared.insert(p.root.canonicalize().unwrap_or_else(|_| p.root.clone()));
+    prepared.insert(patc::paths::canonical_or_same(&p.root));
     for f in project::project_files(&p) {
-        if seen.contains(&f.canonicalize().unwrap_or_else(|_| f.clone())) {
+        if seen.contains(&patc::paths::canonical_or_same(&f)) {
             continue;
         }
         // a broken manifest: reported by the check below, which loads it
         if let Some(q) = f.parent().and_then(|d| project::find_project(d).ok().flatten()) {
-            let root = q.root.canonicalize().unwrap_or_else(|_| q.root.clone());
+            let root = patc::paths::canonical_or_same(&q.root);
             if prepared.insert(root) && !fetch_deps(&q) {
                 failed = true;
                 continue;
@@ -538,7 +628,7 @@ fn check_program(entry: &Path, seen: &mut HashSet<PathBuf>) -> Option<usize> {
     };
     let mut failed = false;
     for m in &program.modules {
-        if !seen.insert(m.path.canonicalize().unwrap_or_else(|_| m.path.clone())) {
+        if !seen.insert(patc::paths::canonical_or_same(&m.path)) {
             continue;
         }
         let path = m.path.to_string_lossy().to_string();
@@ -586,8 +676,10 @@ fn cmd_fmt() -> ExitCode {
                 continue;
             }
         };
-        match patc::fmt::format_source(&src) {
+        let (text, crlf) = patc::fmt::read_line_ends(src.clone(), cfg!(windows));
+        match patc::fmt::format_source(&text) {
             Ok(out) => {
+                let out = patc::fmt::with_line_ends(out, crlf);
                 if out != src {
                     if let Err(e) = std::fs::write(&f, out) {
                         eprintln!("error: cannot write {}: {}", f.display(), e);
@@ -658,7 +750,11 @@ fn cmd_test(args: &[String]) -> ExitCode {
     }
     if per_file {
         let Some(file) = files.first() else { return ExitCode::FAILURE };
+        #[cfg(unix)]
         return run_test_file(file, jobs_given.unwrap_or(1));
+        // (a batch is the JIT's: `--interp` starts none)
+        #[cfg(windows)]
+        return run_file_stacked(Some(file), &[], true, None);
     }
     if files.is_empty() {
         let Some(p) = current_project() else { return ExitCode::FAILURE };
@@ -780,7 +876,9 @@ fn cmd_test(args: &[String]) -> ExitCode {
                         for (n, &k) in unit.iter().enumerate() {
                             let r = match got.0.remove(&n) {
                                 Some((code, text)) => {
+                                    #[cfg_attr(windows, allow(unused_mut))]
                                     let mut text = String::from_utf8_lossy(&text).to_string();
+                                    #[cfg(unix)]
                                     if code < 0 {
                                         use std::os::unix::process::ExitStatusExt;
                                         text.push_str(&format!("(terminated: {})\n", std::process::ExitStatus::from_raw(-code)));
@@ -998,6 +1096,7 @@ fn test_records(out: &[u8]) -> (std::collections::HashMap<usize, (i32, Vec<u8>)>
 /// test on stdout (`test_records`). Only for a program that loads no
 /// foreign library, or only natives that say `fork_safe = "true"`
 /// (`loads_foreign_library`, decided by the parent).
+#[cfg(unix)]
 fn run_test_file(path: &str, jobs: usize) -> ExitCode {
     use std::io::Write;
     use std::os::fd::AsRawFd;
@@ -1136,12 +1235,18 @@ fn loads_foreign_library(path: &Path, uses_gpu: bool) -> bool {
 
 /// Load a shared library for the program's `extern "C"` declarations,
 /// like `patc --link`: a path (`./libgeo.dylib`), or a name looked up as
-/// `lib<name>.dylib` / `lib<name>.so` in the current directory, then in
-/// the system's library path.
+/// `lib<name>.dylib` / `lib<name>.so` (`<name>.dll` or `lib<name>.dll` on
+/// Windows) in the current directory, then in the system's library path.
 fn link_library(name: &str) -> Result<(), String> {
     let mut candidates = Vec::new();
     if name.contains('/') || name.ends_with(".so") || name.ends_with(".dylib") {
         candidates.push(name.to_string());
+    } else if cfg!(windows) {
+        if name.contains('\\') || name.to_lowercase().ends_with(".dll") {
+            candidates.push(name.to_string());
+        } else {
+            candidates.extend([format!(".\\{}.dll", name), format!(".\\lib{}.dll", name), format!("{}.dll", name)]);
+        }
     } else {
         for ext in ["dylib", "so"] {
             candidates.push(format!("./lib{}.{}", name, ext));
@@ -1242,9 +1347,9 @@ fn load_file(path: &str, overlay: Option<&str>) -> Result<(patc::modules::Progra
             }
         }
     }
-    let entry_path = std::fs::canonicalize(path).unwrap_or_else(|_| PathBuf::from(path));
+    let entry_path = patc::paths::canonical_or_same(Path::new(path));
     let read = |p: &Path| match overlay {
-        Some(src) if std::fs::canonicalize(p).map(|c| c == entry_path).unwrap_or(false) => Some(src.to_string()),
+        Some(src) if patc::paths::canonical(p).map(|c| c == entry_path).unwrap_or(false) => Some(src.to_string()),
         _ => None,
     };
     let program = match patc::modules::load_program_auto(std::path::Path::new(path), &read) {
@@ -1272,6 +1377,17 @@ fn load_file(path: &str, overlay: Option<&str>) -> Result<(patc::modules::Progra
 /// stands in for `main`. A compiled program gets std.gpu's shim loaded
 /// when it uses it. The errors are reported here.
 fn checked(path: &str, program: &patc::modules::Program, interp_mode: bool, entry: Option<&str>) -> Result<(patc::hir::HirModule, patc::check::ExprTypes), ExitCode> {
+    // std.pty has no part in the interpreter, the only mode Windows has
+    #[cfg(windows)]
+    for m in &program.modules {
+        for s in &m.ast.stmts {
+            use patc::ast::StmtKind::{Import, ImportFrom};
+            if matches!(&s.kind, Import { path, .. } | ImportFrom { path, .. } if *path == ["std", "pty"]) {
+                eprintln!("{}:{}:{}: error: {}", m.path.display(), s.span.line, s.span.col, win::unsupported_text("std.pty"));
+                return Err(ExitCode::FAILURE);
+            }
+        }
+    }
     let t0 = std::time::Instant::now();
     let mut hir_module = match patc::modules::link(program) {
         Ok(h) => h,
@@ -1328,7 +1444,8 @@ fn checked(path: &str, program: &patc::modules::Program, interp_mode: bool, entr
     // std.parquet: its shim, loaded into the process for the JIT and the
     // interpreter (whose read_parquet and write_parquet raise IoError, but
     // whose extern declarations resolve when the module loads)
-    if patc::codegen::hir_uses_parquet(&hir_module) {
+    // (on Windows those declarations need no library: src/interp/ffi.rs)
+    if !cfg!(windows) && patc::codegen::hir_uses_parquet(&hir_module) {
         let loaded = patc::codegen::parquet_shim_dylib().and_then(|p| link_library(&p.to_string_lossy()));
         if let Err(e) = loaded {
             eprintln!("{}: error: {}", path, e);
@@ -1355,6 +1472,7 @@ fn run_file(path: Option<&String>, script_args: &[String], interp_mode: bool, en
         return ExitCode::FAILURE;
     };
     let t0 = std::time::Instant::now();
+    #[cfg_attr(windows, allow(unused_variables))]
     let (program, jit_opts) = match load_file(path, None) {
         Ok(x) => x,
         Err(code) => return code,
@@ -1367,6 +1485,7 @@ fn run_file(path: Option<&String>, script_args: &[String], interp_mode: bool, en
     if let Some(name) = entry {
         expect_panic(program.modules.iter().find(|m| m.key.is_empty()).and_then(|m| decorators_of(&m.ast, name)));
     }
+    #[cfg(unix)]
     if !interp_mode {
         return run_jit(path, &hir_module, &types, script_args, &jit_opts);
     }
@@ -1415,6 +1534,7 @@ fn run_file(path: Option<&String>, script_args: &[String], interp_mode: bool, en
 
 /// The checked program compiled in memory, every `extern "C"` function
 /// found in the process first. The errors are reported here.
+#[cfg(unix)]
 fn jit_compile(path: &str, hir_module: &patc::hir::HirModule, types: &patc::check::ExprTypes, opts: &patc::codegen::BuildOptions) -> Result<patc::codegen::JitProgram, ExitCode> {
     // every `extern "C"` function must be in the process (the JIT links
     // against it): say which one is missing, and how to load it
@@ -1440,6 +1560,7 @@ fn jit_compile(path: &str, hir_module: &patc::hir::HirModule, types: &patc::chec
 }
 
 /// Compile the checked program in memory and run it in this process.
+#[cfg(unix)]
 fn run_jit(path: &str, hir_module: &patc::hir::HirModule, types: &patc::check::ExprTypes, script_args: &[String], opts: &patc::codegen::BuildOptions) -> ExitCode {
     let t0 = std::time::Instant::now();
     let program = match jit_compile(path, hir_module, types, opts) {

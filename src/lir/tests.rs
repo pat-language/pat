@@ -187,6 +187,8 @@ fn cranelift_runs_the_cases() {
     }
 }
 
+// (it compiles with clang, for the native builds Windows has not yet)
+#[cfg(not(windows))]
 #[test]
 fn llvm_runs_the_cases() {
     let (m, want) = cases();

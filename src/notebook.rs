@@ -147,6 +147,7 @@ struct Capture {
     path: Option<std::path::PathBuf>,
 }
 
+#[cfg(unix)]
 extern "C" {
     fn dup(fd: i32) -> i32;
     fn dup2(from: i32, to: i32) -> i32;
@@ -154,6 +155,23 @@ extern "C" {
     fn fflush(f: *mut c_void) -> i32;
 }
 
+/// (`pat kernel` has no JIT to run on Windows yet.)
+#[cfg(windows)]
+impl Capture {
+    fn start() -> Capture {
+        Capture { saved: None, path: None }
+    }
+
+    fn restore(&mut self) {
+        self.saved = None;
+    }
+
+    fn finish(self) -> String {
+        String::new()
+    }
+}
+
+#[cfg(unix)]
 impl Capture {
     fn start() -> Capture {
         use std::io::Write;

@@ -366,7 +366,7 @@ pub(crate) fn bi_read_head(_interp: &mut Interp, args: Vec<Value>) -> InterpResu
 /// `realpath(path) -> Result[str, IoError]` (std.fs).
 pub(crate) fn bi_realpath(_interp: &mut Interp, args: Vec<Value>) -> InterpResult<Value> {
     let p = path_arg(&one_arg(args, "realpath")?, "realpath")?;
-    let r = std::fs::canonicalize(&p).map(|q| Value::Str(Rc::new(q.to_string_lossy().to_string()))).map_err(|e| fs_err("realpath", &p, e));
+    let r = crate::paths::canonical(std::path::Path::new(&p)).map(|q| Value::Str(Rc::new(q.to_string_lossy().to_string()))).map_err(|e| fs_err("realpath", &p, e));
     io_result(r)
 }
 
@@ -416,18 +416,41 @@ pub(crate) fn bi_write_bytes(_interp: &mut Interp, args: Vec<Value>) -> InterpRe
 
 /// `file_mode(path) -> Result[int, IoError]` (std.fs): the permission bits.
 pub(crate) fn bi_file_mode(_interp: &mut Interp, args: Vec<Value>) -> InterpResult<Value> {
-    use std::os::unix::fs::PermissionsExt;
     let p = path_arg(&one_arg(args, "file_mode")?, "file_mode")?;
-    io_result(std::fs::metadata(&p).map(|m| Value::Int((m.permissions().mode() & 0o7777) as i64)).map_err(|e| fs_err("stat", &p, e)))
+    io_result(std::fs::metadata(&p).and_then(|m| mode_of(&m)).map(Value::Int).map_err(|e| fs_err("stat", &p, e)))
+}
+
+#[cfg(unix)]
+fn mode_of(m: &std::fs::Metadata) -> std::io::Result<i64> {
+    use std::os::unix::fs::PermissionsExt;
+    Ok((m.permissions().mode() & 0o7777) as i64)
+}
+
+#[cfg(unix)]
+fn set_mode(path: &str, mode: i64) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode as u32))
+}
+
+/// Windows has access lists in the permission bits' place: a mode read or
+/// set here would say what is not so.
+#[cfg(windows)]
+fn mode_of(_m: &std::fs::Metadata) -> std::io::Result<i64> {
+    Err(win::unsupported_io("reading or setting a file's permission bits"))
+}
+
+#[cfg(windows)]
+fn set_mode(path: &str, _mode: i64) -> std::io::Result<()> {
+    std::fs::metadata(path)?;
+    Err(win::unsupported_io("reading or setting a file's permission bits"))
 }
 
 /// `chmod(path, mode) -> Result[none, IoError]` (std.fs).
 pub(crate) fn bi_chmod(_interp: &mut Interp, args: Vec<Value>) -> InterpResult<Value> {
-    use std::os::unix::fs::PermissionsExt;
     let [p, m] = <[Value; 2]>::try_from(args).map_err(|_| type_error("chmod() takes 2 arguments".to_string()))?;
     let path = path_arg(&p, "chmod")?;
     let Value::Int(m) = m else { return Err(type_error("chmod() mode must be int".to_string())) };
-    io_result(std::fs::set_permissions(&path, std::fs::Permissions::from_mode(m as u32)).map(|_| Value::None).map_err(|e| fs_err("chmod", &path, e)))
+    io_result(set_mode(&path, m).map(|_| Value::None).map_err(|e| fs_err("chmod", &path, e)))
 }
 
 /// `getcwd() -> str` (std.fs).
@@ -710,6 +733,7 @@ pub(crate) fn bi_file_none(_interp: &mut Interp, args: Vec<Value>) -> InterpResu
 
 /// `__file_number(f, writes)` (std.process), as runtime/std/fs.pat's: the
 /// descriptor of a file that a child reads or writes, or why it cannot.
+#[cfg(unix)]
 pub(crate) fn bi_file_number(_interp: &mut Interp, args: Vec<Value>) -> InterpResult<Value> {
     extern "C" {
         fn fcntl(fd: std::ffi::c_int, cmd: std::ffi::c_int, ...) -> std::ffi::c_int;
@@ -736,6 +760,7 @@ pub(crate) fn bi_file_number(_interp: &mut Interp, args: Vec<Value>) -> InterpRe
 }
 
 /// `__file_back(f)` (std.process), as runtime/std/fs.pat's.
+#[cfg(unix)]
 pub(crate) fn bi_file_back(_interp: &mut Interp, args: Vec<Value>) -> InterpResult<Value> {
     let Some(Value::Native(f)) = args.first() else {
         return Err(type_error("__file_back() takes a File".to_string()));
@@ -754,6 +779,7 @@ pub(crate) fn bi_file_pass(_interp: &mut Interp, _args: Vec<Value>) -> InterpRes
 /// on a pipe). The File gets the stream's descriptor under the same
 /// number, close-on-exec as every descriptor the interpreter opens, and
 /// the stream is closed, so the descriptor has one owner.
+#[cfg(unix)]
 pub(crate) fn bi_file_of(_interp: &mut Interp, args: Vec<Value>) -> InterpResult<Value> {
     use std::os::fd::FromRawFd;
     extern "C" {
@@ -798,6 +824,17 @@ pub(crate) fn bi_file_of(_interp: &mut Interp, args: Vec<Value>) -> InterpResult
     let file = unsafe { std::fs::File::from_raw_fd(fd) };
     Ok(Value::Native(Rc::new(NativeVal::File(RefCell::new(Some(FileReader::disk(file)))))))
 }
+
+/// The files std.process gives to a child or takes from one.
+#[cfg(windows)]
+pub(crate) fn bi_file_number(_interp: &mut Interp, _args: Vec<Value>) -> InterpResult<Value> {
+    Err(win::unsupported("a child process"))
+}
+
+#[cfg(windows)]
+pub(crate) use bi_file_number as bi_file_back;
+#[cfg(windows)]
+pub(crate) use bi_file_number as bi_file_of;
 
 /// `perf_counter() -> float` (std.time): seconds of a monotonic clock,
 /// from an unspecified start — only differences mean something
@@ -848,10 +885,8 @@ fn local_utc_offset(t: i64) -> i64 {
     }
 }
 
-#[cfg(not(unix))]
-fn local_utc_offset(_t: i64) -> i64 {
-    0
-}
+#[cfg(windows)]
+use win::local_utc_offset;
 
 /// `simd(x)` / `simd(xs)` with its lane count (the MIR's `__simd(x, N)`):
 /// x in every lane, or the lanes of a list of N values
@@ -2676,6 +2711,13 @@ fn err_val(e: Value) -> Value {
 }
 
 /// `f.fileno()` — the descriptor under the file (0 for `stdin()`)
+#[cfg(windows)]
+pub(crate) fn m_file_fileno(_i: &mut Interp, _recv: Value, _args: Vec<Value>) -> InterpResult<Value> {
+    Err(win::unsupported("a file's descriptor (`fileno`)"))
+}
+
+/// `f.fileno()` — the descriptor under the file (0 for `stdin()`)
+#[cfg(unix)]
 pub(crate) fn m_file_fileno(_i: &mut Interp, recv: Value, _args: Vec<Value>) -> InterpResult<Value> {
     with_file(&recv, |f| Ok(Value::Int(f.descriptor() as i64)))
 }

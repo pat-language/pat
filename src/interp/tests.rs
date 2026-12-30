@@ -90,9 +90,19 @@ fn type_function() {
     );
 }
 
+/// A file of the temporary directory, its path as a program's text can
+/// quote it: `/` between its names on Windows too.
+fn scratch_file(name: &str) -> std::path::PathBuf {
+    let path = std::env::temp_dir().join(name);
+    match cfg!(windows) {
+        true => path.to_str().unwrap().replace('\\', "/").into(),
+        false => path,
+    }
+}
+
 #[test]
 fn with_statement_writes_file() {
-    let path = std::env::temp_dir().join("pat_interp_test.txt");
+    let path = scratch_file("pat_interp_test.txt");
     let src = format!(
         "from std.fs import open\n\ndef main():\n    with var f = open(\"{}\", \"w\"):\n        f.write(\"hello\")\n    print(\"written\")\n",
         path.display()
@@ -106,7 +116,7 @@ fn with_statement_writes_file() {
 fn with_on_result_binds_ok_and_raises_err() {
     // `with` on a Result binds the Ok value; an Err raises at the `with`
     // and is catchable as the error type.
-    let path = std::env::temp_dir().join("pat_interp_test_with.txt");
+    let path = scratch_file("pat_interp_test_with.txt");
     let src = format!(
         "from std.fs import open, read_file\n\ndef main():\n    with var f = open(\"{}\", \"w\"):\n        f.write(\"hello\")\n    var r = read_file(\"{}\")\n    match r:\n        case Ok(s):\n            print(s)\n        case Err(e):\n            print(\"err\")\n    try:\n        with var g = open(\"pat_definitely_missing_xyz.txt\", \"r\"):\n            print(\"inside\")\n    except IoError as e:\n        print(\"caught\")\n",
         path.display(),
@@ -119,7 +129,7 @@ fn with_on_result_binds_ok_and_raises_err() {
 #[test]
 fn question_mark_on_result() {
     // `?` unwraps Ok and re-raises Err.
-    let path = std::env::temp_dir().join("pat_interp_test_qm.txt");
+    let path = scratch_file("pat_interp_test_qm.txt");
     let src = format!(
         "from std.fs import read_file, write_file\n\ndef main() -> Result[none, IoError]:\n    write_file(\"{}\", \"data\")?\n    var s = read_file(\"{}\")?\n    print(s)\n    return Ok(none)\n",
         path.display(),
@@ -185,7 +195,7 @@ fn case_bindings_and_file_handles_are_mutable_as_compiled() {
     let src = "class C:\n    n: int\n\n    def bump(var self) -> int:\n        self.n += 1\n        return self.n\n\ndef get() -> Result[C, ValueError]:\n    return Ok(C(1))\n\ndef main():\n    match get():\n        case Ok(c):\n            print(c.bump())\n        case Err(e):\n            print(e)\n";
     assert_eq!(run(src).unwrap(), "2\n");
     // a File's write and close take a shared receiver (runtime/std/fs.pat)
-    let path = std::env::temp_dir().join(format!("pat_interp_file_{}.txt", std::process::id()));
+    let path = scratch_file(&format!("pat_interp_file_{}.txt", std::process::id()));
     let src = format!("def main() throws IoError:\n    f = open(\"{}\", \"w\")?\n    f.write(\"x\")?\n    f.close()\n    print(read_file(\"{}\")?)\n", path.display(), path.display());
     assert_eq!(run(&src).unwrap(), "x\n");
     let _ = std::fs::remove_file(&path);
@@ -523,7 +533,7 @@ fn mir_drop_reaches_what_an_arc_or_rc_holds() {
 #[test]
 fn mir_with_binds_ok_and_raises_err() {
     // `with` on a Result binds the Ok value; an Err raises at the `with`
-    let path = std::env::temp_dir().join("pat_mir_test_with.txt");
+    let path = scratch_file("pat_mir_test_with.txt");
     let src = format!(
         "from std.fs import open, read_file\n\ndef main():\n    with var f = open(\"{}\", \"w\"):\n        f.write(\"hello\")\n    with var s = read_file(\"{}\"):\n        print(s)\n",
         path.display(),
@@ -539,7 +549,7 @@ fn mir_with_binds_ok_and_raises_err() {
 #[test]
 fn mir_question_mark_on_result() {
     // `?` unwraps Ok and re-raises Err.
-    let path = std::env::temp_dir().join("pat_mir_test_qm.txt");
+    let path = scratch_file("pat_mir_test_qm.txt");
     let src = format!(
         "from std.fs import read_file, write_file\n\ndef main() -> Result[none, IoError]:\n    write_file(\"{}\", \"data\")?\n    var s = read_file(\"{}\")?\n    print(s)\n    return Ok(none)\n",
         path.display(),

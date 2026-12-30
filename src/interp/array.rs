@@ -657,6 +657,7 @@ pub(crate) fn method(name: &str) -> Option<NativeMethod> {
 
 // ----- matmul: BLAS where the process has one, else the loops -----
 
+#[cfg(unix)]
 extern "C" {
     fn dlsym(handle: *mut c_void, name: *const c_char) -> *mut c_void;
     fn dlopen(path: *const c_char, mode: c_int) -> *mut c_void;
@@ -664,15 +665,22 @@ extern "C" {
 
 #[cfg(target_os = "macos")]
 const RTLD_DEFAULT: *mut c_void = -2isize as *mut c_void;
-#[cfg(not(target_os = "macos"))]
+#[cfg(all(unix, not(target_os = "macos")))]
 const RTLD_DEFAULT: *mut c_void = std::ptr::null_mut();
 #[cfg(target_os = "macos")]
 const RTLD_NOW_GLOBAL: c_int = 2 | 8;
-#[cfg(not(target_os = "macos"))]
+#[cfg(all(unix, not(target_os = "macos")))]
 const RTLD_NOW_GLOBAL: c_int = 2 | 0x100;
+
+/// Windows has no BLAS of its own: the loops.
+#[cfg(windows)]
+fn blas_symbol(_name: &str) -> *mut c_void {
+    std::ptr::null_mut()
+}
 
 /// cblas_dgemm / cblas_sgemm: in the process, else from the system's
 /// BLAS (the runtime looks in the same places).
+#[cfg(unix)]
 fn blas_symbol(name: &str) -> *mut c_void {
     let c = std::ffi::CString::new(name).unwrap();
     let f = unsafe { dlsym(RTLD_DEFAULT, c.as_ptr()) };

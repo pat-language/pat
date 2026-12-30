@@ -20,6 +20,11 @@ use corosensei::{Coroutine, CoroutineResult, Yielder};
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
+#[cfg(unix)]
+use std::os::unix::net::{UnixListener, UnixStream};
+#[cfg(windows)]
+use win::unix_net::{UnixListener, UnixStream};
+
 /// A coroutine's stack: the interpreter recurses deeply (virtual memory,
 /// committed as it is touched).
 const CORO_STACK_SIZE: usize = 16 << 20;
@@ -127,8 +132,8 @@ pub enum AioFuture {
 pub enum Sock {
     Listener(std::net::TcpListener),
     Conn(std::net::TcpStream),
-    UnixListener(std::os::unix::net::UnixListener),
-    UnixConn(std::os::unix::net::UnixStream),
+    UnixListener(UnixListener),
+    UnixConn(UnixStream),
     Closed(bool),
 }
 
@@ -481,7 +486,7 @@ impl Interp {
                 let s = tcp_connect(host, *port)?;
                 Ok(sock_value(Sock::Conn(s)))
             }
-            AioFuture::ConnectUnix(path) => match std::os::unix::net::UnixStream::connect(path) {
+            AioFuture::ConnectUnix(path) => match UnixStream::connect(path) {
                 Ok(s) => {
                     s.set_nonblocking(true).ok();
                     Ok(sock_value(Sock::UnixConn(s)))
@@ -598,9 +603,9 @@ fn port_of(p: i64) -> Option<u16> {
 }
 
 /// The error of a port out of 0..=65535: EINVAL's text, as the compiled
-/// modes give it.
+/// modes give it (WSAEINVAL's on Windows).
 fn invalid_port() -> std::io::Error {
-    std::io::Error::from_raw_os_error(22)
+    std::io::Error::from_raw_os_error(if cfg!(windows) { 10022 } else { 22 })
 }
 
 /// A connected, non-blocking stream to host:port.
@@ -668,7 +673,7 @@ pub(crate) fn bi_listen_unix(_interp: &mut Interp, args: Vec<Value>) -> InterpRe
         return Ok(enum_val("Result", "Err", vec![exception("IoError", &text)]));
     }
     let bound = match mode {
-        None => std::os::unix::net::UnixListener::bind(p.as_str()),
+        None => UnixListener::bind(p.as_str()),
         Some(m) => listen_unix_mode(p.as_str(), m),
     };
     match bound {
@@ -686,7 +691,8 @@ pub(crate) fn bi_listen_unix(_interp: &mut Interp, args: Vec<Value>) -> InterpRe
 /// (0700) directory beside the path, given the mode there, then linked
 /// into place (an existing path refused, as bind refuses it) and its
 /// temporary name removed. The process's umask is left alone.
-fn listen_unix_mode(path: &str, mode: i64) -> std::io::Result<std::os::unix::net::UnixListener> {
+#[cfg(unix)]
+fn listen_unix_mode(path: &str, mode: i64) -> std::io::Result<UnixListener> {
     use std::os::unix::fs::PermissionsExt;
     extern "C" {
         fn mkdtemp(template: *mut std::ffi::c_char) -> *mut std::ffi::c_char;
@@ -713,7 +719,7 @@ fn listen_unix_mode(path: &str, mode: i64) -> std::io::Result<std::os::unix::net
     let dir = String::from_utf8(t).expect("the template's bytes");
     let tmp = format!("{}/s", dir);
     let result = (|| {
-        let l = std::os::unix::net::UnixListener::bind(&tmp)?;
+        let l = UnixListener::bind(&tmp)?;
         std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode((mode & 0o7777) as u32))?;
         match std::fs::hard_link(&tmp, path) {
             Ok(()) => Ok(l),
@@ -734,6 +740,11 @@ fn listen_unix_mode(path: &str, mode: i64) -> std::io::Result<std::os::unix::net
     result
 }
 
+#[cfg(windows)]
+fn listen_unix_mode(path: &str, _mode: i64) -> std::io::Result<UnixListener> {
+    UnixListener::bind(path)
+}
+
 /// `__sock_wait_for(fd, write, seconds) -> int` (std.net's TLS,
 /// runtime/std/tls.pat): the running coroutine waits its turn among the
 /// socket waiters (they retry, as this executor's sockets do), then 0;
@@ -752,6 +763,15 @@ pub(crate) fn bi_sock_wait_for(interp: &mut Interp, args: Vec<Value>) -> InterpR
 /// `__net_take_fd(c) -> int` (std.net's `tls_upgrade`): the
 /// connection's descriptor, which the Conn no longer holds (it is
 /// closed for the program); -1 for a closed one.
+#[cfg(windows)]
+pub(crate) fn bi_net_take_fd(_interp: &mut Interp, _args: Vec<Value>) -> InterpResult<Value> {
+    Err(win::unsupported("std.net's TLS"))
+}
+
+/// `__net_take_fd(c) -> int` (std.net's `tls_upgrade`): the
+/// connection's descriptor, which the Conn no longer holds (it is
+/// closed for the program); -1 for a closed one.
+#[cfg(unix)]
 pub(crate) fn bi_net_take_fd(_interp: &mut Interp, args: Vec<Value>) -> InterpResult<Value> {
     use std::os::fd::IntoRawFd;
     match one_arg(args, "__net_take_fd")? {
@@ -882,15 +902,14 @@ fn m_sock_close(_i: &mut Interp, recv: Value, _args: Vec<Value>) -> InterpResult
 /// domain socket's peer (getpeereid; SO_PEERCRED on Linux), an IoError
 /// for a TCP connection.
 fn m_sock_peer_uid(_i: &mut Interp, recv: Value, _args: Vec<Value>) -> InterpResult<Value> {
-    use std::os::fd::AsRawFd;
     let rc = sock_rc(&recv);
     let NativeVal::Socket(s, _) = rc.as_ref() else { unreachable!() };
-    let fd = match &*s.borrow() {
-        Sock::UnixConn(c) => c.as_raw_fd(),
+    let uid = match &*s.borrow() {
+        Sock::UnixConn(c) => peer_uid(c),
         Sock::Conn(_) => return Ok(enum_val("Result", "Err", vec![exception("IoError", "peer_uid: not a Unix domain socket")])),
         _ => return Err(closed("peer_uid: the connection is closed")),
     };
-    match peer_uid(fd) {
+    match uid {
         Ok(uid) => Ok(enum_val("Result", "Ok", vec![Value::Int(uid as i64)])),
         Err(e) => Ok(enum_val("Result", "Err", vec![exception("IoError", &format!("peer_uid: {}", e))])),
     }
@@ -925,7 +944,8 @@ fn sock_addr(recv: &Value, peer: bool) -> InterpResult<Value> {
 
 /// The user id of a Unix domain socket's peer.
 #[cfg(target_os = "linux")]
-fn peer_uid(fd: i32) -> std::io::Result<u32> {
+fn peer_uid(c: &UnixStream) -> std::io::Result<u32> {
+    use std::os::fd::AsRawFd;
     #[repr(C)]
     struct Ucred {
         pid: i32,
@@ -940,21 +960,28 @@ fn peer_uid(fd: i32) -> std::io::Result<u32> {
     let mut cr = Ucred { pid: 0, uid: 0, gid: 0 };
     let mut len = std::mem::size_of::<Ucred>() as u32;
     // SAFETY: cr is a struct ucred and len its size
-    if unsafe { getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &mut cr as *mut Ucred as *mut std::ffi::c_void, &mut len) } < 0 {
+    if unsafe { getsockopt(c.as_raw_fd(), SOL_SOCKET, SO_PEERCRED, &mut cr as *mut Ucred as *mut std::ffi::c_void, &mut len) } < 0 {
         return Err(std::io::Error::last_os_error());
     }
     Ok(cr.uid)
 }
 
 /// The user id of a Unix domain socket's peer.
-#[cfg(not(target_os = "linux"))]
-fn peer_uid(fd: i32) -> std::io::Result<u32> {
+#[cfg(windows)]
+fn peer_uid(c: &UnixStream) -> std::io::Result<u32> {
+    match *c {}
+}
+
+/// The user id of a Unix domain socket's peer.
+#[cfg(all(unix, not(target_os = "linux")))]
+fn peer_uid(c: &UnixStream) -> std::io::Result<u32> {
+    use std::os::fd::AsRawFd;
     extern "C" {
         fn getpeereid(fd: i32, uid: *mut u32, gid: *mut u32) -> i32;
     }
     let (mut uid, mut gid) = (0u32, 0u32);
     // SAFETY: two out-parameters
-    if unsafe { getpeereid(fd, &mut uid, &mut gid) } < 0 {
+    if unsafe { getpeereid(c.as_raw_fd(), &mut uid, &mut gid) } < 0 {
         return Err(std::io::Error::last_os_error());
     }
     Ok(uid)

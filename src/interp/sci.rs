@@ -1,6 +1,7 @@
 //! std.csv, std.re and std.gzip in the interpreter: the same algorithms
 //! as the runtime's (runtime/c/platform.c), over the same system libraries
-//! (the C library's POSIX regex, zlib).
+//! (the C library's POSIX regex, zlib; on Windows, which has neither,
+//! musl's TRE and zlib as vendored, linked by build.rs).
 
 use super::builtins::{bi_read_file, bi_write_file};
 use super::*;
@@ -202,10 +203,11 @@ struct RegMatch {
 
 #[cfg(target_os = "macos")]
 const LC_CTYPE: c_int = 2;
-#[cfg(not(target_os = "macos"))]
+#[cfg(all(unix, not(target_os = "macos")))]
 const LC_CTYPE: c_int = 0;
 
 extern "C" {
+    #[cfg(unix)]
     fn setlocale(category: c_int, locale: *const c_char) -> *mut c_char;
     fn regcomp(re: *mut c_void, pattern: *const c_char, flags: c_int) -> c_int;
     fn regexec(re: *const c_void, s: *const c_char, nmatch: usize, m: *mut RegMatch, eflags: c_int) -> c_int;
@@ -320,6 +322,7 @@ fn cstring(s: &str) -> InterpResult<std::ffi::CString> {
 
 /// regcomp reads the pattern and the text by LC_CTYPE: a UTF-8 locale
 /// makes a character, not a byte, the unit (as the runtime does).
+#[cfg(unix)]
 fn utf8_locale() {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| {
@@ -329,6 +332,50 @@ fn utf8_locale() {
             }
         }
     });
+}
+
+/// TRE's characters on Windows are UTF-8 text's already
+/// (runtime/c/tre/chars.c); their classes are given to it here.
+#[cfg(windows)]
+fn utf8_locale() {
+    extern "C" {
+        fn pat_tre_classes(is: extern "C" fn(u32, i32) -> c_int, other: extern "C" fn(u32, i32) -> u32);
+    }
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| unsafe { pat_tre_classes(tre_is_class, tre_other_case) });
+}
+
+/// Whether a character is in a class of POSIX, by its number in
+/// runtime/c/tre/chars.c, as a UTF-8 locale of macOS or Linux has them.
+#[cfg(windows)]
+extern "C" fn tre_is_class(c: u32, class: i32) -> c_int {
+    let Some(c) = char::from_u32(c) else { return 0 };
+    // (a no-break space is a graphic character to C)
+    let space = c.is_whitespace() && !matches!(c, '\u{85}' | '\u{a0}' | '\u{2007}' | '\u{202f}');
+    let printed = !c.is_control() && !matches!(c, '\u{2028}' | '\u{2029}');
+    let is = match class {
+        1 => c.is_alphanumeric(),
+        2 => c.is_alphabetic(),
+        3 => c == '\t' || (space && printed),
+        4 => !printed,
+        5 => c.is_ascii_digit(),
+        6 => printed && !space,
+        7 => c.is_lowercase(),
+        8 => printed,
+        9 => printed && !space && !c.is_alphanumeric(),
+        10 => space,
+        11 => c.is_uppercase(),
+        12 => c.is_ascii_hexdigit(),
+        _ => false,
+    };
+    is as c_int
+}
+
+#[cfg(windows)]
+extern "C" fn tre_other_case(c: u32, upper: i32) -> u32 {
+    let Some(ch) = char::from_u32(c) else { return c };
+    let one = |mut it: Box<dyn Iterator<Item = char>>| it.next().filter(|_| it.next().is_none());
+    one(if upper != 0 { Box::new(ch.to_uppercase()) } else { Box::new(ch.to_lowercase()) }).map_or(c, |o| o as u32)
 }
 
 /// The first character class name of a pattern (`[:alpha:]` inside a
@@ -620,7 +667,10 @@ pub(crate) fn regex_method(name: &str) -> Option<NativeMethod> {
 // ----- std.gzip: gzip and BGZF over zlib -----
 
 extern "C" {
+    #[cfg(unix)]
     fn gzopen(path: *const c_char, mode: *const c_char) -> *mut c_void;
+    #[cfg(windows)]
+    fn gzdopen(fd: c_int, mode: *const c_char) -> *mut c_void;
     fn gzread(f: *mut c_void, buf: *mut c_void, len: c_uint) -> c_int;
     fn gzwrite(f: *mut c_void, buf: *const c_void, len: c_uint) -> c_int;
     fn gzclose(f: *mut c_void) -> c_int;
@@ -762,11 +812,21 @@ pub(crate) fn bi_gz_open(_i: &mut Interp, args: Vec<Value>) -> InterpResult<Valu
     if let Some(text) = super::builtins::nul_err("cannot open", &path) {
         return Ok(err("IoError", &text));
     }
-    let p = cstring(&path)?;
     let gz = match mode.as_str() {
         "r" | "w" => {
             let m = cstring(if mode.as_str() == "r" { "rb" } else { "wb" })?;
-            let g = unsafe { gzopen(p.as_ptr(), m.as_ptr()) };
+            #[cfg(unix)]
+            let g = unsafe { gzopen(cstring(&path)?.as_ptr(), m.as_ptr()) };
+            // zlib's own opening there would keep an open file from being
+            // removed, which every other file of the interpreter allows
+            #[cfg(windows)]
+            let g = {
+                let f = if mode.as_str() == "r" { std::fs::File::open(path.as_str()) } else { std::fs::File::create(path.as_str()) };
+                match win::descriptor(f) {
+                    fd if fd < 0 => std::ptr::null_mut(),
+                    fd => unsafe { gzdopen(fd, m.as_ptr()) },
+                }
+            };
             if g.is_null() {
                 None
             } else if mode.as_str() == "r" {

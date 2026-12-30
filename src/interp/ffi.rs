@@ -4,7 +4,8 @@
 //! classes.
 //!
 //! The shim relies on the calling conventions pat targets (AArch64 AAPCS,
-//! x86-64 System V): integer-class arguments (int, bool, str, ptr) and
+//! x86-64 System V; Windows's, where a register goes with an argument's
+//! place, has its own in win.rs): integer-class arguments (int, bool, str, ptr) and
 //! floating-point arguments go to separate register files in order, so a
 //! C function `(int64_t, double, int64_t)` receives the same registers as
 //! `(int64_t, int64_t, double)` — every signature with up to 6 integer
@@ -17,10 +18,14 @@
 use super::*;
 use crate::ast::{ffi_kind_of, ExternFn, FfiKind};
 use std::ffi::{CStr, CString};
-use std::os::raw::{c_char, c_int, c_void};
+#[cfg(unix)]
+use std::os::raw::c_int;
+use std::os::raw::{c_char, c_void};
 
 extern "C" {
+    #[cfg(unix)]
     fn dlopen(filename: *const c_char, flag: c_int) -> *mut c_void;
+    #[cfg(unix)]
     fn dlsym(handle: *mut c_void, symbol: *const c_char) -> *mut c_void;
     fn free(p: *mut c_void);
 }
@@ -30,18 +35,20 @@ extern "C" {
 /// own dependencies).
 #[cfg(target_os = "macos")]
 const RTLD_DEFAULT: *mut c_void = -2isize as *mut c_void;
-#[cfg(not(target_os = "macos"))]
+#[cfg(all(unix, not(target_os = "macos")))]
 const RTLD_DEFAULT: *mut c_void = std::ptr::null_mut();
 
+#[cfg(unix)]
 const RTLD_NOW: c_int = 2;
 /// a loaded library's symbols visible to later lookups (the value
 /// differs between the systems' headers)
 #[cfg(target_os = "macos")]
 const RTLD_GLOBAL: c_int = 8;
-#[cfg(not(target_os = "macos"))]
+#[cfg(all(unix, not(target_os = "macos")))]
 const RTLD_GLOBAL: c_int = 0x100;
 
 /// dlopen a shared library; its handle, or None.
+#[cfg(unix)]
 pub fn load_library(path: &str) -> Option<usize> {
     let c = CString::new(path).ok()?;
     let h = unsafe { dlopen(c.as_ptr(), RTLD_NOW | RTLD_GLOBAL) };
@@ -52,14 +59,25 @@ pub fn load_library(path: &str) -> Option<usize> {
     }
 }
 
+#[cfg(windows)]
+pub fn load_library(path: &str) -> Option<usize> {
+    win::load_library(path)
+}
+
 /// Is an extern function's C symbol available in the process (libc,
 /// libm, a library loaded with `pat run --link`)?
 pub fn process_has_symbol(name: &str) -> bool {
-    let Ok(c) = CString::new(crate::codegen::extern_symbol(name)) else { return false };
-    unsafe { !dlsym(RTLD_DEFAULT, c.as_ptr()).is_null() }
+    symbol_address(crate::codegen::extern_symbol(name)) != 0
 }
 
 /// A C symbol's address in the process (0: none).
+#[cfg(windows)]
+pub fn symbol_address(name: &str) -> usize {
+    win::symbol(name)
+}
+
+/// A C symbol's address in the process (0: none).
+#[cfg(unix)]
 pub fn symbol_address(name: &str) -> usize {
     let Ok(c) = CString::new(name) else { return 0 };
     unsafe { dlsym(RTLD_DEFAULT, c.as_ptr()) as usize }
@@ -76,6 +94,11 @@ fn narrow(v: i64, bits: u8, signed: bool) -> i64 {
 }
 
 /// dlsym in a loaded library.
+#[cfg(windows)]
+pub(crate) use win::symbol_in;
+
+/// dlsym in a loaded library.
+#[cfg(unix)]
 pub(crate) fn symbol_in(handle: usize, name: &str) -> Option<usize> {
     let c = CString::new(name).ok()?;
     let p = unsafe { dlsym(handle as *mut c_void, c.as_ptr()) } as usize;
@@ -91,6 +114,7 @@ pub(crate) fn extern_at(name: &str, addr: usize, params: Vec<FfiKind>, ret: FfiK
     ExternFnVal { name: name.to_string(), params, ret, ret_num: None, ret_elem: None, addr }
 }
 
+#[cfg(unix)]
 extern "C" {
     fn fclose(f: *mut c_void) -> c_int;
     fn fflush(f: *mut c_void) -> c_int;
@@ -101,8 +125,10 @@ extern "C" {
 /// pat_files_settle, pat_fclose, pat_fopen and pat_fdopen
 /// (runtime/c/platform.c) take one lock;
 /// the stand-ins take this one.
+#[cfg(unix)]
 static STREAMS: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+#[cfg(unix)]
 extern "C" fn stand_in_files_settle() {
     let _g = STREAMS.lock();
     unsafe {
@@ -110,16 +136,19 @@ extern "C" fn stand_in_files_settle() {
     }
 }
 
+#[cfg(unix)]
 extern "C" fn stand_in_fclose(f: *mut c_void) -> c_int {
     let _g = STREAMS.lock();
     unsafe { fclose(f) }
 }
 
+#[cfg(unix)]
 extern "C" fn stand_in_fopen(path: *const c_char, mode: *const c_char) -> *mut c_void {
     let _g = STREAMS.lock();
     unsafe { fopen(path, mode) }
 }
 
+#[cfg(unix)]
 extern "C" fn stand_in_fdopen(fd: c_int, mode: *const c_char) -> *mut c_void {
     let _g = STREAMS.lock();
     unsafe { fdopen(fd, mode) }
@@ -128,6 +157,7 @@ extern "C" fn stand_in_fdopen(fd: c_int, mode: *const c_char) -> *mut c_void {
 /// The address of a stand-in for a runtime function std modules call,
 /// in a process without the C runtime (the library's unit tests run std
 /// modules in the interpreter); 0 for any other name.
+#[cfg(unix)]
 fn runtime_stand_in(sym: &str) -> usize {
     match sym {
         "pat_files_settle" => stand_in_files_settle as usize,
@@ -143,6 +173,7 @@ fn runtime_stand_in(sym: &str) -> usize {
 ///
 /// # Safety
 /// `f` is such a stream, open.
+#[cfg(unix)]
 pub(crate) unsafe fn stream_close(f: *mut c_void) {
     let addr = match dlsym(RTLD_DEFAULT, c"pat_fclose".as_ptr()) as usize {
         0 => runtime_stand_in("pat_fclose"),
@@ -173,12 +204,22 @@ pub(crate) fn resolve(f: &ExternFn) -> InterpResult<Value> {
             f.name
         )));
     }
-    let cname = CString::new(crate::codegen::extern_symbol(&f.name)).map_err(|_| type_error("bad extern name".to_string()))?;
-    let mut addr = unsafe { dlsym(RTLD_DEFAULT, cname.as_ptr()) as usize };
-    if addr == 0 {
-        addr = runtime_stand_in(cname.to_str().unwrap_or(""));
-    }
-    if addr == 0 {
+    let symbol = crate::codegen::extern_symbol(&f.name);
+    // the stand-ins first on Windows: some are for C functions its library
+    // has, over names in another encoding
+    #[cfg(windows)]
+    let addr = match f.name.contains("__c_") {
+        true => Some(win::stand_in(symbol)).filter(|&a| a != 0).unwrap_or_else(|| win::symbol(symbol)),
+        false => win::symbol(symbol),
+    };
+    #[cfg(unix)]
+    let addr = match symbol_address(symbol) {
+        0 => runtime_stand_in(symbol),
+        at => at,
+    };
+    // (a runtime function without a stand-in on Windows: `call` says what is
+    // not supported, in a program that comes to it)
+    if addr == 0 && !(cfg!(windows) && f.name.contains("__c_")) {
         return Err(Signal::Panic(exception(
             "RuntimeError",
             &format!("extern function `{}` not found (load its library with `pat run --link <lib>`)", f.name),
@@ -228,6 +269,10 @@ pub(crate) fn call(f: &ExternFnVal, args: Vec<Value>) -> InterpResult<Value> {
     if args.len() != f.params.len() {
         return Err(type_error(format!("{}() takes {} arguments", f.name, f.params.len())));
     }
+    #[cfg(windows)]
+    if f.addr == 0 {
+        return Err(win::unsupported(&win::feature_of(crate::codegen::extern_symbol(&f.name))));
+    }
     let mut ints: Vec<i64> = Vec::new();
     let mut floats: Vec<f64> = Vec::new();
     let mut keep: Vec<CString> = Vec::new();
@@ -274,7 +319,22 @@ pub(crate) fn call(f: &ExternFnVal, args: Vec<Value>) -> InterpResult<Value> {
     if ints.len() > 6 || floats.len() > 4 {
         return Err(type_error(format!("{}(): the interpreter calls C with up to 6 integer-class and 4 float arguments", f.name)));
     }
+    #[cfg(unix)]
     let raw = dispatch(f.addr, &ints, &floats, float_ret);
+    #[cfg(windows)]
+    let raw = {
+        // back in the declaration's order
+        let (mut ints, mut floats) = (ints.iter(), floats.iter());
+        let slot = |k: &FfiKind| match k {
+            FfiKind::Float | FfiKind::Float32 => (floats.next().map_or(0, |x| x.to_bits()), true),
+            _ => (ints.next().map_or(0, |i| *i as u64), false),
+        };
+        let slots: Vec<(u64, bool)> = f.params.iter().map(slot).collect();
+        match win::dispatch(f.addr, &slots, float_ret) {
+            (_, x) if float_ret => Raw::F(x),
+            (i, _) => Raw::I(i as i64),
+        }
+    };
     drop(keep);
     Ok(match (f.ret, raw) {
         (FfiKind::Int, Raw::I(i)) => match f.ret_num {
@@ -311,6 +371,7 @@ pub(crate) fn free_ptr(addr: usize) {
 }
 
 /// The register-shaped call: integers first, then floats.
+#[cfg(unix)]
 fn dispatch(addr: usize, ints: &[i64], floats: &[f64], float_ret: bool) -> Raw {
     match (ints.len(), floats.len()) {
         (0, 0) => {

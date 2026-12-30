@@ -35,6 +35,8 @@ mod builtins;
 pub mod ffi;
 mod pyembed;
 mod sci;
+#[cfg(windows)]
+pub mod win;
 mod array;
 mod expr;
 mod gen;
@@ -359,6 +361,17 @@ impl Source {
         done
     }
 
+    #[cfg(windows)]
+    fn end(&self) -> std::io::Result<()> {
+        use std::os::windows::io::AsRawHandle;
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn CloseHandle(h: *mut std::ffi::c_void) -> std::ffi::c_int;
+        }
+        if unsafe { CloseHandle(self.0.as_raw_handle()) } != 0 { Ok(()) } else { Err(std::io::Error::last_os_error()) }
+    }
+
+    #[cfg(unix)]
     fn end(&self) -> std::io::Result<()> {
         use std::os::unix::io::AsRawFd;
         extern "C" {
@@ -431,12 +444,14 @@ fn read_held_until(held: &mut Vec<u8>, buf: &mut Vec<u8>, delim: u8, read: impl 
 /// A read of standard input, given its `held`. Rust gives a descriptor 0 that is not
 /// open for reading as empty: a read of no byte tells it from the end.
 fn read_stdin(read: impl FnOnce(&mut std::io::StdinLock, &mut Vec<u8>) -> std::io::Result<usize>) -> std::io::Result<usize> {
+    #[cfg(unix)]
     extern "C" {
         #[link_name = "read"]
         fn read_fd(fd: std::ffi::c_int, to: *mut u8, n: usize) -> isize;
     }
     let mut held = STDIN_HELD.lock().unwrap_or_else(|e| e.into_inner());
     let n = read(&mut std::io::stdin().lock(), &mut held)?;
+    #[cfg(unix)]
     if n == 0 && unsafe { read_fd(0, [0u8; 1].as_mut_ptr(), 0) } < 0 {
         return Err(std::io::Error::last_os_error());
     }
@@ -486,6 +501,7 @@ impl FileReader {
     /// Move the descriptor back over the bytes read ahead, which are
     /// dropped: the next reader, whichever program it is, has them. A pipe
     /// or a terminal keeps them here. 0, or the errno.
+    #[cfg(unix)]
     pub fn go_back(&mut self) -> i64 {
         use std::io::{BufRead, Seek};
         use std::os::unix::fs::FileTypeExt;
@@ -518,6 +534,7 @@ impl FileReader {
     }
 
     /// The descriptor (0 for standard input).
+    #[cfg(unix)]
     pub fn descriptor(&self) -> i32 {
         use std::os::unix::io::AsRawFd;
         match self {
