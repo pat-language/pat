@@ -8,7 +8,7 @@
 #include "platform.h"
 #include "context.h"
 
-#if !defined(__wasi__) && !defined(RTLD_DEFAULT)
+#if defined(PAT_POSIX) && !defined(RTLD_DEFAULT)
 /* glibc before 2.34 declares it only under _GNU_SOURCE (its value there) */
 #define RTLD_DEFAULT ((void *)0)
 #endif
@@ -293,6 +293,8 @@ static Writer *g_writers;
 
 #if defined(__APPLE__) || defined(__FreeBSD__)
 #define DROP_BUFFER(f) ((void)fpurge(f))
+#elif defined(_WIN32)
+#define DROP_BUFFER(f) pat_win_drop(f)
 #else
 #include <stdio_ext.h>
 #define DROP_BUFFER(f) __fpurge(f)
@@ -334,6 +336,7 @@ void pat_files_settle(void) {
 int64_t pat_stream_number(void *f) { return fileno((FILE *)f); }
 int64_t pat_stream_room(void) { return 65536; }
 
+#ifndef _WIN32
 /* Whether a child can read a stream's file, or write it: 0, -3 when it is
  * open the other way, -2 when its descriptor is closed. */
 int64_t pat_stream_can(void *f, int64_t writes) {
@@ -342,6 +345,7 @@ int64_t pat_stream_can(void *f, int64_t writes) {
     how &= O_ACCMODE;
     return how == O_RDWR || how == (writes ? O_WRONLY : O_RDONLY) ? 0 : -3;
 }
+#endif
 
 /* Move a file that is read back by n bytes: 0, -1 for one that cannot go
  * back (a pipe, a socket, a terminal: macOS moves a terminal's position,
@@ -458,7 +462,7 @@ int32_t pat_fclose(void *f) {
 #ifdef __wasi__
 void *pat_stack_map(size_t bytes) { return malloc(bytes); }
 void pat_stack_unmap(void *stack, size_t bytes) { (void)bytes, free(stack); }
-#else
+#elif !defined(_WIN32) /* (win.c has Windows's) */
 void *pat_stack_map(size_t bytes) {
     void *stack = mmap(NULL, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
     if (stack == MAP_FAILED) return NULL;
@@ -883,6 +887,9 @@ static void pool_quiet_check(void) {
  * up (pool_wait_begin) wakes both. */
 static void *pool_worker(void *arg) {
     int temporary = arg != NULL;
+#ifdef _WIN32
+    pat_win_thread();
+#endif
 #if !defined(PAT_ONE_THREAD) && !(defined(PAT_LIB) && !defined(PAT_JIT))
     t_pool_thread = 1;
 #endif
@@ -1641,7 +1648,7 @@ static void aio_wait_fd2(int fd, int events, int fd2) {
 
 static void aio_wait_fd(int fd, int events) { aio_wait_fd2(fd, events, -1); }
 
-#ifndef __wasi__
+#ifdef PAT_POSIX
 /* wait until a socket is ready or `seconds` have passed (no limit when
  * negative): 1 when it is ready, 0 when the time ran out. In an
  * executor, the coroutine waits on both (paired waiters: the first to
@@ -1868,7 +1875,7 @@ void pat_future_detach(void *fut) {
     ((Coro *)(intptr_t)((Obj *)fd->args[0].p)->u.i)->detached = 1;
 }
 
-#ifndef __wasi__
+#ifdef PAT_POSIX
 #include <sys/stat.h>
 /* ----- std.net's platform layer (runtime/std/net.pat has the rest) -----
  * What differs between C libraries: resolving a host and opening a
@@ -2137,7 +2144,7 @@ int64_t pat_sock_addr(int64_t fd, int64_t peer, uint8_t *buf) {
 /* std.process's getuid(): the real user id of this process */
 int64_t pat_getuid(void) { return (int64_t)getuid(); }
 
-#endif /* !__wasi__: std.net */
+#endif /* PAT_POSIX: std.net */
 
 /* spawn: the work (a trampoline + its arguments — a lifted `__spawnN`
  * function over the captured variables, or an async function) runs on
@@ -2670,7 +2677,7 @@ static int64_t extents_text(const ArrayData *ad, const char *sep, int keep, char
     return (int64_t)at;
 }
 
-#ifndef __wasi__
+#ifdef PAT_POSIX
 
 /* ----- std.python: embedding libpython (loaded at run time) -----
  * libpython is dlopen'ed on the first call — from PAT_LIBPYTHON, else
@@ -3011,7 +3018,7 @@ void *pat_py_eval_array(void *expr, void *kind_box, void *rank_box) {
     return pat_result_ok(pat_array_extern(kind, rank, shape, b->buf, 1, py_buffer_release, b));
 }
 
-#endif /* __wasi__ */
+#endif /* PAT_POSIX: std.python */
 
 /* ----- std.args (argv) ----- */
 
@@ -3067,6 +3074,8 @@ void *pat_local_utc_offset(void *t) {
 #ifdef __wasi__
     (void)t;
     return pat_box_int(0);
+#elif defined(_WIN32)
+    return pat_box_int(pat_win_utc_offset(pat_unbox_int(t)));
 #else
     time_t tt = (time_t)pat_unbox_int(t);
     struct tm tm;
@@ -3241,7 +3250,7 @@ typedef void (*GemmS)(int, int, int, int, int, int, float, const float *, int, c
 /* cblas_dgemm / cblas_sgemm: in the process, else from the system's
  * BLAS (Accelerate on macOS, OpenBLAS or the reference CBLAS on Linux) */
 static void *blas_symbol(const char *name) {
-#ifdef __wasi__
+#ifndef PAT_POSIX
     (void)name;
     return NULL;
 #else
@@ -3639,7 +3648,7 @@ static FILE *npy_open(const char *p, char kind, int64_t rank, int64_t *shape, si
     /* the bytes after the header's length: the header, then the data
      * (unknown on a stream that does not seek: its reads tell) */
     size_t left = SIZE_MAX;
-    long start = ftell(f), end = -1;
+    int64_t start = ftell(f), end = -1;
     if (start >= 0 && fseek(f, 0, SEEK_END) == 0) {
         end = ftell(f);
         if (fseek(f, start, SEEK_SET) != 0) { pat_fclose(f); *err = npy_err(p, "cannot read"); return NULL; }
@@ -3755,9 +3764,9 @@ void *pat_map_npy(void *path, void *kind_box, void *rank_box) {
     /* npy_open checks the elements' bytes against the file's */
     FILE *f = npy_open(p, kind, rank, shape, &bytes, &err);
     if (!f) return err;
-    long start = ftell(f);
+    int64_t start = ftell(f);
     fseek(f, 0, SEEK_END);
-    long end = ftell(f);
+    int64_t end = ftell(f);
     if (start < 0 || end < start || (size_t)(end - start) < bytes) {
         pat_fclose(f);
         return npy_err(p, "truncated data");
@@ -3885,6 +3894,9 @@ static int pat_run_program(int argc, char **argv, Word (*mainf)(void), int64_t t
  * argv[0] is the script path (excluded from argv(), like an executable's
  * own path) */
 int pat_jit_run(void (*init)(void), Word (*mainf)(void), int64_t throws, int argc, char **argv) {
+#ifdef _WIN32
+    pat_win_start();
+#endif
     g_jit_init = init;
     return pat_run_program(argc, argv, mainf, throws);
 }
@@ -3903,10 +3915,18 @@ void pat_set_test_case(int64_t n) { g_test_case = n; }
  * pat_interrupted, a panic. SIGINT between snippets is ignored. */
 volatile int32_t pat_interrupt_flag = 0;
 static volatile sig_atomic_t g_snippet_running = 0;
+#ifdef _WIN32
+/* (between snippets, Ctrl-C ends the session) */
+static int pat_on_interrupt(void) {
+    if (g_snippet_running) pat_interrupt_flag = 1;
+    return g_snippet_running;
+}
+#else
 static void pat_on_sigint(int sig) {
     (void)sig;
     if (g_snippet_running) pat_interrupt_flag = 1;
 }
+#endif
 void pat_interrupted(void) {
     pat_interrupt_flag = 0;
     pat_panic_msg("interrupted");
@@ -3914,11 +3934,16 @@ void pat_interrupted(void) {
 int pat_jit_repl(void (*init)(void), Word (*mainf)(void)) {
     static int handler_set = 0;
     if (!handler_set) {
+#ifdef _WIN32
+        pat_win_start();
+        pat_win_on_interrupt(pat_on_interrupt);
+#else
         struct sigaction sa;
         memset(&sa, 0, sizeof sa);
         sa.sa_handler = pat_on_sigint;
         sigemptyset(&sa.sa_mask);
         sigaction(SIGINT, &sa, NULL);
+#endif
         handler_set = 1;
     }
     pat_ensure_init();
@@ -3960,7 +3985,7 @@ int main(int argc, char **argv) {
 }
 #endif
 
-#ifndef __wasi__
+#ifdef PAT_POSIX
 /* ----- std.process: child processes on pipes ----- */
 #include <spawn.h>
 #include <signal.h>
@@ -4932,17 +4957,22 @@ int64_t pat_pty_reap(int64_t pid, int64_t fd, int64_t stop) {
         }
     }
 }
-#endif /* __wasi__ */
+#endif /* PAT_POSIX: std.process, std.pty */
 
 /* ---- std.fs: directories and file metadata ---- */
+#ifndef _WIN32
 #include <sys/stat.h>
 #include <dirent.h>
 #include <errno.h>
+#endif
 
 /* The text of an IoError of runtime/std/fs.pat, malloc'd: `what path:
  * reason (os error e)`, 5 (EIO) for an errno that is not positive. */
 char *pat_fs_error(const char *what, const char *path, int64_t n, int64_t e) {
     if (e == PAT_E_NUL) return pat_name_nul_text(what, path, n);
+#ifdef _WIN32
+    if (e == PAT_E_MODE) return strdup("reading or setting a file's permission bits is not supported on Windows yet");
+#endif
     int code = e > 0 ? (int)e : EIO;
     const char *why = strerror(code);
     size_t room = strlen(what) + (size_t)n + strlen(why) + 40;
@@ -5004,15 +5034,23 @@ int64_t pat_fs_is_link(const char *path, int64_t n) {
 /* A path's permission bits (st_mode & 07777), or -errno. */
 int64_t pat_fs_mode(const char *path, int64_t n) {
     if (pat_name_has_nul(path, n)) return -PAT_E_NUL;
+#ifdef _WIN32
+    return -PAT_E_MODE;
+#else
     struct stat st;
     if (stat(path, &st) != 0) return -(errno ? errno : 1);
     return (int64_t)(st.st_mode & 07777);
+#endif
 }
 
 /* Set a path's permission bits. 0, or the errno. */
 int64_t pat_fs_chmod(const char *path, int64_t n, int64_t mode) {
     if (pat_name_has_nul(path, n)) return PAT_E_NUL;
+#ifdef _WIN32
+    return (void)mode, PAT_E_MODE;
+#else
     return chmod(path, (mode_t)mode) == 0 ? 0 : (errno ? errno : -1);
+#endif
 }
 
 /* The current directory (malloc'd), or NULL with errno set. */
@@ -5026,6 +5064,9 @@ char *pat_fs_getcwd(void) {
 int64_t pat_fs_mkdir(const char *path, int64_t n, int64_t parents) {
     if (pat_name_has_nul(path, n)) return PAT_E_NUL;
     if (!parents) return mkdir(path, 0777) == 0 ? 0 : (errno ? errno : -1);
+#ifdef _WIN32
+    return pat_win_mkdirs(path);
+#else
     char *p = strdup(path);
     size_t len = strlen(p);
     for (size_t i = 1; i <= len; i++) {
@@ -5043,6 +5084,7 @@ int64_t pat_fs_mkdir(const char *path, int64_t n, int64_t parents) {
     struct stat st;
     if (stat(path, &st) != 0 || !S_ISDIR(st.st_mode)) return EEXIST;
     return 0;
+#endif
 }
 
 /* A directory's entries but `.` and `..`, each name followed by a NUL,

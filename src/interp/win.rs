@@ -1,8 +1,8 @@
 //! What the interpreter takes from the system on Windows: the lookup of C
 //! functions (`dlsym`'s part), and stand-ins in Rust for the functions of
-//! the C runtime that the std modules it runs call. The C runtime is not
-//! built for Windows: a function of it that has no stand-in is
-//! `unsupported`, an error where it is called.
+//! the C runtime that the std modules it runs call: the interpreter does
+//! without the C runtime, which only `pat` holds, for the JIT. A function
+//! of it that has no stand-in is `unsupported`, an error where it is called.
 
 use super::*;
 use std::cell::{Cell, RefCell};
@@ -112,6 +112,28 @@ pub(crate) fn symbol(name: &str) -> usize {
     loaded.or_else(|| symbol_in(*C.get_or_init(|| library(C_LIBRARY)), of_64_bits)).unwrap_or(0)
 }
 
+/// Where the C runtime linked into `pat` has a function (build.rs,
+/// `windows_symbols`); none in the other programs.
+static RUNTIME: std::sync::OnceLock<fn(&CStr) -> usize> = std::sync::OnceLock::new();
+
+/// The JIT's code runs against the C runtime whose functions `find` gives.
+pub fn use_runtime(find: fn(&CStr) -> usize) {
+    let _ = RUNTIME.set(find);
+    // (its std.re is TRE, as the interpreter's)
+    sci::utf8_locale();
+}
+
+/// A C function's address for the JIT's code: the runtime's, else
+/// `symbol`'s. The interpreter does without the runtime.
+pub(crate) fn symbol_of_runtime(name: &str) -> usize {
+    let own = RUNTIME.get().and_then(|find| CString::new(name).ok().map(|n| find(&n))).unwrap_or(0);
+    if own != 0 {
+        return own;
+    }
+    // (std.math's functions are in every program of the crate)
+    crate::num::core_math_address(name).map_or_else(|| symbol(name), |at| at as usize)
+}
+
 /// Call a C function of the Windows x64 convention: an argument's place
 /// gives its register, an integer one or a floating-point one for each of
 /// the first four, then the stack. `slots`: each argument's 64 bits, and
@@ -182,7 +204,14 @@ pub(crate) fn local_utc_offset(t: i64) -> i64 {
 
 // ----- the C runtime's functions -----
 
+/// C's `exit`, which runs what `atexit` was given.
+pub(super) fn c_exit(code: i32) -> ! {
+    let _ = std::io::Write::flush(&mut std::io::stdout());
+    unsafe { exit(code) }
+}
+
 extern "C" {
+    fn exit(code: c_int) -> !;
     fn malloc(n: usize) -> *mut c_void;
     fn fclose(f: *mut c_void) -> c_int;
     fn fflush(f: *mut c_void) -> c_int;
@@ -276,6 +305,10 @@ extern "C" fn fopen(path: *const c_char, mode: *const c_char) -> *mut c_void {
 
 extern "C" fn close_stream(f: *mut c_void) -> c_int {
     unsafe { fclose(f) }
+}
+
+extern "C" fn stream_number(f: *mut c_void) -> i64 {
+    unsafe { _fileno(f) as i64 }
 }
 
 extern "C" fn files_settle() {
@@ -682,7 +715,7 @@ pub(crate) fn stand_in(symbol: &str) -> usize {
         "pat_files_settle" => files_settle as *const (),
         "pat_fopen" => fopen as *const (),
         "pat_fclose" => close_stream as *const (),
-        "fileno" => _fileno as *const (),
+        "pat_stream_number" => stream_number as *const (),
         "close" => _close as *const (),
         "getentropy" => getentropy as *const (),
         "getenv" => getenv as *const (),

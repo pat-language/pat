@@ -337,7 +337,7 @@ fn utf8_locale() {
 /// TRE's characters on Windows are UTF-8 text's already
 /// (runtime/c/tre/chars.c); their classes are given to it here.
 #[cfg(windows)]
-fn utf8_locale() {
+pub(super) fn utf8_locale() {
     extern "C" {
         fn pat_tre_classes(is: extern "C" fn(u32, i32) -> c_int, other: extern "C" fn(u32, i32) -> u32);
     }

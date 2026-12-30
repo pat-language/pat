@@ -11,7 +11,7 @@ offset inside its inflated data."""
 extern "C":
     fn __c_pat_fopen(path: str, mode: str) -> ptr[uint8]
     fn __c_pat_fclose(f: ptr[uint8]) -> int32
-    fn __c_fileno(f: ptr[uint8]) -> int32
+    fn __c_pat_stream_number(f: ptr[uint8]) -> int
     fn __c_memchr(s: ptr[uint8], c: int32, n: int) -> ptr[uint8]
     fn __c_memmove(dest: ptr[uint8], src: ptr[uint8], n: int) -> ptr[uint8]
     fn __c_pat_bgzf_block(fd: int64, at: int64, out: ptr[uint8], scratch: ptr[uint8], csize: ptr[int]) -> int64
@@ -182,7 +182,7 @@ class BgzfReader:
             var cs: ptr[int] = alloc(1)
             var n = int(
                 __c_pat_bgzf_block(
-                    int(__c_fileno(f)),
+                    __c_pat_stream_number(f),
                     at,
                     ptr_at(self.__block),
                     ptr_at(self.__scratch),

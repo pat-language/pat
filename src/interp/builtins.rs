@@ -695,7 +695,7 @@ pub(crate) fn bi_exit(interp: &mut Interp, args: Vec<Value>) -> InterpResult<Val
         _ => return Err(Signal::Panic(exception("TypeError", "exit() takes an int"))),
     };
     interp.emit_output();
-    std::process::exit(code as i32)
+    end_process(code as i32)
 }
 
 /// `__files_settle()` (runtime/std/fs.pat; std.process calls it before a

@@ -48,6 +48,17 @@ pub use ptr::PtrElem;
 #[cfg(test)]
 mod tests;
 
+/// End the process with this status, after the functions given to C's
+/// `atexit`: the runtime's say that a test ended early, and give Windows's
+/// console its code page back. (`std::process::exit` leaves them out on
+/// Windows.)
+pub fn end_process(code: i32) -> ! {
+    #[cfg(windows)]
+    win::c_exit(code);
+    #[cfg(not(windows))]
+    std::process::exit(code)
+}
+
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -1510,7 +1521,7 @@ impl Interp {
         let Err(e) = self.write_output() else { return };
         if self.live && e.kind() != std::io::ErrorKind::WouldBlock {
             eprintln!("error: print: {}", e);
-            std::process::exit(1);
+            end_process(1);
         }
     }
 

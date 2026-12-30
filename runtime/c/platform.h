@@ -7,6 +7,11 @@
 
 #include <stdio.h>
 #include <pthread.h>
+#ifdef _WIN32
+#include <locale.h>
+#include <regex.h>
+#include "win.h" /* the headers' part below */
+#else
 #include <unistd.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -29,7 +34,14 @@
 #include <netinet/tcp.h>
 #include <arpa/inet.h>
 #endif
+#endif /* !_WIN32 */
 #include "internal.h"
+
+/* Sockets, child processes, pseudo-terminals and libpython: WASI has none
+ * of them, and Windows none yet (win.c says so where one is used). */
+#if !defined(__wasi__) && !defined(_WIN32)
+#define PAT_POSIX
+#endif
 
 /* One thread runs everything (context.h; wasm with tasks, channels, async
  * and generators, src/codegen/wasm.rs): the pool's threads are green

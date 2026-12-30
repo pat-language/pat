@@ -70,10 +70,10 @@ pub fn process_has_symbol(name: &str) -> bool {
     symbol_address(crate::codegen::extern_symbol(name)) != 0
 }
 
-/// A C symbol's address in the process (0: none).
+/// A C symbol's address in the process, for the JIT's code (0: none).
 #[cfg(windows)]
 pub fn symbol_address(name: &str) -> usize {
-    win::symbol(name)
+    win::symbol_of_runtime(name)
 }
 
 /// A C symbol's address in the process (0: none).
@@ -154,6 +154,14 @@ extern "C" fn stand_in_fdopen(fd: c_int, mode: *const c_char) -> *mut c_void {
     unsafe { fdopen(fd, mode) }
 }
 
+#[cfg(unix)]
+extern "C" fn stand_in_stream_number(f: *mut c_void) -> i64 {
+    extern "C" {
+        fn fileno(f: *mut c_void) -> c_int;
+    }
+    unsafe { fileno(f) as i64 }
+}
+
 /// The address of a stand-in for a runtime function std modules call,
 /// in a process without the C runtime (the library's unit tests run std
 /// modules in the interpreter); 0 for any other name.
@@ -164,6 +172,7 @@ fn runtime_stand_in(sym: &str) -> usize {
         "pat_fclose" => stand_in_fclose as usize,
         "pat_fopen" => stand_in_fopen as usize,
         "pat_fdopen" => stand_in_fdopen as usize,
+        "pat_stream_number" => stand_in_stream_number as usize,
         _ => 0,
     }
 }

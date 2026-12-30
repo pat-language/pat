@@ -344,7 +344,7 @@ def __gz_read_into(d: ptr[int], buf: ptr[uint8], n: int) -> int:
     """
     unsafe:
         if d[1] == 2:
-            var got = __c_pat_stream_read(int(__c_fileno(ptr_at(d[0]))), buf, n)
+            var got = __c_pat_stream_read(__c_pat_stream_number(ptr_at(d[0])), buf, n)
             if got < 0:
                 d[11] = -got
                 return -1
@@ -520,21 +520,21 @@ def __gz_open(path: str, mode: str) -> Result[GzFile, IoError]:
             # gzip's magic number (0x1f 0x8b) or a plain file, read as
             # File reads it, the bytes looked at kept in the buffer
             var f = __c_pat_fopen(path, "rb")
-            if not f.is_null() and __c_lseek(__c_fileno(f), 0, int32(1)) < 0:
+            if not f.is_null() and __c_lseek(int32(__c_pat_stream_number(f)), 0, int32(1)) < 0:
                 # a pipe: the magic number cannot be read back, so zlib
                 # reads the descriptor from its start (gzip, or plain
                 # text as it is)
-                var fd = __c_dup(__c_fileno(f))
+                var fd = __c_dup(int32(__c_pat_stream_number(f)))
                 __c_pat_fclose(f)
                 d[0] = __c_gzdopen(fd, "rb").addr()
                 d[1] = 1
             elif not f.is_null():
-                var got = __c_pat_stream_read(int(__c_fileno(f)), line, 2)
+                var got = __c_pat_stream_read(__c_pat_stream_number(f), line, 2)
                 if got == 2 and int(line[0]) == 31 and int(line[1]) == 139:
                     # gzip: zlib reads the same descriptor from its start
                     # (opening the path again would not: /dev/stdin on
                     # macOS shares the offset already past the magic)
-                    var fd = __c_dup(__c_fileno(f))
+                    var fd = __c_dup(int32(__c_pat_stream_number(f)))
                     __c_pat_fclose(f)
                     if fd < int32(0):
                         # no dup (WASI): zlib opens the path again
