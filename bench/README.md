@@ -70,7 +70,7 @@ quarter of the reads.
 core.c is to shrink (ROADMAP, Phase 9: an optimization is local to
 an existing helper, or waits for typed MIR). Every report gives, next
 to the timings, the line count of `runtime/c` (core.c, dataframe.c,
-platform.c, context.c and generator.c) and the number of its exported `pat_*` functions
+platform.c, pool.c, executor.c, green.c, context.c and generator.c) and the number of its exported `pat_*` functions
 (non-`static` definitions in the source, all build configurations
 together).
 

@@ -632,14 +632,14 @@ fn runtime_sources() -> Vec<std::path::PathBuf> {
 }
 
 /// The runtime's sources for prototype parsing: the value model, the
-/// dataframe kernels, the platform layer, generators, the shared header
+/// dataframe kernels, the platform layer, tasks, the executor, generators, the shared header
 /// (which declares the cross-file functions), std.math's float32 table and inverse error functions
 /// (math.c, erfinv.c): every `pat_*` function the IR may call. CORE-MATH's
 /// functions take and return C's double and float, as the IR declares
 /// them: no shim.
 fn runtime_proto_sources() -> Vec<std::path::PathBuf> {
     let dir = super::pat_home().join("runtime/c");
-    ["core.c", "dataframe.c", "platform.c", "generator.c", "internal.h", "math.c", "erfinv.c"].iter().map(|f| dir.join(f)).collect()
+    ["core.c", "dataframe.c", "platform.c", "pool.c", "executor.c", "generator.c", "internal.h", "math.c", "erfinv.c"].iter().map(|f| dir.join(f)).collect()
 }
 
 /// Compile the IR and the runtime for wasm32-wasip1 and link them.
@@ -884,13 +884,15 @@ mod tests {
     use super::*;
 
     /// The runtime's sources (the value model, the dataframe kernels,
-    /// the platform layer, generators, the shared header).
+    /// the platform layer, tasks, the executor, generators, the shared header).
     fn runtime_src() -> String {
         format!(
-            "{}\n{}\n{}\n{}\n{}\n{}\n{}",
+            "{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}",
             include_str!("../../runtime/c/core.c"),
             include_str!("../../runtime/c/dataframe.c"),
             include_str!("../../runtime/c/platform.c"),
+            include_str!("../../runtime/c/pool.c"),
+            include_str!("../../runtime/c/executor.c"),
             include_str!("../../runtime/c/generator.c"),
             include_str!("../../runtime/c/internal.h"),
             include_str!("../../runtime/c/math.c"),

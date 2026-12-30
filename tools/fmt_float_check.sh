@@ -15,7 +15,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 D=$(mktemp -d)
 trap 'rm -rf "$D"' EXIT
-for f in core platform context generator; do
+for f in core platform pool executor green context generator; do
   cc -O2 -DPAT_LIB -pthread -c runtime/c/$f.c -o "$D/$f.o"
 done
 if [ "$(uname)" = Darwin ]; then
@@ -23,5 +23,5 @@ if [ "$(uname)" = Darwin ]; then
 else
   UNRESOLVED=-Wl,--unresolved-symbols=ignore-all
 fi
-cc -O2 tools/fmt_float_check.c "$D"/{core,platform,context,generator}.o $UNRESOLVED -lz -lm -o "$D/check"
+cc -O2 tools/fmt_float_check.c "$D"/{core,platform,pool,executor,green,context,generator}.o $UNRESOLVED -lz -lm -o "$D/check"
 "$D/check" "$@"

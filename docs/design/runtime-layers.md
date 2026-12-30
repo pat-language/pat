@@ -5,7 +5,10 @@
 | `core.c` (with `internal.h`, `text.h`) | the value model: boxes, reference counts, collections, dispatch, display, panics | the symbols of `freestanding/symbols.txt` |
 | `context.c`, `context.h` | contexts (a stack of its own for a coroutine, a generator, a green thread), the switch between two, the boundary of a panic | `core.c`, and the system's two functions on stacks |
 | `generator.c` | generators | `core.c`, `context.c` |
-| `platform.c`, `platform.h` | threads, tasks, the async executor, channels, locks, files, sockets, processes, the entry point | the operating system |
+| `pool.c`, `tasks.h` | std.sync's locks, atomics and channels, the thread pool and its tasks | `core.c`, `context.c`, threads (`platform.h`) |
+| `executor.c` | futures, the event loop they run on, `Event` | `pool.c`, `context.c`, the system's `poll` and clock |
+| `green.c` | green threads: the threads' functions where one thread runs everything | `context.c` |
+| `platform.c`, `platform.h` | files, sockets, processes, the clocks, the entry point; the threads' functions by their names | the operating system |
 | `win.c`, `win.h`, `win_jump.h`, `win_refused.c` | Windows's part of the platform (below) | Win32, MinGW-w64's C library and winpthreads |
 | `dataframe.c` | std.dataframe's kernels | threads and files |
 | `math.c`, `erfinv.c`, `runtime/vendor/core-math` | correctly rounded float functions | the C library's math |
@@ -15,8 +18,8 @@
 the standard headers `runtime/c/freestanding` has a version of, and it
 reaches the rest through functions declared in `internal.h`: the console,
 the end of the process, one lock, and the `pat_ext_*` hooks for the boxes
-`platform.c` owns. Its start is `pat_core_init`, before the first box; the
-program's `pat_init` and `pat_main` come after.
+of `pool.c`, `executor.c` and `generator.c`. Its start is `pat_core_init`,
+before the first box; the program's `pat_init` and `pat_main` come after.
 
 ## Contexts
 
@@ -31,7 +34,7 @@ The executor's coroutines, `generator.c` and the green threads stand on it.
 A build says what its system has by two names (`context.h`):
 
 - `PAT_ONE_THREAD`: one thread runs everything, and the pool's threads are
-  green threads on it, each a context;
+  green threads on it (`green.c`), each a context;
 - `PAT_ASYNCIFY`: Binaryen's asyncify switches the contexts, and a panic
   under a boundary leaves its context, where the others `longjmp`.
 

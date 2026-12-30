@@ -5,7 +5,7 @@ interpreter keeps its own, the reference; TLS and std.http, the same
 modules in every mode, are runtime/std/tls.pat and http.pat): TCP over
 the async executor. A socket is non-blocking; an operation that would block waits
 for it through `pat_sock_wait`, which suspends the running coroutine
-(see platform.c's executor). The C platform layer keeps what differs
+(see executor.c). The C platform layer keeps what differs
 between C libraries: resolving and opening a socket (`getaddrinfo`, the
 socket addresses), making one non-blocking without SIGPIPE, and errno.
 An error is an IoError worded like the interpreter's: "<what>: <strerror>

@@ -211,7 +211,7 @@ fn windows_symbols(objs: &[PathBuf]) -> String {
 
 /// The C runtime for `pat`'s JIT, linked into the `pat` binary.
 fn jit_runtime(out: &std::path::Path, windows: bool) {
-    let mut srcs: Vec<PathBuf> = ["core.c", "dataframe.c", "platform.c", "context.c", "generator.c"].iter().map(|f| PathBuf::from("runtime/c").join(f)).collect();
+    let mut srcs: Vec<PathBuf> = ["core.c", "dataframe.c", "platform.c", "pool.c", "executor.c", "green.c", "context.c", "generator.c"].iter().map(|f| PathBuf::from("runtime/c").join(f)).collect();
     if windows {
         srcs.extend(["runtime/c/win.c", "runtime/c/win_refused.c"].map(PathBuf::from));
         println!("cargo:rerun-if-changed=runtime/c/win.h");
@@ -227,6 +227,7 @@ fn jit_runtime(out: &std::path::Path, windows: bool) {
     let extra: Vec<&str> = extra.split_whitespace().collect();
     println!("cargo:rerun-if-changed=runtime/c/internal.h");
     println!("cargo:rerun-if-changed=runtime/c/platform.h");
+    println!("cargo:rerun-if-changed=runtime/c/tasks.h");
     println!("cargo:rerun-if-changed=runtime/c/context.h");
     println!("cargo:rerun-if-changed=runtime/c/text.h");
     // Ryu's sources, which core.c includes (runtime/vendor/ryu)
