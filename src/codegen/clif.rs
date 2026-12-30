@@ -36,6 +36,12 @@ fn host_isa_verified(pic: bool, verify: bool) -> Result<Arc<dyn TargetIsa>, Stri
         flag_builder.set("enable_verifier", "false").map_err(|e| e.to_string())?;
     }
     flag_builder.set("is_pic", if pic { "true" } else { "false" }).map_err(|e| e.to_string())?;
+    if cfg!(windows) {
+        // the system gives a stack its memory a page at a time, from the
+        // top: a frame of more than a page touches each of its pages
+        flag_builder.set("enable_probestack", "true").map_err(|e| e.to_string())?;
+        flag_builder.set("probestack_strategy", "inline").map_err(|e| e.to_string())?;
+    }
     isa::lookup(target_lexicon::HOST)
         .map_err(|e| format!("unknown host ISA: {}", e))?
         .finish(settings::Flags::new(flag_builder))
@@ -204,6 +210,12 @@ fn jit(module: &MirModule, globals: Option<&[String]>, snippet: Option<Snippet>)
         // std.math's CORE-MATH functions: the ones the interpreter calls
         if let Some(f) = crate::num::core_math_address(name) {
             return Some(f);
+        }
+        // (cranelift-jit looks in the executable's exported symbols on
+        // Windows, which has none)
+        #[cfg(windows)]
+        if let at @ 1.. = crate::interp::ffi::symbol_address(name) {
+            return Some(at as *const u8);
         }
         let t = table.as_ref()?.read().ok()?;
         t.get(name).map(|(a, _, _)| *a as *const u8)

@@ -155,36 +155,32 @@ extern "C" {
     fn fflush(f: *mut c_void) -> i32;
 }
 
-/// (`pat kernel` has no JIT to run on Windows yet.)
 #[cfg(windows)]
-impl Capture {
-    fn start() -> Capture {
-        Capture { saved: None, path: None }
-    }
-
-    fn restore(&mut self) {
-        self.saved = None;
-    }
-
-    fn finish(self) -> String {
-        String::new()
-    }
+extern "C" {
+    #[link_name = "_dup"]
+    fn dup(fd: i32) -> i32;
+    #[link_name = "_dup2"]
+    fn dup2(from: i32, to: i32) -> i32;
+    #[link_name = "_close"]
+    fn close(fd: i32) -> i32;
+    fn fflush(f: *mut c_void) -> i32;
 }
 
-#[cfg(unix)]
 impl Capture {
     fn start() -> Capture {
         use std::io::Write;
-        use std::os::fd::AsRawFd;
         let _ = std::io::stdout().flush();
         let _ = std::io::stderr().flush();
-        use std::os::unix::fs::OpenOptionsExt;
         static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         let mut made = None;
         for _ in 0..100 {
             let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             let path = std::env::temp_dir().join(format!("pat_cell_{}_{}.out", std::process::id(), n));
-            match std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&path) {
+            let mut how = std::fs::OpenOptions::new();
+            // (on Windows the temporary directory is the user's own)
+            #[cfg(unix)]
+            std::os::unix::fs::OpenOptionsExt::mode(&mut how, 0o600);
+            match how.write(true).create_new(true).open(&path) {
                 Ok(f) => {
                     made = Some((f, path));
                     break;
@@ -197,8 +193,14 @@ impl Capture {
         unsafe {
             fflush(std::ptr::null_mut());
             let c = Capture { saved: Some((dup(1), dup(2))), path: Some(path) };
-            dup2(f.as_raw_fd(), 1);
-            dup2(f.as_raw_fd(), 2);
+            #[cfg(unix)]
+            let fd = std::os::fd::AsRawFd::as_raw_fd(&f);
+            #[cfg(windows)]
+            let fd = crate::interp::win::descriptor(Ok(f));
+            dup2(fd, 1);
+            dup2(fd, 2);
+            #[cfg(windows)]
+            close(fd);
             c
         }
     }

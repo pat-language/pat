@@ -41,7 +41,6 @@ use std::process::ExitCode;
 const USAGE: &str = "usage: pat run [--interp] <file.pat> [args] | pat run [--interp] [args] | pat new <name> | pat build [--release] [--web] | pat check | pat fmt | pat test [--interp] [files] | pat fetch | pat update [name] | pat audit [--json] [--deny caps] [--diff OLD_LOCK] | pat [repl] | pat kernel (--offline: no fetching)";
 
 /// What the C runtime linked into `pat` gives (build.rs).
-#[cfg(unix)]
 extern "C" {
     /// The runtime's entry for a program compiled in memory (platform.c,
     /// PAT_JIT): the registrations, `main`, an escaping error reported,
@@ -68,13 +67,27 @@ extern "C" {
     fn free(p: *mut std::ffi::c_void);
     /// `pat test`: the number of the test a forked child runs
     /// (runtime/c/platform.c; the file's generated `main` reads it)
+    #[cfg(unix)]
     fn pat_set_test_case(n: i64);
     /// the test expects a panic whose message contains the text
     /// (runtime/c/platform.c)
     fn pat_expect_panic(text: *const std::os::raw::c_char);
     fn pat_test_panicked(message: *const std::os::raw::c_char) -> i32;
     /// the end of a test without a panic: a failure, if it expects one
+    #[cfg(unix)]
     fn pat_test_end();
+}
+
+#[cfg(windows)]
+extern "C" {
+    /// a name's address in the runtime (build.rs, `windows_symbols`)
+    fn pat_win_symbol(name: *const std::os::raw::c_char) -> *const u8;
+    /// `pat kernel` ends when the process that started it does
+    fn pat_win_end_with_parent();
+}
+
+#[cfg(unix)]
+extern "C" {
     fn fork() -> i32;
     fn waitpid(pid: i32, status: *mut i32, options: i32) -> i32;
     fn dup2(from: i32, to: i32) -> i32;
@@ -82,84 +95,14 @@ extern "C" {
     fn _exit(code: i32) -> !;
 }
 
-/// Windows has no JIT and no C runtime yet: what `pat test --interp` asks
-/// of the runtime for a test that expects a panic, as platform.c does it.
-#[cfg(windows)]
-mod expected {
-    use std::ffi::{c_char, CStr};
-    use std::sync::Mutex;
-
-    static TEXT: Mutex<Option<String>> = Mutex::new(None);
-
-    extern "C" {
-        fn atexit(f: extern "C" fn()) -> i32;
-        fn _exit(code: i32) -> !;
-    }
-
-    fn take() -> Option<String> {
-        TEXT.lock().unwrap_or_else(|e| e.into_inner()).take()
-    }
-
-    fn unexpected_end(expected: &str, what: &str) -> ! {
-        eprintln!("expected a panic whose message contains \"{}\": {}", expected, what);
-        unsafe { _exit(1) }
-    }
-
-    /// Any end of the process but that panic's is a failure.
-    extern "C" fn test_end() {
-        if let Some(expected) = take() {
-            unexpected_end(&expected, "the test ended without it");
-        }
-    }
-
-    pub unsafe fn pat_expect_panic(text: *const c_char) {
-        *TEXT.lock().unwrap_or_else(|e| e.into_inner()) = Some(CStr::from_ptr(text).to_string_lossy().into_owned());
-        atexit(test_end);
-    }
-
-    /// The panic that ends the test: does its message hold the text?
-    pub unsafe fn pat_test_panicked(message: *const c_char) -> i32 {
-        let Some(expected) = take() else { return 0 };
-        if !CStr::from_ptr(message).to_string_lossy().contains(&expected) {
-            unexpected_end(&expected, "the panic says something else");
-        }
-        1
-    }
-}
-
-#[cfg(windows)]
-use expected::{pat_expect_panic, pat_test_panicked};
-
-/// Why a command line cannot be served on Windows, where only the
-/// interpreter runs programs; None for one that can.
+/// Why a command line cannot be served on Windows; None for one that can.
 #[cfg(windows)]
 fn refused(args: &[String]) -> Option<String> {
-    let interp = |command: &str| Some(format!("{}: use `{} --interp`", win::unsupported_text(&format!("`{}` without `--interp`", command)), command));
-    match args.first().map(|s| s.as_str()) {
-        Some("run") => {
-            // the options before the file (`main`'s own reading of them)
-            let mut i = 1;
-            while i < args.len() {
-                match args[i].as_str() {
-                    "--interp" => return None,
-                    "--link" => i += 1,
-                    _ => break,
-                }
-                i += 1;
-            }
-            interp("pat run")
-        }
-        Some("test") if !args.iter().any(|a| a == "--interp") => interp("pat test"),
-        Some("repl") if args.get(1).map_or(false, |a| a == "--interp") => None,
-        Some("repl") | None => interp("pat repl"),
-        Some("build") => Some(format!("{}: run the program with `pat run --interp`", win::unsupported_text("`pat build`"))),
-        Some("kernel") => Some(win::unsupported_text("`pat kernel`")),
-        _ => None,
-    }
+    let build = args.first().is_some_and(|a| a == "build");
+    build.then(|| format!("{}: run the program with `pat run`", win::unsupported_text("`pat build`")))
 }
 
 /// The runtime linked into `pat`, for the notebook engine.
-#[cfg(unix)]
 fn notebook_runtime() -> patc::notebook::Runtime {
     patc::notebook::Runtime {
         run: |i, m| unsafe { pat_jit_repl(i, m) },
@@ -178,7 +121,10 @@ fn notebook_runtime() -> patc::notebook::Runtime {
 
 fn main() -> ExitCode {
     #[cfg(windows)]
-    patc::interp::win::no_error_report();
+    {
+        win::no_error_report();
+        win::use_runtime(|name| unsafe { pat_win_symbol(name.as_ptr()) as usize });
+    }
     let mut args: Vec<String> = std::env::args().skip(1).collect();
     // --offline, before a program's file and its arguments
     if let Some(k) = args.iter().take_while(|a| !a.ends_with(".pat")).position(|a| a == "--offline") {
@@ -254,9 +200,13 @@ fn main() -> ExitCode {
         Some("update") => cmd_update(args.get(1)),
         Some("test") => cmd_test(&args[1..]),
         Some("repl") if args.get(1).map(|a| a == "--interp").unwrap_or(false) => patc::repl::run(patc::repl::Backend::Interp),
-        #[cfg(unix)]
-        Some("kernel") => patc::notebook::kernel(notebook_runtime()),
-        #[cfg(unix)]
+        Some("kernel") => {
+            #[cfg(windows)]
+            unsafe {
+                pat_win_end_with_parent()
+            };
+            patc::notebook::kernel(notebook_runtime())
+        }
         Some("repl") | None => patc::repl::run(patc::repl::Backend::Jit(&|init, main| unsafe { pat_jit_repl(init, main) })),
         _ => {
             eprintln!("{}", USAGE);
@@ -709,7 +659,8 @@ fn cmd_fmt() -> ExitCode {
 /// compile a test, every core to each). The `--one` child serves a file
 /// the generated `main` cannot call the tests of, `--interp`, and a file
 /// whose program loads a foreign library not known to be fork-safe
-/// (`loads_foreign_library`): a forked child keeps the library's memory
+/// (`loads_foreign_library`), and every test on Windows, which has no
+/// `fork`: a forked child keeps the library's memory
 /// but not what the library set up outside it (Metal's Mach ports and
 /// threads, a driver's state), so its first call into the library can
 /// fail at random. A test is forked only from a program that loads no
@@ -748,15 +699,18 @@ fn cmd_test(args: &[String]) -> ExitCode {
         i += 1;
     }
     if let Some(name) = one {
+        // (on Windows every test is one, as many at once as there are cores)
+        #[cfg(windows)]
+        patc::lir::to_clif::compile_on_this_thread();
         return run_file_stacked(files.first(), &[], interp, Some(&name));
     }
     if per_file {
         let Some(file) = files.first() else { return ExitCode::FAILURE };
         #[cfg(unix)]
         return run_test_file(file, jobs_given.unwrap_or(1));
-        // (a batch is the JIT's: `--interp` starts none)
+        // (no batch without `fork`: the parent starts none)
         #[cfg(windows)]
-        return run_file_stacked(Some(file), &[], true, None);
+        return run_file_stacked(Some(file), &[], interp, None);
     }
     if files.is_empty() {
         let Some(p) = current_project() else { return ExitCode::FAILURE };
@@ -787,14 +741,15 @@ fn cmd_test(args: &[String]) -> ExitCode {
     // the units of work: a file's tests from one compile (a child that
     // forks one process a test), or one test from its own compile (the
     // interpreter; a file whose tests the generated `main` cannot call;
-    // a program with a foreign library loaded)
+    // a program with a foreign library loaded; Windows, which has no
+    // `fork`)
     let mut units: Vec<Vec<usize>> = Vec::new();
     for f in &files {
         match test_functions(Path::new(f)) {
             Ok((names, batch, foreign)) => {
                 let first = cases.len();
                 cases.extend(names.into_iter().map(|n| (f.clone(), n)));
-                if batch && !foreign && !interp && cases.len() > first {
+                if cfg!(unix) && batch && !foreign && !interp && cases.len() > first {
                     units.push((first..cases.len()).collect());
                 } else {
                     units.extend((first..cases.len()).map(|k| vec![k]));
@@ -865,7 +820,7 @@ fn cmd_test(args: &[String]) -> ExitCode {
                 } else {
                     cmd.args(["--one", name, file]);
                 }
-                match cmd.output() {
+                match test_output(&mut cmd, !batched) {
                     Ok(out) if batched => {
                         let mut got = test_records(&out.stdout);
                         // what the file's child said outside the records:
@@ -895,7 +850,8 @@ fn cmd_test(args: &[String]) -> ExitCode {
                     Ok(out) => {
                         let mut text = String::from_utf8_lossy(&out.stdout).to_string();
                         text.push_str(&String::from_utf8_lossy(&out.stderr));
-                        if out.status.code().is_none() {
+                        // (a crash is a status of Windows's, 0xc0000005...)
+                        if out.status.code().is_none_or(|c| cfg!(windows) && c as u32 >= 0xc000_0000) {
                             text.push_str(&format!("(terminated: {})\n", out.status));
                         }
                         *results[unit[0]].lock().unwrap() = Some((out.status.success(), text));
@@ -938,6 +894,23 @@ fn cmd_test(args: &[String]) -> ExitCode {
     } else {
         ExitCode::FAILURE
     }
+}
+
+/// A test process's output. On Windows a test's own process (`alone`)
+/// writes stdout and stderr to one file, in the order it writes them, as a
+/// forked test does on the other systems (`run_test_file`).
+fn test_output(cmd: &mut std::process::Command, alone: bool) -> std::io::Result<std::process::Output> {
+    if !cfg!(windows) || !alone {
+        return cmd.output();
+    }
+    static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let path = std::env::temp_dir().join(format!("pat-test-{}-{}.out", std::process::id(), n));
+    let sink = std::fs::File::create(&path)?;
+    let status = cmd.stdin(std::process::Stdio::null()).stdout(sink.try_clone()?).stderr(sink).status();
+    let text = std::fs::read(&path);
+    let _ = std::fs::remove_file(&path);
+    Ok(std::process::Output { status: status?, stdout: text?, stderr: Vec::new() })
 }
 
 /// The test functions of a file (which must load and check): its
@@ -1379,13 +1352,15 @@ fn load_file(path: &str, overlay: Option<&str>) -> Result<(patc::modules::Progra
 /// stands in for `main`. A compiled program gets std.gpu's shim loaded
 /// when it uses it. The errors are reported here.
 fn checked(path: &str, program: &patc::modules::Program, interp_mode: bool, entry: Option<&str>) -> Result<(patc::hir::HirModule, patc::check::ExprTypes), ExitCode> {
-    // std.pty has no part in the interpreter, the only mode Windows has
+    // the modules Windows has no part of yet
     #[cfg(windows)]
     for m in &program.modules {
         for s in &m.ast.stmts {
             use patc::ast::StmtKind::{Import, ImportFrom};
-            if matches!(&s.kind, Import { path, .. } | ImportFrom { path, .. } if *path == ["std", "pty"]) {
-                eprintln!("{}:{}:{}: error: {}", m.path.display(), s.span.line, s.span.col, win::unsupported_text("std.pty"));
+            let (Import { path, .. } | ImportFrom { path, .. }) = &s.kind else { continue };
+            let [std, name] = &path[..] else { continue };
+            if std == "std" && (name == "pty" || (!interp_mode && matches!(name.as_str(), "python" | "gpu" | "parquet"))) {
+                eprintln!("{}:{}:{}: error: {}", m.path.display(), s.span.line, s.span.col, win::unsupported_text(&format!("std.{}", name)));
                 return Err(ExitCode::FAILURE);
             }
         }
@@ -1447,7 +1422,14 @@ fn checked(path: &str, program: &patc::modules::Program, interp_mode: bool, entr
     // interpreter (whose read_parquet and write_parquet raise IoError, but
     // whose extern declarations resolve when the module loads)
     // (on Windows those declarations need no library: src/interp/ffi.rs)
-    if !cfg!(windows) && patc::codegen::hir_uses_parquet(&hir_module) {
+    #[cfg(windows)]
+    if !interp_mode && patc::codegen::hir_uses_parquet(&hir_module) {
+        // (std.dataframe reaches it without an import)
+        eprintln!("{}: error: {}", path, win::unsupported_text("std.parquet"));
+        return Err(ExitCode::FAILURE);
+    }
+    #[cfg(not(windows))]
+    if patc::codegen::hir_uses_parquet(&hir_module) {
         let loaded = patc::codegen::parquet_shim_dylib().and_then(|p| link_library(&p.to_string_lossy()));
         if let Err(e) = loaded {
             eprintln!("{}: error: {}", path, e);
@@ -1474,7 +1456,6 @@ fn run_file(path: Option<&String>, script_args: &[String], interp_mode: bool, en
         return ExitCode::FAILURE;
     };
     let t0 = std::time::Instant::now();
-    #[cfg_attr(windows, allow(unused_variables))]
     let (program, jit_opts) = match load_file(path, None) {
         Ok(x) => x,
         Err(code) => return code,
@@ -1487,7 +1468,6 @@ fn run_file(path: Option<&String>, script_args: &[String], interp_mode: bool, en
     if let Some(name) = entry {
         expect_panic(program.modules.iter().find(|m| m.key.is_empty()).and_then(|m| decorators_of(&m.ast, name)));
     }
-    #[cfg(unix)]
     if !interp_mode {
         return run_jit(path, &hir_module, &types, script_args, &jit_opts);
     }
@@ -1502,7 +1482,7 @@ fn run_file(path: Option<&String>, script_args: &[String], interp_mode: bool, en
         Ok(mir_module) => interp.run_mir(&mir_module),
         Err(e) => {
             eprintln!("{}", e.report(path));
-            std::process::exit(1);
+            patc::interp::end_process(1);
         }
     };
     match result {
@@ -1536,7 +1516,6 @@ fn run_file(path: Option<&String>, script_args: &[String], interp_mode: bool, en
 
 /// The checked program compiled in memory, every `extern "C"` function
 /// found in the process first. The errors are reported here.
-#[cfg(unix)]
 fn jit_compile(path: &str, hir_module: &patc::hir::HirModule, types: &patc::check::ExprTypes, opts: &patc::codegen::BuildOptions) -> Result<patc::codegen::JitProgram, ExitCode> {
     // every `extern "C"` function must be in the process (the JIT links
     // against it): say which one is missing, and how to load it
@@ -1562,7 +1541,6 @@ fn jit_compile(path: &str, hir_module: &patc::hir::HirModule, types: &patc::chec
 }
 
 /// Compile the checked program in memory and run it in this process.
-#[cfg(unix)]
 fn run_jit(path: &str, hir_module: &patc::hir::HirModule, types: &patc::check::ExprTypes, script_args: &[String], opts: &patc::codegen::BuildOptions) -> ExitCode {
     let t0 = std::time::Instant::now();
     let program = match jit_compile(path, hir_module, types, opts) {

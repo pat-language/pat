@@ -82,7 +82,7 @@ fn main() -> ExitCode {
     };
     #[cfg(windows)]
     if output.is_some() {
-        eprintln!("error: {}: run the program with `pat run --interp`", patc::interp::win::unsupported_text("a native build (`-o`)"));
+        eprintln!("error: {}: run the program with `pat run`", patc::interp::win::unsupported_text("a native build (`-o`)"));
         return ExitCode::FAILURE;
     }
     // a file inside a project: the manifest's [build] section provides the

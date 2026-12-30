@@ -1208,7 +1208,7 @@ mod tests {
         std::fs::write(d.join(".gitignore"), "build/\n").unwrap();
         let git = std::process::Command::new("git").arg("-C").arg(&d).arg("init").arg("-q").status();
         let project = load_project(&d).unwrap();
-        let names: Vec<String> = project_files(&project).iter().map(|f| f.strip_prefix(&project.root).unwrap().to_string_lossy().to_string()).collect();
+        let names: Vec<String> = project_files(&project).iter().map(|f| f.strip_prefix(&project.root).unwrap().to_string_lossy().replace(std::path::MAIN_SEPARATOR, "/")).collect();
         if git.map(|s| s.success()).unwrap_or(false) {
             assert_eq!(names, vec!["main.pat".to_string(), "tests/test_a.pat".to_string()]);
         } else {

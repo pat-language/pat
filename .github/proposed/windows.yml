@@ -1,15 +1,15 @@
 # PROPOSED, NOT ENABLED: GitHub runs the workflows of .github/workflows
 # only. Moving this file there enables it.
 #
-# Windows (x86-64): pat-lsp, patfmt and the interpreter, the part of pat
+# Windows (x86-64): pat-lsp, patfmt, the interpreter and the programs
+# compiled in memory (`pat run`, `pat test`, `pat repl`), the part of pat
 # that runs there (spec/tooling.md, "Windows"). A Linux job runs every
 # example in the interpreter, the reference; the Windows job builds pat,
-# runs the tests of what Windows has, and compares its examples' outputs
-# with the reference.
+# runs the tests of what Windows has, and compares its examples' outputs,
+# interpreted and compiled, with the reference.
 #
-# The tests left out compile programs (the JIT, native builds), run
-# POSIX tools (`sh`, a signal, a terminal) or have no part in the
-# interpreter.
+# The tests left out build native programs (`patc -o`) or run POSIX tools
+# (`sh`, a signal, a terminal).
 name: Windows
 
 on:
@@ -55,7 +55,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
-      - name: The GNU toolchain (its C compiler builds zlib, TRE and CORE-MATH)
+      - name: The GNU toolchain (its C compiler builds the runtime, zlib, TRE and CORE-MATH)
         run: |
           channel=$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)
           rustup toolchain install "$channel-x86_64-pc-windows-gnu" --profile minimal --force-non-host
@@ -67,7 +67,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
 
       - name: The C compiler
-        run: cc --version && ar --version
+        run: cc --version && ar --version && nm --version
 
       - name: Build
         run: cargo build --release
@@ -75,15 +75,17 @@ jobs:
       - name: Test (what Windows has)
         run: |
           cargo test --release --no-fail-fast --lib -- --skip codegen::
-          cargo test --release --no-fail-fast --test lsp --test interp_system \
-            --test float_text --test log_correctly_rounded --test math_correctly_rounded
+          cargo test --release --no-fail-fast --test lsp --test system \
+            --test float_text --test text_format --test log_correctly_rounded --test math_correctly_rounded
 
       - uses: actions/download-artifact@v4
         with:
           name: interpreter-outputs
           path: reference
       - name: Every example, compared with Linux's interpreter
-        run: tools/interp_outputs.sh outputs reference
+        run: |
+          tools/interp_outputs.sh outputs reference
+          tools/interp_outputs.sh --jit compiled reference
 
       - name: The VS Code extension's own checks
         run: node editors/vscode/test/toolpath.js

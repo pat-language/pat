@@ -1,14 +1,18 @@
 #!/usr/bin/env bash
 # Every example's output in the interpreter, one file each, to compare
-# one system's interpreter with another's (Windows runs no other mode):
+# one system's interpreter with another's, or the compiled programs with
+# the interpreter:
 #
 #   tools/interp_outputs.sh DIR              # DIR/<example>.txt: stdout, stderr, exit status
 #   tools/interp_outputs.sh DIR REFERENCE    # and compare with another run's
+#   tools/interp_outputs.sh --jit DIR ...    # the same, compiled in memory (`pat run`)
 #
 # With REFERENCE, prints each example that differs. On Windows, those of
 # what it has not yet are named with their error. Exit status: 0 when all
 # the others match. PAT names the pat to run (default: target/release/pat).
 set -u
+mode=--interp
+if [ "$1" = --jit ]; then mode=; shift; fi
 out=$1
 reference=${2:-}
 mkdir -p "$out"
@@ -33,7 +37,7 @@ for f in *.pat; do
   n=${f%.pat}
   # files the examples write
   rm -f cart.txt data.txt
-  "$PAT" run --interp "$f" > "$out/$n.txt" 2> "$out/$n.err" < /dev/null
+  "$PAT" run $mode "$f" > "$out/$n.txt" 2> "$out/$n.err" < /dev/null
   code=$?
   { echo "--- stderr"; cat "$out/$n.err"; echo "--- exit $code"; } >> "$out/$n.txt"
   rm -f "$out/$n.err"

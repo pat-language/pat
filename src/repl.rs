@@ -230,6 +230,9 @@ impl LineEditor {
         let mut line = String::new();
         match std::io::stdin().read_line(&mut line) {
             Ok(0) => None,
+            // (ctrl-D is a character to Windows's console, which edits the
+            // line: ctrl-Z ends its input)
+            Ok(_) if line.trim_end_matches(['\r', '\n']) == "\u{4}" => None,
             Ok(_) => {
                 let line = line.trim_end_matches('\n').to_string();
                 if !line.is_empty() && self.history.last() != Some(&line) {

@@ -1494,29 +1494,39 @@ interpreter's output.
 
 ## Windows
 
-On Windows 10 and 11 (x86-64), pat serves writing, checking and
-interpreting programs:
+On Windows 10 and 11 (x86-64), pat serves writing, checking, running and
+testing programs:
 
 - `pat-lsp`, `patfmt`, `pat check`, `pat fmt`, `pat new`, `pat fetch`,
   `pat update`, `pat audit`, `patc --check` work as on the other systems
   (git dependencies need `git` on the `PATH`);
-- programs run in the interpreter: `pat run --interp`, `pat test
-  --interp`, `pat repl --interp` (the lines edited by the console);
-- the interpreter has the language and the std modules, those below
-  aside. `std.re` is TRE, the engine of musl (runtime/vendor/tre), over
-  UTF-8 text.
+- `pat run`, `pat test`, `pat repl` and `pat kernel` compile in memory, and
+  take `--interp` for the interpreter, as on the other systems. The
+  console edits the REPL's lines;
+- the language and the std modules, those below aside. `std.re` is TRE, the
+  engine of musl (runtime/vendor/tre), over UTF-8 text; `matmul` is pat's
+  own loops.
+
+`pat test` compiles each test in a process of its own: Windows has no
+`fork` to share a file's compile.
 
 Everything else ends with one error naming it, `... is not supported on
 Windows yet`:
 
-- the JIT (`pat run`, `pat test`, `pat repl` without `--interp`) and the
-  notebook kernel, `pat build` and `patc -o`, a package's `[native]`
-  library;
-- in a program: `std.process`'s child processes, `std.pty`, TLS and
-  `std.http` (whose `http` runs over the same code), `std.python` and a
-  file's descriptor (`fileno`) are a panic where they are used; a file's
-  permission bits (`file_mode`, `chmod`) and Unix domain sockets give
-  their `Result`'s `IoError`.
+- `pat build` and `patc -o`, a package's `[native]` library;
+- an import of `std.pty`, `std.python`, and in a compiled program `std.gpu`
+  and `std.parquet`;
+- where a program uses them, a panic: `std.process`'s child processes and
+  descriptors, TLS and `std.http` (whose `http` runs over the same code), a
+  file's descriptor (`fileno`), and in a compiled program TCP sockets, which
+  the interpreter has;
+- in their `Result`, an `IoError`: a file's permission bits (`file_mode`,
+  `chmod`) and Unix domain sockets.
+
+An error of the system has Windows's number and text (`The system cannot
+find the file specified. (os error 2)`). Ctrl-C ends a program, and in the
+REPL the snippet that runs, or the session at its prompt. A stack overflow
+ends the process with `thread ... has overflowed its stack`.
 
 A path takes `\` or `/`; `std.fs`'s paths join with `/`, which Windows
 reads. `glob`'s pattern separates directories with `/`: there `\` is no

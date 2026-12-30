@@ -17,15 +17,13 @@ fn main() {
     let source_dir = if std::env::var_os("PAT_DIST").is_some() { String::new() } else { std::env::var("CARGO_MANIFEST_DIR").unwrap_or_default() };
     println!("cargo:rustc-env=PAT_SOURCE_DIR={}", source_dir);
     let out = PathBuf::from(std::env::var("OUT_DIR").expect("OUT_DIR"));
-    // Windows: the interpreter only, without the C runtime
     let windows = std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows");
     if windows {
         // the main thread's stack as macOS and Linux give it: 8 MB
         let msvc = std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc");
         println!("cargo:rustc-link-arg-bins={}", if msvc { "/STACK:8388608" } else { "-Wl,--stack,8388608" });
-    } else {
-        jit_runtime(&out);
     }
+    jit_runtime(&out, windows);
     // std.math's correctly rounded functions (CORE-MATH's, every .c file
     // under runtime/vendor/core-math/src) and runtime/c/math.c (a float32
     // element's): one static library linked into the crate, so the
@@ -81,7 +79,14 @@ fn main() {
     assert!(status.success(), "archiving CORE-MATH failed");
     println!("cargo:rustc-link-search=native={}", out.display());
     println!("cargo:rustc-link-lib=static=pat_math");
-    if !windows {
+    if windows {
+        // `pat`'s C runtime takes zlib, TRE and the math from this library
+        // too, and the C library's: after it on the link line
+        let of_c = ["-lpthread", "-lbcrypt", "-lmingwex", "-lmingw32", "-lgcc", "-lmsvcrt", "-lkernel32"];
+        for lib in [&["-Wl,--start-group", cm_lib.to_string_lossy().as_ref()], &of_c[..], &["-Wl,--end-group"]].concat() {
+            println!("cargo:rustc-link-arg-bin=pat={}", lib);
+        }
+    } else {
         // std.gzip (the runtime's and the interpreter's)
         println!("cargo:rustc-link-lib=z");
         parquet_shim();
@@ -133,9 +138,85 @@ fn main() {
     println!("cargo:rustc-env=PAT_BUILD_COMMIT={}", commit);
 }
 
+/// The flags of the C runtime on Windows: printf as C99 has it (msvcrt's
+/// rounds a float's text otherwise), the vendored zlib and TRE, and `fma`
+/// rounded once.
+const WINDOWS_FLAGS: &[&str] = &["-D__USE_MINGW_ANSI_STDIO=1", "-Iruntime/c/tre", "-Iruntime/vendor/tre/include", "-Iruntime/vendor/zlib", "-include", "runtime/c/win_fma.h"];
+
+/// The C library's functions as the JIT's code finds them on Windows: a
+/// function by a name of its own (runtime/c/win.c), or the C99 one of
+/// MinGW's library, linked in, that Windows's own library has not or
+/// rounds otherwise. Any other name is Windows's C library's
+/// (src/interp/win.rs, `symbol`).
+const WINDOWS_NAMES: &[(&str, &str)] = &[
+    ("accept", "pat_win_socket_call"),
+    ("close", "pat_win_close"),
+    ("compress2", "pat_win_compress2"),
+    ("compressBound", "pat_win_compress_bound"),
+    ("crc32", "pat_win_crc32"),
+    ("dup", "_dup"),
+    ("fileno", "pat_win_fileno"),
+    ("fwrite", "pat_win_fwrite"),
+    ("getentropy", "pat_win_getentropy"),
+    ("getenv", "pat_win_getenv"),
+    ("getsockname", "pat_win_socket_call"),
+    ("gzopen", "pat_win_gzopen"),
+    ("kill", "pat_win_kill"),
+    ("lseek", "pat_win_seek"),
+    ("recv", "pat_win_socket_call"),
+    ("send", "pat_win_socket_call"),
+    ("setenv", "pat_win_setenv"),
+    ("strerror", "pat_win_strerror"),
+    ("unsetenv", "pat_win_unsetenv"),
+    ("write", "_write"),
+    ("fma", "pat_win_fma"),
+    ("fmaf", "pat_win_fmaf"),
+];
+const WINDOWS_SAME_NAMES: &[&str] = &[
+    "gzbuffer", "gzclose", "gzdopen", "gzerror", "gzread", "gzwrite", "regfree", "acos", "acosh", "asin", "asinh", "atan", "atan2", "atanh", "cbrt", "ceil", "ceilf", "copysign", "cos", "cosh", "erf",
+    "erfc", "exp", "exp2", "expm1", "fabs", "floor", "floorf", "fmax", "fmin", "fmod", "hypot", "lgamma", "log", "log10", "log1p", "log2", "nearbyint", "nearbyintf", "pow", "remainder", "rint",
+    "rintf", "round", "roundf", "sin", "sinh", "sqrt", "tan", "tanh", "tgamma", "trunc", "truncf",
+];
+
+/// The C source of `pat_win_symbol`, which gives a name's address: every
+/// function and variable of the runtime's objects (Windows keeps no
+/// symbol of an executable for `dlsym`'s part), and the names above.
+fn windows_symbols(objs: &[PathBuf]) -> String {
+    let listed = Command::new("nm").args(["-g", "--defined-only"]).args(objs).output().expect("cannot run nm");
+    assert!(listed.status.success(), "nm failed on the runtime's objects");
+    let mut names: std::collections::BTreeMap<String, String> = std::collections::BTreeMap::new();
+    for line in String::from_utf8_lossy(&listed.stdout).lines() {
+        let words: Vec<&str> = line.split_whitespace().collect();
+        if let [_, kind, name] = words[..] {
+            // (a name with a dot is the compiler's own, a thread's variable)
+            if "TDBRC".contains(kind) && !name.contains('.') {
+                names.insert(name.to_string(), name.to_string());
+            }
+        }
+    }
+    names.extend(WINDOWS_NAMES.iter().map(|(n, at)| (n.to_string(), at.to_string())));
+    names.extend(WINDOWS_SAME_NAMES.iter().map(|n| (n.to_string(), n.to_string())));
+    let mut src = String::from("#include <stddef.h>\n#include <string.h>\n");
+    for at in names.values().collect::<std::collections::BTreeSet<_>>() {
+        src.push_str(&format!("extern char at_{}[] __asm__(\"{}\");\n", at, at));
+    }
+    src.push_str("static const struct { const char *name; char *at; } names[] = {\n");
+    for (n, at) in &names {
+        src.push_str(&format!("    {{ \"{}\", at_{} }},\n", n, at));
+    }
+    // (sorted by bytes, as strcmp orders them)
+    src.push_str("};\nvoid *pat_win_symbol(const char *name) {\n    size_t lo = 0, hi = sizeof names / sizeof names[0];\n    while (lo < hi) {\n        size_t mid = (lo + hi) / 2;\n        int c = strcmp(name, names[mid].name);\n        if (c == 0) return names[mid].at;\n        if (c < 0) hi = mid;\n        else lo = mid + 1;\n    }\n    return NULL;\n}\n");
+    src
+}
+
 /// The C runtime for `pat`'s JIT, linked into the `pat` binary.
-fn jit_runtime(out: &std::path::Path) {
-    let srcs = [PathBuf::from("runtime/c/core.c"), PathBuf::from("runtime/c/dataframe.c"), PathBuf::from("runtime/c/platform.c"), PathBuf::from("runtime/c/context.c"), PathBuf::from("runtime/c/generator.c")];
+fn jit_runtime(out: &std::path::Path, windows: bool) {
+    let mut srcs: Vec<PathBuf> = ["core.c", "dataframe.c", "platform.c", "context.c", "generator.c"].iter().map(|f| PathBuf::from("runtime/c").join(f)).collect();
+    if windows {
+        srcs.extend(["runtime/c/win.c", "runtime/c/win_refused.c"].map(PathBuf::from));
+        println!("cargo:rerun-if-changed=runtime/c/win.h");
+        println!("cargo:rerun-if-changed=runtime/c/win_jump.h");
+    }
     for s in &srcs {
         println!("cargo:rerun-if-changed={}", s.display());
     }
@@ -158,6 +239,7 @@ fn jit_runtime(out: &std::path::Path) {
         let obj = out.join(format!("pat_runtime_jit{}.o", i));
         let status = Command::new("cc")
             .args(["-O2", "-fPIC", "-pthread", "-DPAT_LIB", "-DPAT_JIT", "-c"])
+            .args(if windows { WINDOWS_FLAGS } else { &[] })
             .args(&extra)
             .arg(src)
             .arg("-o")
@@ -172,7 +254,17 @@ fn jit_runtime(out: &std::path::Path) {
     // interpreter's FFI resolve its functions. The flags and the source
     // list are codegen's (src/codegen/mod.rs, MBEDTLS_SRC_DIRS,
     // mbedtls_flags), which compiles the same into a program's archive.
-    objs.extend(tls_objects(out));
+    // Windows has none yet (runtime/c/win_refused.c), and a table of the
+    // runtime's names.
+    if windows {
+        let (src, obj) = (out.join("pat_win_symbols.c"), out.join("pat_win_symbols.o"));
+        std::fs::write(&src, windows_symbols(&objs)).expect("the runtime's symbols");
+        let status = Command::new("cc").args(["-O2", "-fno-builtin", "-c"]).arg(&src).arg("-o").arg(&obj).status().expect("cannot run cc");
+        assert!(status.success(), "compiling the runtime's symbols failed");
+        objs.push(obj);
+    } else {
+        objs.extend(tls_objects(out));
+    }
     let _ = std::fs::remove_file(&lib);
     let mut ar = Command::new("ar");
     ar.arg("rcs").arg(&lib);
@@ -185,6 +277,10 @@ fn jit_runtime(out: &std::path::Path) {
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
         println!("cargo:rustc-link-arg-bin=pat=-Wl,-force_load,{}", lib_s);
         println!("cargo:rustc-link-arg-bin=pat=-Wl,-export_dynamic");
+    } else if windows {
+        // (the names' table brings the whole of it; main's library follows)
+        println!("cargo:rustc-link-arg-bin=pat={}", lib_s);
+        return;
     } else {
         println!("cargo:rustc-link-arg-bin=pat=-Wl,--whole-archive");
         println!("cargo:rustc-link-arg-bin=pat={}", lib_s);

@@ -6,6 +6,7 @@
 | `context.c`, `context.h` | contexts (a stack of its own for a coroutine, a generator, a green thread), the switch between two, the boundary of a panic | `core.c`, and the system's two functions on stacks |
 | `generator.c` | generators | `core.c`, `context.c` |
 | `platform.c`, `platform.h` | threads, tasks, the async executor, channels, locks, files, sockets, processes, the entry point | the operating system |
+| `win.c`, `win.h`, `win_jump.h`, `win_refused.c` | Windows's part of the platform (below) | Win32, MinGW-w64's C library and winpthreads |
 | `dataframe.c` | std.dataframe's kernels | threads and files |
 | `math.c`, `erfinv.c`, `runtime/vendor/core-math` | correctly rounded float functions | the C library's math |
 | `tls.c`, `runtime/vendor/mbedtls` | std.net's TLS | sockets |
@@ -24,7 +25,7 @@ first context, whose first switch enters a function with its argument
 (`pat_context_on`), and keeps up to 16 stacks of finished contexts for the
 next ones. A stack comes from the system by `pat_stack_map` and goes back by
 `pat_stack_unmap`, which `platform.c` defines (a mapping with a guard page),
-or `freestanding/stacks.c`.
+or `win.c`, or `freestanding/stacks.c`.
 The executor's coroutines, `generator.c` and the green threads stand on it.
 
 A build says what its system has by two names (`context.h`):
@@ -36,6 +37,28 @@ A build says what its system has by two names (`context.h`):
 
 wasm with tasks, channels, async or generators defines both; a wasm build
 without them has no context.
+
+## Windows
+
+`platform.h` includes `win.h` in the place of the POSIX headers: the same
+functions (`open`, `stat`, `opendir`, `fwrite`...) by macros, over those of
+`win.c`, so `platform.c` reads the same on every system. Names are UTF-8,
+files are bytes, and `errno` is a word of `win.c`'s that holds Windows's
+error numbers. `PAT_POSIX` guards the sections of `platform.c` that Windows
+and WASI have not; `win_refused.c` has a function for each of their names,
+which panics with the feature it serves. A new section for Windows takes its
+names out of `win_refused.c`.
+
+A thread's TEB says which stack it runs on, and the system grows that one a
+guard page at a time. `pat_coro_switch` saves and restores its three fields
+with the registers, `pat_stack_map` commits a stack's top and leaves a guard
+page below, and `win_jump.h`'s `longjmp`, which unwinds nothing (compiled
+code in memory has no unwind tables), finds the limit of the stack it goes
+back to. So an overflow is a stack overflow on every stack.
+
+An executable has no symbols to look up on Windows: `build.rs` writes a
+table of the runtime's names (`pat_win_symbol`), with the C functions whose
+Windows version differs, for the code that the JIT compiles.
 
 ## A target without an operating system
 

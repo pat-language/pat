@@ -40,11 +40,11 @@ diagnostics, hover and go to definition, as on the other systems. Put the
 directory that holds them on the PATH, or in `pat.toolPath`, for example
 `"pat.toolPath": "C:\\pat\\target\\release"`.
 
-In a terminal, `pat check`, `pat fmt` and `pat new` work, and programs run
-in pat's interpreter: `pat run --interp hello.pat`. Compiling programs
-(`pat run` without `--interp`, `pat build`) is not supported on Windows
-yet; inside WSL (Windows Subsystem for Linux) pat is complete, with the
-Linux archive.
+In a terminal, `pat run hello.pat`, `pat test` and `pat repl` work, with
+`pat check`, `pat fmt` and `pat new`. `pat build`, sockets and child
+processes are not supported on Windows yet: each says so where it is used.
+Inside WSL (Windows Subsystem for Linux) pat is complete, with the Linux
+archive.
 
 ## Settings
 
