@@ -1,5 +1,5 @@
 //! Generators in the interpreter (spec/types.md, Generators): the
-//! reference semantics of the runtime's (runtime/c/platform.c).
+//! reference semantics of the runtime's (runtime/c/generator.c).
 //!
 //! The MIR splits a generator into its body and the function that makes
 //! it (src/mir_gen.rs): `__gen_new(body, args...)` makes a coroutine that

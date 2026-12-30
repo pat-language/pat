@@ -5257,8 +5257,9 @@ def test_c():
     let _ = std::fs::remove_dir_all(&base);
 }
 
-/// A release executable of many functions, built as one module and as
-/// modules compiled apart (PAT_RELEASE_PARTS, each cached by its text):
+/// A release executable of many functions and a generator, built as one
+/// module and as modules compiled apart (PAT_RELEASE_PARTS, each cached by
+/// its text; ThinLTO then links the runtime's files as modules too):
 /// it prints what the interpreter prints, and after one function changes
 /// the rebuild prints the change (no module's stale object is reused).
 #[test]
@@ -5272,7 +5273,8 @@ fn split_release_builds_rebuild_what_changed() {
             let body = if i == 77 { format!("x * {}", k) } else { format!("x + {}", i) };
             src.push_str(&format!("\ndef f{}(x: int) -> int:\n    \"\"\"A step.\n\n    x: the value.\n    returns: the next.\n    \"\"\"\n    return {}\n", i, body));
         }
-        src.push_str("\ndef main():\n    \"\"\"Chain the steps.\"\"\"\n    var x = 1\n");
+        src.push_str("\ndef numbers(n: int) -> Iterator[int]:\n    \"\"\"Numbers.\n\n    n: how many.\n    returns: them.\n    \"\"\"\n    for i in range(n):\n        yield i\n");
+        src.push_str("\ndef main():\n    \"\"\"Chain the steps.\"\"\"\n    var g = numbers(3)\n    print(g.next(), list(g))\n    var x = 1\n");
         for i in 0..120 {
             src.push_str(&format!("    x = f{}(x) % 1000003\n", i));
         }

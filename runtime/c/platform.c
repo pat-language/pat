@@ -6,6 +6,7 @@
  * collections, dispatch, printing) is core.c; both share internal.h.
  */
 #include "platform.h"
+#include "context.h"
 
 #if !defined(__wasi__) && !defined(RTLD_DEFAULT)
 /* glibc before 2.34 declares it only under _GNU_SOURCE (its value there) */
@@ -216,14 +217,6 @@ static pthread_mutex_t g_core_mu = PTHREAD_MUTEX_INITIALIZER;
 void pat_core_lock(void) { pthread_mutex_lock(&g_core_mu); }
 void pat_core_unlock(void) { pthread_mutex_unlock(&g_core_mu); }
 
-/* panic capture inside a pool task (see the tasks section): the
- * worker's pat_panic_end longjmps back to the pool loop with the
- * message; `join` re-panics on the joining thread */
-#ifndef __wasi__
-PAT_TLS jmp_buf *t_panic_jmp = NULL;
-#endif
-PAT_TLS char *t_panic_msg = NULL;
-
 #ifdef PAT_JIT
 /* `pat test`: the text a `@panics("...")` test expects in the message of
  * the panic that ends it (NULL: no such test). The process then succeeds
@@ -253,13 +246,13 @@ void pat_expect_panic(const char *text) {
 #endif
 
 void pat_panic_end(char *text) {
-#ifndef __wasi__
+#ifdef PAT_ASYNCIFY
+    if (t_catch) pat_catch_panic(text);
+#elif defined(PAT_CONTEXTS)
     if (t_panic_jmp) {
         t_panic_msg = text;
         longjmp(*t_panic_jmp, 1);
     }
-#elif defined(PAT_WASM_CORO)
-    if (t_catch) pat_catch_panic(text);
 #endif
     fflush(stdout);
     fprintf(stderr, "panic: %s\n", text);
@@ -459,126 +452,27 @@ int32_t pat_fclose(void *f) {
     return -1;
 }
 
-#if !defined(__wasi__) || defined(PAT_WASM_CORO)
+#ifdef PAT_CONTEXTS
 
-#ifdef PAT_WASM_CORO
-/* ----- wasm: contexts switched by asyncify -----
- * Binaryen's asyncify pass (src/codegen/wasm.rs runs it on the linked
- * module) lets a call unwind the wasm call stack into a buffer and later
- * rewind it. A context is a buffer for that, a C shadow stack of its own
- * (the frames' memory in linear memory) and an entry function. Every
- * context runs from the base loop (co_base, left uninstrumented): a
- * switch unwinds the running context back to it, saving its shadow
- * stack pointer, and the base rewinds the next one into the point where
- * it unwound. On this, the native code's coroutines (pat_coro_switch)
- * and the green threads standing for the pool's threads. */
-
-#define AS_IMPORT(n) __attribute__((import_module("asyncify"), import_name(#n)))
-AS_IMPORT(start_unwind) void asyncify_start_unwind(void *data);
-AS_IMPORT(stop_unwind) void asyncify_stop_unwind(void);
-AS_IMPORT(start_rewind) void asyncify_start_rewind(void *data);
-AS_IMPORT(stop_rewind) void asyncify_stop_rewind(void);
-
-static void *co_get_sp(void) {
-    void *sp;
-    __asm__ volatile("global.get __stack_pointer\n\tlocal.set %0" : "=r"(sp));
-    return sp;
+/* the system's part of a context's stack (context.h) */
+#ifdef __wasi__
+void *pat_stack_map(size_t bytes) { return malloc(bytes); }
+void pat_stack_unmap(void *stack, size_t bytes) { (void)bytes, free(stack); }
+#else
+void *pat_stack_map(size_t bytes) {
+    void *stack = mmap(NULL, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+    if (stack == MAP_FAILED) return NULL;
+    mprotect(stack, (size_t)sysconf(_SC_PAGESIZE), PROT_NONE); /* the guard page: an overflow faults */
+    return stack;
 }
+void pat_stack_unmap(void *stack, size_t bytes) { munmap(stack, bytes); }
+#endif
 
-static void co_set_sp(void *sp) { __asm__ volatile("local.get %0\n\tglobal.set __stack_pointer" ::"r"(sp)); }
-
-/* the unwound frames of a context; asyncify reads its data through the
- * first two words (where to write next, where the buffer ends) */
-#define CO_UNWIND_SIZE (256 * 1024)
-
-typedef struct Ctx {
-    struct {
-        char *cur, *end;
-    } ad;
-    void (*entry)(void *);
-    void *arg;
-    void *sp;              /* its shadow stack pointer: its top until it runs, then where it unwound */
-    int started, resuming;
-    char unwound[];        /* CO_UNWIND_SIZE bytes, then its shadow stack */
-} Ctx;
-
-static Ctx *co_cur;        /* the running context */
-static Ctx *co_next;       /* the one the base loop runs next */
-static int co_unwinding;
-
-/* a context over a block of `size` bytes (the context, its unwind
- * buffer, then its shadow stack up to the block's end) */
-static Ctx *ctx_init(void *block, size_t size, void (*entry)(void *), void *arg) {
-    Ctx *c = (Ctx *)block;
-    memset(c, 0, sizeof(Ctx));
-    c->ad.cur = c->unwound;
-    c->ad.end = c->unwound + CO_UNWIND_SIZE;
-    c->entry = entry;
-    c->arg = arg;
-    c->sp = (void *)(((uintptr_t)block + size) & ~(uintptr_t)15);
-    return c;
-}
-
-static Ctx *ctx_new(size_t shadow, void (*entry)(void *), void *arg) {
-    size_t size = sizeof(Ctx) + CO_UNWIND_SIZE + shadow;
-    void *block = malloc(size);
-    if (!block) pat_panic_msg("out of memory (a context)");
-    return ctx_init(block, size, entry, arg);
-}
-
-/* switch from the running context to `to`, storing the running one in
- * *save; returns when something switches back to it */
-__attribute__((noinline)) static void ctx_switch(Ctx **save, Ctx *to) {
-    Ctx *c = co_cur;
-    if (c->resuming) {
-        /* rewound back here: the switch is over */
-        c->resuming = 0;
-        asyncify_stop_rewind();
-        return;
-    }
-    if (save) *save = c;
-    co_next = to;
-    c->resuming = 1;
-    c->ad.cur = c->unwound;
-    c->sp = co_get_sp();
-    co_unwinding = 1;
-    asyncify_start_unwind(&c->ad);
-}
-
-/* the base loop: run contexts, the first one first, until it returns
- * (any other ends by switching away for good) */
-__attribute__((noinline)) void co_base(Ctx *first) {
-    void *base_sp = co_get_sp();
-    co_next = first;
-    while (co_next) {
-        Ctx *c = co_next;
-        co_next = NULL;
-        co_cur = c;
-        co_set_sp(c->sp);
-        if (c->started) asyncify_start_rewind(&c->ad);
-        c->started = 1;
-        c->entry(c->arg);
-        co_set_sp(base_sp);
-        if (co_unwinding) {
-            co_unwinding = 0;
-            asyncify_stop_unwind();
-        } else if (c == first) {
-            return;
-        } else {
-            fprintf(stderr, "panic: a context returned\n");
-            exit(1);
-        }
-    }
-}
-
-/* the native names over contexts: a coroutine's saved "stack pointer"
- * is its context */
-void pat_coro_switch(void **save, void *to) { ctx_switch((Ctx **)save, (Ctx *)to); }
-
+#ifdef PAT_ONE_THREAD
 /* a green thread: a pool thread on this one, with what the native code
  * keeps per thread (swapped in when it runs) */
 typedef struct GThread {
-    Ctx *ctx;                  /* where it is (a coroutine of its own, maybe) */
+    void *sp;                  /* the context it is in (a coroutine of its own, maybe) */
     void *(*fn)(void *);
     void *arg;
     struct GThread *next;      /* the ready queue, or a condition's waiters */
@@ -593,49 +487,6 @@ typedef struct GThread {
 static GThread *gt_cur;
 static GThread *gt_ready_head, *gt_ready_tail;
 static void gt_yield(void);
-
-/* a panic boundary: a call run in a child context (pat_catch_call),
- * or a generator's body (its resumer catches) */
-struct PatCatch {
-    Ctx *waiter;               /* the context the panic switches to */
-    char *msg;
-    void (*fn)(void *);
-    void *arg;
-    PatCatch *outer;
-    struct GenData *gen;       /* a generator's: it ends, its resumer re-panics */
-};
-PatCatch *t_catch = NULL;
-
-static void catch_entry(void *a) {
-    PatCatch *k = (PatCatch *)a;
-    k->fn(k->arg);
-    ctx_switch(NULL, k->waiter);
-}
-
-/* fn(arg) under a panic boundary: 0, or 1 with *msg the panic's message
- * (malloc'd); a panic abandons the child context, as longjmp abandons
- * the frames it skips */
-static int pat_catch_call(void (*fn)(void *), void *arg, char **msg) {
-    PatCatch k;
-    memset(&k, 0, sizeof k);
-    k.fn = fn;
-    k.arg = arg;
-    k.outer = t_catch;
-    PatFrame *saved_frames = t_frames, *saved_floor = t_frames_floor;
-    int saved_unwinding = t_unwinding;
-    Ctx *child = ctx_new(4u << 20, catch_entry, &k);
-    t_catch = &k;
-    t_frames_floor = saved_frames; /* a panic's walk stops here */
-    t_unwinding = 0;
-    ctx_switch(&k.waiter, child);
-    t_catch = k.outer;
-    t_frames = saved_frames; /* a panic abandoned the child's frames */
-    t_frames_floor = saved_floor;
-    t_unwinding = saved_unwinding;
-    free(child);
-    *msg = k.msg;
-    return k.msg != NULL;
-}
 #endif
 
 /* ----- tasks & futures: the thread pool (Phase 7) -----
@@ -739,7 +590,7 @@ static void task_release_contents(Slot *args, int64_t nargs, void *outcome) {
  * panicked. The locks the call took are released and the executor
  * restored, as a task's panic does; the values the call held are not
  * dropped (the jump skips their scopes). */
-#ifdef PAT_WASM_CORO
+#ifdef PAT_ASYNCIFY
 typedef struct {
     void *f, *out;
     Slot *args;
@@ -793,7 +644,7 @@ void *pat_call_closure_catching(void *f, Slot *args, int64_t nargs, char **msg) 
 }
 #endif
 
-#ifdef PAT_WASM_CORO
+#ifdef PAT_ASYNCIFY
 static void run_task_body(void *a) {
     TaskData *t = (TaskData *)a;
     PatTrampFn tr = (PatTrampFn)t->tramp;
@@ -811,7 +662,7 @@ static void pool_quiet_check(void);
  * thread still holds the task's contents to release (a detached task
  * reaped here): it stays busy until it has released them. */
 static int run_task(TaskData *t, int worker) {
-#ifdef PAT_WASM_CORO
+#ifdef PAT_ASYNCIFY
     int64_t saved_held = t_nheld;
     Exec *saved_exec = t_exec;
     char *msg;
@@ -965,7 +816,7 @@ static void pool_wait_end(void) {
  *    foreign code is handed a pat function to call. A library
  *    (PAT_LIB without PAT_JIT) may be called from any thread: it keeps
  *    atomic counts from the start and never switches. Nor does the
- *    WASI build's green-thread pool (PAT_WASM_CORO): one OS thread.
+ *    WASI build's green-thread pool (PAT_ONE_THREAD): one OS thread.
  * 4. Free lists: a pool thread only ever sees 1 (below), so it uses its
  *    own t_fl and never g_fl; the outside thread uses g_fl while the
  *    flag is 0 and its t_fl while 1. g_fl is that thread's alone. A box
@@ -993,7 +844,7 @@ static void pool_wait_end(void) {
  *    operation of a pool thread on a box happens before the outside
  *    thread's lock acquisition that observes g_pool_busy 0, hence
  *    before its plain count operations. */
-#if !defined(PAT_WASM_CORO) && !(defined(PAT_LIB) && !defined(PAT_JIT))
+#if !defined(PAT_ONE_THREAD) && !(defined(PAT_LIB) && !defined(PAT_JIT))
 static PAT_TLS int t_pool_thread = 0;
 #endif
 
@@ -1008,7 +859,7 @@ static PAT_TLS int t_in_init = 0;
 /* g_pool_mu held: switch the counts back to plain when the pool is idle
  * and this thread is the one outside it (see above) */
 static void pool_quiet_check(void) {
-#if !defined(PAT_WASM_CORO) && !(defined(PAT_LIB) && !defined(PAT_JIT))
+#if !defined(PAT_ONE_THREAD) && !(defined(PAT_LIB) && !defined(PAT_JIT))
     if (g_atomic_rc && !t_pool_thread && g_pool_busy == 0 && !g_q_head) flag_set(0);
 #endif
 }
@@ -1032,7 +883,7 @@ static void pool_quiet_check(void) {
  * up (pool_wait_begin) wakes both. */
 static void *pool_worker(void *arg) {
     int temporary = arg != NULL;
-#if !defined(PAT_WASM_CORO) && !(defined(PAT_LIB) && !defined(PAT_JIT))
+#if !defined(PAT_ONE_THREAD) && !(defined(PAT_LIB) && !defined(PAT_JIT))
     t_pool_thread = 1;
 #endif
 #if defined(PAT_LIB) && !defined(PAT_JIT)
@@ -1164,7 +1015,7 @@ static TaskData *task_submit(void *tramp, Slot *caps, Slot *args, int64_t nargs)
 
 /* wait for a task to complete, running queued tasks meanwhile */
 /* a joining thread's own condition (TaskData.waiter) */
-#ifdef PAT_WASM_CORO
+#ifdef PAT_ONE_THREAD
 #define t_join_cv (gt_cur->join_cv)
 #define t_join_cv_ready (gt_cur->join_cv_ready)
 #else
@@ -1406,11 +1257,8 @@ static void *pat_future_drive(void *fut) {
  * `gather` starts coroutines (one per future, run concurrently), and
  * only the leaf operations (sleep, socket reads/writes/accepts,
  * connects) suspend: they register what they wait for and switch back
- * to the scheduler. Each coroutine has its own mmap'ed stack (a guard
- * page below), freed when it finishes. */
-
-#define CORO_STACK_SIZE (2 * 1024 * 1024)
-
+ * to the scheduler. Each coroutine has its own stack (context.h), given
+ * back when it finishes. */
 
 typedef struct Waiter {
     Coro *coro;
@@ -1436,61 +1284,7 @@ struct Exec {
     Exec *outer;           /* the executor this one's block_on was called in */
 };
 
-/* the context switch: save the callee-saved registers on the current
- * stack, store its pointer in *save, load `to` and restore from it */
-void pat_coro_switch(void **save, void *to);
-void pat_coro_main(Coro *c);
 void *pat_await(void *v);
-#ifndef PAT_WASM_CORO
-#if defined(__APPLE__)
-#define CORO_SYM(n) "_" #n
-#else
-#define CORO_SYM(n) #n
-#endif
-#if defined(__aarch64__)
-__asm__(
-    ".text\n.p2align 2\n.globl " CORO_SYM(pat_coro_switch) "\n" CORO_SYM(pat_coro_switch) ":\n"
-    "  sub sp, sp, #176\n"
-    "  stp x19, x20, [sp, #0]\n  stp x21, x22, [sp, #16]\n  stp x23, x24, [sp, #32]\n"
-    "  stp x25, x26, [sp, #48]\n  stp x27, x28, [sp, #64]\n  stp x29, x30, [sp, #80]\n"
-    "  stp d8, d9, [sp, #96]\n  stp d10, d11, [sp, #112]\n  stp d12, d13, [sp, #128]\n  stp d14, d15, [sp, #144]\n"
-    "  mov x2, sp\n  str x2, [x0]\n  mov sp, x1\n"
-    "  ldp x19, x20, [sp, #0]\n  ldp x21, x22, [sp, #16]\n  ldp x23, x24, [sp, #32]\n"
-    "  ldp x25, x26, [sp, #48]\n  ldp x27, x28, [sp, #64]\n  ldp x29, x30, [sp, #80]\n"
-    "  ldp d8, d9, [sp, #96]\n  ldp d10, d11, [sp, #112]\n  ldp d12, d13, [sp, #128]\n  ldp d14, d15, [sp, #144]\n"
-    "  add sp, sp, #176\n  ret\n"
-    ".p2align 2\n" CORO_SYM(pat_coro_boot) ":\n"
-    "  mov x0, x19\n  bl " CORO_SYM(pat_coro_main) "\n  brk #0\n"
-    ".p2align 2\n" CORO_SYM(pat_gen_boot) ":\n"
-    "  mov x0, x19\n  bl " CORO_SYM(pat_gen_main) "\n  brk #0\n");
-#elif defined(__x86_64__)
-__asm__(
-    ".text\n.p2align 4\n.globl " CORO_SYM(pat_coro_switch) "\n" CORO_SYM(pat_coro_switch) ":\n"
-    "  pushq %rbp\n  pushq %rbx\n  pushq %r12\n  pushq %r13\n  pushq %r14\n  pushq %r15\n"
-    "  movq %rsp, (%rdi)\n  movq %rsi, %rsp\n"
-    "  popq %r15\n  popq %r14\n  popq %r13\n  popq %r12\n  popq %rbx\n  popq %rbp\n  ret\n"
-    ".p2align 4\n" CORO_SYM(pat_coro_boot) ":\n"
-    "  movq %r12, %rdi\n  call " CORO_SYM(pat_coro_main) "\n  ud2\n"
-    ".p2align 4\n" CORO_SYM(pat_gen_boot) ":\n"
-    "  movq %r12, %rdi\n  call " CORO_SYM(pat_gen_main) "\n  ud2\n");
-#else
-#error "async coroutines: unsupported architecture (aarch64 and x86_64 only)"
-#endif
-extern char pat_coro_boot[] __asm__(CORO_SYM(pat_coro_boot));
-extern char pat_gen_boot[] __asm__(CORO_SYM(pat_gen_boot));
-#else
-typedef struct GenData GenData;
-void pat_gen_main(GenData *g);
-static void co_coro_boot(void *c) { pat_coro_main((Coro *)c); }
-static void co_gen_boot(void *g) { pat_gen_main((GenData *)g); }
-#define pat_coro_boot co_coro_boot
-#define pat_gen_boot co_gen_boot
-#endif
-
-#if defined(__SANITIZE_ADDRESS__)
-void __sanitizer_start_switch_fiber(void **fake_stack_save, const void *bottom, size_t size);
-void __sanitizer_finish_switch_fiber(void *fake_stack_save, const void **bottom_old, size_t *size_old);
-#endif
 
 static double mono_now(void) {
     struct timespec ts;
@@ -1498,87 +1292,20 @@ static double mono_now(void) {
     return (double)ts.tv_sec + (double)ts.tv_nsec / 1e9;
 }
 
-#ifndef PAT_WASM_CORO
-/* the stacks of finished coroutines, kept for the thread's next ones (a
- * mapping, its guard page and its first faults cost more than a short
- * coroutine's run) */
-#define CORO_STACK_CACHE 16
-static PAT_TLS void *t_stacks[CORO_STACK_CACHE];
-static PAT_TLS int t_nstacks = 0;
-
-/* a coroutine stack (CORO_STACK_SIZE, a guard page below): a cached
- * one, else a new mapping */
-static void *stack_take(void) {
-    if (t_nstacks > 0) return t_stacks[--t_nstacks];
-    size_t page = (size_t)sysconf(_SC_PAGESIZE);
-    void *stack = mmap(NULL, CORO_STACK_SIZE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
-    if (stack == MAP_FAILED) pat_panic_msg("out of memory (coroutine stack)");
-    mprotect(stack, page, PROT_NONE); /* the guard page: an overflow faults */
-    return stack;
-}
-
-static void stack_give(void *stack) {
-    if (t_nstacks < CORO_STACK_CACHE) t_stacks[t_nstacks++] = stack;
-    else munmap(stack, CORO_STACK_SIZE);
-}
-
-/* the first frame of a stack: the first switch to it restores `arg`
- * (x19 / r12) and returns to `boot`, which calls the body with it */
-static void *stack_first_frame(void *stack, void *arg, void *boot) {
-    uintptr_t top = ((uintptr_t)stack + CORO_STACK_SIZE) & ~(uintptr_t)15;
-#if defined(__aarch64__)
-    void **frame = (void **)(top - 176);
-    memset(frame, 0, 176);
-    frame[0] = arg;                        /* x19 */
-    frame[11] = boot;                      /* x30: where the first switch returns */
-#else
-    void **frame = (void **)(top - 56);
-    memset(frame, 0, 56);
-    frame[3] = arg;                        /* r12 */
-    frame[6] = boot;                       /* the return address */
-#endif
-    return frame;
-}
-
-#else
-/* the stacks of coroutines and generators: blocks holding a context
- * (stack_first_frame), its unwind buffer and its shadow stack, kept for
- * the next ones */
-#define CORO_STACK_CACHE 16
-static void *t_stacks[CORO_STACK_CACHE];
-static int t_nstacks = 0;
-
-static void *stack_take(void) {
-    if (t_nstacks > 0) return t_stacks[--t_nstacks];
-    void *stack = malloc(CORO_STACK_SIZE);
-    if (!stack) pat_panic_msg("out of memory (coroutine stack)");
-    return stack;
-}
-
-static void stack_give(void *stack) {
-    if (t_nstacks < CORO_STACK_CACHE) t_stacks[t_nstacks++] = stack;
-    else free(stack);
-}
-
-/* a context on the block, entering `boot` with `arg` */
-static void *stack_first_frame(void *stack, void *arg, void *boot) {
-    return ctx_init(stack, CORO_STACK_SIZE, (void (*)(void *))boot, arg);
-}
-
-#endif
+static void coro_main(void *a);
 
 static Coro *coro_new(void *fut) {
     Coro *c = (Coro *)calloc(1, sizeof(Coro));
     if (!c) pat_panic_msg("out of memory");
     c->stack_size = CORO_STACK_SIZE;
-    c->stack = stack_take();
+    c->stack = pat_stack_take();
     c->fut = pat_retain(fut);
-    c->sp = stack_first_frame(c->stack, c, (void *)pat_coro_boot);
+    c->sp = pat_context_on(c->stack, CORO_STACK_SIZE, coro_main, c);
     return c;
 }
 
 static void coro_free(Coro *c) {
-    if (c->stack) stack_give(c->stack);
+    if (c->stack) pat_stack_give(c->stack);
     if (c->result) pat_release(c->result);
     pat_release(c->fut);
     free(c);
@@ -1637,7 +1364,8 @@ static void local_report(Coro *c) {
 
 /* a coroutine's body: drive its future (or wait for a task), then hand
  * the result over and leave for good */
-void pat_coro_main(Coro *c) {
+static void coro_main(void *a) {
+    Coro *c = (Coro *)a;
 #if defined(__SANITIZE_ADDRESS__)
     __sanitizer_finish_switch_fiber(NULL, NULL, NULL);
 #endif
@@ -1705,7 +1433,7 @@ static void exec_wait(Exec *ex) {
         double ms = (ex->timers->deadline - mono_now()) * 1000.0;
         timeout = ms <= 0 ? 0 : (int)ms + 1;
     }
-#ifdef PAT_WASM_CORO
+#ifdef PAT_ONE_THREAD
     /* the pool's green threads run while this one would wait (a task a
      * future awaits progresses only then); then a look, not a wait */
     if (gt_ready_head) {
@@ -1896,316 +1624,6 @@ void pat_yield_now(void) {
     t_frames = c->frames;
     ex->current = c;
 #endif
-}
-
-/* ----- generators (spec/types.md, Generators) -----
- * A generator runs its body (`__genbody_f`'s trampoline, src/mir_gen.rs)
- * on a coroutine stack of its own, taken at its first resume and given
- * back when the body ends. `next()` switches to it; a `yield` stores
- * the item and switches back. The item is the payload bits of the
- * item type's storage kind (a raw scalar), or an owned box ('b').
- * `throw(e)` and `close()` resume it with an error the `yield` raises
- * (close's is a GeneratorExit); a generator dropped while it waits at a
- * `yield` is closed, so its `finally` blocks run and its frames release
- * what they hold. A panic inside, under a panic boundary of the
- * resumer's (t_panic_jmp), ends the generator and panics again in the
- * resumer. */
-
-enum { GEN_FRESH, GEN_SUSPENDED, GEN_RUNNING, GEN_DONE };
-
-typedef struct GenData {
-    void *tramp;
-    Slot *args;
-    int64_t nargs;
-    char kind;             /* the items' storage kind */
-    int state;
-    void *sp;              /* its saved stack pointer while switched out */
-    void *caller_sp;       /* the resumer's, while it runs */
-    void *stack;           /* NULL until its first resume, after its end */
-    int64_t item;          /* the last yield's item, until taken */
-    int has_item;
-    void *thrown;          /* the error its yield raises when resumed (owned) */
-    void *error;           /* the error its body ended with (owned) */
-    char *panic;           /* the message of a panic inside */
-    struct GenData *prev;  /* the generator running when it was resumed */
-    PatFrame *frames;      /* the resumer's panic frames, while it runs */
-    PatFrame *sframes;     /* its own panic frames, while suspended */
-#ifdef PAT_WASM_CORO
-    PatCatch catchrec;     /* its panic boundary (pat_catch_panic ends it) */
-#else
-    jmp_buf jb;            /* its panic boundary (its body's start) */
-#endif
-#if defined(__SANITIZE_ADDRESS__)
-    void *fake_stack;
-    const void *caller_bottom;
-    size_t caller_size;
-#endif
-} GenData;
-
-/* the running generator of the thread */
-static PAT_TLS GenData *t_gen;
-
-void pat_gen_main(GenData *g);
-
-void *pat_gen_new(void *tramp, Slot *args, int64_t nargs, int64_t kind) {
-    Obj *o = box(TAG_GEN);
-    GenData *g = (GenData *)calloc(1, sizeof(GenData));
-    if (!g) pat_panic_msg("out of memory");
-    g->tramp = tramp;
-    g->nargs = nargs;
-    g->kind = (char)kind;
-    g->args = (Slot *)malloc((size_t)(nargs > 0 ? nargs : 1) * sizeof(Slot));
-    if (!g->args) pat_panic_msg("out of memory");
-    for (int64_t i = 0; i < nargs; i++) g->args[i] = slot_ptr(pat_retain(args[i].p));
-    g->state = GEN_FRESH;
-    o->u.gen = g;
-    return o;
-}
-
-/* the body, on the generator's stack: run to its end, then back to the
- * resumer for good */
-void pat_gen_main(GenData *g) {
-#if defined(__SANITIZE_ADDRESS__)
-    __sanitizer_finish_switch_fiber(NULL, &g->caller_bottom, &g->caller_size);
-#endif
-#ifdef PAT_WASM_CORO
-    {
-#else
-    if (setjmp(g->jb) == 0) {
-#endif
-        Obj *r = (Obj *)p_of(((PatTrampFn)g->tramp)(NULL, g->args, g->nargs));
-        if (r && r->tag == TAG_ENUM) {
-            EnumData *ed = (EnumData *)r->u.e;
-            if (ed->vid == VID_ERR) g->error = pat_retain(ed->npayload > 0 ? ed->payload[0].p : pat_box_none());
-        }
-        if (r) pat_release(r);
-#ifdef PAT_WASM_CORO
-    }
-#else
-    } else {
-        g->panic = t_panic_msg;
-        t_panic_msg = NULL;
-    }
-#endif
-    g->state = GEN_DONE;
-    g->sframes = t_frames;
-    t_frames = g->frames;
-#if defined(__SANITIZE_ADDRESS__)
-    __sanitizer_start_switch_fiber(NULL, g->caller_bottom, g->caller_size);
-#endif
-    pat_coro_switch(&g->sp, g->caller_sp);
-}
-
-/* run the generator until it yields (1: its item is ready), ends (0) or
- * fails (2: its error in g->error) */
-static int gen_run(GenData *g) {
-    if (g->state == GEN_RUNNING) pat_panic_msg("ValueError: generator already executing");
-    if (g->state == GEN_DONE) return 0;
-    if (g->has_item) {
-        if (g->kind == 'b') pat_release((void *)(intptr_t)g->item);
-        g->has_item = 0;
-    }
-    if (g->state == GEN_FRESH) {
-        g->stack = stack_take();
-        g->sp = stack_first_frame(g->stack, g, (void *)pat_gen_boot);
-    }
-    g->state = GEN_RUNNING;
-    g->prev = t_gen;
-    t_gen = g;
-    /* its panic frames in, the resumer's out (pat_gen_yield and the
-     * body's end swap them back; a panic ends here with the resumer's) */
-    g->frames = t_frames;
-    t_frames = g->sframes;
-#ifdef PAT_WASM_CORO
-    PatCatch *saved_catch = t_catch;
-    g->catchrec.gen = g;
-    t_catch = saved_catch ? &g->catchrec : NULL;
-#else
-    jmp_buf *saved_jmp = t_panic_jmp;
-    t_panic_jmp = saved_jmp ? &g->jb : NULL;
-#endif
-#if defined(__SANITIZE_ADDRESS__)
-    void *fake = NULL;
-    __sanitizer_start_switch_fiber(&fake, (char *)g->stack, CORO_STACK_SIZE);
-#endif
-    pat_coro_switch(&g->caller_sp, g->sp);
-#if defined(__SANITIZE_ADDRESS__)
-    __sanitizer_finish_switch_fiber(fake, NULL, NULL);
-#endif
-#ifdef PAT_WASM_CORO
-    t_catch = saved_catch;
-#else
-    t_panic_jmp = saved_jmp;
-#endif
-    t_frames = g->frames;
-    t_gen = g->prev;
-    if (g->state != GEN_DONE) return 1;
-    stack_give(g->stack);
-    g->stack = NULL;
-    if (g->panic) {
-        /* the resumer panics again with the text, which it now owns */
-        char *m = g->panic;
-        g->panic = NULL;
-        pat_panic_take(m);
-    }
-    return g->error ? 2 : 0;
-}
-
-/* `yield item` in the running generator: back to its resumer; the error
- * to raise at the yield when it resumes (owned), or NULL */
-void *pat_gen_yield(int64_t item) {
-    GenData *g = t_gen;
-    if (!g) pat_panic_msg("RuntimeError: yield outside a running generator");
-    g->item = item;
-    g->has_item = 1;
-    g->state = GEN_SUSPENDED;
-    g->sframes = t_frames;
-    t_frames = g->frames;
-#if defined(__SANITIZE_ADDRESS__)
-    __sanitizer_start_switch_fiber(&g->fake_stack, g->caller_bottom, g->caller_size);
-#endif
-    pat_coro_switch(&g->sp, g->caller_sp);
-#if defined(__SANITIZE_ADDRESS__)
-    __sanitizer_finish_switch_fiber(g->fake_stack, &g->caller_bottom, &g->caller_size);
-#endif
-    void *e = g->thrown;
-    g->thrown = NULL;
-    return e;
-}
-
-static GenData *gen_of(void *v) {
-    Obj *o = (Obj *)v;
-    if (o->tag != TAG_GEN) pat_panic_msg("TypeError: not a generator");
-    return (GenData *)o->u.gen;
-}
-
-/* `for x in gen` (src/mir_gen.rs): 1 an item, 0 the end, 2 an error
- * (pat_gen_take_error) */
-int64_t pat_gen_resume(void *gen) { return gen_run(gen_of(gen)); }
-
-/* the error the generator ended with (owned) */
-void *pat_gen_take_error(void *gen) {
-    GenData *g = gen_of(gen);
-    void *e = g->error;
-    g->error = NULL;
-    return e ? e : pat_exception_new("RuntimeError", NULL);
-}
-
-/* the item of the last yield: its payload bits, or an owned box */
-int64_t pat_gen_value(void *gen) {
-    GenData *g = gen_of(gen);
-    g->has_item = 0;
-    return g->item;
-}
-
-/* the storage kind of its items */
-int64_t pat_gen_kind(void *gen) { return gen_of(gen)->kind; }
-
-/* list(g) of a generator: Ok(its items until its end, in a list of its
- * items' storage kind), or Err(the error it ended with) */
-void *pat_gen_list(void *gen) {
-    void *l = pat_list_new();
-    ListData *ld = (ListData *)((Obj *)l)->u.l;
-    ld->kind = (char)pat_gen_kind(gen);
-    for (;;) {
-        int64_t st = pat_gen_resume(gen);
-        if (st == 0) return pat_result_ok(l);
-        if (st == 2) {
-            pat_release(l);
-            return pat_result_err(pat_gen_take_error(gen));
-        }
-        int64_t w = pat_gen_value(gen);
-        list_grow(ld);
-        ld->items[ld->len++] = ld->kind != 'b' ? slot_bits(w) : slot_ptr((void *)(intptr_t)w);
-    }
-}
-
-/* the item as an owned box */
-static void *gen_item_box(GenData *g) {
-    g->has_item = 0;
-    if (g->kind == 'b') return (void *)(intptr_t)g->item;
-    return box_of_bits(g->kind, g->item);
-}
-
-/* a run's outcome as next() gives it: Ok(Some(item)), Ok(None) at the
- * end, Err(e) */
-static void *gen_outcome(GenData *g, int st) {
-    if (st == 1) {
-        Slot one[1] = { slot_ptr(gen_item_box(g)) };
-        return pat_result_ok(pat_enum_new("Option", "Some", one, 1));
-    }
-    if (st == 0) return pat_result_ok(pat_enum_new("Option", "None", NULL, 0));
-    void *e = g->error;
-    g->error = NULL;
-    return pat_result_err(e);
-}
-
-static void *gen_next_result(void *gen) {
-    GenData *g = gen_of(gen);
-    return gen_outcome(g, gen_run(g));
-}
-
-/* close(): GeneratorExit raised at the yield it waits at; NULL, or the
- * other error it ended with (owned). Yielding again is a fault. */
-static void *gen_close(GenData *g) {
-    if (g->state == GEN_FRESH) g->state = GEN_DONE;
-    if (g->state != GEN_SUSPENDED) return NULL;
-    g->thrown = pat_exception_new("GeneratorExit", NULL);
-    int st = gen_run(g);
-    if (st == 1) pat_panic_msg("RuntimeError: generator ignored GeneratorExit");
-    if (st == 0) return NULL;
-    void *e = g->error;
-    g->error = NULL;
-    if (pat_error_is(e, "GeneratorExit")) {
-        pat_release(e);
-        return NULL;
-    }
-    return e;
-}
-
-/* the generator's methods (pat_call_method): a Result each */
-static void *gen_method(void *recv, const char *name, Slot *args) {
-    GenData *g = gen_of(recv);
-    if (strcmp(name, "next") == 0) return gen_outcome(g, gen_run(g));
-    if (strcmp(name, "throw") == 0) {
-        void *e = args[0].p;
-        /* a generator not started, or ended, raises it at once (and is
-         * ended) */
-        if (g->state == GEN_FRESH || g->state == GEN_DONE) {
-            g->state = GEN_DONE;
-            return pat_result_err(pat_retain(e));
-        }
-        g->thrown = pat_retain(e);
-        return gen_outcome(g, gen_run(g));
-    }
-    if (strcmp(name, "close") == 0) {
-        void *e = gen_close(g);
-        return e ? pat_result_err(e) : pat_result_ok(pat_box_none());
-    }
-    return NULL;
-}
-
-/* the box's destruction: a generator waiting at a yield is closed first
- * (an error its close raises is reported, never swallowed) */
-static void gen_free(void *gd) {
-    GenData *g = (GenData *)gd;
-    if (g->state == GEN_SUSPENDED) {
-        void *e = gen_close(g);
-        if (e) {
-            out_before_report();
-            pat_error_report("generator closed with an error: ", e);
-            pat_release(e);
-        }
-    }
-    /* (dropped by its own body while it runs: it stays) */
-    if (g->state == GEN_RUNNING) return;
-    if (g->has_item && g->kind == 'b') pat_release((void *)(intptr_t)g->item);
-    if (g->thrown) pat_release(g->thrown);
-    if (g->error) pat_release(g->error);
-    if (g->stack) stack_give(g->stack);
-    for (int64_t i = 0; i < g->nargs; i++) pat_release(g->args[i].p);
-    free(g->args);
-    free(g);
 }
 
 /* a leaf operation waits for a socket, or for fd2 to be readable when
@@ -2802,8 +2220,8 @@ static void pat_tasks_finish(void) {
     }
 }
 
-#ifdef PAT_WASM_CORO
-/* ----- wasm: green threads -----
+#ifdef PAT_ONE_THREAD
+/* ----- green threads -----
  * The pool's threads, on the one thread: one runs until it waits (a
  * condition, a held mutex), then the next ready one runs. Nothing
  * preempts, so a mutex is a flag, waited for by letting the others
@@ -2829,8 +2247,14 @@ static void gt_switch_out(void) {
     me->nheld = t_nheld;
     me->capheld = t_capheld;
     me->exec = t_exec;
-    me->gen = t_gen;
+    me->gen = pat_gen_swap(n->gen);
+#ifdef PAT_ASYNCIFY
     me->catchp = t_catch;
+    t_catch = (PatCatch *)n->catchp;
+#else
+    me->catchp = t_panic_jmp;
+    t_panic_jmp = (jmp_buf *)n->catchp;
+#endif
     me->panic_msg = t_panic_msg;
     me->frames = t_frames;
     me->floor = t_frames_floor;
@@ -2838,13 +2262,11 @@ static void gt_switch_out(void) {
     t_nheld = n->nheld;
     t_capheld = n->capheld;
     t_exec = (Exec *)n->exec;
-    t_gen = (GenData *)n->gen;
-    t_catch = (PatCatch *)n->catchp;
     t_panic_msg = n->panic_msg;
     t_frames = (PatFrame *)n->frames;
     t_frames_floor = (PatFrame *)n->floor;
     gt_cur = n;
-    ctx_switch(&me->ctx, n->ctx);
+    pat_coro_switch(&me->sp, n->sp);
 }
 
 static void gt_yield(void) {
@@ -2865,7 +2287,7 @@ int gt_create(pthread_t *th, const pthread_attr_t *attr, void *(*fn)(void *), vo
     if (!g) return ENOMEM;
     g->fn = fn;
     g->arg = arg;
-    g->ctx = ctx_new(4u << 20, gt_entry, g);
+    g->sp = pat_context_new(4u << 20, gt_entry, g);
     gt_ready(g);
     if (th) *th = (pthread_t)(uintptr_t)g;
     return 0;
@@ -2965,24 +2387,10 @@ int gt_rwlock_unlock(pthread_rwlock_t *l) {
     return 0;
 }
 
-/* a panic under a boundary: a generator's ends the generator (its
- * resumer panics again); a call's hands its waiter the message. The
- * panicking context is never resumed. */
-_Noreturn void pat_catch_panic(const char *msg) {
-    PatCatch *k = t_catch;
-    GenData *g = k->gen;
-    if (g) {
-        g->panic = strdup(msg);
-        g->state = GEN_DONE;
-        pat_coro_switch(&g->sp, g->caller_sp);
-    } else {
-        k->msg = strdup(msg);
-        ctx_switch(NULL, k->waiter);
-    }
-    abort();
-}
+static int pat_run_program(int argc, char **argv, Word (*mainf)(void), int64_t throws);
 
-/* the program on the main green thread, from the base loop */
+/* the program on the main green thread */
+#ifdef PAT_ASYNCIFY
 typedef struct {
     int argc;
     char **argv;
@@ -2991,21 +2399,24 @@ typedef struct {
     int status;
 } GtMain;
 
-static int pat_run_program(int argc, char **argv, Word (*mainf)(void), int64_t throws);
-
 static void gt_main_entry(void *a) {
     GtMain *m = (GtMain *)a;
     m->status = pat_run_program(m->argc, m->argv, m->mainf, m->throws);
 }
+#endif
 
 static int gt_run_main(int argc, char **argv, Word (*mainf)(void), int64_t throws) {
-    GtMain m = { argc, argv, mainf, throws, 0 };
     GThread *g = (GThread *)calloc(1, sizeof(GThread));
     if (!g) pat_panic_msg("out of memory");
-    g->ctx = ctx_new(8u << 20, gt_main_entry, &m);
     gt_cur = g;
-    co_base(g->ctx);
+#ifdef PAT_ASYNCIFY
+    GtMain m = { argc, argv, mainf, throws, 0 };
+    g->sp = pat_context_new(8u << 20, gt_main_entry, &m);
+    co_base(g->sp);
     return m.status;
+#else
+    return pat_run_program(argc, argv, mainf, throws);
+#endif
 }
 #endif
 
@@ -3068,12 +2479,6 @@ void *pat_call_closure_catching(void *f, Slot *args, int64_t nargs, char **msg) 
 
 /* ----- what the value model asks of the kinds above (internal.h) ----- */
 
-/* On WASI without green threads there is no task, future, generator or
- * channel. */
-#if !defined(__wasi__) || defined(PAT_WASM_CORO)
-#define EXT_CORO 1
-#endif
-
 /* what a box holds, let go on the thread that released it last (core.c,
  * destroy: the count is pinned meanwhile, and the box freed after).
  * task_unbox and future_local_drop are calls: their panic text's buffer
@@ -3081,7 +2486,7 @@ void *pat_call_closure_catching(void *f, Slot *args, int64_t nargs, char **msg) 
 void pat_ext_drop(void *box) {
     Obj *o = (Obj *)box;
     switch (o->tag) {
-#ifdef EXT_CORO
+#ifdef PAT_CONTEXTS
     case TAG_TASK:
         task_unbox((TaskData *)o->u.t);
         break;
@@ -3094,7 +2499,7 @@ void pat_ext_drop(void *box) {
         break;
     }
     case TAG_GEN:
-        gen_free(o->u.gen);
+        pat_gen_free(o->u.gen);
         break;
     case TAG_CHAN:
         if (o->u.i) chan_free((ChanData *)(intptr_t)o->u.i);
@@ -3127,7 +2532,7 @@ void pat_ext_drop(void *box) {
 void pat_ext_display(void *box, Out *to) {
     Obj *x = (Obj *)box;
     switch (x->tag) {
-#ifdef EXT_CORO
+#ifdef PAT_CONTEXTS
     case TAG_CHAN: out_fmt(to, "Channel(%lld)", (long long)pat_chan_len(x->u.i)); break;
 #endif
     case TAG_TASK: out_str(to, "<task>"); break;
@@ -3152,9 +2557,9 @@ void pat_ext_display(void *box, Out *to) {
 }
 
 void *pat_ext_method(void *box, const char *name, Slot *args) {
-#ifdef EXT_CORO
+#ifdef PAT_CONTEXTS
     switch (((Obj *)box)->tag) {
-    case TAG_GEN: return gen_method(box, name, args);
+    case TAG_GEN: return pat_gen_method(box, name, args);
     case TAG_TASK:
         if (strcmp(name, "join") == 0) return pat_task_join(box);
         if (strcmp(name, "detach") == 0) {
@@ -3174,7 +2579,7 @@ void *pat_ext_method(void *box, const char *name, Slot *args) {
 }
 
 int pat_ext_is_iterator(void *box) {
-#ifdef EXT_CORO
+#ifdef PAT_CONTEXTS
     return ((Obj *)box)->tag == TAG_GEN;
 #else
     return 0;
@@ -3182,8 +2587,8 @@ int pat_ext_is_iterator(void *box) {
 }
 
 void *pat_ext_next(void *box) {
-#ifdef EXT_CORO
-    return gen_next_result(box);
+#ifdef PAT_CONTEXTS
+    return pat_gen_next(box);
 #else
     return NULL;
 #endif
@@ -4455,7 +3860,7 @@ static int pat_run_program(int argc, char **argv, Word (*mainf)(void), int64_t t
             pat_raise_obj(e);
         }
     }
-#if !defined(__wasi__) || defined(PAT_WASM_CORO)
+#ifdef PAT_CONTEXTS
     pat_tasks_finish();
 #endif
     // the exit code is main's: an int result is the code (spec/stdlib.md)
@@ -4545,7 +3950,7 @@ int pat_jit_repl(void (*init)(void), Word (*mainf)(void)) {
     fflush(stdout);
     return status;
 }
-#elif defined(PAT_WASM_CORO)
+#elif defined(PAT_ONE_THREAD)
 int main(int argc, char **argv) {
     return gt_run_main(argc, argv, pat_main, pat_main_throws);
 }

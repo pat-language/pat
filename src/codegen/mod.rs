@@ -3242,14 +3242,15 @@ fn host_triple() -> Option<String> {
 }
 
 /// The C runtime's sources: the dynamic value model (core.c),
-/// std.dataframe's kernels (dataframe.c) and the platform layer
-/// (platform.c), sharing internal.h, std.math of a float32
+/// std.dataframe's kernels (dataframe.c), the platform layer
+/// (platform.c), contexts (context.c) and the generators on them
+/// (generator.c), sharing internal.h, std.math of a float32
 /// (math.c), std.math's inverse error functions and normal distribution
 /// (erfinv.c, on CORE-MATH's erfc.c), then std.math's correctly rounded
 /// functions (core_math_sources).
 pub(crate) fn runtime_sources() -> Vec<PathBuf> {
     let dir = pat_home().join("runtime/c");
-    let mut v = vec![dir.join("core.c"), dir.join("dataframe.c"), dir.join("platform.c"), dir.join("math.c"), dir.join("erfinv.c")];
+    let mut v = vec![dir.join("core.c"), dir.join("dataframe.c"), dir.join("platform.c"), dir.join("context.c"), dir.join("generator.c"), dir.join("math.c"), dir.join("erfinv.c")];
     v.extend(core_math_sources());
     v
 }

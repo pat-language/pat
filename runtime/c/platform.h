@@ -7,9 +7,6 @@
 
 #include <stdio.h>
 #include <pthread.h>
-#ifndef __wasi__
-#include <setjmp.h>
-#endif
 #include <unistd.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -34,12 +31,11 @@
 #endif
 #include "internal.h"
 
-/* wasm with tasks, channels, async and generators (PAT_WASM_CORO,
- * src/codegen/wasm.rs): one thread, its contexts switched by Binaryen's
- * asyncify (platform.c, the coroutines section). The pool's threads are
- * green threads there, so the pthread calls below are the green ones:
- * a mutex or a condition waited on lets the other green threads run. */
-#if defined(__wasi__) && defined(PAT_WASM_CORO)
+/* One thread runs everything (context.h; wasm with tasks, channels, async
+ * and generators, src/codegen/wasm.rs): the pool's threads are green
+ * threads there, so the pthread calls below are the green ones: a mutex or
+ * a condition waited on lets the other green threads run. */
+#ifdef PAT_ONE_THREAD
 #include <poll.h>
 int gt_create(pthread_t *th, const pthread_attr_t *attr, void *(*fn)(void *), void *arg);
 int gt_detach(pthread_t th);
@@ -79,11 +75,6 @@ int gt_rwlock_unlock(pthread_rwlock_t *l);
 #define pthread_rwlock_rdlock gt_rwlock_rdlock
 #define pthread_rwlock_wrlock gt_rwlock_wrlock
 #define pthread_rwlock_unlock gt_rwlock_unlock
-/* a panic boundary (the native code's jmp_buf): a panic under it gives
- * it the message and switches to the context it names (platform.c) */
-typedef struct PatCatch PatCatch;
-extern PatCatch *t_catch;
-_Noreturn void pat_catch_panic(const char *msg);
 #endif
 
 /* std.sync (runtime/std/sync.pat has the rest): an Arc, an Rc, a Mutex, an
@@ -170,14 +161,5 @@ typedef struct Coro {
     void *fake_stack;
 #endif
 } Coro;
-void pat_coro_main(Coro *c);
-void pat_coro_switch(void **save, void *to);
-
-/* the panic capture inside a pool task (platform.c sets t_panic_jmp, and
- * pat_panic_end longjmps back to the pool loop) */
-#ifndef __wasi__
-extern PAT_TLS jmp_buf *t_panic_jmp;
-#endif
-extern PAT_TLS char *t_panic_msg;
 
 #endif /* PAT_RUNTIME_PLATFORM_H */

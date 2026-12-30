@@ -3,7 +3,9 @@
 | File in `runtime/c` | What it holds | What it uses |
 |---|---|---|
 | `core.c` (with `internal.h`, `text.h`) | the value model: boxes, reference counts, collections, dispatch, display, panics | the symbols of `freestanding/symbols.txt` |
-| `platform.c`, `platform.h` | threads, tasks, the async executor, generators, channels, locks, files, sockets, processes, the entry point | the operating system |
+| `context.c`, `context.h` | contexts (a stack of its own for a coroutine, a generator, a green thread), the switch between two, the boundary of a panic | `core.c`, and the system's two functions on stacks |
+| `generator.c` | generators | `core.c`, `context.c` |
+| `platform.c`, `platform.h` | threads, tasks, the async executor, channels, locks, files, sockets, processes, the entry point | the operating system |
 | `dataframe.c` | std.dataframe's kernels | threads and files |
 | `math.c`, `erfinv.c`, `runtime/vendor/core-math` | correctly rounded float functions | the C library's math |
 | `tls.c`, `runtime/vendor/mbedtls` | std.net's TLS | sockets |
@@ -14,6 +16,25 @@ reaches the rest through functions declared in `internal.h`: the console,
 the end of the process, one lock, and the `pat_ext_*` hooks for the boxes
 `platform.c` owns. Its start is `pat_core_init`, before the first box; the
 program's `pat_init` and `pat_main` come after.
+
+## Contexts
+
+`context.c` switches between two stacks (`pat_coro_switch`), makes a stack's
+first context, whose first switch enters a function with its argument
+(`pat_context_on`), and keeps up to 16 stacks of finished contexts for the
+next ones. A stack comes from the system by `pat_stack_map` and goes back by
+`pat_stack_unmap`, which `platform.c` defines: a mapping with a guard page.
+The executor's coroutines, `generator.c` and the green threads stand on it.
+
+A build says what its system has by two names (`context.h`):
+
+- `PAT_ONE_THREAD`: one thread runs everything, and the pool's threads are
+  green threads on it, each a context;
+- `PAT_ASYNCIFY`: Binaryen's asyncify switches the contexts, and a panic
+  under a boundary leaves its context, where the others `longjmp`.
+
+wasm with tasks, channels, async or generators defines both; a wasm build
+without them has no context.
 
 ## A target without an operating system
 

@@ -14,8 +14,8 @@
 //!
 //! WASI preview 1 has one thread and no stack switching: a program with
 //! generators, tasks, channels or async is linked again with the
-//! runtime's contexts (PAT_WASM_CORO: the pool's threads as green
-//! threads) and rewritten by Binaryen's asyncify (spec/tooling.md). An
+//! runtime's contexts (PAT_ONE_THREAD: the pool's threads as green
+//! threads; PAT_ASYNCIFY) and rewritten by Binaryen's asyncify (spec/tooling.md). An
 //! `extern` C function links against WASI's libc at wasm32's C widths.
 //! Left out (no sockets, no dlopen): std.net and std.python. A program
 //! that uses one fails at the link, and the error names the feature.
@@ -632,14 +632,14 @@ fn runtime_sources() -> Vec<std::path::PathBuf> {
 }
 
 /// The runtime's sources for prototype parsing: the value model, the
-/// dataframe kernels, the platform layer, the shared header (which declares the cross-file
-/// functions), std.math's float32 table and inverse error functions
+/// dataframe kernels, the platform layer, generators, the shared header
+/// (which declares the cross-file functions), std.math's float32 table and inverse error functions
 /// (math.c, erfinv.c): every `pat_*` function the IR may call. CORE-MATH's
 /// functions take and return C's double and float, as the IR declares
 /// them: no shim.
 fn runtime_proto_sources() -> Vec<std::path::PathBuf> {
     let dir = super::pat_home().join("runtime/c");
-    ["core.c", "dataframe.c", "platform.c", "internal.h", "math.c", "erfinv.c"].iter().map(|f| dir.join(f)).collect()
+    ["core.c", "dataframe.c", "platform.c", "generator.c", "internal.h", "math.c", "erfinv.c"].iter().map(|f| dir.join(f)).collect()
 }
 
 /// Compile the IR and the runtime for wasm32-wasip1 and link them.
@@ -686,7 +686,7 @@ pub(crate) fn build(ir: &str, out: &Path, externs: &[&crate::ast::ExternFn], exp
         r => r,
     };
     // generators, tasks, channels and async need the runtime's contexts
-    // (PAT_WASM_CORO) and asyncify: only the programs that call them
+    // (runtime/c/context.h) and asyncify: only the programs that call them
     // (the first link says so) pay for them
     match attempt(false) {
         Err(Link::Missing(_, true)) => attempt(true),
@@ -745,7 +745,7 @@ enum Link {
     Other(String),
 }
 
-/// The features the coroutine build (PAT_WASM_CORO) provides.
+/// The features the coroutine build (PAT_ONE_THREAD, PAT_ASYNCIFY) provides.
 fn coro_feature(f: &str) -> bool {
     f.starts_with("generators") || f.starts_with("channels") || f.starts_with("tasks and async")
 }
@@ -774,7 +774,7 @@ fn compile_and_link(ll: &str, runtime_cs: &[std::path::PathBuf], sysroot: &Path,
         a.extend(lto_flag.clone());
         a.extend(["-O2", "-c"].map(String::from));
         if coro {
-            a.push("-DPAT_WASM_CORO".to_string());
+            a.extend(["-DPAT_ONE_THREAD", "-DPAT_ASYNCIFY"].map(String::from));
         }
         if runtime_c.to_string_lossy().contains("vendor/core-math") || runtime_c.ends_with("erfinv.c") {
             a.extend(CORE_MATH_WASM_FLAGS.iter().map(|s| s.to_string()));
@@ -884,13 +884,14 @@ mod tests {
     use super::*;
 
     /// The runtime's sources (the value model, the dataframe kernels,
-    /// the platform layer, the shared header).
+    /// the platform layer, generators, the shared header).
     fn runtime_src() -> String {
         format!(
-            "{}\n{}\n{}\n{}\n{}\n{}",
+            "{}\n{}\n{}\n{}\n{}\n{}\n{}",
             include_str!("../../runtime/c/core.c"),
             include_str!("../../runtime/c/dataframe.c"),
             include_str!("../../runtime/c/platform.c"),
+            include_str!("../../runtime/c/generator.c"),
             include_str!("../../runtime/c/internal.h"),
             include_str!("../../runtime/c/math.c"),
             include_str!("../../runtime/c/erfinv.c")

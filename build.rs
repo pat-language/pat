@@ -135,7 +135,7 @@ fn main() {
 
 /// The C runtime for `pat`'s JIT, linked into the `pat` binary.
 fn jit_runtime(out: &std::path::Path) {
-    let srcs = [PathBuf::from("runtime/c/core.c"), PathBuf::from("runtime/c/dataframe.c"), PathBuf::from("runtime/c/platform.c")];
+    let srcs = [PathBuf::from("runtime/c/core.c"), PathBuf::from("runtime/c/dataframe.c"), PathBuf::from("runtime/c/platform.c"), PathBuf::from("runtime/c/context.c"), PathBuf::from("runtime/c/generator.c")];
     for s in &srcs {
         println!("cargo:rerun-if-changed={}", s.display());
     }
@@ -146,6 +146,7 @@ fn jit_runtime(out: &std::path::Path) {
     let extra: Vec<&str> = extra.split_whitespace().collect();
     println!("cargo:rerun-if-changed=runtime/c/internal.h");
     println!("cargo:rerun-if-changed=runtime/c/platform.h");
+    println!("cargo:rerun-if-changed=runtime/c/context.h");
     println!("cargo:rerun-if-changed=runtime/c/text.h");
     // Ryu's sources, which core.c includes (runtime/vendor/ryu)
     println!("cargo:rerun-if-changed=runtime/vendor/ryu");

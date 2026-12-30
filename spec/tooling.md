@@ -1385,10 +1385,10 @@ The LLVM module states the target triple clang uses.
 
 On the wasm target, a program that uses generators, tasks, channels or
 async is built a second way (the first link names them missing): the
-runtime with its contexts (`PAT_WASM_CORO`), the linked module then
-rewritten by Binaryen's `wasm-opt --asyncify`, which lets a context
-switch unwind the wasm stack and rewind another's. The pool's threads
-are green threads on WASI's one thread (one runs until it waits),
+runtime with its contexts (`PAT_ONE_THREAD`, `PAT_ASYNCIFY`), the linked
+module then rewritten by Binaryen's `wasm-opt --asyncify`, which lets a
+context switch unwind the wasm stack and rewind another's. The pool's
+threads are green threads on WASI's one thread (one runs until it waits),
 spawned work and `par_map` give the same results, and a panic in a task
 is caught at its join as natively. Such a build needs `wasm-opt`
 (`brew install binaryen`) and is larger and slower than the plain one,

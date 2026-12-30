@@ -64,11 +64,11 @@ def timed(cmd: list[str], cwd: str, budget: float) -> tuple[float, str, int]:
 
 
 def runtime_size() -> tuple[int, int]:
-    """The C runtime's line count (core.c + dataframe.c + platform.c) and its
+    """The C runtime's line count (core.c + dataframe.c + platform.c + context.c + generator.c) and its
     exported (non-static) pat_* functions: the value model is to shrink
     (ROADMAP, Phase 9)."""
     text = ""
-    for name in ("core.c", "dataframe.c", "platform.c"):
+    for name in ("core.c", "dataframe.c", "platform.c", "context.c", "generator.c"):
         with open(os.path.join(ROOT, "runtime/c", name)) as f:
             text += f.read() + "\n"
     exported = set(re.findall(r"^(?!static)[A-Za-z_][\w \*]*?\b(pat_\w+)\s*\(", text, re.M))
@@ -177,7 +177,7 @@ def main() -> None:
         f"- pat: {version(['git', '-C', ROOT, 'rev-parse', '--short', 'HEAD'])}; {version([PY, '--version'])}; "
         f"PyPy {version([PYPY, '--version'])}; Nuitka {version([PY, '-m', 'nuitka', '--version'])}; "
         f"{version(['rustc', '--version'])}; {version([MOJO, '--version'])}",
-        "- runtime: {:,} lines in runtime/c (core.c + dataframe.c + platform.c), {} exported `pat_*` functions (in the source, all build configurations)".format(*runtime_size()),
+        "- runtime: {:,} lines in runtime/c (core.c + dataframe.c + platform.c + context.c + generator.c), {} exported `pat_*` functions (in the source, all build configurations)".format(*runtime_size()),
         f"- data: {a.reads:,} reads of 150 bases ({os.path.getsize(data) / 1e6:.0f} MB), `gen_fastq.py`",
         f"- times: wall clock, best of the runs that fill about {a.budget:.0f} s (3 to 100; the `runs` column), build excluded",
         "",
