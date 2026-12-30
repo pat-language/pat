@@ -47,11 +47,21 @@ pub(crate) fn feature_of(symbol: &str) -> String {
 
 #[link(name = "kernel32")]
 extern "system" {
+    fn SetErrorMode(mode: u32) -> u32;
     fn LoadLibraryW(name: *const u16) -> *mut c_void;
     fn GetProcAddress(library: *mut c_void, name: *const c_char) -> *mut c_void;
     fn FileTimeToSystemTime(t: *const u64, out: *mut [u16; 8]) -> c_int;
     fn SystemTimeToFileTime(t: *const [u16; 8], out: *mut u64) -> c_int;
     fn SystemTimeToTzSpecificLocalTime(zone: *const c_void, utc: *const [u16; 8], local: *mut [u16; 8]) -> c_int;
+}
+
+/// A crash (a program's endless recursion overflows the stack) ends the
+/// process at once, its reason on stderr: Windows's error report would
+/// first write out the stack, minutes for the interpreter's.
+pub fn no_error_report() {
+    const SEM_FAILCRITICALERRORS: u32 = 1;
+    const SEM_NOGPFAULTERRORBOX: u32 = 2;
+    unsafe { SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX) };
 }
 
 /// The libraries loaded for the program (`--link`), in order.

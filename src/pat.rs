@@ -177,6 +177,8 @@ fn notebook_runtime() -> patc::notebook::Runtime {
 }
 
 fn main() -> ExitCode {
+    #[cfg(windows)]
+    patc::interp::win::no_error_report();
     let mut args: Vec<String> = std::env::args().skip(1).collect();
     // --offline, before a program's file and its arguments
     if let Some(k) = args.iter().take_while(|a| !a.ends_with(".pat")).position(|a| a == "--offline") {

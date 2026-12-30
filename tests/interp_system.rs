@@ -134,6 +134,20 @@ fn what_windows_has_not_yet_is_named() {
     }
 }
 
+/// An endless recursion overflows the interpreter's stack and ends the
+/// process there, with the reason on stderr and no report of Windows's.
+#[cfg(windows)]
+#[test]
+fn an_endless_recursion_ends() {
+    let dir = Dir::new("endless");
+    std::fs::write(dir.0.join("a.pat"), "\"\"\"A.\"\"\"\n\n\ndef down(n: int) -> int:\n    \"\"\"Deeper.\n\n    n: a number.\n    returns: never.\n    \"\"\"\n    return 1 + down(n + 1)\n\n\ndef main():\n    \"\"\"Run.\"\"\"\n    print(down(0))\n").unwrap();
+    let start = std::time::Instant::now();
+    let o = pat(&dir.0, &["run", "--interp", "a.pat"]);
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert!(!o.status.success() && err.contains("has overflowed its stack"), "{:?} {}", o.status, err);
+    assert!(start.elapsed().as_secs() < 60, "{:?}", start.elapsed());
+}
+
 /// The commands Windows has not yet: one error that names what to use.
 #[cfg(windows)]
 #[test]
