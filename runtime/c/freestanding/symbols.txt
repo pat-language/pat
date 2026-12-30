@@ -22,6 +22,8 @@ pat_console_write
 # End: the program's exit, and a panic's once its drops have run.
 pat_exit_now
 pat_panic_end
+# Before that end, the boundary that stops the panic, where there is one.
+pat_panic_caught
 
 # Lock: the one over the class and variant tables. Nothing to do on one
 # core without threads.
@@ -29,7 +31,8 @@ pat_core_lock
 pat_core_unlock
 
 # Extension hooks: the boxes of tasks, futures, generators, channels and
-# locks. A target without them makes no such box, and its hooks do nothing.
+# locks. support.c hands them to what makes such boxes; without it, there is
+# none, and they do nothing.
 pat_ext_drop
 pat_ext_display
 pat_ext_method

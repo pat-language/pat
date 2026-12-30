@@ -22,6 +22,13 @@
 
 #ifdef PAT_CONTEXTS
 
+/* a function's name in assembly */
+#if defined(__APPLE__)
+#define ASM_NAME(n) "_" #n
+#else
+#define ASM_NAME(n) #n
+#endif
+
 /* ----- contexts ----- */
 
 /* the stack of a coroutine or a generator */
@@ -83,7 +90,9 @@ int pat_catch_call(void (*fn)(void *), void *arg, char **msg);
 _Noreturn void pat_catch_panic(const char *msg);
 #else
 #include <setjmp.h>
-/* what pat_panic_end jumps to, the text in t_panic_msg */
+/* what the end of a panic jumps to (platform.c's pat_panic_end; without an
+ * operating system pat_panic_caught, the text then core.c's own), its text
+ * in t_panic_msg */
 extern PAT_TLS jmp_buf *t_panic_jmp;
 #endif
 extern PAT_TLS char *t_panic_msg;

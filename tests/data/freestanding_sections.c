@@ -11,6 +11,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -56,8 +57,8 @@ _Noreturn void pat_panic_end(char *text) {
 /* The system under tests/data/freestanding_platform.pat: one function, its
  * calls by number. An error is the host's errno under Linux's number,
  * negated. */
-enum { ARGS, READ, OPEN, WRITE, CLOSE, ABOUT, MKDIR, REMOVE, RENAME, CLOCK, START, WAIT, BACK, POLL };
-static const char *const NAMES[] = {"args", "read", "open", "write", "close", "about", "mkdir", "remove", "rename", "clock", "start", "wait", "back", "poll"};
+enum { ARGS, READ, OPEN, WRITE, CLOSE, ABOUT, MKDIR, REMOVE, RENAME, CLOCK, START, WAIT, BACK, POLL, STACK, UNSTACK };
+static const char *const NAMES[] = {"args", "read", "open", "write", "close", "about", "mkdir", "remove", "rename", "clock", "start", "wait", "back", "poll", "stack", "unstack"};
 #define OWN (-4096)
 
 /* an open file or directory; its number is its place, from 0 */
@@ -243,6 +244,32 @@ static int64_t sys_start(const char *texts, int64_t n, int64_t input, int64_t ou
     return 40 + g_children++;
 }
 
+/* The stacks: STACKS, how many the system has room for (error 12 past
+ * them). Each is over a page that is not mapped, and full of bytes that are
+ * not zero. The trace shows how many there are. */
+static void *g_stacks[256];
+static int g_nstacks;
+
+static int64_t sys_stack(int64_t bytes) {
+    if (bytes != 2 << 20) _exit(92);
+    if (g_nstacks >= setting("STACKS", 256)) return -12;
+    size_t page = (size_t)sysconf(_SC_PAGESIZE);
+    char *p = mmap(NULL, (size_t)bytes + page, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+    if (p == MAP_FAILED || mprotect(p, page, PROT_NONE)) _exit(91);
+    memset(p + page, 0xa5, (size_t)bytes);
+    g_stacks[g_nstacks++] = p + page;
+    return (int64_t)(intptr_t)(p + page);
+}
+
+static int64_t sys_unstack(int64_t address) {
+    int at = 0;
+    while (at < g_nstacks && (int64_t)(intptr_t)g_stacks[at] != address) at++;
+    if (at == g_nstacks) _exit(90);
+    g_stacks[at] = g_stacks[--g_nstacks];
+    size_t page = (size_t)sysconf(_SC_PAGESIZE);
+    return told(munmap((char *)(intptr_t)address - page, (2 << 20) + page));
+}
+
 static int64_t answer(int64_t call, int64_t a, int64_t b, int64_t c, int64_t d, int64_t e) {
     static int64_t now = 5000000000;
     char *t;
@@ -262,6 +289,8 @@ static int64_t answer(int64_t call, int64_t a, int64_t b, int64_t c, int64_t d, 
     case WAIT: return sys_ended(a, 1);
     case POLL: return sys_ended(a, 0);
     case BACK: return sys_back(a, b);
+    case STACK: return sys_stack(a);
+    case UNSTACK: return sys_unstack(a);
     default: _exit(93);
     }
 }
@@ -269,7 +298,7 @@ static int64_t answer(int64_t call, int64_t a, int64_t b, int64_t c, int64_t d, 
 /* TRACE: each call and its answer, with the errors */
 int64_t system_call(int64_t call, int64_t a, int64_t b, int64_t c, int64_t d, int64_t e) {
     int64_t r = answer(call, a, b, c, d, e);
-    if (getenv("TRACE")) dprintf(2, "%s %lld\n", NAMES[call], (long long)r);
+    if (getenv("TRACE")) dprintf(2, "%s %lld\n", NAMES[call], (long long)(r < 0 || (call != STACK && call != UNSTACK) ? r : g_nstacks));
     return r;
 }
 

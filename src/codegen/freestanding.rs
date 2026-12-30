@@ -89,7 +89,7 @@ pub const FREESTANDING: [Freestanding; 3] = [
         flags: AARCH64_FLAGS,
         attrs: "nounwind",
         dir: "aarch64-edios",
-        sections: &["args", "stdin", "files", "clock", "process"],
+        sections: &["args", "stdin", "files", "clock", "stacks", "process"],
         platform: false,
     },
 ];
@@ -296,12 +296,19 @@ fn sources() -> Vec<PathBuf> {
     v
 }
 
-/// The sources of the target's sections, and streams.c, which several stand
-/// on.
+/// The sources of the target's sections, and those they stand on or that
+/// stand on them: streams.c, which several share, and the generators, whose
+/// stacks are a section.
 fn section_sources(target: &Freestanding) -> Vec<PathBuf> {
-    let dir = super::pat_home().join("runtime/c/freestanding");
-    let shared = (!target.sections.is_empty()).then_some("streams");
-    target.sections.iter().copied().chain(shared).map(|s| dir.join(format!("{}.c", s))).collect()
+    let dir = super::pat_home().join("runtime/c");
+    let mut v: Vec<PathBuf> = target.sections.iter().map(|s| dir.join(format!("freestanding/{}.c", s))).collect();
+    if !target.sections.is_empty() {
+        v.push(dir.join("freestanding/streams.c"));
+    }
+    if target.sections.contains(&"stacks") {
+        v.extend(["generator.c", "context.c", "freestanding/setjmp.c"].map(|f| dir.join(f)));
+    }
+    v
 }
 
 /// The objects of `sources` for the target: (the archive member's name, the

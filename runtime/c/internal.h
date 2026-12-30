@@ -953,6 +953,10 @@ _Noreturn void pat_panic_end(char *text) __attribute__((cold));
 #ifdef PAT_FREESTANDING
 /* core.c: the program is about to end */
 void pat_ending(void);
+/* A panic whose drops have run, before the program ends by it: the boundary
+ * around the call takes its text (context.c), and this does not return; or
+ * there is none, and it does. pat_panic_end is then the end alone. */
+void pat_panic_caught(char *text);
 #endif
 /* what the value model needs before the first box, once (core.c); the
  * program's pat_init and pat_main come after */
@@ -977,6 +981,18 @@ void pat_ext_display(void *box, Out *to);
 void *pat_ext_method(void *box, const char *name, Slot *args);
 int pat_ext_is_iterator(void *box);
 void *pat_ext_next(void *box);
+#ifdef PAT_FREESTANDING
+/* Without platform.c, the hooks of the part of the runtime that makes such
+ * boxes, once it has made one (generator.c): support.c's call them. */
+typedef struct {
+    void (*drop)(void *box);
+    void (*display)(void *box, Out *to);
+    void *(*method)(void *box, const char *name, Slot *args);
+    int (*is_iterator)(void *box);
+    void *(*next)(void *box);
+} PatExt;
+extern const PatExt *pat_ext;
+#endif
 const char *pat_str_cstr(void *v);
 void *pat_str_from_cstr(const char *s);
 void *pat_str_lit(const char *s, int64_t n);

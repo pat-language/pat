@@ -23,7 +23,8 @@ program's `pat_init` and `pat_main` come after.
 first context, whose first switch enters a function with its argument
 (`pat_context_on`), and keeps up to 16 stacks of finished contexts for the
 next ones. A stack comes from the system by `pat_stack_map` and goes back by
-`pat_stack_unmap`, which `platform.c` defines: a mapping with a guard page.
+`pat_stack_unmap`, which `platform.c` defines (a mapping with a guard page),
+or `freestanding/stacks.c`.
 The executor's coroutines, `generator.c` and the green threads stand on it.
 
 A build says what its system has by two names (`context.h`):
@@ -45,8 +46,9 @@ object with `core.c`, `math.c`, `erfinv.c`, CORE-MATH and
 
 `support.c` gives the core what `symbols.txt` lists and nobody else
 provides there: the C library's functions, the lock, the `pat_ext_*`
-hooks, and the entry points. Its definitions are weak, so a program's own
-take their place. `freestanding/program.txt` lists what is left to the
+hooks (over the table `pat_ext`, which the part of the runtime that makes
+such boxes sets: `generator.c`), and the entry points. Its definitions are
+weak, so a program's own take their place. `freestanding/program.txt` lists what is left to the
 program's boot code, `freestanding/object.txt` what a program's object
 calls outside `core.c` and the float functions.
 
@@ -62,6 +64,12 @@ at its place in the source.
 share, and reaches the others through pointers they set when they are used,
 so the archive holds the sections its program uses. A new section is an
 entry of the target's `sections`, its lines in `sections.txt`, and its file.
+
+The section `stacks` (`stacks.c`: `pat_stack_map`, `pat_stack_unmap`) comes
+with `generator.c`, `context.c` and `setjmp.c`, whose `setjmp` and `longjmp`
+are in assembly. A panic under a boundary goes back to it through
+`pat_panic_caught`, which `core.c` calls before the program's end: `context.c`
+defines it, over a weak one of `support.c` that does nothing.
 
 The system's side is a pat module (spec/tooling.md, "The platform module").
 `src/codegen/platform.rs` checks its functions against `sections.txt`,

@@ -1139,6 +1139,7 @@ defines the second:
 | stdin | `stdin()`, `read_line()` | `read` |
 | files | `open`, `read_file`, `write_file`, `exists`, `remove`; of std.fs `read_bytes`, `write_bytes`, `read_head`, `list_dir`, `is_dir`, `is_file`, `file_size`, `mtime`, `stat`, `mkdir`, `makedirs`, `rename` | `open`, `read`, `write`, `close`, `about`, `mkdir`, `remove`, `rename` |
 | clock | `perf_counter()` | `clock` |
+| stacks | generators (`yield`) | `stack`, `unstack` |
 | process | `start_process(argv, pipes = false)`, with `stdin`, `stdout` and `stderr` or not, the `Process`'s `wait()`, `poll()` and `pid` | `start`, `wait`, `poll`, `back` |
 
 ### The platform module
@@ -1158,6 +1159,8 @@ def mkdir(name: ptr[uint8], n: int) -> int
 def remove(name: ptr[uint8], n: int) -> int
 def rename(name: ptr[uint8], n: int, to: ptr[uint8], m: int) -> int
 def clock() -> int
+def stack(bytes: int) -> int
+def unstack(address: int) -> int
 def start(texts: ptr[uint8], n: int, input: int, output: int, errors: int) -> int
 def wait(child: int) -> int
 def poll(child: int) -> int
@@ -1227,6 +1230,12 @@ What each function does:
   since 1970. It gives 0, as do `mkdir`, `remove` (a file or an empty
   directory) and `rename`, which takes the place of a file that is there.
 - `clock` gives nanoseconds since some start; it never goes back.
+- `stack` gives the lowest address of a stack of `bytes` bytes, whose pages
+  come when they are touched, zeroed or not. It is above a range that is
+  never mapped, so that an overflow is a fault. The library takes the
+  highest multiple of 16 in the stack for its top.
+- `unstack` takes back a stack, given the address that `stack` gave, which
+  the program uses no more. It gives 0; after an error the program goes on.
 - `start` starts a program: `n` bytes of texts each ended by a zero, the
   program first, then its arguments. `input`, `output` and `errors` are the
   numbers of the files it reads and writes, that `open` gave, or -4096 for
@@ -1265,6 +1274,23 @@ They answer as on the other systems, their errors' texts included.
   everywhere (spec/stdlib.md, "std.fs").
 - `File.fileno()`, and of std.fs `chmod`, `file_mode`, `is_link`, `lstat`,
   `realpath` and `getcwd`, are refused.
+
+### Generators
+
+They are those of the other systems (spec/types.md, "Generators"): the
+items, `throw()`, `close()`, the errors, the drops, a panic inside.
+
+- **A stack** is of 2 MB (2,097,152 bytes), asked for at a generator's first
+  `next()`. At the generator's end it is kept for the next one, as it is, up
+  to 16 of them; past those, `unstack` takes it back. A `for` straight over a
+  generator's call that compiles to a loop has none.
+- **No stack** (`stack` gives an error, whichever it is) ends the program as
+  on the other systems: `panic: out of memory (coroutine stack)`, status 1,
+  after the open files' pages are sent.
+- **The platform module runs on the generator's stack** when the body reads,
+  writes or panics: `pat_panic_end` too is called there.
+- `spawn`, `async def`, `await`, `sleep`, `par_map`, std.sync and
+  std.future are refused.
 
 ### Arguments, standard input, programs
 

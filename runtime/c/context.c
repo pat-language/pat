@@ -175,11 +175,6 @@ _Noreturn void pat_catch_panic(const char *msg) {
 
 PAT_TLS jmp_buf *t_panic_jmp = NULL;
 
-#if defined(__APPLE__)
-#define CORO_SYM(n) "_" #n
-#else
-#define CORO_SYM(n) #n
-#endif
 /* the switch saves the callee-saved registers on the running stack, stores
  * its pointer in *save, takes `to` for the stack pointer and restores from
  * it; a context's first switch returns to pat_context_boot, which calls the
@@ -187,7 +182,7 @@ PAT_TLS jmp_buf *t_panic_jmp = NULL;
  * in another module) */
 #if defined(__aarch64__)
 __asm__(
-    ".text\n.p2align 2\n.globl " CORO_SYM(pat_coro_switch) "\n" CORO_SYM(pat_coro_switch) ":\n"
+    ".text\n.p2align 2\n.globl " ASM_NAME(pat_coro_switch) "\n" ASM_NAME(pat_coro_switch) ":\n"
     "  sub sp, sp, #176\n"
     "  stp x19, x20, [sp, #0]\n  stp x21, x22, [sp, #16]\n  stp x23, x24, [sp, #32]\n"
     "  stp x25, x26, [sp, #48]\n  stp x27, x28, [sp, #64]\n  stp x29, x30, [sp, #80]\n"
@@ -197,20 +192,20 @@ __asm__(
     "  ldp x25, x26, [sp, #48]\n  ldp x27, x28, [sp, #64]\n  ldp x29, x30, [sp, #80]\n"
     "  ldp d8, d9, [sp, #96]\n  ldp d10, d11, [sp, #112]\n  ldp d12, d13, [sp, #128]\n  ldp d14, d15, [sp, #144]\n"
     "  add sp, sp, #176\n  ret\n"
-    ".p2align 2\n.globl " CORO_SYM(pat_context_boot) "\n" CORO_SYM(pat_context_boot) ":\n"
+    ".p2align 2\n.globl " ASM_NAME(pat_context_boot) "\n" ASM_NAME(pat_context_boot) ":\n"
     "  mov x0, x19\n  blr x20\n  brk #0\n");
 #elif defined(__x86_64__)
 __asm__(
-    ".text\n.p2align 4\n.globl " CORO_SYM(pat_coro_switch) "\n" CORO_SYM(pat_coro_switch) ":\n"
+    ".text\n.p2align 4\n.globl " ASM_NAME(pat_coro_switch) "\n" ASM_NAME(pat_coro_switch) ":\n"
     "  pushq %rbp\n  pushq %rbx\n  pushq %r12\n  pushq %r13\n  pushq %r14\n  pushq %r15\n"
     "  movq %rsp, (%rdi)\n  movq %rsi, %rsp\n"
     "  popq %r15\n  popq %r14\n  popq %r13\n  popq %r12\n  popq %rbx\n  popq %rbp\n  ret\n"
-    ".p2align 4\n.globl " CORO_SYM(pat_context_boot) "\n" CORO_SYM(pat_context_boot) ":\n"
+    ".p2align 4\n.globl " ASM_NAME(pat_context_boot) "\n" ASM_NAME(pat_context_boot) ":\n"
     "  movq %r12, %rdi\n  call *%r13\n  ud2\n");
 #else
 #error "contexts: unsupported architecture (aarch64 and x86_64 only)"
 #endif
-extern char pat_context_boot[] __asm__(CORO_SYM(pat_context_boot));
+extern char pat_context_boot[] __asm__(ASM_NAME(pat_context_boot));
 
 /* the frame the first switch restores: the argument and the entry in
  * registers it saves, then the boot to return to */
@@ -231,6 +226,14 @@ void *pat_context_on(void *stack, size_t bytes, void (*entry)(void *), void *arg
 #endif
     return frame;
 }
+
+#ifdef PAT_FREESTANDING
+void pat_panic_caught(char *text) {
+    if (!t_panic_jmp) return;
+    t_panic_msg = text;
+    longjmp(*t_panic_jmp, 1);
+}
+#endif
 
 #ifdef PAT_ONE_THREAD
 void *pat_context_new(size_t bytes, void (*entry)(void *), void *arg) {

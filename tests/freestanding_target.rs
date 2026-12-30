@@ -1556,6 +1556,7 @@ const USES: &[(&str, &str, &str)] = &[
     ("stdin", "", "print(read_line())\nfor line in stdin():\n    print(line)\nflush()"),
     ("files", "", "print(read_file(\"x\"))"),
     ("clock", "from std.time import perf_counter", "print(perf_counter() >= 0.0)"),
+    ("stacks", "def numbers(n: int) -> Iterator[int]:\n    \"\"\"Numbers.\n\n    n: how many.\n    returns: them.\n    \"\"\"\n    for i in range(n):\n        yield i\n", "var g = numbers(3)\nprint(g.next())"),
     ("process", "from std.process import start_process", "match start_process([\"a\", \"b\"], pipes = false):\n    case Ok(q):\n        var p = move q\n        print(p.pid, p.poll(), p.wait())\n    case Err(e):\n        print(e)"),
 ];
 
@@ -1615,8 +1616,12 @@ fn the_edios_library_needs_the_sections_it_uses() {
         want.extend(used.iter().flat_map(|s| given[*s].clone()));
         assert_eq!(needed, want, "the sections {:?}", used);
         assert_eq!(index.into_iter().collect::<BTreeSet<_>>(), places);
+        let holds = |name: &str| members.iter().any(|(m, _)| *m == format!("{}.o", name));
         for s in given.keys() {
-            assert_eq!(members.iter().any(|(m, _)| *m == format!("{}.o", s)), used.contains(&s.as_str()), "{} for {:?}", s, used);
+            assert_eq!(holds(s), used.contains(&s.as_str()), "{} for {:?}", s, used);
+        }
+        for s in ["generator", "context", "setjmp"] {
+            assert_eq!(holds(s), used.contains(&"stacks"), "{} for {:?}", s, used);
         }
     }
 }
@@ -1665,6 +1670,12 @@ fn what_edios_lacks_is_refused_by_its_name() {
         assert!(e.starts_with("r.pat:7:") && e.contains(&format!("error: the aarch64-edios target does not support {}", what)), "{}: {}", line, e);
         assert!(!e.contains("operating system") && !e.contains("pat_"), "{}: {}", line, e);
     }
+    // tasks and async, beside generators
+    let work = "def work(n: int) -> int:\n    \"\"\"Work.\n\n    n: a.\n    returns: b.\n    \"\"\"\n    return n\n\nasync def later(n: int) -> int:\n    \"\"\"Work.\n\n    n: a.\n    returns: b.\n    \"\"\"\n    return n\n";
+    for line in ["var t = spawn work(3)\nprint(t.join())", "print(block_on(later(3)))", "print(par_map([1, 2], work))"] {
+        let e = refused("aarch64-edios", work, line);
+        assert!(e.contains("error: the aarch64-edios target does not support tasks and async"), "{}: {}", line, e);
+    }
     for target in ["aarch64-none", "x86_64-none"] {
         for (_, imports, body) in USES {
             let e = refused(target, imports, body);
@@ -1696,6 +1707,11 @@ fn object_for_the_host(ll: &Path, out: &Path) {
 /// module tests/data/freestanding_platform.pat, compiled apart, and the
 /// system it stands on, tests/data/freestanding_sections.c.
 fn for_the_host(dir: &Path, src: &str) -> PathBuf {
+    with_c_for_the_host(dir, src, &[])
+}
+
+/// The same, and C sources of the test's own, compiled as the library's.
+fn with_c_for_the_host(dir: &Path, src: &str, more: &[&str]) -> PathBuf {
     let (file, lib, bin, platform) = (dir.join("p.pat"), dir.join("p.a"), dir.join("p"), dir.join("platform.o"));
     std::fs::write(&file, src).unwrap();
     patc("aarch64-edios", &file, &lib, &[]).unwrap();
@@ -1706,7 +1722,8 @@ fn for_the_host(dir: &Path, src: &str) -> PathBuf {
         object_for_the_host(&dir.join("s.o.ll"), &platform);
     }
     let c = root().join("runtime/c");
-    let mut sources: Vec<PathBuf> = ["core.c", "math.c", "erfinv.c"].iter().map(|f| c.join(f)).collect();
+    let mut sources: Vec<PathBuf> = ["core.c", "math.c", "erfinv.c", "context.c", "generator.c"].iter().map(|f| c.join(f)).collect();
+    sources.extend(more.iter().map(|f| root().join("tests/data").join(f)));
     sources.extend(std::fs::read_dir(c.join("freestanding")).unwrap().map(|e| e.unwrap().path()).filter(|p| p.extension().is_some_and(|x| x == "c")));
     let mut dirs = vec![root().join("runtime/vendor/core-math/src")];
     while let Some(d) = dirs.pop() {
@@ -1792,6 +1809,161 @@ fn the_edios_sections_answer_as_the_hosts() {
     assert_eq!(err, "panic: RuntimeError: Input/output error (os error 5)\n");
 }
 
+/// patc's executable of a program, for the host itself.
+fn on_the_host(dir: &Path, src: &Path) -> PathBuf {
+    let host = dir.join("on_the_host");
+    let o = Command::new(env!("CARGO_BIN_EXE_patc")).arg(src).arg("-o").arg(&host).output().unwrap();
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    host
+}
+
+/// Each answer of the system under a program to the call named, in order.
+fn calls_of(trace: &str, call: &str) -> Vec<i64> {
+    trace.lines().filter_map(|l| l.strip_prefix(call)?.strip_prefix(' ')?.parse().ok()).collect()
+}
+
+/// Generators give what they give on the host: tests/data/
+/// freestanding_generators.pat (closed early, dropped, never started, one in
+/// another, forty at once, thrown at, errors, floats over a switch, a deep
+/// recursion on a generator's stack), the example and the skill's. The
+/// system is asked for a stack only when none is kept, and has back those
+/// that finish past sixteen.
+#[test]
+fn the_generators_of_edios_answer_as_the_hosts() {
+    let dir = Dir::new("edios_generators");
+    let wrap = root().join("skill/pat/examples/09_wrap_generator.pat");
+    let text = std::fs::read_to_string(wrap.with_extension("in")).unwrap();
+    for (file, input, status) in [(root().join("tests/data/freestanding_generators.pat"), "", 3), (root().join("examples/generators.pat"), "", 0), (wrap, text.as_str(), 0)] {
+        let src = std::fs::read_to_string(&file).unwrap();
+        // (a file by that name is standard input on the host alone)
+        let src = src.replace("open(\"/dev/stdin\", \"r\")?", "stdin()");
+        let edios = for_the_host(&dir.0, &src);
+        let want = answer(&mut Command::new(on_the_host(&dir.0, &dir.0.join("p.pat"))), input.as_bytes());
+        assert_eq!(want.2, Some(status), "{}: {:?}", file.display(), want);
+        assert_eq!(answer(&mut Command::new(&edios), input.as_bytes()), want, "{}", file.display());
+    }
+
+    // forty that wait at once, twice, then three: forty stacks, of which
+    // sixteen are kept
+    let numbers = USES.iter().find(|(n, _, _)| *n == "stacks").unwrap().1;
+    let body = "for n in [40, 40, 3]:\n    var all = [numbers(1) for i in range(n)]\n    var t = 0\n    for var g in all:\n        t += len(list(g))\n    print(t)\n    var held = [numbers(2) for i in range(n)]\n    for var g in held:\n        g.next()";
+    let bin = for_the_host(&dir.0, &main_of(numbers, body));
+    let (out, trace, code) = answer(Command::new(&bin).env("TRACE", "1"), b"");
+    assert_eq!((out.as_str(), code), ("40\n40\n3\n", Some(0)), "{}", trace);
+    let (taken, given) = (calls_of(&trace, "stack"), calls_of(&trace, "unstack"));
+    // a list run to its end one generator at a time needs one stack
+    assert_eq!(taken, (1..=40).chain(17..=40).collect::<Vec<i64>>(), "{}", trace);
+    assert_eq!(given, (16..40).rev().chain((16..40).rev()).collect::<Vec<i64>>(), "{}", trace);
+}
+
+/// The end of a program by a panic in a generator, by the error of a
+/// generator nobody handles, by no memory for a stack: the message, the
+/// status, and the pages of the open files sent before.
+#[test]
+fn a_panic_in_a_generator_of_edios_ends_the_program() {
+    let dir = Dir::new("edios_gen_panics");
+    let here = dir.0.join("here");
+    let faults = "def faulty(n: int) -> Iterator[int]:\n    \"\"\"Fails after n numbers.\n\n    n: how many.\n    returns: them.\n    \"\"\"\n    for i in range(n):\n        yield i\n    var xs = [1]\n    print(xs[n])\n\n\
+        def outer(n: int) -> Iterator[int]:\n    \"\"\"Around it.\n\n    n: how many.\n    returns: them.\n    \"\"\"\n    var inside = faulty(n)\n    for x in inside:\n        yield x\n\n\
+        def keeps() -> Iterator[int]:\n    \"\"\"Yields when it is closed.\n\n    returns: 1, then 2.\n    \"\"\"\n    try:\n        yield 1\n    finally:\n        yield 2\n\n\
+        def raises() -> Iterator[int] throws ValueError:\n    \"\"\"An error after a number.\n\n    returns: 1.\n    throws ValueError: then.\n    \"\"\"\n    yield 1\n    raise ValueError(\"after 1\")\n";
+    let open = "var f = open(\"f\", \"w\").unwrap()\nprint(f.write(\"kept\"))\n";
+    for (body, out) in [
+        ("var g = faulty(3)\nfor x in g:\n    print(x)", "0\n1\n2\n"),
+        ("var g = outer(1)\nprint(g.next())\nprint(g.next())", "Some(0)\n"),
+        ("var g = outer(2)\nprint(list(g))", ""),
+        ("var g = keeps()\nprint(g.next())\ng.close()", "Some(1)\n"),
+        ("var g = raises()\nfor x in g:\n    print(x)", "1\n"),
+    ] {
+        let bin = for_the_host(&dir.0, &main_of(faults, &format!("{}{}", open, body)));
+        let want = in_a_new_directory(&on_the_host(&dir.0, &dir.0.join("p.pat")), &here, &[], "");
+        assert_eq!((want.0.as_str(), want.2), (format!("Ok(none)\n{}", out).as_str(), Some(1)), "{}: {}", body, want.1);
+        assert!(want.1.starts_with(if body.contains("raises") { "error: ValueError: after 1" } else { "panic: " }), "{}: {}", body, want.1);
+        assert_eq!(in_a_new_directory(&bin, &here, &[], ""), want, "{}", body);
+        assert_eq!(std::fs::read_to_string(here.join("f")).unwrap(), "kept", "{}", body);
+    }
+
+    // the third stack is refused
+    let body = format!("{}var all = [faulty(1) for i in range(3)]\nfor var g in all:\n    print(g.next())", open);
+    let bin = for_the_host(&dir.0, &main_of(faults, &body));
+    let (out, trace, code) = in_a_new_directory(&bin, &here, &[("STACKS", "2"), ("TRACE", "1")], "");
+    assert_eq!((out.as_str(), code), ("Ok(none)\nSome(0)\nSome(0)\n", Some(1)), "{}", trace);
+    assert_eq!(calls_of(&trace, "stack"), [1, 2, -12], "{}", trace);
+    assert!(trace.contains("stack -12\nwrite 4\nclose 0\npanic: out of memory (coroutine stack)\n"), "{}", trace);
+    assert_eq!(std::fs::read_to_string(here.join("f")).unwrap(), "kept");
+}
+
+/// Under a boundary (tests/data/freestanding_contexts.c), a panic in a
+/// generator ends the generator and goes on in its resumer, up to the
+/// boundary, and the program goes on: the jump keeps every register a call
+/// keeps, each stack is used again.
+#[test]
+fn a_panic_in_a_generator_of_edios_stops_at_a_boundary() {
+    let dir = Dir::new("edios_boundary");
+    let src = r#""""A panic that stops."""
+
+extern "C":
+    fn registers_lost() -> int
+    fn under_a_boundary(n: int) -> int
+
+class Held:
+    """A value that says when it goes.
+
+    name: its name.
+    """
+    name: str
+
+    def drop(own self):
+        """Say it."""
+        print("drop", self.name)
+
+def level(n: int, fails: int) -> Iterator[int]:
+    """Generators in one another.
+
+    n: how many below.
+    fails: which one panics, none when it is negative.
+    returns: numbers.
+    """
+    var held = Held(f"level {n}")
+    yield n
+    if n == fails:
+        panic(f"level {n} fails")
+    if n > 0:
+        var below = level(n - 1, fails)
+        for x in below:
+            yield x
+
+export def step(n: int) -> none:
+    """Run levels, the one that fails given.
+
+    n: which, none when it is negative.
+    """
+    var held = Held("step")
+    var g = level(2, n)
+    for x in g:
+        print("item", x)
+
+def main():
+    """Run."""
+    unsafe:
+        print("lost", registers_lost())
+        for n in [-1, 2, 0, -1]:
+            var mine = Held("main")
+            print("caught", under_a_boundary(n))
+    step(1)
+"#;
+    let bin = with_c_for_the_host(&dir.0, src, &["freestanding_contexts.c"]);
+    let (out, trace, code) = answer(Command::new(&bin).env("TRACE", "1"), b"");
+    let whole = "item 2\nitem 1\nitem 0\ndrop level 0\ndrop level 1\ndrop level 2\ndrop step\ncaught 0\ndrop main\n";
+    let want = format!(
+        "lost 0\n{whole}item 2\ndrop level 2\ndrop step\ncaught: level 2 fails\ncaught 1\ndrop main\n\
+         item 2\nitem 1\nitem 0\ndrop level 0\ndrop level 1\ndrop level 2\ndrop step\ncaught: level 0 fails\ncaught 1\ndrop main\n{whole}item 2\nitem 1\ndrop level 1\n"
+    );
+    assert_eq!((out.as_str(), code), (want.as_str(), Some(1)), "{}", trace);
+    assert_eq!(calls_of(&trace, "stack"), [1, 2, 3], "{}", trace);
+    assert!(calls_of(&trace, "unstack").is_empty() && trace.ends_with("\npanic: level 1 fails\n"), "{}", trace);
+}
+
 /// A child of a program of edios: its texts, its number, its status as the
 /// system gives it, the errors of its start.
 #[test]
@@ -1840,17 +2012,29 @@ fn a_program_of_edios_links_without_a_function_it_does_not_reach() {
     };
     let dir = Dir::new("edios_links");
     let (system, obj, out) = (dir.0.join("system.c"), dir.0.join("system.o"), dir.0.join("p.elf"));
-    let gives: String = sections().into_values().flatten().collect::<BTreeSet<_>>().iter().filter(|f| *f != "pat_sys_poll").map(|f| format!("long long {}(void) {{ return 0; }}\n", f)).collect();
-    std::fs::write(&system, format!("{}{}", KERNEL, gives)).unwrap();
-    run(Command::new(clang()).args(["--target=aarch64-none-elf", "-O2", "-ffreestanding", "-fno-builtin", "-w", "-c"]).arg(&system).arg("-o").arg(&obj));
-    for (asks, drops, links) in [("p.wait()", true, true), ("p.poll()", true, false), ("p.wait()", false, false)] {
-        let (src, lib) = (dir.0.join("p.pat"), dir.0.join("p.a"));
-        std::fs::write(&src, main_of("from std.process import start_process", &format!("var p = start_process([\"a\"], pipes = false).unwrap()\nprint({})", asks))).unwrap();
-        patc("aarch64-edios", &src, &lib, &[]).unwrap();
+    let process = |asks: &str| main_of("from std.process import start_process", &format!("var p = start_process([\"a\"], pipes = false).unwrap()\nprint({})", asks));
+    let numbers = USES.iter().find(|(n, _, _)| *n == "stacks").unwrap();
+    let (generator, inlined) = (main_of(numbers.1, numbers.2), main_of(numbers.1, "for i in numbers(3):\n    print(i)"));
+    let (poll, stacks): (&[&str], &[&str]) = (&["pat_sys_poll"], &["pat_sys_stack", "pat_sys_unstack"]);
+    for (lacks, src, drops, links) in [
+        (poll, process("p.wait()"), true, true),
+        (poll, process("p.poll()"), true, false),
+        (poll, process("p.wait()"), false, false),
+        // no generator is made: nothing of theirs is in the library
+        (stacks, process("p.poll()"), false, true),
+        (stacks, inlined, false, true),
+        (stacks, generator, true, false),
+    ] {
+        let gives: String = sections().into_values().flatten().collect::<BTreeSet<_>>().iter().filter(|f| !lacks.contains(&f.as_str())).map(|f| format!("long long {}(void) {{ return 0; }}\n", f)).collect();
+        std::fs::write(&system, format!("{}{}", KERNEL, gives)).unwrap();
+        run(Command::new(clang()).args(["--target=aarch64-none-elf", "-O2", "-ffreestanding", "-fno-builtin", "-w", "-c"]).arg(&system).arg("-o").arg(&obj));
+        let (file, lib) = (dir.0.join("p.pat"), dir.0.join("p.a"));
+        std::fs::write(&file, &src).unwrap();
+        patc("aarch64-edios", &file, &lib, &[]).unwrap();
         let o = Command::new(&ld).args(drops.then_some("--gc-sections")).args(["-u", "pat_start"]).args([&obj, &lib]).arg("-o").arg(&out).output().unwrap();
         let says = String::from_utf8_lossy(&o.stderr);
-        assert_eq!(o.status.success(), links, "{}, --gc-sections {}: {}", asks, drops, says);
-        assert!(links || says.matches("undefined symbol").count() == 1 && says.contains("undefined symbol: pat_sys_poll"), "{}", says);
+        assert_eq!(o.status.success(), links, "{}, --gc-sections {}: {}", src, drops, says);
+        assert!(links || says.matches("undefined symbol").count() == lacks.len() && lacks.iter().all(|f| says.contains(&format!("undefined symbol: {}\n", f))), "{}", says);
     }
 }
 

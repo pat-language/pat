@@ -55,6 +55,15 @@ rename(name: ptr[uint8], n: int, to: ptr[uint8], m: int) -> int
 # Nanoseconds since some start, which never go back.
 clock() -> int
 
+# generators: `yield`
+[stacks]
+# A stack of `bytes` bytes, whose pages come when they are touched, zeroed
+# or not, above a range that is never mapped: an overflow is a fault. Gives
+# its lowest address.
+stack(bytes: int) -> int
+# Takes back a stack, given the address that `stack` gave. Gives 0.
+unstack(address: int) -> int
+
 # start_process(argv, pipes = false), with files as stdin, stdout and
 # stderr, its Process's wait(), poll() and pid
 [process]

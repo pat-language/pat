@@ -20,6 +20,8 @@ START = 10
 WAIT = 11
 BACK = 12
 POLL = 13
+STACK = 14
+UNSTACK = 15
 
 def ask(call: int, a: int = 0, b: int = 0, c: int = 0, d: int = 0, e: int = 0) -> int:
     """Ask the system.
@@ -178,3 +180,21 @@ def back(file: int, n: int) -> int:
     """
     unsafe:
         return ask(BACK, file, n)
+
+def stack(bytes: int) -> int:
+    """A stack.
+
+    bytes: its size.
+    returns: its lowest address, or an error.
+    """
+    unsafe:
+        return ask(STACK, bytes)
+
+def unstack(address: int) -> int:
+    """Take a stack back.
+
+    address: its lowest address.
+    returns: 0, or an error.
+    """
+    unsafe:
+        return ask(UNSTACK, address)

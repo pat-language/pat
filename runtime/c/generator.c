@@ -47,7 +47,18 @@ typedef struct GenData {
 /* the running generator of the thread */
 static PAT_TLS GenData *t_gen;
 
+#ifdef PAT_FREESTANDING
+/* the hooks of the only boxes there are outside core.c (support.c) */
+static void gen_drop(void *box) { pat_gen_free(((Obj *)box)->u.gen); }
+static void gen_display(void *box, Out *to) { (void)box, out_str(to, "<generator>"); }
+static int gen_is_iterator(void *box) { (void)box; return 1; }
+static const PatExt g_gen_ext = { gen_drop, gen_display, pat_gen_method, gen_is_iterator, pat_gen_next };
+#endif
+
 void *pat_gen_new(void *tramp, Slot *args, int64_t nargs, int64_t kind) {
+#ifdef PAT_FREESTANDING
+    pat_ext = &g_gen_ext;
+#endif
     Obj *o = box(TAG_GEN);
     GenData *g = (GenData *)calloc(1, sizeof(GenData));
     if (!g) pat_panic_msg("out of memory");

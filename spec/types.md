@@ -358,7 +358,8 @@ def main():
   generator's effects.
 - **Where.** The interpreter and the compiled modes (the JIT, Cranelift,
   LLVM) run generators, and so does the wasm target (its contexts
-  switched by asyncify: spec/tooling.md).
+  switched by asyncify: spec/tooling.md) and `--target aarch64-edios`,
+  whose system gives the stacks.
 
 A framework's dependency (FastAPI's `yield`) is this protocol: it takes
 the value with `dep.next()`, runs the handler, then calls `dep.close()`

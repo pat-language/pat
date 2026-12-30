@@ -16,6 +16,9 @@ void free(void *p) { g_asked++; }
 /* the runtime's other boxes: none here */
 void pat_ext_drop(void *box) {}
 
+/* no boundary stops the panic */
+void pat_panic_caught(char *text) {}
+
 void pat_panic_end(char *text) {
     size_t n = 0;
     while (text[n]) n++;

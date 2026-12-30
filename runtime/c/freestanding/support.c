@@ -3,7 +3,7 @@
  * program's code calls: the C library's functions on bytes and text, a
  * float's digits and the reading of a number, the float functions the
  * processor has no instruction for, a lock with nothing to do on one
- * core, the hooks of the boxes the target does not have.
+ * core, the hooks of the boxes that other files make, where there are any.
  *
  * Every definition is weak: a program linked with one of its own by the
  * same name (a faster memcpy) has that one everywhere. What is left to the
@@ -719,11 +719,16 @@ WEAK size_t pat_usable_size(void *p) { (void)p; return 0; }
 WEAK void pat_core_lock(void) {}
 WEAK void pat_core_unlock(void) {}
 
-WEAK void pat_ext_drop(void *box) { (void)box; }
-WEAK void pat_ext_display(void *box, Out *to) { (void)box, (void)to; }
-WEAK void *pat_ext_method(void *box, const char *name, Slot *args) { (void)box, (void)name, (void)args; return NULL; }
-WEAK int pat_ext_is_iterator(void *box) { (void)box; return 0; }
-WEAK void *pat_ext_next(void *box) { (void)box; return NULL; }
+__attribute__((weak)) const PatExt *pat_ext;
+WEAK void pat_ext_drop(void *box) { if (pat_ext) pat_ext->drop(box); }
+WEAK void pat_ext_display(void *box, Out *to) { if (pat_ext) pat_ext->display(box, to); }
+WEAK void *pat_ext_method(void *box, const char *name, Slot *args) { return pat_ext ? pat_ext->method(box, name, args) : NULL; }
+WEAK int pat_ext_is_iterator(void *box) { return pat_ext && pat_ext->is_iterator(box); }
+WEAK void *pat_ext_next(void *box) { return pat_ext ? pat_ext->next(box) : NULL; }
+
+/* no boundary stops a panic: context.c's takes its place in a program that
+ * has contexts */
+__attribute__((weak)) void pat_panic_caught(char *text) { (void)text; }
 
 /* ----- the program's start and end ----- */
 
