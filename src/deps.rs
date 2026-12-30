@@ -136,7 +136,7 @@ pub fn normalize(url: &str, base: &Path) -> (String, String) {
     };
     if let Some((scheme, rest)) = url.split_once("://") {
         if scheme == "file" {
-            return (url.to_string(), trim(rest.trim_start_matches('/')));
+            return (url.to_string(), trim(&local_id(rest)));
         }
         return (url.to_string(), host_path(rest));
     }
@@ -152,8 +152,33 @@ pub fn normalize(url: &str, base: &Path) -> (String, String) {
     let abs = if p.is_absolute() { p.to_path_buf() } else { base.join(p) };
     let abs = crate::paths::canonical(&abs).unwrap_or_else(|_| lexical(&abs));
     let s = abs.to_string_lossy().to_string();
-    let id = trim(s.trim_start_matches('/'));
+    let id = trim(&local_id(&s));
     (s, id)
+}
+
+/// The identity of a local repository: its absolute path without what
+/// makes it absolute, so that it names a directory inside the cache. On
+/// Windows, `C:\repos\geo` and `/C:/repos/geo` are both `C/repos/geo`.
+fn local_id(path: &str) -> String {
+    let path = path.trim_start_matches('/');
+    if !cfg!(windows) {
+        return path.to_string();
+    }
+    let path = path.replace('\\', "/");
+    let path = path.trim_start_matches('/');
+    match path.split_once(':') {
+        Some((drive, rest)) if drive.len() == 1 => format!("{}/{}", drive.to_uppercase(), rest.trim_start_matches('/')),
+        _ => path.to_string(),
+    }
+}
+
+/// An identity as a relative path of the cache: itself, but on Windows,
+/// where a file's name holds no `:` (a host's port), `_` in its place.
+fn cache_name(id: &str) -> String {
+    match cfg!(windows) {
+        true => id.replace(':', "_"),
+        false => id.to_string(),
+    }
 }
 
 /// A path with `.` and `..` folded (no file system access).
@@ -438,12 +463,12 @@ impl Ctx {
     }
 
     fn db(&self, id: &str) -> PathBuf {
-        self.root.join("db").join(format!("{}.git", id))
+        self.root.join("db").join(format!("{}.git", cache_name(id)))
     }
 
     /// The checked-out tree of one commit.
     pub fn checkout_path(&self, id: &str, commit: &str) -> PathBuf {
-        self.root.join("src").join(format!("{}@{}", id, commit))
+        self.root.join("src").join(format!("{}@{}", cache_name(id), commit))
     }
 
     fn refuse(&self, id: &str, what: &str) -> Result<(), String> {
@@ -1039,8 +1064,16 @@ mod tests {
         assert_eq!(id("ssh://git@GitLab.example.com/team/tools.git"), "gitlab.example.com/team/tools");
         assert_eq!(id("git@gitlab.example.com:team/tools.git"), "gitlab.example.com/team/tools");
         assert_eq!(id("/srv/repos/geo.git"), "srv/repos/geo");
-        assert_eq!(normalize("../repos/geo", base), ("/work/repos/geo".to_string(), "work/repos/geo".to_string()));
         assert_eq!(id("file:///srv/repos/geo"), "srv/repos/geo");
+        if cfg!(windows) {
+            let base = Path::new("C:\\work\\app");
+            assert_eq!(normalize("../repos/geo", base), ("C:\\work\\repos\\geo".to_string(), "C/work/repos/geo".to_string()));
+            assert_eq!(id("d:\\repos\\geo.git"), "D/repos/geo");
+            assert_eq!(id("file:///D:/repos/geo"), "D/repos/geo");
+            assert_eq!(cache_name(&id("https://example.com:8443/team/geo")), "example.com_8443/team/geo");
+        } else {
+            assert_eq!(normalize("../repos/geo", base), ("/work/repos/geo".to_string(), "work/repos/geo".to_string()));
+        }
     }
 
     fn req(name: &str, id: &str, at: GitRef, top: bool, from: &str) -> Req {
