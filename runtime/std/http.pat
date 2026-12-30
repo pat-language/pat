@@ -193,6 +193,22 @@ def __http_port(text: str, url: str) -> int throws IoError:
             pass
     raise IoError(f"http: bad port in URL: {url}")
 
+def __http_same_place(first: __HttpUrl, u: __HttpUrl) -> bool:
+    """Whether a redirect stays where the program sent its request: the
+    scheme, the host and the port are the same. A host that goes from http
+    to https, each on its default port, is one place; from https to http,
+    where all is sent in clear, never.
+
+    first: the program's URL.
+    u: the redirect's.
+    returns: whether the headers of the first are for the second too.
+    """
+    if u.host.lower() != first.host.lower():
+        return false
+    if u.tls == first.tls:
+        return u.port == first.port
+    return u.tls and u.port == 443 and first.port == 80
+
 def __http_join(base: str, location: str) -> str:
     """A redirect's Location resolved against the URL that sent it.
 
@@ -646,7 +662,9 @@ async def http_request(
     response, of any status. Redirects (301, 302, 303, 307, 308) are
     followed, at most `max_redirects` of them: a 303, or a 301 or 302
     answering a POST, is followed by a GET without a body; a 307 or 308
-    repeats the request. Authorization goes to the first host only.
+    repeats the request. Authorization, Cookie, Proxy-Authorization and
+    Host are sent no more once a redirect leaves the scheme, the host or
+    the port of `url`; http to https on the default ports is no leaving.
 
     method: GET, POST, PUT, DELETE, HEAD, PATCH, ... (a token).
     url: the URL (`http://host[:port]/path?query`, or https).
@@ -682,7 +700,7 @@ async def http_request(
     var m = method
     var target = url
     var hdrs = headers.clone()
-    var first_host = __http_url(url).authority.lower()
+    var first = __http_url(url)
     var hops = 0
     while true:
         var r = __http_exchange(m, target, hdrs, all, timeout, ca_file, to_file)
@@ -710,10 +728,11 @@ async def http_request(
                         if lk != "content-type" and lk != "content-length":
                             kept[k] = hdrs[k]
                     hdrs = kept
-                if __http_url(target).authority.lower() != first_host:
+                if not __http_same_place(first, __http_url(target)):
+                    var stay = ["authorization", "cookie", "proxy-authorization", "host"]
                     var kept2: dict[str, str] = {}
                     for k in hdrs.keys():
-                        if k.lower() != "authorization":
+                        if k.lower() not in stay:
                             kept2[k] = hdrs[k]
                     hdrs = kept2
             case None:

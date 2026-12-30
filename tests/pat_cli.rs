@@ -12964,6 +12964,29 @@ true
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// What a redirect does with the caller's headers
+/// (tests/data/tls/redirect_headers.pat): `Authorization`, `Cookie`,
+/// `Proxy-Authorization` and `Host` stay with the scheme, the host and the
+/// port of the first URL, and are gone for good once a redirect leaves
+/// them; the others go everywhere.
+#[test]
+fn a_redirect_keeps_the_secrets_at_their_place() {
+    let dir = std::env::temp_dir().join(format!("pat_cli_redirect_headers_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/tls");
+    for f in ["redirect_headers.pat", "ca.pem", "server.pem", "server.key"] {
+        std::fs::copy(data.join(f), dir.join(f)).unwrap();
+    }
+    let want = std::fs::read_to_string(data.join("redirect_headers.txt")).unwrap();
+    for (mode, mut c) in every_mode_commands(&dir, "redirect_headers.pat") {
+        let st = c.env_remove("SSL_CERT_FILE").output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&st.stdout), want, "{}: {}", mode, String::from_utf8_lossy(&st.stderr));
+        assert!(st.status.success(), "{}", mode);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A real https URL through the system's CA bundle (skipped when the
 /// network is not there: the connection fails before TLS).
 #[test]

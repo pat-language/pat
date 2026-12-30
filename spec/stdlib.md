@@ -1720,7 +1720,14 @@ close`).
     that sent it; a space in its path or its query is followed as `%20`,
     and a space in its host or a control character anywhere is the IoError
     of a URL that holds one.
-    `Authorization` is not sent to another host than the first.
+    At another place than the first URL's, and from then on,
+    `Authorization`, `Cookie`, `Proxy-Authorization` and `Host` are not
+    sent (the new URL's own `Host` is). A place is a scheme, a host and a
+    port, a default port written or not; a host that goes from http to
+    https, on ports 80 and 443, is the same place. Every other header is
+    sent everywhere, one that holds a secret, such as `X-Api-Key`,
+    included: a program that sends one gives `max_redirects = 0`, reads the
+    response's `Location` and decides itself.
   - The response's body is framed by `Transfer-Encoding: chunked`, else
     `Content-Length`, else the end of the connection; none for HEAD,
     1xx, 204 and 304. A connection that ends inside a framed body is an

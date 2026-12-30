@@ -1,0 +1,64 @@
+the same place
+   a Authorization: a | Cookie: c | Proxy-Authorization: p | Host: mine | X-Api-Key: k
+   a Authorization: a | Cookie: c | Proxy-Authorization: p | Host: mine | X-Api-Key: k
+   a Authorization: a | Cookie: c | Proxy-Authorization: p | Host: mine | X-Api-Key: k
+200 
+the same place, TLS
+   s Authorization: a | Cookie: c | Proxy-Authorization: p | Host: mine | X-Api-Key: k
+   s Authorization: a | Cookie: c | Proxy-Authorization: p | Host: mine | X-Api-Key: k
+200 
+another host
+   a Authorization: a | Cookie: c | Proxy-Authorization: p | Host: mine | X-Api-Key: k
+   a Host: 127.0.0.1:A | X-Api-Key: k
+200 
+   a AUTHORIZATION: a | cookie: c | proxy-Authorization: p | hOST: mine | x-api-key: k
+   a Host: 127.0.0.1:A | x-api-key: k
+200 
+   a Authorization: a | Cookie: c | Proxy-Authorization: p | Host: mine | X-Api-Key: k
+302 http://127.0.0.1:A/two
+another port
+   a Authorization: a | Cookie: c | Proxy-Authorization: p | Host: mine | X-Api-Key: k
+   b Host: localhost:B | X-Api-Key: k
+200 
+another port, TLS
+   s Authorization: a | Cookie: c | Proxy-Authorization: p | Host: mine | X-Api-Key: k
+   t Host: localhost:T | X-Api-Key: k
+200 
+https to http
+   s Authorization: a | Cookie: c | Proxy-Authorization: p | Host: mine | X-Api-Key: k
+   a Host: localhost:A | X-Api-Key: k
+200 
+http to https
+   a Authorization: a | Cookie: c | Proxy-Authorization: p | Host: mine | X-Api-Key: k
+   s Host: localhost:S | X-Api-Key: k
+200 
+there and back
+   a Authorization: a | Cookie: c | Proxy-Authorization: p | Host: mine | X-Api-Key: k
+   a Host: 127.0.0.1:A | X-Api-Key: k
+   a Host: localhost:A | X-Api-Key: k
+200 
+there and back, TLS
+   s Authorization: a | Cookie: c | Proxy-Authorization: p | Host: mine | X-Api-Key: k
+   a Host: localhost:A | X-Api-Key: k
+   s Host: localhost:S | X-Api-Key: k
+   s Host: localhost:S | X-Api-Key: k
+200 
+https to http, the same port
+   GET / HTTP/1.1 | Host: localhost:S | User-Agent: pat | Accept: */* | Connection: close |  | 
+200 
+places
+http://h/ http://H:80/x true
+https://h:443/ https://h true
+http://h/ https://h/ true
+http://h:80/ https://h:443/ true
+http://[::1]/ https://[::1]:443 true
+https://h/ http://h/ false
+https://h:443/ http://h:443/ false
+https://h:80/ http://h:80/ false
+http://h:443/ https://h:443/ false
+http://h:80/ https://h:80/ false
+http://h:8080/ https://h/ false
+http://h/ https://h:8443/ false
+http://h/ http://h:8080/ false
+http://h/ http://h.example/ false
+http://h/ http://www.h/ false
