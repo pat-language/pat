@@ -923,12 +923,12 @@ void pat_stream_watch(void *f, int64_t *word);
 int64_t pat_stream_number(void *f);
 int64_t pat_stream_can(void *f, int64_t writes);
 int64_t pat_stream_back(int64_t fd, int64_t n);
-int64_t pat_stream_pass(void *f);
+void pat_stream_flush(void *f);
 int64_t pat_stream_room(void);
 char *pat_fs_error(const char *what, const char *path, int64_t n, int64_t e);
 int64_t pat_stream_write(void *f, const uint8_t *p, int64_t n);
 void *pat_fopen(const char *path, const char *mode);
-void *pat_fdopen(int32_t fd, const char *mode);
+void *pat_fdopen(int64_t fd, const char *mode);
 void *pat_stdio(int64_t which);
 /* What the value model needs of the platform to write and to end
  * (platform.c). pat_console_write writes n bytes to standard output

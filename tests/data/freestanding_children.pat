@@ -19,14 +19,14 @@ def main() throws IoError:
 
     throws IoError: no.
     """
-    # the child has the file, whose number the next one gets
+    # the file stays this program's, whose next write is after the child's
     var log = open("log", "w")?
     log.write("header\n")?
     var p = start_process(["a", "3"], pipes = false, stdout = log)?
     print(p.wait())
     p.stdout.close()?
     var next = open("next", "w")?
-    print(log.write("lost"), log.write("lost"), log.read(), log.close(), log.close())
+    print(log.write("footer\n"), log.read(), log.close(), log.close())
     says(start_process(["a"], pipes = false, stdout = next, stderr = log))
     next.write("kept\n")?
     print([read_file("log")?])
@@ -43,7 +43,7 @@ def main() throws IoError:
     print(f.read_line()?)
     next.write("before\n")?
     var c = start_process(["copy", "15"], pipes = false, stdin = f, stdout = next, stderr = next)?
-    print(c.wait(), f.read_line(), f.lines(), next.write("x"), f.close(), next.close())
+    print(c.wait(), f.read_line(), f.read()?.byte_len(), next.write("x"), f.close(), next.close())
     print([read_file("next")?])
 
     # what cannot be given
@@ -55,6 +55,7 @@ def main() throws IoError:
     says(start_process(["a"], pipes = false, stdin = out))
     start_process(["a"], pipes = false, stdout = out)?.wait()
     says(start_process(["a"], pipes = false, stderr = out))
+    print(out.close(), [read_file("out")?])
 
     # this program's own input, which stays its own
     print(read_line()?)

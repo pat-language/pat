@@ -89,7 +89,7 @@ pub const FREESTANDING: [Freestanding; 3] = [
         flags: AARCH64_FLAGS,
         attrs: "nounwind",
         dir: "aarch64-edios",
-        sections: &["args", "stdin", "files", "clock", "stacks", "process", "tasks"],
+        sections: &["args", "stdin", "files", "clock", "stacks", "process", "pipes", "tasks"],
         platform: false,
     },
 ];
@@ -298,13 +298,19 @@ fn sources() -> Vec<PathBuf> {
 }
 
 /// The sources of the target's sections, and those they stand on or that
-/// stand on them: streams.c, which several share, the generators, whose
-/// stacks are a section, and tasks.
+/// stand on them: streams.c and pages.c, which several share, `run_process`,
+/// the generators, whose stacks are a section, and tasks.
 fn section_sources(target: &Freestanding) -> Vec<PathBuf> {
     let dir = super::pat_home().join("runtime/c");
     let mut v: Vec<PathBuf> = target.sections.iter().map(|s| dir.join(format!("freestanding/{}.c", s))).collect();
     if !target.sections.is_empty() {
         v.push(dir.join("freestanding/streams.c"));
+    }
+    if target.sections.contains(&"files") || target.sections.contains(&"pipes") {
+        v.push(dir.join("freestanding/pages.c"));
+    }
+    if target.sections.contains(&"pipes") && target.sections.contains(&"tasks") {
+        v.push(dir.join("freestanding/communicate.c"));
     }
     if target.sections.contains(&"stacks") {
         v.extend(["generator.c", "context.c", "freestanding/setjmp.c"].map(|f| dir.join(f)));
@@ -612,8 +618,8 @@ fn check(m: &lir::Module, roots: &[&str], there: &HashSet<String>, target: &Free
                     let named = called.is_some();
                     let what = match callee.trim_end_matches("$pat") {
                         // the system has it, called another way
-                        "start_process" if target.sections.contains(&"process") => "std.process (`start_process` with pipes): add `pipes = false`".to_string(),
-                        "__start_process_shared" if target.sections.contains(&"process") => "std.process (`start_process` with `cwd`, `env` or `pass_fds`)".to_string(),
+                        "start_process" | "__start_process_shared" if target.sections.contains(&"process") => "std.process (`start_process` with `cwd`, `env` or `pass_fds`)".to_string(),
+                        "run_process" if target.sections.contains(&"process") => "std.process (`run_process` with `cwd`, `env`, `pass_fds` or `timeout`)".to_string(),
                         _ => feature(symbol, module, called, target),
                     };
                     uses.push((*span, named, what));

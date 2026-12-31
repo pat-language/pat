@@ -37,7 +37,7 @@ extern "C":
     fn __c_pat_stream_close(f: ptr[uint8]) -> int
     fn __c_pat_stream_can(f: ptr[uint8], writes: int) -> int
     fn __c_pat_stream_back(fd: int, n: int) -> int
-    fn __c_pat_stream_pass(f: ptr[uint8]) -> int
+    fn __c_pat_stream_flush(f: ptr[uint8])
     fn __c_pat_stdio(which: int) -> ptr[uint8]
     fn __c_pat_utf8_valid(p: ptr[uint8], n: int) -> int
     fn __c_pat_fs_exists(path: str, n: int) -> int
@@ -100,13 +100,14 @@ class File:
             return Ok(none)
 
     def __flushed(self) -> Result[none, IoError]:
-        """Whether a flush of every stream wrote this one's text
-        (`Process.send`).
+        """Whether this one's text is written, after a flush of every
+        stream (`Process.send`).
 
         returns: Ok, or the IoError of a failed write.
         """
         unsafe:
             var d: ptr[int] = ptr_at(self.__d)
+            __c_pat_stream_flush(ptr_at(d[0]))
             if d[8] != 0:
                 return Err(IoError("write: " + __reason(d)))
             return Ok(none)
@@ -270,9 +271,8 @@ def __file_number(f: File, writes: bool) -> int:
     f: the file.
     writes: the child writes it.
     returns: the number; -1 for `__file_none(4)`; or why the child cannot
-        have it: -2 it is closed, -3 it is open the other way, -4 it was
-        given to a program already, -5 it is another child's stream that
-        has no pipe.
+        have it: -2 it is closed, -3 it is open the other way, -5 it is
+        another child's stream that has no pipe.
     """
     unsafe:
         var d: ptr[int] = ptr_at(f.__d)
@@ -302,17 +302,6 @@ def __file_back(f: File) -> int:
             d[3] = 0
             d[4] = 0
         return e if e > 0 else 0
-
-def __file_pass(f: File):
-    """A child has the file now: on a system where the number is then the
-    child's, this program uses it no more.
-
-    f: the file.
-    """
-    unsafe:
-        var d: ptr[int] = ptr_at(f.__d)
-        if d[0] != 0:
-            d[5] = __c_pat_stream_pass(ptr_at(d[0]))
 
 def __files_settle():
     """Flush every stream (see the module's docstring)."""

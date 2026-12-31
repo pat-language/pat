@@ -3,8 +3,9 @@
 # pat, by the section of std that stands on them. patc compiles the module
 # (src/codegen/platform.rs) and gives each function the linker name of its
 # name here after `pat_sys_`. It has them all; a program's static library
-# leaves undefined those of the sections it uses and no other (`files` uses
-# `read` too). The targets' sections are listed in
+# leaves undefined those of the sections it uses and no other (`files` and
+# `pipes` use `read` too, `pipes` `write` and `close`). The targets' sections
+# are listed in
 # src/codegen/freestanding.rs; a section's C source is the file of its name
 # here. tests/freestanding_target.rs compares each section's functions with
 # what its programs leave undefined, both ways.
@@ -35,10 +36,14 @@ read(file: int, to: ptr[uint8], n: int) -> int
 # its end; mode 3, a directory, to read its names. Gives its number, 0 or
 # more. A directory in modes 0 to 2 is error 21, a file in mode 3 error 20.
 open(name: ptr[uint8], n: int, mode: int) -> int
-# Writes the next bytes of a file: how many, 1 at least.
+# Writes the next bytes of a file, or of a pipe: how many, 1 at least. A pipe
+# takes what fits; it is waited for while nothing fits, and gives error 32
+# when nobody reads it any more: the program goes on.
 write(file: int, bytes: ptr[uint8], n: int) -> int
-# Closes a file, once for each number `open` gave, after a write that failed
-# too: 0, or an error. The number is free again either way.
+# Closes a file or an end of a pipe, once for each number that `open` or
+# `pipe` gave, after a write that failed and after children had it too: 0, or
+# an error, that of the last writes for the last program that has the file.
+# The number is free again either way. One that is not open is error 9.
 close(file: int) -> int
 # What a name stands for, at out: 1 for a file, 2 for a directory, 3 for
 # anything else; its size; its time, in nanoseconds since 1970. Gives 0.
@@ -83,9 +88,10 @@ ready(things: ptr[int], n: int, until: int) -> int
 [process]
 # Starts a program. texts is n bytes: the program, then its arguments, each
 # a text ended by a zero. input, output and errors are the numbers of open
-# files, two of them the same for one file, or -4096 for this program's own.
-# Gives the child's number: the files are then the child's, and this program
-# uses their numbers no more. After an error they stay this program's.
+# files or ends of pipes, two of them the same for one file, or -4096 for this
+# program's own. Gives the child's number. The child shares these three, their
+# place in the file included, and has nothing else that this program has open;
+# this program keeps its numbers, and closes each, whether it started or not.
 start(texts: ptr[uint8], n: int, input: int, output: int, errors: int) -> int
 # Waits for a child to end. Gives its status, 0 to 255, or 256 when the
 # system ended it.
@@ -96,5 +102,18 @@ wait(child: int) -> int
 poll(child: int) -> int
 # Moves a file open for reading, or standard input (file -4096), back by n
 # bytes, which were read and which the program has not used: a child reads
-# them. Gives 0, or an error for what cannot go back (29 for a console).
+# them. Gives 0, or an error for what cannot go back (29 for a console or a
+# pipe).
 back(file: int, n: int) -> int
+
+# start_process(argv) with pipes, its Process's stdin, stdout, stderr and
+# send(), pipe(), fdopen(), close_fd(). (`read`, `write` and `close` are asked
+# for too; run_process, which waits for its three pipes at once, asks for what
+# `tasks` does.)
+[pipes]
+# Makes a pipe and writes two numbers at ends: its end to read, then its end
+# to write, for `read`, `write`, `close`, `ready` and `start` as those that
+# `open` gives. Gives 0; after an error there is no pipe. A `read` gives what
+# is there, waits while there is nothing, and gives 0 once nobody has the end
+# to write.
+pipe(ends: ptr[int]) -> int

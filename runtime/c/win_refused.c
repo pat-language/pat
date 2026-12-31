@@ -34,6 +34,8 @@ int64_t pat_stream_can(void *f, int64_t writes) {
     refused(CHILD);
 }
 REFUSED(pat_proc_start, CHILD)
+REFUSED(pat_proc_start_piped, CHILD)
+REFUSED(pat_proc_open, CHILD)
 REFUSED(pat_proc_spawn_fds, CHILD)
 REFUSED(pat_proc_spawn_group, CHILD)
 REFUSED(pat_proc_communicate, CHILD)

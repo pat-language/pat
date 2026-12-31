@@ -108,9 +108,11 @@ at its place in the source.
 `freestanding/` with the entry points of `platform.c` it stands for
 (`stdin.c`: `pat_stdin_cell`; `files.c`: `pat_fs_*`), over the functions that
 `freestanding/sections.txt` asks of the system. `streams.c` has what several
-share, and reaches the others through pointers they set when they are used,
-so the archive holds the sections its program uses. A new section is an
-entry of the target's `sections`, its lines in `sections.txt`, and its file.
+share, `pages.c` the stream of a file or of a pipe's end (the sections `files`
+and `pipes`). `streams.c` reaches the others through pointers they set when
+they are used, so the archive holds the sections its program uses. A new
+section is an entry of the target's `sections`, its lines in `sections.txt`,
+and its file.
 
 The section `stacks` (`stacks.c`: `pat_stack_map`, `pat_stack_unmap`) comes
 with `generator.c`, `context.c` and `setjmp.c`, whose `setjmp` and `longjmp`
@@ -125,6 +127,16 @@ which the first green thread sets: before a `read`, a `write` or a child's
 run meanwhile. Without a thread the table is empty and the call is made
 straight. What the console is given goes the same way (`console_put`,
 `pat_console_put` in the program).
+
+`run_process` is `communicate.c`, over the sections `process`, `pipes` and
+`tasks`: it waits for its three pipes by `gt_wait`, in a program without tasks
+too. It is a file of its own so that a program with pipes and without
+`run_process` holds no `green.c`. On the way there, `src/mir_lib.rs`
+(`start_plain`) turns a call of `start_process` or `run_process` that leaves
+out the directory, the variables, the descriptors and the time limit into one
+of a function of `process.pat` that knows none of them: `pat_proc_start` alone
+for `pipes = false`, else `pat_proc_open` and `pat_proc_start_piped`, which
+`platform.c` has too.
 
 The system's side is a pat module (spec/tooling.md, "The platform module").
 `src/codegen/platform.rs` checks its functions against `sections.txt`,

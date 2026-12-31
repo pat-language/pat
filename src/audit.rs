@@ -183,6 +183,8 @@ const C_FNS: &[(&str, &[Cap])] = &[
     ("pat_proc_spawn_fds", &[Process]),
     ("pat_proc_spawn_group", &[Process]),
     ("pat_proc_start", &[Process]),
+    ("pat_proc_start_piped", &[Process]),
+    ("pat_proc_open", &[Process]),
     ("pat_proc_communicate", &[Process]),
     ("pat_proc_wait_for", &[Process]),
     ("pat_proc_kill", &[Process]),

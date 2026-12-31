@@ -149,9 +149,9 @@ extern "C" fn stand_in_fopen(path: *const c_char, mode: *const c_char) -> *mut c
 }
 
 #[cfg(unix)]
-extern "C" fn stand_in_fdopen(fd: c_int, mode: *const c_char) -> *mut c_void {
+extern "C" fn stand_in_fdopen(fd: i64, mode: *const c_char) -> *mut c_void {
     let _g = STREAMS.lock();
-    unsafe { fdopen(fd, mode) }
+    unsafe { fdopen(fd as c_int, mode) }
 }
 
 #[cfg(unix)]

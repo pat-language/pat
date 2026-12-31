@@ -1142,6 +1142,7 @@ defines the second:
 | stacks | generators (`yield`) | `stack`, `unstack` |
 | tasks | `spawn`, `join()`, `par_map`, `async def`, `await`, `block_on`, `gather`, `sleep`, std.sync, std.future | `ready`, `clock`, `stack`, `unstack`, `write` |
 | process | `start_process(argv, pipes = false)`, with `stdin`, `stdout` and `stderr` or not, the `Process`'s `wait()`, `poll()` and `pid` | `start`, `wait`, `poll`, `back` |
+| pipes | `start_process(argv)`, with files for some of the streams or not, the `Process`'s `stdin`, `stdout`, `stderr` and `send()`, `pipe`, `fdopen`, `close_fd`; `run_process(argv, input)`, which uses the functions of `tasks` too | `pipe`, `read`, `write`, `close`, and those of `process` |
 
 ### The platform module
 
@@ -1166,6 +1167,7 @@ def ready(things: ptr[int], n: int, until: int) -> int
 def start(texts: ptr[uint8], n: int, input: int, output: int, errors: int) -> int
 def wait(child: int) -> int
 def poll(child: int) -> int
+def pipe(ends: ptr[int]) -> int
 ```
 
 A parameter may have another name and a default value, for the module's own
@@ -1221,12 +1223,18 @@ What each function does:
   likes, and 0 at the end alone. File -4096 is standard input, which it
   waits for, one line at most when it is typed. Of a directory it gives
   whole names, each ended by a zero, in any order, `.` and `..` or not; `n`
-  is then 4096.
+  is then 4096. Of a pipe it gives what is there, waits while there is
+  nothing, and gives 0 once nobody has the end to write.
 - `write` takes the next bytes, 1 to 4096: it gives how many it took, 1 at
-  least. The library calls again for the rest.
-- `close` is called once for each number that `open` gave, after a failed
-  read or write too, and the number is free again even when it gives an
-  error.
+  least. The library calls again for the rest. A pipe takes what fits, and
+  is waited for while nothing fits; once nobody has the end to read it is
+  error 32, and the program goes on.
+- `close` is called once for each number that `open` or `pipe` gave, after a
+  failed read or write too, whatever children had it, and the number is free
+  again even when it gives an error. The last program to close a file is
+  told the error of its last writes. For a number that is not open, which a
+  program can give `close_fd` or `fdopen`, it is error 9, as for a `read` and
+  a `write`.
 - `about` writes three words at `out`: 1 for a file, 2 for a directory or 3
   for anything else; the size; the time of the last change, in nanoseconds
   since 1970. It gives 0, as do `mkdir`, `remove` (a file or an empty
@@ -1261,12 +1269,12 @@ What each function does:
   rest.
 - `start` starts a program: `n` bytes of texts each ended by a zero, the
   program first, then its arguments. `input`, `output` and `errors` are the
-  numbers of the files it reads and writes, that `open` gave, or -4096 for
-  this program's own standard stream; `output` and `errors` may be the same
-  number. It gives the child's number, 0 or more. The files are then the
-  child's: the system closes them at its end, this program never uses those
-  numbers again, and the next `open` may give them. After an error they are
-  still this program's.
+  numbers of the files it reads and writes, that `open` or `pipe` gave, or
+  -4096 for this program's own standard stream; `output` and `errors` may be
+  the same number. It gives the child's number, 0 or more. The child shares
+  these three files, the place in them included, and has nothing else that
+  this program has open. This program keeps its numbers, and closes each of
+  them itself, whether the child started or not.
 - `wait` waits for the child's end; it gives its status, 0 to 255, or 256
   when the system ended it.
 - `poll` says without waiting whether the child ended: its status as `wait`
@@ -1275,22 +1283,26 @@ What each function does:
 - `back` moves a file that is read, or standard input (file -4096), back by
   `n` bytes, that were read from it and that the program has not used, for
   the child that reads them next. It is called before `start`. It gives 0,
-  or error 29 for one that cannot, a console: what was read ahead stays with
-  this program, as it does when standard input gives any error. Another
-  error of a file is that of the start (`start_process: stdin: Invalid
-  argument (os error 22)`).
+  or error 29 for one that cannot, a console or a pipe: what was read ahead
+  stays with this program, as it does when standard input gives any error.
+  Another error of a file is that of the start (`start_process: stdin:
+  Invalid argument (os error 22)`).
+- `pipe` makes a pipe, and writes two numbers at `ends`: the end to read,
+  then the end to write. `read`, `write`, `close`, `ready` and `start` take
+  them as those of `open`. It gives 0; after an error there is no pipe, and
+  what is at `ends` is not read.
 
 ### Files
 
 They answer as on the other systems, their errors' texts included.
 
-- **A write** goes to a page of 4096 bytes that the file has. The page is
-  sent when it is full, at `close()`, before the next operation on files or
-  the start of a program, and when the program ends: at the end of `main`,
-  `exit()`, an error that leaves `main`, a panic, no memory left. A page
-  that fails is an error of its own file, said once: by the write that sent
-  it, or else by the file's next `write` or its `close()`. The operation
-  that caused the sending goes on.
+- **A write** goes to a page of 4096 bytes that the file, or the end of a
+  pipe, has. The page is sent when it is full, at `close()`, before the
+  next operation on files or the start of a program, and when the program
+  ends: at the end of `main`, `exit()`, an error that leaves `main`, a
+  panic, no memory left. A page that fails is an error of its own file,
+  said once: by the write that sent it, or else by the file's next `write`
+  or its `close()`. The operation that caused the sending goes on.
 - **A read** fills a buffer of 4096 bytes, which grows with the longest
   line. A file opened to be read has no page.
 - **A name that holds a NUL** is refused before the system is asked, as
@@ -1332,10 +1344,10 @@ processor would give them; the results are the same.
   there. While tasks always can run, those that wait are looked at every 64
   turns.
 - **A program that runs one task alone calls straight.** `ready` is not
-  asked when nothing else could run meanwhile, but for a time (`sleep`) and
-  an event loop. A program that uses locks, channels or generators and has
-  neither a task, a future nor `sleep` is linked with a platform module that
-  lacks `ready`.
+  asked when nothing else could run meanwhile, but for a time (`sleep`), an
+  event loop and `run_process`. A program that uses locks, channels,
+  generators or pipes and has neither a task, a future, `sleep` nor
+  `run_process` is linked with a platform module that lacks `ready`.
 - **`print` in a task** waits for room as a write does, the bytes of one call
   together. Before an operation on files, the pages of the others are sent as
   far as there is room for them; the rest goes with the next operation, the
@@ -1374,18 +1386,46 @@ processor would give them; the results are the same.
   (`RuntimeError: Input/output error (os error 5)`), as on the other
   systems. The next call reads again.
 - `flush()` has nothing to do: `print` hands its text over at once.
-- **`start_process` is written with `pipes = false`**, the word `false`
-  itself: with pipes, or with a value known only when the program runs, it
-  is refused, and so are `cwd`, `env` and `pass_fds`.
-- **A file given as `stdin`, `stdout` or `stderr`** is the child's once it
-  has started, where on the other systems it stays this program's too. What
-  this program wrote is sent before. Its next read or write of the file is
-  an `IoError` that the system is not asked for (`write: Bad file descriptor
-  (os error 9)`), and `close()` has nothing to do; it gives the error of a
-  page that could not be sent before the start, if nothing gave it yet. To
-  add to the file after the child, wait for its end and open it with `"a"`.
-  Giving it again is `start_process: stdout was given to another program`.
-  This program's own input (`stdin = stdin()`) stays its own.
+- **`start_process` and `run_process`** are those of the other systems
+  (spec/stdlib.md, "std.process"), but for `cwd`, `env`, `pass_fds` and
+  `run_process`'s `timeout`, which are refused. A child has its three
+  streams and nothing else that this program has open. With `pipes = false`,
+  the word `false` itself, the program needs no `pipe`.
+- **A start on pipes** closes this program's copies of the child's ends once
+  the child has started, and every end when a pipe or the start is refused:
+  `start x: Too many open files (os error 24)`. What this program's files
+  hold is sent before it.
+- **`run_process`** waits for its three pipes in one call of `ready`, then
+  for the child, and the other tasks run meanwhile. A read that fails is its
+  error (`run x: Input/output error (os error 5)`): the pipes are closed and
+  the child is left to itself, where another system ends it.
+- **`send`** returns once the pipe has taken the whole text. A plain `write`
+  stays in the file's page, which is smaller than on the other systems: the
+  error of a child that is gone comes sooner.
+- **A file given as `stdin`, `stdout` or `stderr`** stays this program's too:
+  its next write comes after the child's, its next read where the child
+  stopped, and it closes the file. When this program is the last to close
+  it, the error of the last writes, the child's among them, is told here:
+  wait for the child, then look at what `close()` gives (`close: No space
+  left on device (os error 28)`), once. A `with` raises it. A file that goes
+  at the end of its scope says nothing, as on the other systems.
+- **`pipe()`** gives the system's numbers, for `fdopen` and `close_fd`.
+  `fdopen` takes any number from 0 up: nothing says before it is used
+  whether it is open. Where the other systems have `fdopen 5: Bad file
+  descriptor (os error 9)`, the error is here that of the file's first read,
+  of the sending of its page or of its `close()`; so it is for an end opened
+  the wrong way. `pass_fds` is refused, so an end goes to a child as a file:
+
+  ```
+  var r, w = pipe()?
+  var to = fdopen(w, "w")?
+  var a = start_process(["a"], pipes = false, stdout = to)?
+  to.close()?
+  var from_a = fdopen(r)?
+  var b = start_process(["b"], pipes = false, stdin = from_a)?
+  from_a.close()?
+  print(a.wait(), b.wait())
+  ```
 - **What does not start is an `IoError`**, of one of two kinds. Before the
   system is asked: `start_process: no program` for an empty list,
   `start_process: the program's name holds a NUL` and `start_process:
@@ -1419,7 +1459,8 @@ processor would give them; the results are the same.
   system ended, where another system gives 128 + the signal; -1 is an error
   of the module's `wait` or `poll`. `poll()` gives the same in `Some`, and
   `None` while the child runs. `kill`, `interrupt` and `wait_timeout` are
-  refused.
+  refused, as are the other functions of std.process (`env_var`, `getpid`,
+  `read_fd`, `poll_fds`...).
 
 What the system does not have is refused at its place, as above; the
 message names it:

@@ -770,11 +770,6 @@ pub(crate) fn bi_file_back(_interp: &mut Interp, args: Vec<Value>) -> InterpResu
     Ok(Value::Int(file.as_mut().map_or(0, FileReader::go_back)))
 }
 
-/// `__file_pass(f)` (std.process): the file stays this process's too.
-pub(crate) fn bi_file_pass(_interp: &mut Interp, _args: Vec<Value>) -> InterpResult<Value> {
-    Ok(Value::None)
-}
-
 /// `__file_of(stream)` (std.process): a File over a C stream (`fdopen`'s
 /// on a pipe). The File gets the stream's descriptor under the same
 /// number, close-on-exec as every descriptor the interpreter opens, and

@@ -1850,7 +1850,6 @@ impl Interp {
         def("__file_none", Value::Builtin("__file_none".into(), builtins::bi_file_none));
         def("__file_number", Value::Builtin("__file_number".into(), builtins::bi_file_number));
         def("__file_back", Value::Builtin("__file_back".into(), builtins::bi_file_back));
-        def("__file_pass", Value::Builtin("__file_pass".into(), builtins::bi_file_pass));
         def("__file_of", Value::Builtin("__file_of".into(), builtins::bi_file_of));
         def("format", Value::Builtin("format".into(), builtins::bi_format));
         def("__format", Value::Builtin("__format".into(), builtins::bi_format));

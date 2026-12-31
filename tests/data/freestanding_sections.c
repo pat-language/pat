@@ -8,12 +8,15 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
+#include <signal.h>
+#include <spawn.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -59,8 +62,8 @@ _Noreturn void pat_panic_end(char *text) {
 /* The system under tests/data/freestanding_platform.pat: one function, its
  * calls by number. An error is the host's errno under Linux's number,
  * negated. */
-enum { ARGS, READ, OPEN, WRITE, CLOSE, ABOUT, MKDIR, REMOVE, RENAME, CLOCK, START, WAIT, BACK, POLL, STACK, UNSTACK, READY };
-static const char *const NAMES[] = {"args", "read", "open", "write", "close", "about", "mkdir", "remove", "rename", "clock", "start", "wait", "back", "poll", "stack", "unstack", "ready"};
+enum { ARGS, READ, OPEN, WRITE, CLOSE, ABOUT, MKDIR, REMOVE, RENAME, CLOCK, START, WAIT, BACK, POLL, STACK, UNSTACK, READY, PIPE };
+static const char *const NAMES[] = {"args", "read", "open", "write", "close", "about", "mkdir", "remove", "rename", "clock", "start", "wait", "back", "poll", "stack", "unstack", "ready", "pipe"};
 #define OWN (-4096)
 #define OWN_OUTPUT (-4095)
 #define OWN_ERRORS (-4094)
@@ -93,9 +96,10 @@ static Pipe *pipe_of(const char *name) {
     return g_pipes = p;
 }
 
-/* an open file or directory; its number is its place, from 0 */
+/* an open file, directory or end of one of the host's pipes; its number is
+ * its place, from 0. `given`: a child had it. */
 #define FILES 1024
-static struct { int used, fd, mode; int64_t taken; DIR *dir; Pipe *pipe; } g_open[FILES];
+static struct { int used, fd, mode, end, given; int64_t taken; DIR *dir; Pipe *pipe; } g_open[FILES];
 static int is_open(int64_t file) { return file >= 0 && file < FILES && g_open[file].used; }
 
 static int64_t error_of_host(void) { return errno == ENOTEMPTY ? -39 : errno == ELOOP ? -40 : errno == ENAMETOOLONG ? -36 : -errno; }
@@ -151,6 +155,21 @@ static int64_t sys_read(int64_t file, char *to, int64_t n) {
     return k < 0 ? error_of_host() : k;
 }
 
+/* The next bytes to one of the host's pipes: what fits, once something does. */
+static ssize_t write_what_fits(int fd, const char *bytes, size_t n) {
+    int how = fcntl(fd, F_GETFL);
+    for (size_t k = n;; k = k > 1 ? k / 2 : n) {
+        struct pollfd f = {fd, POLLOUT, 0};
+        poll(&f, 1, -1);
+        fcntl(fd, F_SETFL, how | O_NONBLOCK);
+        ssize_t done = write(fd, bytes, k);
+        int e = errno;
+        fcntl(fd, F_SETFL, how);
+        errno = e;
+        if (done >= 0 || e != EAGAIN) return done;
+    }
+}
+
 /* WRITE_MOST: the bytes one write takes; DISK: those there is room for;
  * WRITE_FAILS: the errno of the write WRITE_FAILS_AT */
 static int64_t sys_write(int64_t file, const char *bytes, int64_t n) {
@@ -171,16 +190,44 @@ static int64_t sys_write(int64_t file, const char *bytes, int64_t n) {
         p->used += n;
         return n;
     }
-    ssize_t k = write(fd_of(file), bytes, (size_t)n);
+    ssize_t k = is_open(file) && g_open[file].end ? write_what_fits(fd_of(file), bytes, (size_t)n) : write(fd_of(file), bytes, (size_t)n);
     if (k > 0) written += k;
     return k < 0 ? error_of_host() : k;
 }
 
-static int64_t sys_open(int64_t name, int64_t n, int64_t mode) {
-    static const int flags[] = {O_RDONLY, O_WRONLY | O_CREAT | O_TRUNC, O_WRONLY | O_CREAT | O_APPEND};
+static int64_t a_number(void) {
     int at = 0;
     while (at < FILES && g_open[at].used) at++;
-    if (at == FILES) return -EMFILE;
+    return at < FILES ? at : -EMFILE;
+}
+
+/* a number for one of the host's descriptors, which no child inherits */
+static int64_t number_of(int fd, int mode, int end) {
+    int64_t at = a_number();
+    if (at < 0) _exit(89);
+    fcntl(fd, F_SETFD, FD_CLOEXEC);
+    memset(&g_open[at], 0, sizeof g_open[at]);
+    g_open[at].used = 1, g_open[at].fd = fd, g_open[at].mode = mode, g_open[at].end = end;
+    return at;
+}
+
+/* PIPE_FAILS: the errno of the call PIPE_FAILS_AT, which writes no number
+ * that is one */
+static int64_t sys_pipe(int64_t *ends) {
+    static long calls;
+    int fd[2];
+    ends[0] = ends[1] = 777777;
+    if (++calls == setting("PIPE_FAILS_AT", 0)) return -setting("PIPE_FAILS", EMFILE);
+    if (pipe(fd)) return error_of_host();
+    ends[0] = number_of(fd[0], 0, 1);
+    ends[1] = number_of(fd[1], 1, 1);
+    return 0;
+}
+
+static int64_t sys_open(int64_t name, int64_t n, int64_t mode) {
+    static const int flags[] = {O_RDONLY, O_WRONLY | O_CREAT | O_TRUNC, O_WRONLY | O_CREAT | O_APPEND};
+    int64_t at = a_number();
+    if (at < 0) return at;
     char *t = text(name, n);
     struct stat s;
     int fd = -1;
@@ -199,13 +246,19 @@ static int64_t sys_open(int64_t name, int64_t n, int64_t mode) {
     }
     free(t);
     if (fd < 0 && !dir && !pipe) return error_of_host();
-    g_open[at].used = 1, g_open[at].fd = fd, g_open[at].mode = (int)mode, g_open[at].dir = dir, g_open[at].taken = 0, g_open[at].pipe = pipe;
+    number_of(fd, (int)mode, 0);
+    g_open[at].dir = dir, g_open[at].pipe = pipe;
     return at;
 }
 
-/* CLOSE_FAILS: the errno of every close, which closes all the same */
+/* CLOSE_FAILS: the errno of every close, which closes all the same;
+ * CHILD_FAILS: that of a file a child had, whose last writes failed;
+ * CLOSE_ANY: the program may close what is not open */
 static int64_t sys_close(int64_t file) {
-    if (!is_open(file)) return -EBADF;
+    if (!is_open(file)) {
+        if (!getenv("CLOSE_ANY")) wrong("a close of what is not open");
+        return -EBADF;
+    }
     g_open[file].used = 0;
     if (g_open[file].pipe) {
         Pipe *p = g_open[file].pipe;
@@ -214,6 +267,7 @@ static int64_t sys_close(int64_t file) {
         return 0;
     }
     int r = g_open[file].dir ? closedir(g_open[file].dir) : close(g_open[file].fd);
+    if (g_open[file].given && !g_open[file].end && getenv("CHILD_FAILS")) return -setting("CHILD_FAILS", EIO);
     return getenv("CLOSE_FAILS") ? -setting("CLOSE_FAILS", EIO) : told(r);
 }
 
@@ -254,6 +308,7 @@ static int64_t sys_rename(int64_t name, int64_t n, int64_t to, int64_t m) {
  * at most what was read */
 static int64_t sys_back(int64_t file, int64_t n) {
     if (file != OWN && (fd_of(file) < 0 || g_open[file].mode != 0)) return -EBADF;
+    if (file != OWN && g_open[file].end) return -29;
     if (n < 0 || (file != OWN && n > g_open[file].taken)) return -EINVAL;
     if (lseek(fd_of(file), -n, SEEK_CUR) < 0) return -29;
     if (file != OWN) g_open[file].taken -= n;
@@ -269,23 +324,64 @@ static int childs(int64_t file, int own, int writes) {
 
 /* a program that shows its texts: its status is the second, `none` is no
  * program and `odd` an error without a text; `copy` shows its input after
- * them, as many bytes as its status, and `!` with its errors. Its files
- * are closed at its end. `slow` still runs the first two times it is asked;
- * `lost` is a child the system does not know. A status is given once. */
-static int64_t g_status[16];
-static int g_children, g_running[16];
+ * them, as many bytes as its status, and `!` with its errors. `slow` still
+ * runs the first two times it is asked; `lost` is a child the system does not
+ * know. A status is given once. With CHILDREN=real, a child is one of the
+ * host's programs. */
+#define CHILDREN 256
+static int64_t g_status[CHILDREN];
+static int g_children, g_running[CHILDREN];
+static pid_t g_pid[CHILDREN]; /* the host's, 0 for a program of ours */
 
 static int64_t sys_ended(int64_t child, int waits) {
     if (child < 40 || child >= 40 + g_children) return -ECHILD;
+    if (g_pid[child - 40]) {
+        int status;
+        pid_t r = waitpid(g_pid[child - 40], &status, waits ? 0 : WNOHANG);
+        return r < 0 ? error_of_host() : r == 0 ? OWN : WIFEXITED(status) ? WEXITSTATUS(status) : 256;
+    }
     if (!waits && g_running[child - 40]-- > 0) return OWN;
     int64_t status = g_status[child - 40];
     g_status[child - 40] = -ECHILD;
     return status;
 }
 
+/* one of the host's programs, on these descriptors and no other */
+static int64_t start_real(const char *texts, int64_t n, const int *fds) {
+    extern char **environ;
+    char *argv[64];
+    int count = 0;
+    for (int64_t at = 0; at < n && count < 63; at += (int64_t)strlen(texts + at) + 1) argv[count++] = (char *)texts + at;
+    argv[count] = NULL;
+    posix_spawn_file_actions_t files;
+    posix_spawn_file_actions_init(&files);
+    for (int i = 0; i < 3; i++)
+        if (fds[i] != i) posix_spawn_file_actions_adddup2(&files, fds[i], i);
+    posix_spawnattr_t attr;
+    posix_spawnattr_init(&attr);
+    sigset_t sigs;
+    sigemptyset(&sigs);
+    sigaddset(&sigs, SIGPIPE);
+    posix_spawnattr_setsigdefault(&attr, &sigs);
+    posix_spawnattr_setflags(&attr, POSIX_SPAWN_SETSIGDEF);
+    int e = posix_spawnp(&g_pid[g_children], argv[0], &files, &attr, argv, environ);
+    posix_spawn_file_actions_destroy(&files);
+    posix_spawnattr_destroy(&attr);
+    if (e) {
+        g_pid[g_children] = 0;
+        return -e;
+    }
+    return 40 + g_children++;
+}
+
 static int64_t sys_start(const char *texts, int64_t n, int64_t input, int64_t output, int64_t errors) {
     int in = childs(input, 0, 0), out = childs(output, 1, 1), err = childs(errors, 2, 1);
+    if (g_children == CHILDREN) return -EAGAIN;
     if (n < 1 || n > 4096) return -E2BIG;
+    int64_t files[] = {input, output, errors};
+    for (int i = 0; i < 3; i++)
+        if (files[i] != OWN) g_open[files[i]].given = 1;
+    if (getenv("CHILDREN")) return start_real(texts, n, (int[]){in, out, err});
     if (strcmp(texts, "none") == 0) return -ENOENT;
     if (strcmp(texts, "odd") == 0) return -777;
     int64_t second = (int64_t)strlen(texts) + 1;
@@ -298,12 +394,6 @@ static int64_t sys_start(const char *texts, int64_t n, int64_t input, int64_t ou
         for (int64_t i = 0; i < g_status[g_children] && read(in, &c, 1) == 1; i++) put(out, &c, 1);
         put(err, "!", 1);
     }
-    int64_t files[] = {input, output, errors};
-    for (int i = 0; i < 3; i++)
-        if (files[i] != OWN && g_open[files[i]].used) {
-            g_open[files[i]].used = 0;
-            close(g_open[files[i]].fd);
-        }
     return 40 + g_children++;
 }
 
@@ -356,6 +446,10 @@ static int is_there(const int64_t *thing, int *outside) {
     if (kind == 2) {
         if (which < 40 || which >= 40 + g_children) return 1;
         *outside = 1; /* it ends by itself */
+        if (g_pid[which - 40]) {
+            siginfo_t info = {0};
+            return waitid(P_PID, (id_t)g_pid[which - 40], &info, WEXITED | WNOHANG | WNOWAIT) < 0 || info.si_pid != 0;
+        }
         return g_running[which - 40]-- <= 0;
     }
     if (is_open(which) && g_open[which].pipe) {
@@ -416,6 +510,7 @@ static int64_t answer(int64_t call, int64_t a, int64_t b, int64_t c, int64_t d, 
     case STACK: return sys_stack(a);
     case UNSTACK: return sys_unstack(a);
     case READY: return sys_ready((int64_t *)(intptr_t)a, b, c);
+    case PIPE: return sys_pipe((int64_t *)(intptr_t)a);
     default: _exit(93);
     }
 }
@@ -429,8 +524,13 @@ int64_t system_call(int64_t call, int64_t a, int64_t b, int64_t c, int64_t d, in
 
 int64_t pat_start(void);
 
+/* (a program that comes to the end of its `main` has closed its files) */
 int main(int argc, char **argv) {
     g_argc = argc;
     g_argv = argv;
-    pat_exit_now(pat_start());
+    signal(SIGPIPE, SIG_IGN);
+    int64_t code = pat_start();
+    for (int i = 0; i < FILES; i++)
+        if (g_open[i].used) wrong("a number that nobody closed");
+    pat_exit_now(code);
 }

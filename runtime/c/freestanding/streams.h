@@ -12,10 +12,6 @@
 #define OWN_OUTPUT (-4095)
 #define OWN_ERRORS (-4094)
 
-/* The number of a file that a child was given: the system may give the
- * file's own to another one, and is not asked about it. */
-#define GIVEN_FILE (-1)
-
 /* error: Linux's number */
 #define E_BAD_FILE 9
 
@@ -36,8 +32,15 @@ typedef struct Stream {
  * has a stream to read */
 extern int64_t (*pat_stream_source)(int64_t file, uint8_t *to, int64_t n);
 
-/* files.c's part, once the program has opened a file: a program that opens
- * none is not linked with it. */
+/* pages.c: a stream to read, or to write, NULL without memory for it. It has
+ * its number from pat_stream_has on; one that got none is given back by
+ * pat_stream_free. */
+Stream *pat_stream_new(int writes);
+void pat_stream_has(Stream *s, int64_t number);
+void pat_stream_free(Stream *s);
+
+/* pages.c's part, once the program has such a stream: a program that has none
+ * is not linked with it. */
 extern void (*pat_files_send)(void);
 extern int64_t (*pat_files_close)(Stream *s);
 /* all that one of them holds, waiting for room: 0, or the errno */

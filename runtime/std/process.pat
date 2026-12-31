@@ -26,6 +26,8 @@ extern "C":
     fn __c_pat_proc_spawn_fds(args: ptr[uint8], cwd: str, env: ptr[uint8], keep: ptr[int], nkeep: int, out: ptr[int]) -> int
     fn __c_pat_proc_spawn_group(args: ptr[uint8], cwd: str, env: ptr[uint8], keep: ptr[int], nkeep: int, out: ptr[int]) -> int
     fn __c_pat_proc_start(args: ptr[uint8], count: int, io: ptr[int]) -> int
+    fn __c_pat_proc_start_piped(args: ptr[uint8], count: int, io: ptr[int]) -> int
+    fn __c_pat_proc_open(args: ptr[uint8], count: int, io: ptr[int]) -> int
     fn __c_pat_proc_communicate(pid: int, io: ptr[int], out: ptr[int]) -> int
     fn __c_pat_proc_wait_for(pid: int, ms: int) -> int
     fn __c_free(p: ptr[uint8])
@@ -33,7 +35,7 @@ extern "C":
     fn __c_pat_proc_poll(pid: int) -> int
     fn __c_pat_proc_kill(pid: int) -> int
     fn __c_pat_proc_interrupt(pid: int) -> int
-    fn __c_pat_fdopen(fd: int32, mode: str) -> ptr[uint8]
+    fn __c_pat_fdopen(fd: int, mode: str) -> ptr[uint8]
     fn __c_getenv(name: str) -> ptr[uint8]
     fn __c_setenv(name: str, value: str, overwrite: int32) -> int32
     fn __c_unsetenv(name: str) -> int32
@@ -327,8 +329,6 @@ def __proc_files(stdin: File, stdout: File, stderr: File, other: int) -> Result[
             var why = "is a closed file"
             if no == -3:
                 why = "is not open for " + ("reading" if name == "stdin" else "writing")
-            elif no == -4:
-                why = "was given to another program"
             elif no == -5:
                 why = "is a process's stream that has no pipe"
             return Err(IoError(f"start_process: {name} {why}"))
@@ -340,15 +340,12 @@ def __proc_files(stdin: File, stdout: File, stderr: File, other: int) -> Result[
     return Ok(streams)
 
 def __proc_unpiped(f: File) -> File:
-    """A `Process`'s stream that has no pipe, once the child runs: the
-    file given for it is the child's too from now on.
+    """A `Process`'s stream that has no pipe.
 
-    f: that file, or `__proc_not_given()`.
+    f: the file given for it, or `__proc_not_given()`.
     returns: the stream, which can only be closed.
     """
-    var given = __file_number(f, false) != -1
-    __file_pass(f)
-    return __file_none(3 if given else 2)
+    return __file_none(2 if __file_number(f, false) == -1 else 3)
 
 def __proc_without_pipes(pid: int, stdin: File, stdout: File, stderr: File) -> Process:
     """A child without pipes that runs.
@@ -380,7 +377,7 @@ def __proc_piped(fd: int, mode: str, f: File) -> File:
     if fd < 0:
         return __proc_unpiped(f)
     unsafe:
-        return __file_of(__c_pat_fdopen(int32(fd), mode))
+        return __file_of(__c_pat_fdopen(fd, mode))
 
 def __start_process_shared(
     argv: list[str],
@@ -453,6 +450,85 @@ def __start_process_alone(
             return Err(__os_error(f"start {argv[0]}", rc))
         return Ok(__proc_without_pipes(pid, stdin, stdout, stderr))
 
+def __proc_open(argv: list[str], streams: list[int], open: bool) -> Result[list[int], IoError]:
+    """Start a program that is given its arguments and its streams alone.
+
+    argv: the program and its arguments.
+    streams: what its stdin, stdout and stderr are, as for
+        `__proc_spawn`.
+    open: this process's ends of the pipes as C streams (0 without a
+        pipe), not descriptors (-1).
+    returns: its pid and those ends, or an IoError.
+    """
+    if len(argv) == 0:
+        return Err(IoError("start_process: no program"))
+    match __proc_refused(argv, "", {}):
+        case Some(why):
+            return Err(IoError("start_process: " + why))
+        case None:
+            pass
+    var args = __proc_texts(argv)
+    unsafe:
+        var io: ptr[int] = alloc(4)
+        for i in range(3):
+            io[i] = streams[i]
+        var rc = 0
+        if open:
+            rc = __c_pat_proc_open(args.text_ptr(), len(argv), io)
+        else:
+            rc = __c_pat_proc_start_piped(args.text_ptr(), len(argv), io)
+        var r = [io[0], io[1], io[2], io[3]]
+        io.free()
+        if rc != 0:
+            return Err(__os_error(f"start {argv[0]}", rc))
+        return Ok(r)
+
+def __proc_stream(stream: int, f: File) -> File:
+    """A stream of a `Process` that `__proc_open` started.
+
+    stream: the C stream, 0 without a pipe.
+    f: the file given for it, or `__proc_not_given()`.
+    returns: the stream.
+    """
+    if stream == 0:
+        return __proc_unpiped(f)
+    unsafe:
+        return __file_of(ptr_at(stream))
+
+def __start_process_plain(
+    argv: list[str],
+    pipes: bool,
+    stdin: File,
+    stdout: File,
+    stderr: File,
+) -> Result[Process, IoError]:
+    """`start_process` without a directory, variables or descriptors
+    (src/mir_lib.rs).
+
+    argv: the program and its arguments.
+    pipes: a stream without a file is a pipe, not this process's own.
+    stdin: the file it reads, or `__proc_not_given()`.
+    stdout: the file it writes, or that.
+    stderr: the file its errors go to, or that.
+    returns: the child, or an IoError.
+    """
+    match __proc_files(stdin, stdout, stderr, -1 if pipes else -4096):
+        case Err(e):
+            return Err(e)
+        case Ok(streams):
+            match __proc_open(argv, streams, true):
+                case Err(e):
+                    return Err(e)
+                case Ok(w):
+                    return Ok(
+                        Process(
+                            __proc_stream(w[1], stdin),
+                            __proc_stream(w[2], stdout),
+                            __proc_stream(w[3], stderr),
+                            w[0],
+                        ),
+                    )
+
 def start_process(
     argv: list[str],
     cwd: str = "",
@@ -524,6 +600,64 @@ def __proc_text(addr: int, n: int) -> str:
         __c_free(p)
         return t
 
+def __proc_exchange(
+    name: str,
+    w: list[int],
+    input: str,
+    timeout: float,
+) -> Result[ProcessOutput, IoError]:
+    """`run_process` once the child runs, on three pipes.
+
+    name: the program.
+    w: its pid and the descriptors of its stdin, stdout and stderr,
+        closed here.
+    input: its standard input.
+    timeout: the seconds it may run (0: no limit), a child that leads its
+        process group.
+    returns: its status and outputs, or an IoError.
+    """
+    var ms = __proc_ms(timeout)
+    var n = input.byte_len()
+    unsafe:
+        var text: ptr[uint8] = alloc(n + 1)
+        for i in range(n):
+            text[i] = input.byte(i)
+        var io: ptr[int] = alloc(7)
+        io[0] = w[1]
+        io[1] = w[2]
+        io[2] = w[3]
+        io[3] = text.addr()
+        io[4] = n
+        io[5] = ms
+        io[6] = 1 if ms > 0 else 0
+        var out: ptr[int] = alloc(5)
+        var rc = __c_pat_proc_communicate(w[0], io, out)
+        text.free()
+        io.free()
+        var status = out[0]
+        var stdout = __proc_text(out[1], out[2])
+        var stderr = __proc_text(out[3], out[4])
+        out.free()
+        if rc == -1:
+            return Err(IoError(f"run {name}: timed out after {timeout} s"))
+        if rc != 0:
+            return Err(__os_error(f"run {name}", rc))
+        return Ok(ProcessOutput(status, stdout, stderr))
+
+def __run_process_plain(argv: list[str], input: str) -> Result[ProcessOutput, IoError]:
+    """`run_process` without a directory, variables, descriptors or a time
+    limit (src/mir_lib.rs).
+
+    argv: the program and its arguments.
+    input: its standard input.
+    returns: its status and outputs, or an IoError.
+    """
+    match __proc_open(argv, [-1, -1, -1], false):
+        case Err(e):
+            return Err(e)
+        case Ok(w):
+            return __proc_exchange(argv[0], w, input, 0.0)
+
 def run_process(
     argv: list[str],
     input: str = "",
@@ -548,37 +682,11 @@ def run_process(
     returns: its status and outputs, or an IoError (`run x: timed out
         after 2.5 s`; the child is reaped, its pipes closed).
     """
-    var ms = __proc_ms(timeout)
-    match __proc_spawn(argv, cwd, env, pass_fds, [-1, -1, -1], ms > 0):
+    match __proc_spawn(argv, cwd, env, pass_fds, [-1, -1, -1], __proc_ms(timeout) > 0):
         case Err(e):
             return Err(e)
         case Ok(w):
-            var n = input.byte_len()
-            unsafe:
-                var text: ptr[uint8] = alloc(n + 1)
-                for i in range(n):
-                    text[i] = input.byte(i)
-                var io: ptr[int] = alloc(7)
-                io[0] = w[1]
-                io[1] = w[2]
-                io[2] = w[3]
-                io[3] = text.addr()
-                io[4] = n
-                io[5] = ms
-                io[6] = 1 if ms > 0 else 0
-                var out: ptr[int] = alloc(5)
-                var rc = __c_pat_proc_communicate(w[0], io, out)
-                text.free()
-                io.free()
-                var status = out[0]
-                var stdout = __proc_text(out[1], out[2])
-                var stderr = __proc_text(out[3], out[4])
-                out.free()
-                if rc == -1:
-                    return Err(IoError(f"run {argv[0]}: timed out after {timeout} s"))
-                if rc != 0:
-                    return Err(__os_error(f"run {argv[0]}", rc))
-                return Ok(ProcessOutput(status, stdout, stderr))
+            return __proc_exchange(argv[0], w, input, timeout)
 
 def getuid() -> int:
     """This process's real user id (Python's `os.getuid`).
@@ -626,7 +734,7 @@ def fdopen(fd: int, mode: str = "r") -> Result[File, IoError]:
         var rc = __c_pat_fd_check(fd)
         if rc != 0:
             return Err(__os_error(f"fdopen {fd}", rc))
-        var f = __c_pat_fdopen(int32(fd), mode)
+        var f = __c_pat_fdopen(fd, mode)
         if f.is_null():
             return Err(IoError(f"fdopen {fd}: cannot open it with mode {mode}"))
         return Ok(__file_of(f))

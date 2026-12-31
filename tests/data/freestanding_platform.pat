@@ -23,6 +23,7 @@ POLL = 13
 STACK = 14
 UNSTACK = 15
 READY = 16
+PIPE = 17
 
 def ask(call: int, a: int = 0, b: int = 0, c: int = 0, d: int = 0, e: int = 0) -> int:
     """Ask the system.
@@ -89,6 +90,15 @@ def close(file: int) -> int:
     """
     unsafe:
         return ask(CLOSE, file)
+
+def pipe(ends: ptr[int]) -> int:
+    """Make a pipe.
+
+    ends: where its end to read goes, then its end to write.
+    returns: 0, or an error.
+    """
+    unsafe:
+        return ask(PIPE, ends.addr())
 
 def about(name: ptr[uint8], n: int, out: ptr[int]) -> int:
     """What a name stands for.

@@ -2257,29 +2257,39 @@ impl Rewriter<'_> {
     }
 
     /// Rewrite an expression's list operations, innermost first.
-    /// `start_process(argv, pipes = false)`, the `false` written there,
-    /// with files or not, as the function of std.process that knows no
-    /// pipe, and the one that knows no directory, variable or descriptor
-    /// either when they are left out: the call
-    /// reaches what it uses and no more, on a target that has only a part
-    /// of std.process (src/codegen/freestanding.rs).
-    fn start_without_pipes(&self, e: &mut MirExpr) {
+    /// `start_process`, with files or not, and `run_process`, whose
+    /// directory, variables, descriptors and time limit are left out, as
+    /// the functions of std.process that know none of them; and
+    /// `start_process(argv, pipes = false)`, the `false` written there, as
+    /// the ones that know no pipe: the call reaches what it uses and no
+    /// more, on a target that has only a part of std.process
+    /// (src/codegen/freestanding.rs).
+    fn start_plain(&self, e: &mut MirExpr) {
         use MirExprKind as E;
         let E::Call { func, args, keywords } = &mut e.kind else { return };
         let E::Name(n) = &mut func.kind else { return };
-        if n != "start_process" || self.defined.contains(n) || !keywords.is_empty() || args.len() != 8 || !matches!(args[4].kind, E::Bool(false)) {
+        if self.defined.contains(n) || !keywords.is_empty() {
             return;
         }
-        let bare = matches!(&args[1].kind, E::Str(s) if s.is_empty()) && matches!(&args[2].kind, E::Dict(kvs) if kvs.is_empty()) && matches!(&args[3].kind, E::List(xs) if xs.is_empty());
-        // (`kept`: what it takes before the files)
-        let (name, kept) = if bare { ("__start_process_alone", 1) } else { ("__start_process_shared", 4) };
+        let none = |cwd: usize| matches!(&args[cwd].kind, E::Str(s) if s.is_empty()) && matches!(&args[cwd + 1].kind, E::Dict(kvs) if kvs.is_empty()) && matches!(&args[cwd + 2].kind, E::List(xs) if xs.is_empty());
+        // (`left`: the arguments that the function does not take)
+        let (name, left) = match (n.as_str(), args.len()) {
+            ("start_process", 8) => match (none(1), matches!(args[4].kind, E::Bool(false))) {
+                (true, true) => ("__start_process_alone", 1..5),
+                (true, false) => ("__start_process_plain", 1..4),
+                (false, true) => ("__start_process_shared", 4..5),
+                (false, false) => return,
+            },
+            ("run_process", 6) if none(2) && matches!(args[5].kind, E::Float(t) if t == 0.0) => ("__run_process_plain", 2..6),
+            _ => return,
+        };
         if !(self.has)(name) {
             return;
         }
         *n = name.to_string();
-        args.drain(kept..5);
+        args.drain(left.clone());
         if let Some(Type::Function(ps, _)) = &mut func.ty {
-            ps.drain(kept..5);
+            ps.drain(left);
         }
     }
 
@@ -2289,7 +2299,7 @@ impl Rewriter<'_> {
 
     /// `statement`: the expression is a statement's (its value unused).
     fn expr_at(&mut self, e: &mut MirExpr, statement: bool) {
-        self.start_without_pipes(e);
+        self.start_plain(e);
         for c in e.children_mut() {
             self.expr(c);
         }

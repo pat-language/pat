@@ -241,9 +241,8 @@ int64_t pat_stream_back(int64_t fd, int64_t n) {
     return lseek((int)fd, -(off_t)n, SEEK_CUR) < 0 ? errno : 0;
 }
 
-/* A child was given the stream's file, which stays this process's too:
- * its descriptor. */
-int64_t pat_stream_pass(void *f) { return pat_stream_number(f); }
+/* What a File holds is written: pat_files_settle, called before, wrote it. */
+void pat_stream_flush(void *f) { (void)f; }
 
 /* A File over the stream: `word` is its error word, while it is open. Its
  * writes go through a buffer of 64 KiB (one system call a buffer). */
@@ -267,9 +266,9 @@ int64_t pat_stream_write(void *f, const uint8_t *p, int64_t n) {
  * macOS's C library puts a new stream in the list before it sets the
  * stream's lock up, and a flush of every stream that meets it there
  * aborts (a corrupted mutex). errno is the call's. */
-void *pat_fdopen(int32_t fd, const char *mode) {
+void *pat_fdopen(int64_t fd, const char *mode) {
     STREAMS_LOCK();
-    FILE *f = fdopen(fd, mode);
+    FILE *f = fdopen((int)fd, mode);
     int e = errno;
     if (f && (mode[0] != 'r' || strchr(mode, '+'))) {
         Writer *w = (Writer *)calloc(1, sizeof *w);
@@ -2580,6 +2579,27 @@ int64_t pat_proc_start(const char *args, int64_t count, int64_t *io) {
     int64_t w[5] = {count, 0, io[0], io[1], io[2]};
     int64_t rc = proc_spawn(args, "", "", NULL, 0, w, 0);
     io[0] = w[0];
+    return rc;
+}
+
+/* The same, where a stream can be STREAM_PIPE (freestanding/pipes.c): io[0]
+ * becomes the child's pid, io[1] to io[3] this process's ends of the pipes, -1
+ * for those without one. */
+int64_t pat_proc_start_piped(const char *args, int64_t count, int64_t *io) {
+    int64_t w[5] = {count, 0, io[0], io[1], io[2]};
+    int64_t rc = proc_spawn(args, "", "", NULL, 0, w, 0);
+    if (!rc) memcpy(io, w, 4 * sizeof *io);
+    return rc;
+}
+
+/* The same, io[1] to io[3] the streams of a `Process`, 0 for none. */
+int64_t pat_proc_open(const char *args, int64_t count, int64_t *io) {
+    int64_t rc = pat_proc_start_piped(args, count, io);
+    for (int i = 1; i < 4 && !rc; i++) {
+        void *f = io[i] < 0 ? NULL : pat_fdopen(io[i], i == 1 ? "w" : "r");
+        if (!f && io[i] >= 0) pat_panic_msg("out of memory");
+        io[i] = (int64_t)(intptr_t)f;
+    }
     return rc;
 }
 

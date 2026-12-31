@@ -1558,6 +1558,7 @@ const USES: &[(&str, &str, &str)] = &[
     ("clock", "from std.time import perf_counter", "print(perf_counter() >= 0.0)"),
     ("stacks", "def numbers(n: int) -> Iterator[int]:\n    \"\"\"Numbers.\n\n    n: how many.\n    returns: them.\n    \"\"\"\n    for i in range(n):\n        yield i\n", "var g = numbers(3)\nprint(g.next())"),
     ("process", "from std.process import start_process", "match start_process([\"a\", \"b\"], pipes = false):\n    case Ok(q):\n        var p = move q\n        print(p.pid, p.poll(), p.wait())\n    case Err(e):\n        print(e)"),
+    ("pipes", "from std.process import start_process, pipe, fdopen, close_fd", "var r, w = pipe().unwrap()\nprint(close_fd(w), fdopen(r).unwrap().read())\nvar p = start_process([\"a\", \"b\"]).unwrap()\nprint(p.send(\"x\"), p.stdout.read(), p.poll(), p.wait())"),
     ("tasks", "from std.future import sleep\n\ndef work(n: int) -> int:\n    \"\"\"Work.\n\n    n: a.\n    returns: b.\n    \"\"\"\n    return n\n", "var t = spawn work(3)\nblock_on(sleep(0.1))\nprint(t.join())"),
 ];
 
@@ -1569,7 +1570,8 @@ fn main_of(imports: &str, body: &str) -> String {
 
 /// The functions that programs leave undefined for each section of
 /// sections.txt, by their linker names; `files` reads with `stdin`'s, tasks
-/// have the clock, stacks, and `write` for what they print.
+/// have the clock, stacks, and `write` for what they print, `pipes` starts
+/// programs and reads, writes and closes.
 fn sections() -> std::collections::BTreeMap<String, BTreeSet<String>> {
     let text = std::fs::read_to_string(root().join("runtime/c/freestanding/sections.txt")).unwrap();
     let (mut all, mut at) = (std::collections::BTreeMap::new(), String::new());
@@ -1585,6 +1587,8 @@ fn sections() -> std::collections::BTreeMap<String, BTreeSet<String>> {
     all.get_mut("files").unwrap().extend(read);
     let stands_on: Vec<String> = all["clock"].iter().chain(&all["stacks"]).cloned().chain(["pat_sys_write".to_string()]).collect();
     all.get_mut("tasks").unwrap().extend(stands_on);
+    let stands_on: Vec<String> = all["process"].iter().cloned().chain(["read", "write", "close"].map(|f| format!("pat_sys_{}", f))).collect();
+    all.get_mut("pipes").unwrap().extend(stands_on);
     all
 }
 
@@ -1602,9 +1606,10 @@ fn the_edios_library_needs_the_sections_it_uses() {
     let mut programs: Vec<(Vec<&str>, String)> = USES.iter().map(|(n, i, b)| (vec![*n], main_of(i, b))).collect();
     programs.push((USES.iter().map(|(n, _, _)| *n).collect(), main_of(&all_imports, &all_lines)));
     programs.push((vec![], PROGRAM.to_string()));
+    programs.push((vec!["pipes", "tasks"], main_of("from std.process import run_process", "print(run_process([\"a\"], input = \"x\").is_ok())")));
     for (used, src) in programs {
         let (file, lib) = (dir.0.join("s.pat"), dir.0.join("s.a"));
-        std::fs::write(&file, src).unwrap();
+        std::fs::write(&file, &src).unwrap();
         patc("aarch64-edios", &file, &lib, &[]).unwrap();
         let bytes = std::fs::read(&lib).unwrap();
         let (members, index) = read_archive(&bytes);
@@ -1623,8 +1628,10 @@ fn the_edios_library_needs_the_sections_it_uses() {
         let holds = |name: &str| members.iter().any(|(m, _)| *m == format!("{}.o", name));
         let tasks = used.contains(&"tasks");
         for s in given.keys() {
-            assert_eq!(holds(s), used.contains(&s.as_str()) || (s == "stacks" && tasks), "{} for {:?}", s, used);
+            assert_eq!(holds(s), used.contains(&s.as_str()) || (s == "stacks" && tasks) || (s == "process" && used.contains(&"pipes")), "{} for {:?}", s, used);
         }
+        assert_eq!(holds("pages"), used.contains(&"files") || used.contains(&"pipes"), "{:?}", used);
+        assert_eq!(holds("communicate"), src.contains("run_process"), "{:?}", used);
         for s in ["generator", "context", "setjmp"] {
             assert_eq!(holds(s), used.contains(&"stacks") || tasks, "{} for {:?}", s, used);
         }
@@ -1655,14 +1662,18 @@ fn what_edios_lacks_is_refused_by_its_name() {
         ("from std.fs import lstat", "print(lstat(\"x\"))", "std.fs (`lstat`)"),
         ("from std.fs import realpath", "print(realpath(\"x\"))", "std.fs (`realpath`)"),
         ("from std.fs import getcwd", "print(getcwd())", "std.fs (`getcwd`)"),
-        ("from std.process import run_process", "print(run_process([\"ls\"]).is_ok())", "std.process (`run_process`)"),
-        ("from std.process import start_process", "print(start_process([\"ls\"]).is_ok())", "std.process (`start_process` with pipes): add `pipes = false`"),
-        ("from std.process import start_process", "print(start_process([\"ls\"], pipes = len(\"a\") > 1).is_ok())", "std.process (`start_process` with pipes): add `pipes = false`"),
         ("from std.process import start_process", "print(start_process([\"ls\"], cwd = \"/\", pipes = false).is_ok())", "std.process (`start_process` with `cwd`, `env` or `pass_fds`)"),
         ("from std.process import start_process", "print(start_process([\"ls\"], env = {\"A\": \"b\"}, pipes = false).is_ok())", "std.process (`start_process` with `cwd`, `env` or `pass_fds`)"),
-        ("from std.process import start_process", "print(start_process([\"ls\"], stdin = stdin()).is_ok())", "std.process (`start_process` with pipes): add `pipes = false`"),
         ("from std.process import start_process", "print(start_process([\"ls\"], cwd = \"/\", stdin = stdin(), pipes = false).is_ok())", "std.process (`start_process` with `cwd`, `env` or `pass_fds`)"),
         ("from std.process import start_process", "print(start_process([\"ls\"], pass_fds = [3], pipes = false).is_ok())", "std.process (`start_process` with `cwd`, `env` or `pass_fds`)"),
+        ("from std.process import start_process", "print(start_process([\"ls\"], cwd = \"/\").is_ok())", "std.process (`start_process` with `cwd`, `env` or `pass_fds`)"),
+        ("from std.process import start_process", "print(start_process([\"ls\"], env = {\"A\": \"b\"}, pipes = len(\"a\") > 1).is_ok())", "std.process (`start_process` with `cwd`, `env` or `pass_fds`)"),
+        ("from std.process import start_process", "print(start_process([\"ls\"], pass_fds = [3], stdin = stdin()).is_ok())", "std.process (`start_process` with `cwd`, `env` or `pass_fds`)"),
+        ("from std.process import run_process", "print(run_process([\"ls\"], cwd = \"/\").is_ok())", "std.process (`run_process` with `cwd`, `env`, `pass_fds` or `timeout`)"),
+        ("from std.process import run_process", "print(run_process([\"ls\"], env = {\"A\": \"b\"}).is_ok())", "std.process (`run_process` with `cwd`, `env`, `pass_fds` or `timeout`)"),
+        ("from std.process import run_process", "print(run_process([\"ls\"], pass_fds = [3]).is_ok())", "std.process (`run_process` with `cwd`, `env`, `pass_fds` or `timeout`)"),
+        ("from std.process import run_process", "print(run_process([\"ls\"], timeout = 1.0).is_ok())", "std.process (`run_process` with `cwd`, `env`, `pass_fds` or `timeout`)"),
+        ("from std.process import run_process", "print(run_process([\"ls\"], timeout = float(len(\"a\"))).is_ok())", "std.process (`run_process` with `cwd`, `env`, `pass_fds` or `timeout`)"),
         ("from std.process import start_process", "start_process([\"ls\"], pipes = false).unwrap().kill()", "std.process"),
         ("from std.process import start_process", "start_process([\"ls\"], pipes = false).unwrap().interrupt()", "std.process"),
         ("from std.process import start_process", "print(start_process([\"ls\"], pipes = false).unwrap().wait_timeout(1.0))", "std.process"),
@@ -1697,22 +1708,36 @@ fn what_edios_lacks_is_refused_by_its_name() {
     }
 }
 
+/// The address sanitizer, for the programs that `built_for_the_host` makes;
+/// None where the compiler comes without it.
+fn sanitized(dir: &Path) -> Option<&'static [&'static str]> {
+    const FLAGS: &[&str] = &["-fsanitize=address", "-g"];
+    let (probe, out) = (dir.join("probe.c"), dir.join("probe"));
+    std::fs::write(&probe, "int main(void) { return 0; }\n").unwrap();
+    let there = Command::new(clang()).args(FLAGS).arg(&probe).arg("-o").arg(&out).output().is_ok_and(|o| o.status.success());
+    if !there {
+        eprintln!("no address sanitizer here: the programs are not run under it");
+    }
+    there.then_some(FLAGS)
+}
+
 /// The LLVM IR `ll` that patc wrote for aarch64-edios, compiled for the
-/// host into `out`.
-fn object_for_the_host(ll: &Path, out: &Path) {
+/// host into `out`, with `flags` too.
+fn object_for_the_host(ll: &Path, out: &Path, flags: &[&str]) {
     // the processor's attributes are the target's
     let text = std::fs::read_to_string(ll).unwrap();
     let mut ir = String::new();
     for l in text.lines().filter(|l| !l.starts_with("target triple")) {
         let kept = l.split(' ').filter(|w| !w.starts_with("\"target-") && !w.starts_with("\"tune-cpu"));
-        ir += &format!("{}\n", if l.starts_with("attributes") { kept.collect::<Vec<_>>().join(" ") } else { l.to_string() });
+        let attributes = || kept.collect::<Vec<_>>().join(" ").replacen('{', if flags.is_empty() { "{" } else { "{ sanitize_address" }, 1);
+        ir += &format!("{}\n", if l.starts_with("attributes") { attributes() } else { l.to_string() });
     }
     let ll = out.with_extension("host.ll");
     // (the library's own strerror, whichever the host's linker prefers; an
     // exported name as the host's C spells it; the memory as the system of
     // freestanding_sections.c gives it)
     std::fs::write(&ll, ir.replace("@strerror(", "@strerror_of_pat(").replace("@malloc(", "@program_malloc(").replace("@calloc(", "@program_calloc(").replace("@realloc(", "@program_realloc(").replace("@\"\\01", "@\"")).unwrap();
-    run(Command::new(clang()).args(["-O1", "-w", "-c"]).arg(&ll).arg("-o").arg(out));
+    run(Command::new(clang()).args(["-O1", "-w", "-c"]).args(flags).arg(&ll).arg("-o").arg(out));
 }
 
 /// A program for aarch64-edios as the host runs it: its LLVM IR and the
@@ -1725,14 +1750,20 @@ fn for_the_host(dir: &Path, src: &str) -> PathBuf {
 
 /// The same, and C sources of the test's own, compiled as the library's.
 fn with_c_for_the_host(dir: &Path, src: &str, more: &[&str]) -> PathBuf {
+    built_for_the_host(dir, src, more, &[])
+}
+
+/// The same, everything compiled with `flags` too: those of one directory's
+/// first program are every one's.
+fn built_for_the_host(dir: &Path, src: &str, more: &[&str], flags: &[&str]) -> PathBuf {
     let (file, lib, bin, platform) = (dir.join("p.pat"), dir.join("p.a"), dir.join("p"), dir.join("platform.o"));
     std::fs::write(&file, src).unwrap();
     patc("aarch64-edios", &file, &lib, &[]).unwrap();
-    object_for_the_host(&dir.join("p.a.ll"), &dir.join("prog.o"));
+    object_for_the_host(&dir.join("p.a.ll"), &dir.join("prog.o"), flags);
     if !platform.exists() {
         let made = dir.join("s.o");
         patc("aarch64-edios", &root().join("tests/data/freestanding_platform.pat"), &made, &[PLATFORM_FLAG]).unwrap();
-        object_for_the_host(&dir.join("s.o.ll"), &platform);
+        object_for_the_host(&dir.join("s.o.ll"), &platform, flags);
     }
     let c = root().join("runtime/c");
     let mut sources: Vec<PathBuf> = ["core.c", "math.c", "erfinv.c", "context.c", "generator.c", "pool.c", "executor.c", "green.c"].iter().map(|f| c.join(f)).collect();
@@ -1751,10 +1782,10 @@ fn with_c_for_the_host(dir: &Path, src: &str, more: &[&str]) -> PathBuf {
     let objects = dir.join("objects");
     if !objects.exists() {
         std::fs::create_dir_all(&objects).unwrap();
-        run(freestanding_cc(&clang()).current_dir(&objects).args(["-Dstrerror=strerror_of_pat", "-Dsnprintf=snprintf_of_pat", "-Dmalloc=program_malloc", "-Dcalloc=program_calloc", "-Drealloc=program_realloc", "-c"]).args(&sources));
+        run(freestanding_cc(&clang()).current_dir(&objects).args(["-Dstrerror=strerror_of_pat", "-Dsnprintf=snprintf_of_pat", "-Dmalloc=program_malloc", "-Dcalloc=program_calloc", "-Drealloc=program_realloc", "-c"]).args(flags).args(&sources));
     }
     let objects = std::fs::read_dir(&objects).unwrap().map(|e| e.unwrap().path());
-    run(Command::new(clang()).args(["-O1", "-w"]).arg(root().join("tests/data/freestanding_sections.c")).args([dir.join("prog.o"), platform]).args(objects).arg("-o").arg(&bin).arg("-lm"));
+    run(Command::new(clang()).args(["-O1", "-w"]).args(flags).arg(root().join("tests/data/freestanding_sections.c")).args([dir.join("prog.o"), platform]).args(objects).arg("-o").arg(&bin).arg("-lm"));
     bin
 }
 
@@ -2029,6 +2060,9 @@ fn a_program_of_edios_links_without_a_function_it_does_not_reach() {
     let numbers = USES.iter().find(|(n, _, _)| *n == "stacks").unwrap();
     let (generator, inlined) = (main_of(numbers.1, numbers.2), main_of(numbers.1, "for i in numbers(3):\n    print(i)"));
     let (poll, stacks, ready): (&[&str], &[&str], &[&str]) = (&["pat_sys_poll"], &["pat_sys_stack", "pat_sys_unstack"], &["pat_sys_ready"]);
+    let pipe: &[&str] = &["pat_sys_pipe"];
+    let std_process = |body: &str| main_of("from std.process import start_process, run_process, fdopen, pipe", body);
+    let shares = "var f = open(\"f\", \"w\").unwrap()\nprint(start_process([\"a\"], pipes = false, stdout = f).unwrap().wait())";
     let alone = main_of("from std.sync import Arc, Mutex, RwLock, Channel, Atomic", "var m = Arc(Mutex(1))\nm.lock().set(2)\nprint(m.lock().get(), RwLock(3).read().get(), Atomic(4))\nvar c = Channel(1)\nc.send(5)\nprint(c.recv(), c)");
     let tasks = USES.iter().find(|(n, _, _)| *n == "tasks").unwrap();
     for (lacks, src, drops, links) in [
@@ -2044,6 +2078,14 @@ fn a_program_of_edios_links_without_a_function_it_does_not_reach() {
         (ready, alone, true, true),
         (ready, main_of(tasks.1, "print((spawn work(3)).join())"), true, false),
         (ready, main_of(tasks.1, "block_on(sleep(0.1))"), true, false),
+        // no pipe is made; one that waits for its pipes one by one, and one
+        // that waits for the three at once
+        (pipe, std_process(shares), false, true),
+        (pipe, std_process("print(start_process([\"a\"]).is_ok())"), true, false),
+        (pipe, std_process("print(start_process([\"a\"], pipes = len(argv()) > 0).is_ok())"), true, false),
+        (pipe, std_process("print(pipe().is_ok())"), true, false),
+        (ready, std_process("var r, w = pipe().unwrap()\nprint(fdopen(r).is_ok(), start_process([\"a\"]).unwrap().stdout.read())"), false, true),
+        (ready, std_process("print(run_process([\"a\"]).is_ok())"), true, false),
     ] {
         let gives: String = sections().into_values().flatten().collect::<BTreeSet<_>>().iter().filter(|f| !lacks.contains(&f.as_str())).map(|f| format!("long long {}(void) {{ return 0; }}\n", f)).collect();
         std::fs::write(&system, format!("{}{}", KERNEL, gives)).unwrap();
@@ -2060,22 +2102,21 @@ fn a_program_of_edios_links_without_a_function_it_does_not_reach() {
 
 /// A file given to a child of a program of edios (tests/data/
 /// freestanding_children.pat): it holds what the program wrote before, the
-/// child's input starts where the program stopped, and it is the child's
-/// from then on: the program's reads and writes are refused, its number is
-/// never closed or used again. A start that fails leaves it all here.
+/// child's input starts where the program stopped, and it stays the
+/// program's, which goes on in it after the child and closes it once.
 #[test]
 fn a_child_of_edios_is_given_files() {
     let dir = Dir::new("edios_gives");
-    let bin = for_the_host(&dir.0, &std::fs::read_to_string(root().join("tests/data/freestanding_children.pat")).unwrap());
+    let children = std::fs::read_to_string(root().join("tests/data/freestanding_children.pat")).unwrap();
+    let bin = for_the_host(&dir.0, &children);
     let here = dir.0.join("here");
-    let gone = "Bad file descriptor (os error 9)";
     let want = |own: &str| {
         format!(
-            "3\nErr(IoError(\"write: {gone}\")) Err(IoError(\"write: {gone}\")) Err(IoError(\"{gone}\")) Ok(none) Ok(none)\nstart_process: stderr is a closed file\n[header\na|3|\n]\n\
+            "3\nOk(none) Err(IoError(\"Bad file descriptor (os error 9)\")) Ok(none) Ok(none)\nstart_process: stderr is a closed file\n[header\na|3|\nfooter\n]\n\
              line 0 line 1\nstart none: No such file or directory (os error 2)\nline 2\n\
-             15 Err(IoError(\"{gone}\")) Err(IoError(\"{gone}\")) Err(IoError(\"write: {gone}\")) Ok(none) Ok(none)\n[kept\nbefore\ncopy|15|\nline 3\nline 4\nl!]\n\
+             15 Ok(ine 5) 8848 Ok(none) Ok(none) Ok(none)\n[kept\nbefore\ncopy|15|\nline 3\nline 4\nl!x]\n\
              start_process: stdin is a closed file\nstart_process: stdout is not open for writing\nstart_process: stdout is not open for writing\nstart_process: stdin is not open for reading\n\
-             start_process: stderr was given to another program\n{own}"
+             a|\nstarted\nOk(none) [a|\n]\n{own}"
         )
     };
     // a pipe does not go back; a file does
@@ -2086,19 +2127,176 @@ fn a_child_of_edios_is_given_files() {
     let input = std::fs::File::open(dir.0.join("input")).unwrap();
     let o = Command::new(&bin).current_dir(&here).env("READ_MOST", "7").stdin(input).output().unwrap();
     assert_eq!(String::from_utf8_lossy(&o.stdout), want("one\ncopy|4|\ntwo\n4 Ok(three)\n"));
+    let checked = Dir::new("edios_gives_asan");
+    if let Some(flags) = sanitized(&checked.0) {
+        let bin = built_for_the_host(&checked.0, &children, &[], flags);
+        let (out, err, code) = in_a_new_directory(&bin, &here, &[("ASAN_OPTIONS", "detect_leaks=0")], "one\ntwo\nthree\n");
+        assert_eq!((out, code), (want("one\ncopy|4|\n4 Ok(two)\n"), Some(1)), "{}", err);
+    }
     // the calls: what is written goes first, and a file that is given is
-    // not closed; a page the system refuses is an error of its file
+    // closed once; a page the system refuses is an error of its file
     let calls = |body: &str, settings: &[(&str, &str)]| {
         let bin = for_the_host(&dir.0, &main_of("from std.process import start_process", body));
         let (out, err, _) = in_a_new_directory(&bin, &here, &[&[("TRACE", "1")], settings].concat(), "");
         (out, err.lines().collect::<Vec<_>>().join(", "))
     };
     let body = "var f = open(\"f\", \"w\").unwrap()\nf.write(\"a\\nb\")\nvar g = open(\"f\").unwrap()\ng.read_line()\nvar h = open(\"f\").unwrap()\nh.read_line()\nf.write(\"cd\")\n\
-        print(start_process([\"p\"], pipes = false, stdin = g, stdout = f).is_ok())\nprint(f.write(\"x\"), f.write(\"x\"), f.close())";
-    let refused = format!("Err(IoError(\"write: {gone}\"))");
-    assert_eq!(calls(body, &[]), (format!("true\n{refused} {refused} Ok(none)\n"), "open 0, write 3, open 1, read 3, open 2, read 3, write 2, back 0, start 40, close 0".into()));
+        print(start_process([\"p\"], pipes = false, stdin = g, stdout = f).is_ok())\nprint(f.write(\"x\"), f.write(\"x\"), f.close(), f.close())";
+    let trace = "open 0, write 3, open 1, read 3, open 2, read 3, write 2, back 0, start 40, write 2, close 0, close 0, close 0";
+    assert_eq!(calls(body, &[]), ("true\nOk(none) Ok(none) Ok(none) Ok(none)\n".into(), trace.into()));
+    let full = "Err(IoError(\"write: No space left on device (os error 28)\"))";
     let (out, trace) = calls(body, &[("WRITE_FAILS_AT", "2"), ("WRITE_FAILS", "28")]);
-    assert_eq!(out, format!("true\nErr(IoError(\"write: No space left on device (os error 28)\")) {refused} Ok(none)\n"), "{}", trace);
+    assert_eq!(out, format!("true\n{full} Ok(none) Ok(none) Ok(none)\n"), "{}", trace);
+    let (out, trace) = calls(&body.replace("f.write(\"x\"), f.write(\"x\"), ", ""), &[("WRITE_FAILS_AT", "2"), ("WRITE_FAILS", "28")]);
+    assert_eq!(out, format!("true\n{full} Ok(none)\n"), "{}", trace);
+
+    // the child's last writes fail: the last to close the file is told, by
+    // `close()` and by the end of a `with`; the end of a scope says nothing
+    let lost = "No space left on device (os error 28)";
+    let start = "print(start_process([\"p\"], pipes = false, stdout = f, stderr = f).unwrap().wait())\n";
+    let failing = [("CHILD_FAILS", "28")];
+    let (out, trace) = calls(&format!("var f = open(\"f\", \"w\").unwrap()\n{start}print(f.close(), f.close())"), &failing);
+    assert_eq!(out, format!("0\nErr(IoError(\"close: {lost}\")) Ok(none)\n"), "{}", trace);
+    let (out, trace) = calls(&format!("if true:\n    var f = open(\"f\", \"w\").unwrap()\n    {start}print(\"after\")"), &failing);
+    assert_eq!((out.as_str(), calls_of(&trace.replace(", ", "\n"), "close")), ("0\nafter\n", vec![-28]), "{}", trace);
+    let (out, trace) = calls(&format!("try:\n    with var f = open(\"f\", \"w\"):\n        {start}except IoError as e:\n    print(e.message())"), &failing);
+    assert_eq!(out, format!("0\nclose: {lost}\n"), "{}", trace);
+}
+
+/// The text of tests/data/freestanding_pipes.pat.
+fn pipes_program() -> String {
+    std::fs::read_to_string(root().join("tests/data/freestanding_pipes.pat")).unwrap()
+}
+
+/// A program of edios whose children are the host's programs, on the clock
+/// of the host; it ends within a minute.
+fn with_children(bin: &Path, at: &Path, args: &[&str], settings: &[(&str, &str)]) -> (String, String, Option<i32>) {
+    let _ = std::fs::remove_dir_all(at);
+    std::fs::create_dir_all(at).unwrap();
+    let mut c = Command::new("perl");
+    c.args(["-e", "alarm 60; exec @ARGV"]).arg(bin).args(args).current_dir(at);
+    c.envs([("CHILDREN", "real"), ("CLOCK", "real"), ("ASAN_OPTIONS", "detect_leaks=0")]).envs(settings.iter().copied());
+    answer(&mut c, b"")
+}
+
+/// Children on pipes give what they give on the host, whether tasks have them
+/// or not and however few bytes a call moves: lines said and answered, much
+/// to write and to read on every side, children that do not read or that
+/// close their outputs, files for some of the streams, a line of programs, two
+/// tasks at the two ends of one. The system closes no number twice and has
+/// none left open. The address sanitizer finds nothing.
+#[test]
+fn the_pipes_of_edios_answer_as_the_hosts() {
+    let dir = Dir::new("edios_children");
+    let here = dir.0.join("here");
+    let edios = for_the_host(&dir.0, &pipes_program());
+    let host = on_the_host(&dir.0, &dir.0.join("p.pat"));
+    let want = with_children(&host, &here, &[], &[]);
+    assert_eq!((want.1.as_str(), want.2), ("", Some(0)), "{}", want.0);
+    assert!(want.0.contains("3 300004 [89end\n] 300000 [eeeeee]\n") && want.0.contains("558890\n[0, 0]\n"), "{}", want.0);
+    for args in [&[][..], &["tasks"][..]] {
+        assert_eq!(with_children(&host, &here, args, &[]), want, "{:?} on the host", args);
+        for (reads, writes) in [("1000000", "1000000"), ("100", "4095"), ("4095", "77")] {
+            let got = with_children(&edios, &here, args, &[("READ_MOST", reads), ("WRITE_MOST", writes)]);
+            assert_eq!(got, want, "{:?}, {} a read, {} a write", args, reads, writes);
+        }
+    }
+    let checked = Dir::new("edios_children_asan");
+    let Some(flags) = sanitized(&checked.0) else { return };
+    let edios = built_for_the_host(&checked.0, &pipes_program(), &[], flags);
+    for args in [&[][..], &["tasks"][..]] {
+        assert_eq!(with_children(&edios, &here, args, &[]), want, "{:?}, with the sanitizer", args);
+    }
+}
+
+/// A pipe that is refused, whichever, a start that is refused and no memory:
+/// the error, every end that was made closed once (the system says it when
+/// one is not) and nothing started.
+#[test]
+fn a_start_on_pipes_that_edios_refuses_leaves_nothing_open() {
+    let dir = Dir::new("edios_no_pipes");
+    let here = dir.0.join("here");
+    let imports = "from std.process import close_fd, pipe, run_process, start_process";
+    let body = "print(start_process([argv()[0]]).is_ok())\nmatch start_process([argv()[0]]):\n    case Ok(q):\n        var p = move q\n        print(p.wait(), p.stdout.read(), p.stderr.read())\n    case Err(e):\n        print(e.message())\n\
+        match run_process([argv()[0], \"3\"], input = \"x\"):\n    case Ok(o):\n        print(o.status, [o.out], [o.err])\n    case Err(e):\n        print(e.message())\n\
+        var out = open(\"out\", \"w\").unwrap()\nmatch start_process([argv()[0]], stdout = out):\n    case Ok(p):\n        print(p.stderr.read())\n    case Err(e):\n        print(e.message())\nprint(out.write(\"mine\"), out.close(), [read_file(\"out\").unwrap()])\n\
+        match pipe():\n    case Ok(e):\n        print(close_fd(e[0]), close_fd(e[1]))\n    case Err(e):\n        print(e.message())";
+    let src = main_of(imports, body);
+    let run = |bin: &Path, name: &str, settings: &[(&str, &str)]| {
+        let _ = std::fs::remove_dir_all(&here);
+        std::fs::create_dir_all(&here).unwrap();
+        answer(Command::new(bin).arg(name).current_dir(&here).envs([("ASAN_OPTIONS", "detect_leaks=0")]).envs(settings.iter().copied()), b"")
+    };
+    let checked = Dir::new("edios_no_pipes_asan");
+    let mut bins = vec![for_the_host(&dir.0, &src)];
+    bins.extend(sanitized(&checked.0).map(|flags| built_for_the_host(&checked.0, &src, &[], flags)));
+    for bin in bins {
+        let lines = ["true", "0 Ok(a|\n) Ok()", "3 [a|3|\n] []", "Ok()", "Ok(none) Ok(none) [a|\nmine]", "Ok(none) Ok(none)"];
+        assert_eq!(run(&bin, "a", &[]), (lines.join("\n") + "\n", String::new(), Some(0)));
+        for at in 1..=12 {
+            let (out, err, code) = run(&bin, "a", &[("PIPE_FAILS_AT", &at.to_string()), ("PIPE_FAILS", "24"), ("TRACE", "1")]);
+            let many = "Too many open files (os error 24)";
+            let mut want = lines.map(String::from);
+            match at {
+                1..=3 => want[0] = "false".into(),
+                4..=6 => want[1] = format!("start a: {many}"),
+                7..=9 => want[2] = format!("start a: {many}"),
+                10..=11 => (want[3], want[4]) = (format!("start a: {many}"), "Ok(none) Ok(none) [mine]".into()),
+                _ => want[5] = format!("pipe: {many}"),
+            }
+            assert_eq!((out, code), (want.join("\n") + "\n", Some(0)), "the pipe {}: {}", at, err);
+            assert_eq!(calls_of(&err, "start").len(), if at < 12 { 3 } else { 4 }, "the pipe {}: {}", at, err);
+        }
+        let none = "start none: No such file or directory (os error 2)";
+        let (out, err, code) = run(&bin, "none", &[]);
+        assert_eq!((out, err.as_str(), code), (format!("false\n{none}\n{none}\n{none}\nOk(none) Ok(none) [mine]\nOk(none) Ok(none)\n"), "", Some(0)));
+    }
+    // memory for more and more of it: what is refused is an error of the
+    // start, or the end of the program
+    let one = main_of(imports, "print(\"starts\")\nmatch start_process([\"a\"]):\n    case Ok(q):\n        var p = move q\n        print(p.stdout.read(), p.wait())\n    case Err(e):\n        print(e.message())");
+    let bin = for_the_host(&dir.0, &one);
+    let mut said = BTreeSet::new();
+    for memory in (4000..60000).step_by(500) {
+        let (out, err, code) = run(&bin, "a", &[("MEMORY", &memory.to_string())]);
+        assert!(code == Some(0) && err.is_empty() || code == Some(1) && err.contains("out of memory"), "{}: {} {}", memory, out, err);
+        if code == Some(0) {
+            said.insert(out);
+        }
+    }
+    let want = ["starts\nOk(a|\n) 0\n", "starts\nstart a: Cannot allocate memory (os error 12)\n"].map(String::from);
+    assert_eq!(said, BTreeSet::from(want));
+}
+
+/// `run_process` waits in one place for its three pipes, with tasks or
+/// without; the other tasks go on meanwhile. An error of a read is the
+/// run's, and an interrupted wait goes on. A number that is not open is said
+/// by its first use.
+#[test]
+fn a_run_of_edios_waits_for_its_pipes_at_once() {
+    let dir = Dir::new("edios_runs_pipes");
+    let here = dir.0.join("here");
+    let body = "match run_process([\"cat\"], input = \"abc\"):\n    case Ok(o):\n        print(o.status, o.out)\n    case Err(e):\n        print(e.message())";
+    let bin = for_the_host(&dir.0, &main_of("from std.process import run_process", body));
+    let (out, trace, code) = with_children(&bin, &here, &[], &[("TRACE", "1")]);
+    assert_eq!((out.as_str(), code), ("0 abc\n", Some(0)), "{}", trace);
+    assert!(!calls_of(&trace, "ready").is_empty() && calls_of(&trace, "stack").is_empty(), "{}", trace);
+    assert_eq!((calls_of(&trace, "pipe").len(), calls_of(&trace, "close").len()), (3, 6), "{}", trace);
+    let (out, trace, code) = with_children(&bin, &here, &[], &[("READY_FAILS_AT", "2"), ("READY_FAILS", "4")]);
+    assert_eq!((out.as_str(), code), ("0 abc\n", Some(0)), "{}", trace);
+    let (out, trace, code) = with_children(&bin, &here, &[], &[("READ_FAILS_AT", "1"), ("READ_FAILS", "5"), ("TRACE", "1")]);
+    assert_eq!((out.as_str(), code), ("run cat: Input/output error (os error 5)\n", Some(0)), "{}", trace);
+    assert_eq!((calls_of(&trace, "close").len(), calls_of(&trace, "wait").len()), (6, 0), "{}", trace);
+
+    let ticks = "from std.process import run_process\nfrom std.future import sleep, block_on\n\ndef ticks():\n    \"\"\"Say it now and then.\"\"\"\n    for i in range(3):\n        print(\"tick\", i)\n        block_on(sleep(0.01))\n";
+    let body = "var t = spawn ticks()\nprint(run_process([\"sh\", \"-c\", \"sleep 0.5; echo late\"]).unwrap().out)\nt.join()";
+    let bin = for_the_host(&dir.0, &main_of(ticks, body));
+    assert_eq!(with_children(&bin, &here, &[], &[]), ("tick 0\ntick 1\ntick 2\nlate\n\n".into(), String::new(), Some(0)));
+
+    let body = "var f = fdopen(77).unwrap()\nprint(f.read(), f.close(), f.close())\nvar g = fdopen(78, \"w\").unwrap()\nprint(g.write(\"x\"), g.close(), close_fd(79), fdopen(-1).is_ok())";
+    let bin = for_the_host(&dir.0, &main_of("from std.process import close_fd, fdopen", body));
+    let bad = "Bad file descriptor (os error 9)";
+    let want = format!("Err(IoError(\"{bad}\")) Err(IoError(\"close: {bad}\")) Ok(none)\nOk(none) Err(IoError(\"write: {bad}\")) Err(IoError(\"close_fd 79: {bad}\")) false\n");
+    assert_eq!(with_children(&bin, &here, &[], &[("CLOSE_ANY", "1")]), (want, String::new(), Some(0)));
 }
 
 /// The program at `bin` run in the directory `at`, which is made anew,
