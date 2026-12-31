@@ -195,7 +195,6 @@ static Waiter *exec_add_timer(Exec *ex, Coro *c, double deadline) {
     return w;
 }
 
-#ifndef PAT_FREESTANDING
 static Waiter *exec_add_fd(Exec *ex, Coro *c, int fd, int events, int fd2) {
     Waiter *w = (Waiter *)calloc(1, sizeof(Waiter));
     if (!w) pat_panic_msg("out of memory");
@@ -209,7 +208,6 @@ static Waiter *exec_add_fd(Exec *ex, Coro *c, int fd, int events, int fd2) {
     *at = w;
     return w;
 }
-#endif
 
 #ifdef PAT_ONE_THREAD
 static void exec_add_join(Exec *ex, Coro *c, TaskData *t) {
@@ -248,6 +246,7 @@ typedef struct pollfd Watched;
 #endif
 #ifdef PAT_FREESTANDING
 #define EXEC_READ 1
+#define EXEC_WRITE 2
 #else
 #define EXEC_READ POLLIN
 #endif
@@ -532,7 +531,27 @@ int aio_wait_fd_for(int fd, int events, double seconds) {
     }
 }
 #endif
-#endif /* !PAT_FREESTANDING */
+#else
+/* The same for what the system knows by a number (freestanding/net.c): until
+ * it can be read (`write` 0) or written (1), or until `deadline`, a time of
+ * pat_mono_now (negative: none). The caller sees which it was. */
+void aio_wait_number(int64_t number, int write, double deadline) {
+    Exec *ex = t_exec;
+    if (ex && ex->current) {
+        Waiter *w = exec_add_fd(ex, ex->current, (int)number, write ? EXEC_WRITE : EXEC_READ, -1);
+        if (deadline >= 0) {
+            w->paired = 1;
+            exec_add_timer(ex, ex->current, deadline)->paired = 1;
+        }
+        coro_suspend();
+        return;
+    }
+    GtThing it = { write ? GT_WRITE : GT_READ, number, 0 };
+    if (gt_place) gt_place(1);
+    gt_wait(NULL, &it, 1, deadline < 0 ? -1 : gt_time(deadline));
+    if (gt_place) gt_place(-1);
+}
+#endif /* PAT_FREESTANDING */
 
 /* wait for a pool task without blocking the event loop: check it every
  * millisecond, or be woken by its end where one thread runs everything

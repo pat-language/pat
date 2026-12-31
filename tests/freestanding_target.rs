@@ -1560,12 +1560,35 @@ const USES: &[(&str, &str, &str)] = &[
     ("process", "from std.process import start_process", "match start_process([\"a\", \"b\"], pipes = false):\n    case Ok(q):\n        var p = move q\n        print(p.pid, p.poll(), p.wait())\n    case Err(e):\n        print(e)"),
     ("pipes", "from std.process import start_process, pipe, fdopen, close_fd", "var r, w = pipe().unwrap()\nprint(close_fd(w), fdopen(r).unwrap().read())\nvar p = start_process([\"a\", \"b\"]).unwrap()\nprint(p.send(\"x\"), p.stdout.read(), p.poll(), p.wait())"),
     ("tasks", "from std.future import sleep\n\ndef work(n: int) -> int:\n    \"\"\"Work.\n\n    n: a.\n    returns: b.\n    \"\"\"\n    return n\n", "var t = spawn work(3)\nblock_on(sleep(0.1))\nprint(t.join())"),
+    ("net", CONNECTS, "print(block_on(asks()), listen(\"a\", 3).is_ok())"),
 ];
+
+/// A program's futures over TCP, a call of each kind.
+const CONNECTS: &str = r#"from std.net import connect, listen
+
+async def asks() -> str:
+    """Ask.
+
+    returns: the answer.
+    """
+    try:
+        l = listen("a", 0)?
+        c = await connect("b", l.port())
+        await (await l.accept()).write("x")
+        return await c.read(10)
+    except IoError as e:
+        return e.message()
+"#;
 
 /// A program of `main`'s lines.
 fn main_of(imports: &str, body: &str) -> String {
     let body: String = body.lines().map(|l| format!("    {}\n", l)).collect();
     format!("\"\"\"One.\"\"\"\n\n{}\n\ndef main():\n    \"\"\"Run.\"\"\"\n{}", imports, body)
+}
+
+/// The same, whose `main` lets an IoError go.
+fn main_that_throws(imports: &str, body: &str) -> String {
+    main_of(imports, body).replace("def main():\n    \"\"\"Run.\"\"\"", "def main() throws IoError:\n    \"\"\"Run.\n\n    throws IoError: something fails.\n    \"\"\"")
 }
 
 /// The files of runtime/vendor/zlib in the library of a program that draws a
@@ -1575,7 +1598,7 @@ const ZLIB: &[&str] = &["adler32", "compress", "crc32", "deflate", "trees", "zut
 /// The functions that programs leave undefined for each section of
 /// sections.txt, by their linker names; `files` reads with `stdin`'s, tasks
 /// have the clock, stacks, and `write` for what they print, `pipes` starts
-/// programs and reads, writes and closes.
+/// programs and reads, writes and closes, `net` does so too and has tasks.
 fn sections() -> std::collections::BTreeMap<String, BTreeSet<String>> {
     let text = std::fs::read_to_string(root().join("runtime/c/freestanding/sections.txt")).unwrap();
     let (mut all, mut at) = (std::collections::BTreeMap::new(), String::new());
@@ -1593,6 +1616,8 @@ fn sections() -> std::collections::BTreeMap<String, BTreeSet<String>> {
     all.get_mut("tasks").unwrap().extend(stands_on);
     let stands_on: Vec<String> = all["process"].iter().cloned().chain(["read", "write", "close"].map(|f| format!("pat_sys_{}", f))).collect();
     all.get_mut("pipes").unwrap().extend(stands_on);
+    let stands_on: Vec<String> = all["tasks"].iter().cloned().chain(["read", "close"].map(|f| format!("pat_sys_{}", f))).collect();
+    all.get_mut("net").unwrap().extend(stands_on);
     all
 }
 
@@ -1630,9 +1655,9 @@ fn the_edios_library_needs_the_sections_it_uses() {
         assert_eq!(needed, want, "the sections {:?}", used);
         assert_eq!(index.into_iter().collect::<BTreeSet<_>>(), places);
         let holds = |name: &str| members.iter().any(|(m, _)| *m == format!("{}.o", name));
-        let tasks = used.contains(&"tasks");
+        let tasks = used.contains(&"tasks") || used.contains(&"net");
         for s in given.keys() {
-            assert_eq!(holds(s), used.contains(&s.as_str()) || (s == "stacks" && tasks) || (s == "process" && used.contains(&"pipes")), "{} for {:?}", s, used);
+            assert_eq!(holds(s), used.contains(&s.as_str()) || (s == "stacks" && tasks) || (["tasks", "clock"].contains(&s.as_str()) && used.contains(&"net")) || (s == "process" && used.contains(&"pipes")), "{} for {:?}", s, used);
         }
         assert_eq!(holds("pages"), used.contains(&"files") || used.contains(&"pipes"), "{:?}", used);
         assert_eq!(holds("communicate"), src.contains("run_process"), "{:?}", used);
@@ -1687,7 +1712,9 @@ fn what_edios_lacks_is_refused_by_its_name() {
         ("from std.process import getpid", "print(getpid())", "std.process (`getpid`)"),
         ("from std.process import env_var", "print(env_var(\"HOME\"))", "std.process (`env_var`)"),
         ("from std.process import read_fd", "print(read_fd(0, 10))", "std.process (`read_fd`)"),
-        ("from std.net import listen", "print(listen(\"a\", 3).is_ok())", "std.net (`listen`)"),
+        ("from std.net import listen_unix", "print(listen_unix(\"a\").is_ok())", "std.net (`listen_unix`)"),
+        ("from std.net import listen_unix", "print(listen_unix(\"a\", 0o600).is_ok())", "std.net (`listen_unix`)"),
+        ("from std.net import tls_listen", "print(tls_listen(\"a\", 1, \"c\", \"k\").is_ok())", "std.net (`tls_listen`)"),
         ("from std.gzip import gz_open", "print(gz_open(\"x\", \"r\").is_ok())", "std.gzip (`gz_open`)"),
         ("from std.gzip import gzip", "print(gzip([uint8(1)]))", "std.gzip (`gzip`)"),
         ("from std.gzip import gunzip", "print(gunzip([uint8(1)]).is_ok())", "std.gzip (`gunzip`)"),
@@ -1697,6 +1724,21 @@ fn what_edios_lacks_is_refused_by_its_name() {
         assert!(e.starts_with("r.pat:7:") && e.contains(&format!("error: the aarch64-edios target does not support {}", what)), "{}: {}", line, e);
         assert!(!e.contains("operating system") && !e.contains("pat_"), "{}: {}", line, e);
     }
+    for (imports, line, what) in [
+        ("from std.net import connect_unix", "block_on(connect_unix(\"a\"))", "`connect_unix`"),
+        ("from std.net import tls_connect", "block_on(tls_connect(\"a\", 1))", "std.net (`tls_connect`)"),
+        ("from std.http import http_get", "print(block_on(http_get(\"a\")))", "`http_get`"),
+        ("from std.http import http_request", "print(block_on(http_request(\"GET\", \"a\")).status)", "`http_request`"),
+    ] {
+        std::fs::write(&file, main_that_throws(imports, line)).unwrap();
+        let e = patc("aarch64-edios", &file, &lib, &[]).unwrap_err();
+        assert!(e.contains("r.pat:10:") && e.lines().count() == 1 && e.ends_with(&format!("error: the aarch64-edios target does not support {}", what)), "{}: {}", line, e);
+    }
+    let uid = CONNECTS.replace("return await c.read(10)", "return str(c.peer_uid().unwrap())");
+    let e = refused("aarch64-edios", &uid, "print(block_on(asks()))");
+    assert!(e.contains("r.pat:14:") && e.contains("error: the aarch64-edios target does not support std.net"), "{}", e);
+    let e = patc("aarch64-edios", &root().join("examples/async_tasks.pat"), &lib, &[]).unwrap_err();
+    assert!(e.lines().count() == 1 && e.ends_with("error: the aarch64-edios target does not support `http_get`"), "{}", e);
     // tasks, async and std.sync are the systems'
     let work = "from std.sync import Arc\n\ndef work(n: int) -> int:\n    \"\"\"Work.\n\n    n: a.\n    returns: b.\n    \"\"\"\n    return n\n\nasync def later(n: int) -> int:\n    \"\"\"Work.\n\n    n: a.\n    returns: b.\n    \"\"\"\n    return n\n";
     for (line, what) in [

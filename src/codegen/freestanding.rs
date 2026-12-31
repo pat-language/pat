@@ -89,7 +89,7 @@ pub const FREESTANDING: [Freestanding; 3] = [
         flags: AARCH64_FLAGS,
         attrs: "nounwind",
         dir: "aarch64-edios",
-        sections: &["args", "stdin", "files", "clock", "stacks", "process", "pipes", "tasks"],
+        sections: &["args", "stdin", "files", "clock", "stacks", "process", "pipes", "tasks", "net"],
         platform: false,
     },
 ];
@@ -330,6 +330,44 @@ fn zlib_sources() -> Vec<PathBuf> {
     ["adler32.c", "compress.c", "crc32.c", "deflate.c", "trees.c", "zutil.c"].iter().map(|f| dir.join(f)).collect()
 }
 
+/// The C library's functions that std.net calls. The section `net` has them
+/// as `pat_net_close`, `pat_net_send`...: the plain names, which a program
+/// may give functions of its own, are not the runtime's.
+const NET: &[&str] = &["accept", "close", "getsockname", "recv", "send", "strerror"];
+
+/// std.net's calls of those, by the section's names.
+fn name_net(m: &mut lir::Module, own_externs: &HashSet<&str>) {
+    let (mut taken, mut left) = (HashSet::new(), HashSet::new());
+    for f in &mut m.funcs {
+        let net = library_index_of_file(f.place.file).is_some_and(|i| RUNTIME_LIBRARY[i].0 == "runtime/std/net.pat");
+        let mut name = |n: &mut String| {
+            let Some(at) = NET.iter().position(|x| x == n) else { return };
+            if net {
+                taken.insert(at);
+                *n = format!("pat_net_{}", NET[at]);
+            } else {
+                left.insert(at);
+            }
+        };
+        for i in f.blocks.iter_mut().flat_map(|b| &mut b.insts) {
+            if let lir::Inst::Call(lir::Callee::Direct(n), _) = &mut i.inst {
+                name(n);
+            }
+        }
+        f.sites.iter_mut().for_each(|(n, _)| name(n));
+    }
+    for (at, name) in NET.iter().enumerate() {
+        let Some(i) = m.externs.iter().position(|(n, _)| n == name) else { continue };
+        let sig = m.externs[i].1.clone();
+        if !left.contains(&at) && !own_externs.contains(name) {
+            m.externs.remove(i);
+        }
+        if taken.contains(&at) {
+            m.declare(&format!("pat_net_{}", name), sig);
+        }
+    }
+}
+
 /// The objects of `sources` for the target: (the archive member's name, the
 /// object), each compiled once per source and flags.
 fn objects(sources: Vec<PathBuf>, cc: &str, flags: &[String], dir: &Path) -> Result<Vec<(String, Vec<u8>)>, String> {
@@ -460,6 +498,9 @@ fn build_in(mir: &crate::mir::MirModule, out: &Path, target: &Freestanding, arch
     let lowered = super::llvmir::lower_module_ll(mir);
     lir::record_sites(false);
     let mut lm = lowered?;
+    if target.sections.contains(&"net") {
+        name_net(&mut lm, &own_externs);
+    }
     // zlib, for a program that the stdlib takes there; in any other, its
     // names are the program's own
     if target.sections.contains(&"files") && lm.externs.iter().any(|(f, _)| ZLIB.contains(&f.as_str()) && !own_externs.contains(f.as_str())) {

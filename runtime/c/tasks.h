@@ -156,6 +156,10 @@ void aio_wait_fd(int fd, int events);
  * out */
 int aio_wait_fd_for(int fd, int events, double seconds);
 #endif
+#else
+/* the same for what a platform module knows by a number, to read it or to
+ * `write` it, up to a time of pat_mono_now (negative: none) */
+void aio_wait_number(int64_t number, int write, double deadline);
 #endif
 
 /* ----- platform.c ----- */

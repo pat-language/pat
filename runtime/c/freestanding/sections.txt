@@ -117,3 +117,25 @@ back(file: int, n: int) -> int
 # is there, waits while there is nothing, and gives 0 once nobody has the end
 # to write.
 pipe(ends: ptr[int]) -> int
+
+# connect, listen, a Listener, a Conn. (`read`, `write`, `close` and what
+# `tasks` does are asked for too.)
+[net]
+# Starts a connection to a host, its name or its address, and gives its number
+# at once, below 2^31, for `read`, `write`, `close` and `ready` as those that
+# `pipe` gives. The host is looked up and the connection made meanwhile: it can
+# be written once that is over, well or not. The port is 0 to 65535.
+connect(host: ptr[uint8], n: int, port: int) -> int
+# Takes the connections to a port of this machine's address `host`, 0 for a free
+# port. Gives a number at once, below 2^31, which can be read when a connection
+# waits.
+listen(host: ptr[uint8], n: int, port: int) -> int
+# The number of the next connection that waits on a listener, below 2^31; error
+# 11 when there is none: it never waits.
+accept(file: int) -> int
+# Writes four numbers at out: the address of this end and its port, the address
+# of the other end and its port (0 and 0 for a listener). An address is IPv4's
+# four bytes, the first one the highest. Gives 0, or for a connection that was
+# not made its error. It is called for a connection that `connect` gave once
+# `ready` has said that it can be written.
+addresses(file: int, out: ptr[int]) -> int

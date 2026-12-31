@@ -24,6 +24,10 @@ STACK = 14
 UNSTACK = 15
 READY = 16
 PIPE = 17
+CONNECT = 18
+LISTEN = 19
+ACCEPT = 20
+ADDRESSES = 21
 
 def ask(call: int, a: int = 0, b: int = 0, c: int = 0, d: int = 0, e: int = 0) -> int:
     """Ask the system.
@@ -220,3 +224,44 @@ def ready(things: ptr[int], n: int, until: int) -> int:
     """
     unsafe:
         return ask(READY, things.addr(), n, until)
+
+def connect(host: ptr[uint8], n: int, port: int) -> int:
+    """Start a connection.
+
+    host: where to.
+    n: the host's bytes.
+    port: the port there.
+    returns: its number, or an error.
+    """
+    unsafe:
+        return ask(CONNECT, host.addr(), n, port)
+
+def listen(host: ptr[uint8], n: int, port: int) -> int:
+    """Take the connections to a port.
+
+    host: this machine's address.
+    n: its bytes.
+    port: the port, 0 for a free one.
+    returns: the listener's number, or an error.
+    """
+    unsafe:
+        return ask(LISTEN, host.addr(), n, port)
+
+def accept(file: int) -> int:
+    """The next connection.
+
+    file: the listener.
+    returns: its number, -11 when none waits, or an error.
+    """
+    unsafe:
+        return ask(ACCEPT, file)
+
+def addresses(file: int, out: ptr[int]) -> int:
+    """The two ends of a connection.
+
+    file: the connection, or a listener.
+    out: this end's address and port, then the other's.
+    returns: 0, or why it was not made.
+    """
+    unsafe:
+        return ask(ADDRESSES, file, out.addr())

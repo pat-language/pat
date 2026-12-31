@@ -7,6 +7,8 @@
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <netdb.h>
+#include <netinet/in.h>
 #include <poll.h>
 #include <signal.h>
 #include <spawn.h>
@@ -15,6 +17,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <time.h>
@@ -62,8 +65,8 @@ _Noreturn void pat_panic_end(char *text) {
 /* The system under tests/data/freestanding_platform.pat: one function, its
  * calls by number. An error is the host's errno under Linux's number,
  * negated. */
-enum { ARGS, READ, OPEN, WRITE, CLOSE, ABOUT, MKDIR, REMOVE, RENAME, CLOCK, START, WAIT, BACK, POLL, STACK, UNSTACK, READY, PIPE };
-static const char *const NAMES[] = {"args", "read", "open", "write", "close", "about", "mkdir", "remove", "rename", "clock", "start", "wait", "back", "poll", "stack", "unstack", "ready", "pipe"};
+enum { ARGS, READ, OPEN, WRITE, CLOSE, ABOUT, MKDIR, REMOVE, RENAME, CLOCK, START, WAIT, BACK, POLL, STACK, UNSTACK, READY, PIPE, CONNECT, LISTEN, ACCEPT, ADDRESSES };
+static const char *const NAMES[] = {"args", "read", "open", "write", "close", "about", "mkdir", "remove", "rename", "clock", "start", "wait", "back", "poll", "stack", "unstack", "ready", "pipe", "connect", "listen", "accept", "addresses"};
 #define OWN (-4096)
 #define OWN_OUTPUT (-4095)
 #define OWN_ERRORS (-4094)
@@ -97,12 +100,20 @@ static Pipe *pipe_of(const char *name) {
 }
 
 /* an open file, directory or end of one of the host's pipes; its number is
- * its place, from 0. `given`: a child had it. */
+ * its place, from 0. `given`: a child had it. `net`: one of the host's
+ * sockets, that does not block; the numbers of its two ends, once there are
+ * some, or the error that made none. */
+enum { MAKING = 1, MADE, LISTENING };
 #define FILES 1024
-static struct { int used, fd, mode, end, given; int64_t taken; DIR *dir; Pipe *pipe; } g_open[FILES];
+static struct { int used, fd, mode, end, given, net, looks; int64_t taken, error, ends[4]; DIR *dir; Pipe *pipe; } g_open[FILES];
 static int is_open(int64_t file) { return file >= 0 && file < FILES && g_open[file].used; }
 
-static int64_t error_of_host(void) { return errno == ENOTEMPTY ? -39 : errno == ELOOP ? -40 : errno == ENAMETOOLONG ? -36 : -errno; }
+static int64_t error_of_host(void) {
+    static const int numbers[][2] = {{ENOTEMPTY, 39}, {ELOOP, 40}, {ENAMETOOLONG, 36}, {EAGAIN, 11}, {EADDRINUSE, 98}, {EADDRNOTAVAIL, 99}, {ENETUNREACH, 101}, {ECONNRESET, 104}, {ENOTCONN, 107}, {ETIMEDOUT, 110}, {ECONNREFUSED, 111}, {EHOSTUNREACH, 113}};
+    for (size_t i = 0; i < sizeof numbers / sizeof *numbers; i++)
+        if (errno == numbers[i][0]) return -numbers[i][1];
+    return -errno;
+}
 static int64_t told(int r) { return r < 0 ? error_of_host() : 0; }
 
 /* n bytes at p as a C text; the caller's bytes go on after them */
@@ -151,6 +162,7 @@ static int64_t sys_read(int64_t file, char *to, int64_t n) {
     }
     long most = setting("READ_MOST", 1 << 20);
     ssize_t k = read(fd_of(file), to, (size_t)(n < most ? n : most));
+    if (k < 0 && errno == EAGAIN) wrong("a read that would wait for ever");
     if (k > 0 && file >= 0) g_open[file].taken += k;
     return k < 0 ? error_of_host() : k;
 }
@@ -190,7 +202,8 @@ static int64_t sys_write(int64_t file, const char *bytes, int64_t n) {
         p->used += n;
         return n;
     }
-    ssize_t k = is_open(file) && g_open[file].end ? write_what_fits(fd_of(file), bytes, (size_t)n) : write(fd_of(file), bytes, (size_t)n);
+    ssize_t k = is_open(file) && g_open[file].end && !g_open[file].net ? write_what_fits(fd_of(file), bytes, (size_t)n) : write(fd_of(file), bytes, (size_t)n);
+    if (k < 0 && errno == EAGAIN) wrong("a write that would wait for ever");
     if (k > 0) written += k;
     return k < 0 ? error_of_host() : k;
 }
@@ -222,6 +235,111 @@ static int64_t sys_pipe(int64_t *ends) {
     ends[0] = number_of(fd[0], 0, 1);
     ends[1] = number_of(fd[1], 1, 1);
     return 0;
+}
+
+/* the n bytes at `host`, and a port, as one of the host's addresses; 0, or an error */
+static int64_t place(int64_t host, int64_t n, int64_t port, struct sockaddr_in *to) {
+    if (port < 0 || port > 65535) wrong("a port that is none");
+    struct addrinfo wants = {.ai_family = AF_INET, .ai_socktype = SOCK_STREAM}, *found;
+    char *t = text(host, n);
+    int e = getaddrinfo(t, NULL, &wants, &found);
+    free(t);
+    if (e) return -2;
+    memcpy(to, found->ai_addr, sizeof *to);
+    to->sin_port = htons((uint16_t)port);
+    freeaddrinfo(found);
+    return 0;
+}
+
+/* a number for a socket, -1 for none */
+static int64_t socket_number(int fd, int net) {
+    int64_t at = number_of(fd, 2, 1);
+    fcntl(fd, F_SETFL, O_NONBLOCK);
+    g_open[at].net = net;
+    return at;
+}
+
+static void ends_of(int64_t at, int other) {
+    struct sockaddr_in a = {0};
+    socklen_t n = sizeof a;
+    if ((other ? getpeername : getsockname)(g_open[at].fd, (struct sockaddr *)&a, &n) == 0) {
+        g_open[at].ends[2 * other] = ntohl(a.sin_addr.s_addr);
+        g_open[at].ends[2 * other + 1] = ntohs(a.sin_port);
+    }
+}
+
+/* CONNECT_FAILS: the errno of the call CONNECT_FAILS_AT; MAKING_FAILS: that
+ * of every connection, told once it is not made; CONNECT_LOOKS: how many times
+ * `ready` says that a connection is being made */
+static int64_t sys_connect(int64_t host, int64_t n, int64_t port) {
+    static long calls;
+    if (++calls == setting("CONNECT_FAILS_AT", 0)) return -setting("CONNECT_FAILS", EMFILE);
+    struct sockaddr_in to;
+    int64_t error = place(host, n, port, &to);
+    if (getenv("MAKING_FAILS")) error = -setting("MAKING_FAILS", 111);
+    int fd = error ? -1 : socket(AF_INET, SOCK_STREAM, 0);
+    int64_t at = socket_number(fd, MAKING);
+    if (!error && connect(fd, (struct sockaddr *)&to, sizeof to) && errno != EINPROGRESS) error = error_of_host();
+    g_open[at].error = error;
+    g_open[at].looks = (int)setting("CONNECT_LOOKS", 2);
+    return at;
+}
+
+static int64_t sys_listen(int64_t host, int64_t n, int64_t port) {
+    struct sockaddr_in at;
+    int64_t error = place(host, n, port, &at);
+    if (error) return error;
+    int fd = socket(AF_INET, SOCK_STREAM, 0), one = 1;
+    setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
+    if (bind(fd, (struct sockaddr *)&at, sizeof at) || listen(fd, 128)) {
+        error = error_of_host();
+        close(fd);
+        return error;
+    }
+    int64_t number = socket_number(fd, LISTENING);
+    ends_of(number, 0);
+    return number;
+}
+
+/* ACCEPT_FAILS: the errno of the calls ACCEPT_FAILS_AT, 2 * ACCEPT_FAILS_AT... */
+static int64_t sys_accept(int64_t file) {
+    static long calls;
+    if (!is_open(file)) return -EBADF;
+    if (g_open[file].net != LISTENING) return -EINVAL;
+    long at = setting("ACCEPT_FAILS_AT", 0);
+    if (at && ++calls % at == 0) return -setting("ACCEPT_FAILS", 11);
+    int fd = accept(g_open[file].fd, NULL, NULL);
+    if (fd < 0) return error_of_host();
+    int64_t number = socket_number(fd, MADE);
+    ends_of(number, 0), ends_of(number, 1);
+    return number;
+}
+
+static int64_t sys_addresses(int64_t file, int64_t *out) {
+    if (!is_open(file)) return -EBADF;
+    if (!g_open[file].net) return -EINVAL;
+    if (g_open[file].net == MAKING) wrong("the addresses of a connection that is being made");
+    if (g_open[file].error) return g_open[file].error;
+    memcpy(out, g_open[file].ends, sizeof g_open[file].ends);
+    return 0;
+}
+
+/* Is the connection made, or not to be? Its two ends are known from then on. */
+static int is_over(int64_t file) {
+    if (g_open[file].net != MAKING) return 1;
+    if (g_open[file].looks-- > 0) return 0;
+    if (!g_open[file].error) {
+        struct pollfd f = {g_open[file].fd, POLLOUT, 0};
+        if (poll(&f, 1, 0) == 0) return 0;
+        int e = 0;
+        socklen_t n = sizeof e;
+        getsockopt(f.fd, SOL_SOCKET, SO_ERROR, &e, &n);
+        errno = e;
+        g_open[file].error = e ? error_of_host() : 0;
+        ends_of(file, 0), ends_of(file, 1);
+    }
+    g_open[file].net = MADE;
+    return 1;
 }
 
 static int64_t sys_open(int64_t name, int64_t n, int64_t mode) {
@@ -266,6 +384,7 @@ static int64_t sys_close(int64_t file) {
         else p->ended = --p->writers ? p->ended : 1;
         return 0;
     }
+    if (g_open[file].fd < 0 && g_open[file].net) return 0; /* a host that is none */
     int r = g_open[file].dir ? closedir(g_open[file].dir) : close(g_open[file].fd);
     if (g_open[file].given && !g_open[file].end && getenv("CHILD_FAILS")) return -setting("CHILD_FAILS", EIO);
     return getenv("CLOSE_FAILS") ? -setting("CLOSE_FAILS", EIO) : told(r);
@@ -456,6 +575,7 @@ static int is_there(const int64_t *thing, int *outside) {
         Pipe *p = g_open[which].pipe;
         return kind == 0 ? p->used > 0 || p->ended : p->used < p->room || p->ended == 2;
     }
+    if (is_open(which) && !is_over(which)) return *outside = 1, 0;
     struct pollfd f = {fd_of(which), kind == 0 ? POLLIN : POLLOUT, 0};
     if (f.fd < 0) return 1;
     *outside = 1;
@@ -511,6 +631,10 @@ static int64_t answer(int64_t call, int64_t a, int64_t b, int64_t c, int64_t d, 
     case UNSTACK: return sys_unstack(a);
     case READY: return sys_ready((int64_t *)(intptr_t)a, b, c);
     case PIPE: return sys_pipe((int64_t *)(intptr_t)a);
+    case CONNECT: return sys_connect(a, b, c);
+    case LISTEN: return sys_listen(a, b, c);
+    case ACCEPT: return sys_accept(a);
+    case ADDRESSES: return sys_addresses(a, (int64_t *)(intptr_t)b);
     default: _exit(93);
     }
 }
