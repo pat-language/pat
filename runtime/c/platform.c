@@ -3092,7 +3092,14 @@ int64_t pat_pty_reap(int64_t pid, int64_t fd, int64_t stop) {
 char *pat_fs_error(const char *what, const char *path, int64_t n, int64_t e) {
     if (e == PAT_E_NUL) return pat_name_nul_text(what, path, n);
 #ifdef _WIN32
-    if (e == PAT_E_MODE) return strdup("reading or setting a file's permission bits is not supported on Windows yet");
+    if (e == PAT_E_MODE) {
+        static const char why[] = "reading or setting a file's permission bits is not supported on Windows yet";
+        size_t room = strlen(what) + (size_t)n + sizeof why + 4;
+        char *text = malloc(room);
+        if (!text) pat_panic_msg("out of memory");
+        snprintf(text, room, "%s %.*s: %s", what, (int)n, path, why);
+        return text;
+    }
 #endif
     int code = e > 0 ? (int)e : EIO;
     const char *why = strerror(code);
@@ -3155,11 +3162,11 @@ int64_t pat_fs_is_link(const char *path, int64_t n) {
 /* A path's permission bits (st_mode & 07777), or -errno. */
 int64_t pat_fs_mode(const char *path, int64_t n) {
     if (pat_name_has_nul(path, n)) return -PAT_E_NUL;
+    struct stat st;
+    if (stat(path, &st) != 0) return -(errno ? errno : 1);
 #ifdef _WIN32
     return -PAT_E_MODE;
 #else
-    struct stat st;
-    if (stat(path, &st) != 0) return -(errno ? errno : 1);
     return (int64_t)(st.st_mode & 07777);
 #endif
 }
@@ -3168,7 +3175,8 @@ int64_t pat_fs_mode(const char *path, int64_t n) {
 int64_t pat_fs_chmod(const char *path, int64_t n, int64_t mode) {
     if (pat_name_has_nul(path, n)) return PAT_E_NUL;
 #ifdef _WIN32
-    return (void)mode, PAT_E_MODE;
+    struct stat st;
+    return (void)mode, stat(path, &st) == 0 ? PAT_E_MODE : (errno ? errno : -1);
 #else
     return chmod(path, (mode_t)mode) == 0 ? 0 : (errno ? errno : -1);
 #endif
