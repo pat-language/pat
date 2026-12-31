@@ -19,6 +19,21 @@ asks for it.
 Each directory's `VENDORED.md` names the exact version and any local
 patch.
 
+## The C compiler of the Windows archive
+
+The Windows release archive has in `lib/llvm-mingw` a part of llvm-mingw
+20261215 (<https://github.com/mstorsjo/llvm-mingw>): files that
+`tools/llvm_mingw.sh` chooses, unmodified (`clang-23.exe` is named
+`clang.exe`); the repository holds none of them. A program that pat builds
+on Windows links compiler-rt, the MinGW-w64 start files and libraries, and
+winpthreads from it, which keep these licences.
+
+| Path | Project | Licence |
+| --- | --- | --- |
+| `bin/`, `lib/clang/` | clang, lld, llvm-ar, libc++, libunwind and compiler-rt of LLVM (<https://llvm.org/>) | Apache-2.0 WITH LLVM-exception (`LICENSE.TXT`) |
+| `include/`, `x86_64-w64-mingw32/` | the MinGW-w64 headers, start files and import libraries (<https://www.mingw-w64.org/>) | public domain and Zope Public License 2.1 (`x86_64-w64-mingw32/share/mingw32/COPYING`, `COPYING.MinGW-w64-runtime.txt`) |
+| `x86_64-w64-mingw32/lib/libwinpthread.a`, `libpthread.a` | winpthreads | MIT and BSD-3-Clause (`x86_64-w64-mingw32/share/mingw32/COPYING.winpthreads.txt`) |
+
 ## Embedded font
 
 `runtime/std/plot.pat` embeds glyph outlines of Arimo (Regular, Bold;

@@ -552,7 +552,7 @@ written uses `with`, or `f.close()?`.
   `patc --lib -o libx.a` (static) or `-o libx.so` / `.dylib` (shared)
   builds a library a C program links
   (a static library leaves the runtime's own libraries to that link:
-  `-lm -lz`). `patc --link name` adds `-lname` to the link of an
+  `-lm -lz`, on Windows `-pthread -lbcrypt`). `patc --link name` adds `-lname` to the link of an
   executable.
 - **A library initializes itself at the first exported call**, whichever
   function it is: the top-level statements of its modules run, all of

@@ -9,7 +9,7 @@
 | `executor.c` | futures, the event loop they run on, `Event` | `pool.c`, `context.c`, the system's `poll` and clock |
 | `green.c`, `green.h` | green threads: pthread's names where one thread runs everything, and the one place where the program waits | `context.c`, `poll` or the `ready` of a platform module |
 | `platform.c`, `platform.h` | files, sockets, processes, the clocks, the entry point; the threads' functions by their names | the operating system |
-| `win.c`, `win.h`, `win_jump.h`, `win_refused.c` | Windows's part of the platform (below) | Win32, MinGW-w64's C library and winpthreads |
+| `win.c`, `win.h`, `win_jump.h`, `win_refused.c`, `win_math.c`, `tre` | Windows's part of the platform (below) | Win32, MinGW-w64's C library and winpthreads |
 | `dataframe.c` | std.dataframe's kernels | threads and files |
 | `math.c`, `erfinv.c`, `runtime/vendor/core-math` | correctly rounded float functions | the C library's math |
 | `tls.c`, `runtime/vendor/mbedtls` | std.net's TLS | sockets |
@@ -79,9 +79,26 @@ page below, and `win_jump.h`'s `longjmp`, which unwinds nothing (compiled
 code in memory has no unwind tables), finds the limit of the stack it goes
 back to. So an overflow is a stack overflow on every stack.
 
-An executable has no symbols to look up on Windows: `build.rs` writes a
-table of the runtime's names (`pat_win_symbol`), with the C functions whose
-Windows version differs, for the code that the JIT compiles.
+The C functions whose Windows version differs have another name there
+(`src/codegen/win_names.rs`): `write` is `_write`, `labs` the one of 64 bits.
+An executable has no symbols to look up on Windows, so for the code that the
+JIT compiles `build.rs` writes a table of the runtime's names and of those
+(`pat_win_symbol`); a native build renames them in the program's LIR
+(`Module::rename_externs`).
+
+The runtime is compiled twice, over two C libraries: with `pat.exe`, by the
+MinGW-w64 gcc that builds it, over msvcrt (`build.rs`); and in each native
+build by the clang of pat's folder, over the UCRT (`runtime_sources`,
+`src/codegen/mod.rs`). `win_math.c` is the second's alone: `fma` and `fmaf`
+rounded once (`fma.h`, the arithmetic of `freestanding/support.c` too) and
+`roundeven`; `pat.exe` has them from Rust. `tre/classes.h` holds the classes
+of characters of `std.re`, which a test writes from Rust's Unicode tables
+(`src/interp/sci.rs`, `tre_tables`).
+
+A program ends by `exit` while the pool's threads run. winpthreads frees its
+thread-local index there and aborts in a thread that asks for it after, so
+`win.c` gives the program its own `TlsSetValue`, in which that thread waits
+for the process to end.
 
 ## A target without an operating system
 

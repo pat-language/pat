@@ -1671,10 +1671,12 @@ pat-<version>-<triple>/
   bin/pat bin/patc bin/patfmt bin/pat-lsp
   lib/pat/runtime/{c,vendor,core,std,web}
   lib/pat/lib/libpat_gpu_shim.{a,dylib|so} lib/pat/lib/libpat_parquet_shim.{a,dylib|so}
+  lib/llvm-mingw                                  (Windows: the C compiler)
   README.md LICENSE-MIT LICENSE-APACHE THIRD_PARTY.md VERSION
 ```
 
-and works from any directory. What a build compiles once (the runtime's
+(on Windows a `.zip`, its binaries `.exe`, without the shims) and works
+from any directory. What a build compiles once (the runtime's
 objects, mimalloc, zlib for wasm and `aarch64-edios`, a split release build's modules) is
 cached in the source tree's `target/` for a build in the repository,
 else in `$XDG_CACHE_HOME/pat` (default `~/.cache/pat`, on Windows
@@ -1683,7 +1685,8 @@ else in `$XDG_CACHE_HOME/pat` (default `~/.cache/pat`, on Windows
 External tools: `pat run`, `pat run --interp`, the REPL, `pat test`,
 `patfmt` and `pat-lsp` need none. `patc` and `pat build` compile the C
 runtime and link with `cc` (`$CC`), and link `-lz` (on Linux the zlib
-development files); `--release` and `--target wasm` compile LLVM IR with
+development files; on Windows the archive has all of this, "Windows"
+below); `--release` and `--target wasm` compile LLVM IR with
 clang; `--target wasm` also needs `wasm-ld` and a WASI sysroot;
 `--pymodule` needs `python3-config`. The C runtime is compiled on the
 user's machine rather than shipped precompiled: the linker is the C
@@ -1693,7 +1696,8 @@ of the user's own clang.
 `tools/dist.sh` builds the archive for the host (macOS: for macOS 11 and
 later); `tools/dist_docker.sh` builds the Linux one in a Debian 11
 container, so it needs glibc 2.31 or later whatever the build machine's
-glibc; `tools/dist_check.sh <archive> --hide <tree>` extracts an archive
+glibc; `sh tools/dist.sh` builds the Windows one on Windows;
+`tools/dist_check.sh <archive> --hide <tree>` extracts an archive
 into a fresh directory, hides the source tree, and runs every mode
 (`pat run`, `--interp`, `patc`, `--release`, wasm, `pat test`, the REPL,
 `pat build`, std.parquet, std.gpu, `patfmt`, `pat-lsp`) against the
@@ -1701,8 +1705,8 @@ interpreter's output.
 
 ## Windows
 
-On Windows 10 and 11 (x86-64), pat serves writing, checking, running and
-testing programs:
+On Windows 10 and 11 (x86-64), pat serves writing, checking, running,
+testing and building programs:
 
 - `pat-lsp`, `patfmt`, `pat check`, `pat fmt`, `pat new`, `pat fetch`,
   `pat update`, `pat audit`, `patc --check` work as on the other systems
@@ -1710,6 +1714,11 @@ testing programs:
 - `pat run`, `pat test`, `pat repl` and `pat kernel` compile in memory, and
   take `--interp` for the interpreter, as on the other systems. The
   console edits the REPL's lines;
+- `patc -o` and `pat build`, dev and `--release`, write an `.exe` that runs
+  alone on another PC: it needs no DLL but Windows's own. An output name
+  without an extension gets `.exe` (`-o hello` writes `hello.exe`).
+  `--lib` writes a static library (`-o libx.a`) or a DLL (`-o x.dll`), and
+  the C files of a package's `[native]` library are built and linked;
 - the language and the std modules, those below aside. `std.re` is TRE, the
   engine of musl (runtime/vendor/tre), over UTF-8 text; `matmul` is pat's
   own loops.
@@ -1720,7 +1729,7 @@ testing programs:
 Everything else ends with one error naming it, `... is not supported on
 Windows yet`:
 
-- `pat build` and `patc -o`, a package's `[native]` library;
+- `--pymodule`, and the Rust crate of a package's `[native]` library;
 - an import of `std.pty`, `std.python`, and in a compiled program `std.gpu`
   and `std.parquet`;
 - where a program uses them, a panic: `std.process`'s child processes and
@@ -1740,15 +1749,43 @@ reads. `glob`'s pattern separates directories with `/`: there `\` is no
 separator. A text file is read and written byte for byte: a line that ends
 with `\r\n` keeps its `\r`. `patfmt` and `pat fmt` keep a file's line ends
 (`\r\n` when its first line has them). `--link name` looks for `name.dll`,
-then `libname.dll`.
+then `libname.dll`; a build takes `libname.a` or `name.dll` too. `m` and `z` name what every
+program has there.
+
+### The C compiler
+
+pat comes with the C compiler that `patc` and `pat build` call: clang and
+lld of [llvm-mingw](https://github.com/mstorsjo/llvm-mingw), with the
+MinGW-w64 headers and libraries for Windows's own C library, the UCRT. It is
+in `lib/llvm-mingw`, beside `lib/pat`; for a pat built in the repository, in
+`target/llvm-mingw`, where `tools/llvm_mingw.sh` puts it (a fixed version,
+its checksum checked, trimmed to what pat calls). It serves whatever the
+`PATH` has; `CC` names another one, which has to be a clang for
+`x86_64-w64-windows-gnu`.
+
+A compiled program has the C runtime of the other systems, with zlib and
+TRE in it: a C program that links a static library of `patc --lib` gives
+`-pthread -lbcrypt` in the place of `-lm -lz`. `fma`, `round` and the conversions of
+floats give the same bits and the same text as on Linux and macOS. The main
+thread's stack has 8 MB. A stack overflow ends the program with `the program
+has overflowed its stack`.
+
+`--target aarch64-none` and `x86_64-none` need nothing else; `--target wasm`
+needs `wasm-ld` and a WASI sysroot, as on the other systems, which pat's
+folder has not.
+
+### Building pat
 
 Building pat takes a C compiler on the `PATH` as `cc` with `ar` (a
-MinGW-w64 gcc) and Rust's `x86_64-pc-windows-gnu` toolchain.
+MinGW-w64 gcc) and Rust's `x86_64-pc-windows-gnu` toolchain. `sh
+tools/dist.sh` makes the release archive, under a POSIX shell with its
+tools (w64devkit's).
 
 ## Environment
 
 | Variable | Effect |
 |---|---|
+| `CC` | the C compiler of `patc` and `pat build` (default: `cc`; on Windows the one in pat's folder) |
 | `PAT_HOME` | the support files' directory (the C runtime's sources, the shims), in place of `<exe>/../lib/pat` or the source tree ("Installation and support files") |
 | `PAT_OFFLINE` | when set (not `0`), a fetch of a git dependency is an error, as with `--offline`; the cache and `pat.lock` are used as they are |
 | `XDG_CACHE_HOME` | the cache's parent directory: git dependencies go under `$XDG_CACHE_HOME/pat/git` (default `~/.cache/pat/git`, on Windows `%LOCALAPPDATA%\pat\git`) |
