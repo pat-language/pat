@@ -8914,6 +8914,29 @@ fn a_child_without_pipes_shares_the_streams_in_every_mode() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// What this process wrote to a file that is still open is there for a child
+/// that starts (tests/data/process/kept.pat): `run_process` and
+/// `start_process`, on pipes, with files and without, given their arguments
+/// alone or an environment and a time limit too; and a program on a
+/// pseudo-terminal, in the modes that have std.pty.
+#[test]
+fn a_child_reads_what_was_written_before_it_in_every_mode() {
+    let dir = std::env::temp_dir().join(format!("pat_cli_kept_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::copy(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/process/kept.pat"), dir.join("t.pat")).unwrap();
+    let want = "[one]\n[one two]\n[one two three]\n[one two three four]\n[one two three four five]\n0 [one two three four five six]\none two three four five six seven\n0\n";
+    for (mode, mut c) in every_mode_commands(&dir, "t.pat") {
+        let o = c.output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&o.stdout), want, "{}: {}", mode, String::from_utf8_lossy(&o.stderr));
+    }
+    let pty = "\"\"\"A terminal's program.\"\"\"\n\nfrom std.future import block_on\nfrom std.pty import start_pty\n\ndef main() throws IoError:\n    \"\"\"Run.\n\n    throws IoError: no.\n    \"\"\"\n    var f = open(\"pty.txt\", \"w\")?\n    f.write(\"kept\")?\n    var p = start_pty([\"cat\", \"pty.txt\"])?\n    print(block_on(p.read(100)))\n    print(p.wait())\n    f.close()?\n";
+    std::fs::write(dir.join("p.pat"), pty).unwrap();
+    let (ok, out, err) = pat(&dir, &["run", "p.pat"]);
+    assert!(ok && out == "kept\n0\n", "{}{}", out, err);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// `start_process` with files as stdin, stdout and stderr, in every mode
 /// (tests/data/process/files.pat): what this process and its children write
 /// to one file keeps its order, a child reads on where this process stopped,

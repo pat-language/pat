@@ -7,9 +7,10 @@ start with `__` and the MIR rewrite (src/mir_lib.rs) calls them for the
 prelude names.
 
 A write goes to the stream's buffer; every operation that opens, reads,
-tests or removes a file first flushes all the streams, so the program
-sees its own writes as the interpreter's unbuffered ones (no system call
-a write, as Python). A flush that fails there leaves its errno with the
+tests or removes a file, or starts a child (std.process, std.pty), first
+flushes all the streams, so the program and its children see its own
+writes as the interpreter's unbuffered ones (no system call a write, as
+Python). A flush that fails there leaves its errno with the
 stream: the file's next write, or its close, reports it. A read goes
 through the File's own buffer, filled by `read(2)` (what is there, never
 waiting for more: a pipe or a terminal reads a line as it comes); a line

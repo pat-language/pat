@@ -765,7 +765,8 @@ of std.net's certificates.
   - `write(var self, s: str) -> Result[none, IoError]` — buffered: the
     text reaches the file when it is closed (or dropped, or the program
     ends), or when the program next opens, reads, tests or removes a
-    file — so the program always sees its own writes. A write that fails
+    file, or starts a child (std.process, std.pty) — so the program and
+    its children always see its own writes. A write that fails
     (a full disk, a pipe nobody reads) is an `IoError`: `write: No space
     left on device (os error 28)`. With the buffer it may be a later
     operation that meets it: the file's next `write`, or its `close`, says

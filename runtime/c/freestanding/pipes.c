@@ -41,7 +41,6 @@ void *pat_fdopen(int64_t number, const char *mode) {
  * it has started, every end when it does not start. 0, or the errno. */
 int64_t pat_proc_start_piped(const char *args, int64_t count, int64_t *io) {
     int64_t its[3], made[3] = {-1, -1, -1}, ours[3] = {-1, -1, -1}, e = 0;
-    pat_files_settle();
     for (int i = 0; i < 3 && !e; i++) {
         its[i] = io[i];
         if (io[i] != NEW_PIPE) continue;

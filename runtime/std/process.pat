@@ -14,12 +14,12 @@ three standard streams and the descriptors of `pass_fds`, nothing else
 (Python's `close_fds`): `pipe`, `fdopen` and `close_fd` hand it one, a
 single-use secret that the programs it starts in turn do not get.
 
-A start with files does, in this order: each file is checked, what this
-process wrote is sent, and an input file goes back to where this process
-stopped reading it (`__proc_files`); the arguments are checked and the
-child starts (`__proc_spawn`). When it does not start, the pipes made for
-it are closed and this process goes on with its files: nothing is lost,
-and the input is read again from the file.
+A start with files does, in this order: each file is checked, and an input
+file goes back to where this process stopped reading it (`__proc_files`);
+the arguments are checked, what this process wrote is sent, and the child
+starts (`__proc_spawn`; on pipes alone it is the same). When it does not
+start, the pipes made for it are closed and this process goes on with its
+files: nothing is lost, and the input is read again from the file.
 """
 
 extern "C":
@@ -263,6 +263,7 @@ def __proc_spawn(
             pass
     var args = __proc_texts(argv)
     var vars = __proc_texts([f"{k}={v}" for k, v in env.items()])
+    __files_settle()
     unsafe:
         var out: ptr[int] = alloc(5)
         out[0] = len(argv)
@@ -300,10 +301,10 @@ def __proc_spawn(
         return Ok(r)
 
 def __proc_files(stdin: File, stdout: File, stderr: File, other: int) -> Result[list[int], IoError]:
-    """The files given to a child, checked, and made ready for it: what
-    this process wrote is sent (a write that fails is an error of its own
-    file, reported there), and the child's input goes back to where this
-    process stopped reading it.
+    """The files given to a child, checked, and its input put back to where
+    this process stopped reading it. (What this process wrote is sent
+    where the child starts; a write that fails is an error of its own
+    file, reported there.)
 
     stdin: the file it reads.
     stdout: the file it writes.
@@ -333,7 +334,6 @@ def __proc_files(stdin: File, stdout: File, stderr: File, other: int) -> Result[
                 why = "is a process's stream that has no pipe"
             return Err(IoError(f"start_process: {name} {why}"))
     if streams != [-1, -1, -1]:
-        __files_settle()
         var e = __file_back(stdin)
         if e != 0:
             return Err(__os_error("start_process: stdin", e))
@@ -439,6 +439,7 @@ def __start_process_alone(
         case Ok(s):
             streams = s
     var args = __proc_texts(argv)
+    __files_settle()
     unsafe:
         var io: ptr[int] = alloc(3)
         for i in range(3):
@@ -468,6 +469,7 @@ def __proc_open(argv: list[str], streams: list[int], open: bool) -> Result[list[
         case None:
             pass
     var args = __proc_texts(argv)
+    __files_settle()
     unsafe:
         var io: ptr[int] = alloc(4)
         for i in range(3):

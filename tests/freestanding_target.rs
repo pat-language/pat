@@ -2334,7 +2334,7 @@ fn what_a_file_of_edios_holds_is_sent() {
     let dir = Dir::new("edios_pages");
     let here = dir.0.join("here");
     let calls = |body: &str| {
-        let src = main_of("from std.process import start_process", body).replace("def main():\n    \"\"\"Run.\"\"\"", "def main() throws IoError:\n    \"\"\"Run.\n\n    throws IoError: at its end.\n    \"\"\"");
+        let src = main_of("from std.process import run_process, start_process", body).replace("def main():\n    \"\"\"Run.\"\"\"", "def main() throws IoError:\n    \"\"\"Run.\n\n    throws IoError: at its end.\n    \"\"\"");
         let bin = for_the_host(&dir.0, &src);
         let (out, err, code) = in_a_new_directory(&bin, &here, &[("TRACE", "1")], "");
         let files: Vec<String> = err.lines().filter(|l| !l.starts_with("args")).map(String::from).collect();
@@ -2347,6 +2347,9 @@ fn what_a_file_of_edios_holds_is_sent() {
     assert_eq!(large, (String::new(), "open 0, write 4096, write 4096, write 810, close 0".into(), Some(0), format!("ab{}", "x".repeat(9000))));
     let other = calls(&format!("{}f.write(\"ab\")?\nprint(exists(\"f\"))\nf.write(\"cd\")?\nprint(start_process([\"p\"], pipes = false).is_ok())\nf.close()?", open));
     assert_eq!(other, ("true\np|\ntrue\n".into(), "open 0, write 2, about 0, write 2, start 40, close 0".into(), Some(0), "abcd".into()));
+    let piped = calls(&format!("{}f.write(\"ab\")?\nprint(start_process([\"p\"]).is_ok())\nf.write(\"cd\")?\nprint(run_process([\"p\"]).is_ok())\nf.close()?", open));
+    let writes: Vec<&str> = piped.1.split(", ").filter(|c| ["write 2", "start 40", "start 41"].contains(c)).collect();
+    assert_eq!((piped.0.as_str(), writes, piped.2, piped.3.as_str()), ("true\ntrue\n", vec!["write 2", "start 40", "write 2", "start 41"], Some(0), "abcd"), "{}", piped.1);
     for (end, says, code) in [
         ("exit(3)", "write", 3),
         ("panic(\"over\")", "panic: over", 1),

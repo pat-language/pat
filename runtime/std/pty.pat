@@ -369,6 +369,7 @@ def start_pty(
             pass
     var args = __proc_texts(argv)
     var vars = __proc_texts([f"{k}={v}" for k, v in env.items()])
+    __files_settle()
     unsafe:
         var out: ptr[int] = alloc(4)
         out[0] = len(argv)
