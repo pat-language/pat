@@ -2873,8 +2873,8 @@ impl Checker {
 
     /// `Sync` (spec/ownership.md §10): a value several threads may use
     /// at once through shared borrows. A `Send` type is `Sync` unless
-    /// a shared borrow can change it: a `GzFile` (its reads advance the
-    /// stream through `self`), `Rc` (its count is not atomic), the
+    /// a shared borrow can change it: a `File` or a `GzFile` (its reads
+    /// advance the stream through `self`), `Rc` (its count is not atomic), the
     /// generators and lock guards, `ptr[T]` (a `@send` class's pointers
     /// are shared too: the decorator states their memory is read-only).
     /// `Mutex[T]` and `Channel[T]` are Sync when T is Send; `Arc[T]` and
@@ -2887,10 +2887,10 @@ impl Checker {
             Type::Ref(x) | Type::MutRef(x) | Type::Own(x) => self.is_sync(&x, seen),
             Type::Ptr(_) => false,
             Type::Class(n, args) => match n.as_str() {
-                "Rc" | "MutexGuard" | "RwLockReadGuard" | "RwLockWriteGuard" | "Iterator" | "GzFile" => false,
+                "Rc" | "MutexGuard" | "RwLockReadGuard" | "RwLockWriteGuard" | "Iterator" | "File" | "GzFile" => false,
                 "Mutex" | "Channel" => args.iter().all(|a| self.is_send(a, &mut HashSet::new())),
                 "Arc" | "RwLock" => args.iter().all(|a| self.is_send(a, &mut HashSet::new()) && self.is_sync(a, seen)),
-                "Atomic" | "File" | "range" | "Conn" | "Listener" | "Device" | "GpuBuffer" | "Kernel" => true,
+                "Atomic" | "range" | "Conn" | "Listener" | "Device" | "GpuBuffer" | "Kernel" => true,
                 n if crate::stdlib::NATIVE_TYPES.contains(&n) => true,
                 _ => {
                     if !seen.insert(n.clone()) {
@@ -3043,42 +3043,73 @@ impl Checker {
         self.check_spawn_globals(e, what, span)?;
         let names = borrow::lambda_captures(e, &[], &|n| self.lookup_type(n).is_some());
         // a name the work only moves (`move g`) is the task's alone; any
-        // other it shares with this thread
-        let mut read: HashSet<String> = HashSet::new();
+        // other it shares with this thread: the whole value, or the field
+        // it reads (`m.db` leaves the rest of `m` to this thread)
+        let mut read: Vec<(String, String, Type)> = Vec::new();
+        let mut roots: HashSet<*const HirExpr> = HashSet::new();
         crate::hir::walk_expr(e, &mut |x| {
-            if let HirExprKind::Name(n) = &x.kind {
-                read.insert(n.clone());
+            if let Some((root, place, t)) = self.field_place(x) {
+                if roots.insert(root as *const HirExpr) {
+                    if let HirExprKind::Name(n) = &root.kind {
+                        read.push((n.clone(), place, t));
+                    }
+                }
             }
         });
         for n in names {
             if let Some(t) = self.lookup_type(&n) {
                 let mut seen = std::collections::HashSet::new();
                 if !self.is_send(&t, &mut seen) {
-                    return Err(self.err(
-                        format!(
-                            "`{}` is not Send ({}): {} cannot use it on another thread — share it through Arc/Mutex, or clone the data",
-                            n,
-                            self.fmt(&t),
-                            what
-                        ),
-                        span,
-                    ));
+                    let help = match self.resolve(&t) {
+                        // an Arc of what one thread at a time may use
+                        Type::Class(c, args) if c == "Arc" && args.iter().all(|a| self.is_send(a, &mut HashSet::new())) => {
+                            let inner = args.iter().map(|a| self.fmt(&self.resolve(a))).collect::<Vec<_>>().join(", ");
+                            format!("its clones would share the {} between threads, and a shared borrow of it changes it — make it an Arc[Mutex[{}]]", inner, inner)
+                        }
+                        _ => format!("{} cannot use it on another thread — share it through Arc/Mutex, or clone the data", what),
+                    };
+                    return Err(self.err(format!("`{}` is not Send ({}): {}", n, self.fmt(&t), help), span));
                 }
-                if read.contains(&n) && !self.is_sync(&t, &mut HashSet::new()) {
-                    return Err(self.err(
-                        format!(
-                            "`{}` is not Sync ({}): {} would share it with this thread, and a shared borrow of it changes it — move it to the work (`move {}`), or share it through a Mutex",
-                            n,
-                            self.fmt(&t),
-                            what,
-                            n
-                        ),
-                        span,
-                    ));
+                for (_, place, t) in read.iter().filter(|(root, _, _)| *root == n) {
+                    if !self.is_sync(t, &mut HashSet::new()) {
+                        let shown = self.fmt(t);
+                        return Err(self.err(
+                            format!(
+                                "`{}` is not Sync ({}): {} would share it with this thread, and a shared borrow of it changes it — move it to the work (`move {}`), or share it as an Arc[Mutex[{}]]",
+                                place, shown, what, place, shown
+                            ),
+                            span,
+                        ));
+                    }
                 }
             }
         }
         Ok(())
+    }
+
+    /// The binding `e` reads, with the field it reads of it: the name's
+    /// expression, the place's text and its type. `m.s.out` is the field
+    /// `out` when `m` and `m.s` are of classes; `a.b.clone()` reads
+    /// `a.b`, and a method of `m` reads the whole of `m`.
+    fn field_place<'e>(&self, e: &'e HirExpr) -> Option<(&'e HirExpr, String, Type)> {
+        match &e.kind {
+            HirExprKind::Name(n) => Some((e, n.clone(), self.resolve(&self.lookup_type(n)?))),
+            HirExprKind::Attr { value, name } => {
+                let (root, place, t) = self.field_place(value)?;
+                let mut t = t;
+                while let Type::Ref(x) | Type::MutRef(x) | Type::Own(x) = t {
+                    t = self.resolve(&x);
+                }
+                let Type::Class(c, args) = t else { return None };
+                let def = self.classes.get(c.as_str())?;
+                let f = def.fields.iter().find(|f| f.name == *name)?;
+                let tp_names: Vec<String> = def.type_params.iter().map(|p| p.name.clone()).collect();
+                let mapping: HashMap<String, Type> = tp_names.iter().cloned().zip(args.iter().cloned()).collect();
+                let ft = self.resolve(&self.substitute(&self.resolve_type(&f.ty, &tp_names), &mapping));
+                Some((root, format!("{}.{}", place, name), ft))
+            }
+            _ => None,
+        }
     }
 
     /// Is `t` in the current error context — declared by the enclosing

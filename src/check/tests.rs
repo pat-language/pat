@@ -915,8 +915,8 @@ fn spawned_work_must_be_send() {
     assert!(err.contains("`r` is not Send"), "{}", err);
 }
 
-/// A value spawned work shares with its spawner must be Sync: a GzFile
-/// (a read through `self` advances it) goes to one task by `move`, or
+/// A value spawned work shares with its spawner must be Sync: a File or a
+/// GzFile (a read through `self` advances it) goes to one task by `move`, or
 /// behind a Mutex (spec/ownership.md §10).
 #[test]
 fn shared_work_must_be_sync() {
@@ -942,6 +942,31 @@ fn shared_work_must_be_sync() {
     assert!(err.contains("`s` is not Sync (Src)"), "{}", err);
     let err = check_src("G = gz_open(\"x.gz\", \"r\").unwrap()\n\ndef first() -> str:\n    return G.read_line().unwrap()\n\ndef main():\n    var t = spawn first()\n    print(t.join())\n").unwrap_err();
     assert!(err.contains("can reach the global `G` (through `first`), which is not Sync (GzFile)"), "{}", err);
+    // a File is as a GzFile: a value, an Arc, a global, standard input's
+    let hdr = "class Sink:\n    out: File\n    names: list[str]\n\ndef count(f: File) -> int:\n    return len(f.read().unwrap())\n\ndef own_count(f: own File) -> int:\n    return len(f.read().unwrap())\n\ndef total(xs: list[str]) -> int:\n    return len(xs)\n\n";
+    let open = "    var f = open(\"x\").unwrap()\n";
+    let run = |body: &str| check_src(&format!("{}def main():\n{}{}", hdr, open, body));
+    for (body, says) in [
+        ("    var t = spawn count(f)\n    print(t.join())\n", "`f` is not Sync (File): spawned work would share it with this thread, and a shared borrow of it changes it — move it to the work (`move f`), or share it as an Arc[Mutex[File]]"),
+        ("    var a = Arc(move f)\n    var t = spawn_blocking(count(a.clone()))\n    print(t.join())\n", "`a` is not Send (Arc[File]): its clones would share the File between threads, and a shared borrow of it changes it — make it an Arc[Mutex[File]]"),
+        ("    var i = stdin()\n    var t = spawn count(i)\n    print(t.join())\n", "`i` is not Sync (File)"),
+        ("    var fs = [move f]\n    print(par_map(fs, lambda h: count(h)))\n", "elements are not Sync"),
+        // a field shares itself, a method's work the whole
+        ("    var s = Sink(move f, [\"a\"])\n    var t = spawn count(s.out)\n    print(t.join())\n", "`s.out` is not Sync (File)"),
+        ("    var s = [Sink(move f, [\"a\"])]\n    var t = spawn total(s[0].names)\n    print(t.join())\n", "`s` is not Sync (list[Sink])"),
+    ] {
+        let err = run(body).unwrap_err();
+        assert!(err.contains(says), "{}: {}", body, err);
+    }
+    for body in [
+        "    var t = spawn own_count(move f)\n    print(t.join())\n",
+        "    var a = Arc(Mutex(move f))\n    var t = spawn_blocking(count(a.lock().get()))\n    print(t.join())\n",
+        "    var s = Sink(move f, [\"a\"])\n    var t = spawn total(s.names)\n    print(t.join(), par_map([1, 2], lambda x: x + total(s.names)))\n",
+    ] {
+        run(body).unwrap_or_else(|e| panic!("{}: {}", body, e));
+    }
+    let err = check_src("G = open(\"x\").unwrap()\n\ndef first() -> str:\n    return G.read_line().unwrap()\n\ndef main():\n    var t = spawn first()\n    print(t.join())\n").unwrap_err();
+    assert!(err.contains("can reach the global `G` (through `first`), which is not Sync (File)"), "{}", err);
     // Send and Sync data is shared as before
     check_src("def total(xs: list[int]) -> int:\n    return len(xs)\n\ndef main():\n    var xs = [1, 2]\n    var t = spawn total(xs)\n    print(t.join(), par_map([[1], [2]], lambda ys: total(ys)))\n").unwrap();
 }

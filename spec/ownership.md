@@ -636,7 +636,9 @@ written uses `with`, or `f.close()?`.
   it only moves (`spawn count(move g)`) is the task's alone and needs
   `Send` only. `par_map`'s workers read the elements where they are:
   the elements must be `Sync` too. `g is not Sync (GzFile): spawned
-  work would share it with this thread`.
+  work would share it with this thread`. Work that reads a field shares
+  the field alone: `spawn total(s.xs)` asks it of the type of `s.xs`,
+  and the rest of `s`, a `File` say, stays with the spawner.
 - `Send` is an auto trait: plain data, `str`, collections, `Option`,
   `Result`, tuples, tasks and futures of `Send` values, `Arc`, `Mutex`,
   `RwLock` and `Channel` of `Send` values, `Atomic`, functions, files
@@ -648,13 +650,16 @@ written uses `with`, or `f.close()?`.
   items that are not `Send` are a compile error.
 - `Sync` is an auto trait too: a value several threads may use at once
   through shared borrows. A `Send` type is `Sync` unless a shared borrow
-  can change it: `GzFile` is not (a read through `self` advances its
-  stream), nor are `Rc`, generators, the lock guards and `ptr[T]`.
+  can change it: `File` and `GzFile` are not (a read through `self`
+  advances the stream, a write fills its buffer), nor are `Rc`, generators, the lock guards and `ptr[T]`.
   `Mutex[T]` and `Channel[T]` are `Sync` when `T` is `Send` — the lock
   or the queue orders the threads — and `Arc[T]` and `RwLock[T]` when
   `T` is `Send` and `Sync`; a class or enum is `Sync` iff all its
   fields / payloads are. A value that is `Send` but not `Sync` goes to
-  one task by `move`, or is shared as `Arc[Mutex[T]]`.
+  one task by `move`, or is shared as `Arc[Mutex[T]]`: an
+  `Arc[Mutex[File]]` is a log that several tasks write, each holding the
+  lock for what it keeps together. `stdin()` is called by each task that
+  reads standard input (stdlib.md).
 - A class decorated `@send` is `Send` and `Sync` when its other fields are: its
   `ptr[T]` fields cross threads with it. The decorator states that what
   they point to may be read from several threads at once — memory no
