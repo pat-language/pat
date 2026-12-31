@@ -128,6 +128,21 @@ fn stacks_of_their_own() {
     }
 }
 
+/// The bytes of a file, read and written in turn with its text (tests/data/
+/// io/file_bytes.pat): no line end is translated.
+#[test]
+fn a_files_bytes() {
+    for mode in MODES {
+        let dir = Dir::new("bytes");
+        std::fs::copy(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/io/file_bytes.pat"), dir.0.join("a.pat")).unwrap();
+        let o = pat(&dir.0, &[&["run"], mode, &["a.pat", "1"]].concat());
+        let (out, err) = (String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+        assert!(out.contains("\nname é [0, 255] [13] [10] Some(a)\n") && out.ends_with("\n7 reads, then 0 bytes\ntrue\n") && o.status.success(), "{:?} {}{}", mode, out, err);
+        let small = std::fs::read(dir.0.join("small")).unwrap();
+        assert_eq!(small, b"name \xc3\xa9\r\n\x00\xff\r\na\nb\n\xc3\xa9", "{:?}", mode);
+    }
+}
+
 /// Every std module's functions are found, those of what Windows has not
 /// yet included: a program that imports one runs up to their use.
 #[test]

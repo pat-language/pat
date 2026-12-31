@@ -915,6 +915,19 @@ fn spawned_work_must_be_send() {
     assert!(err.contains("`r` is not Send"), "{}", err);
 }
 
+/// The bytes of a `File`: `read_bytes(n)` gives a `list[uint8]`, and
+/// `write_bytes` takes one and no text.
+#[test]
+fn a_files_bytes_are_a_list_of_uint8() {
+    let copy = |give: &str| format!("def main() throws IoError:\n    var f = open(\"x\")?\n    var b: list[uint8] = f.read_bytes(3)?\n    f.write_bytes({})?\n", give);
+    check_src(&copy("b")).unwrap();
+    check_src(&copy("[1, 255]")).unwrap();
+    for (give, says) in [("\"x\"", "expected list[uint8], found str"), ("[300]", "the literal 300 does not fit uint8"), ("[1.5]", "uint8")] {
+        let e = check_src(&copy(give)).unwrap_err();
+        assert!(e.contains(says), "{}: {}", give, e);
+    }
+}
+
 /// A value spawned work shares with its spawner must be Sync: a File or a
 /// GzFile (a read through `self` advances it) goes to one task by `move`, or
 /// behind a Mutex (spec/ownership.md §10).

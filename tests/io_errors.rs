@@ -112,6 +112,34 @@ fn a_read_of_a_file_that_fails() {
     check(&dir, (&want, &format!("panic: RuntimeError: Resource temporarily unavailable (os error {})\n", AGAIN), false), |_| ());
 }
 
+/// `File.read_bytes` and `File.write_bytes` that fail (tests/data/io/
+/// bytes_fail.pat): the error of a read is `read`'s, and what was read before
+/// it stays for the next call, whichever it is, more than the buffer holds
+/// too; a closed file and a taken one panic.
+#[test]
+#[cfg_attr(windows, ignore = "std.process's pipes and descriptors: not supported on Windows yet")]
+fn bytes_of_a_file_that_fail() {
+    let dir = Dir::new("bytes", &data("bytes_fail.pat"));
+    let refused = "DIR DIR DIR\nBAD Ok(none) BAD Ok(none)\ntrue Ok([107, 101, 112, 116])\n"
+        .replace("DIR", "Err(IoError(\"Is a directory (os error 21)\"))")
+        .replace("BAD", "Err(IoError(\"Bad file descriptor (os error 9)\"))");
+    let piped = "AGAIN Ok(one) AGAIN\nOk([116, 119, 111]) AGAIN\nAGAIN\nAGAIN\n119999 48 56 AGAIN Some(9end) AGAIN\nOk([111, 102, 32, 105, 116, 33]) Ok([]) Ok([])\n"
+        .replace("AGAIN", &format!("Err(IoError(\"Resource temporarily unavailable (os error {})\"))", AGAIN));
+    let (closed, taken) = ("panic: RuntimeError: file is closed\n", "panic: RuntimeError: the file was taken (`take`)\n");
+    for (case, out, err) in [
+        ("refused", refused.as_str(), ""),
+        ("piped", piped.as_str(), ""),
+        ("closed read", "", closed),
+        ("closed write", "", closed),
+        ("taken read", "[97]\n[10]\n", taken),
+        ("taken write", "[a\nb\nc\n]\n", taken),
+    ] {
+        check(&dir, (out, err, err.is_empty()), |c| {
+            c.arg(case);
+        });
+    }
+}
+
 /// The readers of std over a path whose reads fail (read_file, read_bytes,
 /// read_head, a File, read_csv, gz_open, bgzf_open, line_reader,
 /// csv_reader), and a child's output.
@@ -187,7 +215,7 @@ fn no_growth(c: &Command) -> Command {
 #[cfg(unix)]
 fn nothing_written(path: &str, why: &str) -> String {
     let compressed = |mode: &str| format!("{} IoError(\"write: {}\")\ntrue false Ok(none)\n", mode, why);
-    format!("with IoError(\"write: {}\")\nwrite, close true false Ok(none)\n", why)
+    format!("with IoError(\"write: {}\")\nwrite, close true false Ok(none)\n{}", why, "bytes true true\n".repeat(4))
         + &["write_file", "write_bytes", "write_csv"].map(|w| format!("{} Err(IoError(\"write {}: {}\"))\n", w, path, why)).concat()
         + &compressed("w")
         + &compressed("bgzf")

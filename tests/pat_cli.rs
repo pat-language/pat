@@ -9095,6 +9095,86 @@ fn a_file_is_taken_out_in_every_mode() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// `File.read_bytes` and `File.write_bytes` on files, in every mode and on
+/// wasm (tests/data/io/file_bytes.pat): every byte as it is, in turn with
+/// `read_line`, `next`, `read`, `lines` and `write`, across the buffer's
+/// ends, to the end of the file and past it.
+#[test]
+fn a_files_bytes_in_every_mode() {
+    let dir = std::env::temp_dir().join(format!("pat_cli_file_bytes_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::copy(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/io/file_bytes.pat"), dir.join("t.pat")).unwrap();
+    let mut runs = every_mode_commands(&dir, "t.pat");
+    let wasm_ok = Command::new("wasmtime").arg("--version").output().is_ok_and(|o| o.status.success())
+        && Command::new(env!("CARGO_BIN_EXE_patc")).args(["t.pat", "-o", "t.wasm", "--target", "wasm"]).current_dir(&dir).output().unwrap().status.success();
+    if wasm_ok {
+        let mut c = Command::new("wasmtime");
+        c.args(["run", "--dir=.", "t.wasm"]).current_dir(&dir);
+        runs.push(("wasm".to_string(), c));
+    }
+    let small = "Ok(none) Ok(none)\nOk(none) Ok(none) Ok(none)\nname é [0, 255] [13] [10] Some(a)\n[98] \né []\n\
+        [110, 97, 109, 101, 32, 195] [\u{fffd}, \0\u{fffd}, a, b, é] []\n[] [] [] \n";
+    for (mode, mut c) in runs {
+        let (size, all) = if mode.contains("--interp") {
+            ("1", "163789 true\n3609 reads, then 245 bytes\n62 reads, then 245 bytes\n3 reads, then 245 bytes\n7 reads, then 0 bytes\ntrue\n")
+        } else {
+            ("8", "1309056 true\n29453 reads, then 245 bytes\n475 reads, then 245 bytes\n40 reads, then 245 bytes\n31 reads, then 245 bytes\ntrue\n")
+        };
+        let o = c.arg(size).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&o.stdout), format!("{}{}", small, all), "{}: {}", mode, String::from_utf8_lossy(&o.stderr));
+        assert!(o.status.success(), "{}", mode);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The same on pipes, in every mode (tests/data/process/bytes.pat): a child's
+/// streams both ways, the two ends of `pipe()`, and standard input whose
+/// bytes come slowly: a call waits until it has them all.
+#[test]
+#[cfg_attr(windows, ignore = "child processes: not supported on Windows yet")]
+fn a_pipes_bytes_in_every_mode() {
+    use std::io::Write;
+    use std::process::Stdio;
+    let dir = std::env::temp_dir().join(format!("pat_cli_pipe_bytes_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::copy(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/process/bytes.pat"), dir.join("t.pat")).unwrap();
+    for (mode, mut c) in every_mode_commands(&dir, "t.pat") {
+        // (the interpreter's tasks take turns: the pipes hold what the first
+        // one writes)
+        let times = if mode.contains("--interp") { 15 } else { 100 };
+        let mut p = c.arg(times.to_string()).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+        let mut to = p.stdin.take().unwrap();
+        for part in [&b"one\na"[..], b"b\0\xff cd\nx", b"y\nend\xfe"] {
+            to.write_all(part).unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(200));
+        }
+        drop(to);
+        let o = p.wait_with_output().unwrap();
+        let want = format!(
+            "({}, {}) {} 0\nhead [97, 98, 99, 255, 0] Some(d) [108, 97, 115, 116]\n[254] [33] [] 0\n[1, 10] two [128] []\n\
+             one [97, 98, 0, 255]  cd [120] Some(y)\n[101, 110, 100, 254] []\n",
+            times * 3004,
+            times * 376434,
+            times * 376434
+        );
+        assert_eq!(String::from_utf8_lossy(&o.stdout), want, "{}: {}", mode, String::from_utf8_lossy(&o.stderr));
+        assert!(o.status.success(), "{}", mode);
+    }
+    // tasks that read standard input together: each byte goes to one
+    let together = "\"\"\"Together.\"\"\"\n\ndef sums(k: int) -> int:\n    \"\"\"Bytes to the end.\n\n    k: how many a call.\n    returns: their sum.\n    \"\"\"\n    var all = 0\n    while true:\n        var b = stdin().read_bytes(k).unwrap()\n        for x in b:\n            all += int(x)\n        if len(b) < k:\n            return all\n\ndef main():\n    \"\"\"Run.\"\"\"\n    var ts = [spawn sums(k) for k in [1, 100, 5000, 70000]]\n    var all = 0\n    for t in move ts:\n        all += t.join()\n    print(all)\n";
+    std::fs::write(dir.join("s.pat"), together).unwrap();
+    let bytes: Vec<u8> = (0..400_000u32).map(|i| (i * 7 % 251) as u8).collect();
+    std::fs::write(dir.join("in"), &bytes).unwrap();
+    let want = format!("{}\n", bytes.iter().map(|&b| b as u64).sum::<u64>());
+    for (mode, mut c) in every_mode_commands(&dir, "s.pat") {
+        let o = c.env("PAT_THREADS", "4").stdin(std::fs::File::open(dir.join("in")).unwrap()).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&o.stdout), want, "{}: {}", mode, String::from_utf8_lossy(&o.stderr));
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// `start_process` with files as stdin, stdout and stderr, in every mode
 /// (tests/data/process/files.pat): what this process and its children write
 /// to one file keeps its order, a child reads on where this process stopped,

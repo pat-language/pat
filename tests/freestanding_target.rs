@@ -2430,6 +2430,54 @@ fn the_files_of_edios_answer_as_the_hosts() {
     }
 }
 
+/// `File.read_bytes` and `File.write_bytes` give what they give on the host
+/// (tests/data/io/file_bytes.pat; bytes.pat of tests/data/process, on pipes),
+/// however few bytes a call of the system moves; what was read before a read
+/// that fails stays for the next call. The address sanitizer finds nothing.
+#[test]
+#[cfg_attr(windows, ignore = "the system under these programs (tests/data/freestanding_sections.c) is POSIX's")]
+fn the_bytes_of_edios_files_are_the_hosts() {
+    let (dir, pipes, checked) = (Dir::new("edios_bytes"), Dir::new("edios_pipe_bytes"), Dir::new("edios_bytes_checked"));
+    let src = |name: &str| std::fs::read_to_string(root().join("tests/data").join(name)).unwrap();
+    let here = dir.0.join("here");
+    let run = |bin: &Path, args: &[&str], settings: &[(&str, &str)], input: &[u8]| {
+        let _ = std::fs::remove_dir_all(&here);
+        std::fs::create_dir_all(&here).unwrap();
+        let mut c = Command::new("perl");
+        c.args(["-e", "alarm 60; exec @ARGV"]).arg(bin).args(args).current_dir(&here);
+        answer(c.envs([("CHILDREN", "real"), ("CLOCK", "real"), ("ASAN_OPTIONS", "detect_leaks=0")]).envs(settings.iter().copied()), input)
+    };
+    let (files, streams, input) = (src("io/file_bytes.pat"), src("process/bytes.pat"), &b"one\nab\0\xff cd\nxy\nend\xfe"[..]);
+    let (edios, on_pipes) = (for_the_host(&dir.0, &files), for_the_host(&pipes.0, &streams));
+    let want = run(&on_the_host(&dir.0, &dir.0.join("p.pat")), &["1"], &[], b"");
+    let want_on_pipes = run(&on_the_host(&pipes.0, &pipes.0.join("p.pat")), &["100"], &[], input);
+    assert_eq!((want.1.as_str(), want.2, want_on_pipes.1.as_str(), want_on_pipes.2), ("", Some(0), "", Some(0)));
+    for (reads, writes) in [("1000000", "1000000"), ("7", "4095"), ("4095", "7")] {
+        let settings = [("READ_MOST", reads), ("WRITE_MOST", writes)];
+        assert_eq!(run(&edios, &["1"], &settings, b""), want, "{} a read, {} a write", reads, writes);
+        assert_eq!(run(&on_pipes, &["100"], &settings, input), want_on_pipes, "{} a read, {} a write", reads, writes);
+    }
+    // a read that fails, whichever of the eight it is, loses nothing
+    let fails = main_of(
+        "from std.fs import read_bytes",
+        "write_file(\"f\", \"a\" * 11000 + \"\\n\" + \"b\" * 9000).unwrap()\nvar f = open(\"f\").unwrap()\nvar all: list[uint8] = []\nwhile true:\n    match f.read_bytes(9000 if len(all) == 0 else 4000):\n        case Ok(b):\n            if len(b) == 0:\n                break\n            all.extend(b)\n        case Err(e):\n            print(e.message())\nprint(all == read_bytes(\"f\").unwrap())",
+    );
+    let says = ("Input/output error (os error 5)\ntrue\n".to_string(), String::new(), Some(0));
+    let failing = |bin: &Path| {
+        for at in ["1", "2", "3", "4", "5", "6", "7", "8"] {
+            assert_eq!(run(bin, &[], &[("READ_MOST", "3000"), ("READ_FAILS_AT", at)], b""), says, "the read {}", at);
+        }
+    };
+    failing(&for_the_host(&dir.0, &fails));
+    let body = "var f = open(\"f\", \"w\").unwrap()\nprint(f.write_bytes([uint8(1)] * 9000), f.write_bytes([uint8(2)]), f.close(), f.close())";
+    let full = "Err(IoError(\"write: No space left on device (os error 28)\"))";
+    assert_eq!(run(&for_the_host(&dir.0, &main_of("", body)), &[], &[("DISK", "5000")], b""), (format!("{full} Ok(none) {full} Ok(none)\n"), String::new(), Some(0)));
+    let Some(flags) = sanitized(&checked.0) else { return };
+    failing(&built_for_the_host(&checked.0, &fails, &[], flags));
+    assert_eq!(run(&built_for_the_host(&checked.0, &files, &[], flags), &["1"], &[("READ_MOST", "4095")], b""), want, "with the sanitizer");
+    assert_eq!(run(&built_for_the_host(&checked.0, &streams, &[], flags), &["20"], &[("READ_MOST", "7")], input).0.split_once('\n').unwrap().1, want_on_pipes.0.split_once('\n').unwrap().1, "with the sanitizer");
+}
+
 /// What a file holds is sent a page at a time, and before anything else
 /// the program asks of the system: another file, a program, its end,
 /// whichever end it is.
