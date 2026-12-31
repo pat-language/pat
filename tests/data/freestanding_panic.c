@@ -1,6 +1,13 @@
 /* A panic of the core without an operating system, on this machine: its
  * text is whole up to 1023 bytes, and it asks for no memory
  * (tests/freestanding_target.rs). */
+#ifdef _WIN32
+/* (the start of a program asks for memory for its arguments there) */
+#define malloc core_malloc
+#define calloc core_calloc
+#define realloc core_realloc
+#define free core_free
+#endif
 #include "../../runtime/c/core.c"
 
 int printf(const char *f, ...);

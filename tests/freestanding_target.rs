@@ -375,6 +375,8 @@ fn an_output_the_target_does_not_write_is_refused() {
 #[test]
 fn the_support_functions_answer_as_the_hosts() {
     let dir = Dir::new("libc");
+    // (the C library's functions that the runtime has there)
+    let as_the_runtime: &[&str] = if cfg!(windows) { &["-D__USE_MINGW_ANSI_STDIO=1"] } else { &[] };
     for soft in [&[][..], &["-DPAT_SOFT_FLOAT_FUNCTIONS"]] {
         let (obj, bin) = (dir.0.join("support.o"), dir.0.join("compare"));
         run(freestanding_cc(&cc())
@@ -385,7 +387,7 @@ fn the_support_functions_answer_as_the_hosts() {
             .arg("-o")
             .arg(&obj));
         // -ffp-contract=off: the comparison's own products stay products
-        run(Command::new(cc()).args(["-O1", "-fno-builtin", "-ffp-contract=off", "-w", "-DCASES=300000"]).arg(root().join("tests/data/freestanding_support.c")).arg(&obj).arg("-o").arg(&bin).arg("-lm"));
+        run(Command::new(cc()).args(["-O1", "-fno-builtin", "-ffp-contract=off", "-w", "-DCASES=300000"]).args(as_the_runtime).arg(root().join("tests/data/freestanding_support.c")).arg(&obj).arg("-o").arg(&bin).arg("-lm"));
         let text = run(&mut Command::new(&bin));
         let n: u64 = text.split(' ').next().unwrap().parse().unwrap();
         assert!(n > 5_000_000, "{}", text);
@@ -2962,6 +2964,7 @@ fn numbers_are_closed(trace: &str) -> usize {
 /// however long a connection takes, and when another program takes one first.
 /// Each number is closed once. The address sanitizer finds nothing.
 #[test]
+#[cfg_attr(windows, ignore = "the system under these programs (tests/data/freestanding_sections.c) is POSIX's")]
 fn the_connections_of_edios_answer_as_the_hosts() {
     let dir = Dir::new("edios_net");
     let file = root().join("tests/data/freestanding_net.pat");
@@ -3003,6 +3006,7 @@ fn the_connections_of_edios_answer_as_the_hosts() {
 /// A task whose bytes are always there, so that it never waits, leaves the
 /// others their turns.
 #[test]
+#[cfg_attr(windows, ignore = "the system under these programs (tests/data/freestanding_sections.c) is POSIX's")]
 fn a_connection_of_edios_stops_no_task() {
     let dir = Dir::new("edios_net_turns");
     let parts = "from std.future import sleep\nfrom std.net import connect, listen\nfrom std.sync import Atomic\n\n\
@@ -3018,6 +3022,7 @@ fn a_connection_of_edios_stops_no_task() {
 /// An error of the system is that of the call, with Linux's text and number;
 /// a connection that is not made is closed, one that fails is its owner's.
 #[test]
+#[cfg_attr(windows, ignore = "the system under these programs (tests/data/freestanding_sections.c) is POSIX's")]
 fn an_error_of_a_connection_of_edios_is_told() {
     let dir = Dir::new("edios_net_errors");
     let body = "l = listen(\"127.0.0.1\", 0)?\nprint(block_on(says(l)))\nprint(block_on(says(l)))\nmatch listen(\"no..name\", 1):\n    case Ok(_):\n        print(\"listens\")\n    case Err(e):\n        print(e.message())";
@@ -3084,6 +3089,7 @@ fn the_sockets_names_are_a_programs_own() {
 /// file, forty requests side by side, tasks; however few bytes a call moves.
 /// Each number is closed once. The address sanitizer finds nothing.
 #[test]
+#[cfg_attr(windows, ignore = "the system under these programs (tests/data/freestanding_sections.c) is POSIX's")]
 fn the_http_client_of_edios_answers_as_the_hosts() {
     let dir = Dir::new("edios_http");
     let file = root().join("tests/data/freestanding_http.pat");
@@ -3134,6 +3140,7 @@ fn the_http_client_of_edios_answers_as_the_hosts() {
 /// the program's own and a redirect's; and an error of the system is that of
 /// the request, a connection that is not made in time among them.
 #[test]
+#[cfg_attr(windows, ignore = "the system under these programs (tests/data/freestanding_sections.c) is POSIX's")]
 fn what_an_http_client_of_edios_cannot_do_is_told() {
     let dir = Dir::new("edios_http_errors");
     let parts = "from std.fs import exists\nfrom std.http import http_get, http_request\nfrom std.net import listen\n\n\

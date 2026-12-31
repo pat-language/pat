@@ -57,6 +57,13 @@ static double host_fma(double x, double y, double z) {
 #endif
     return r;
 }
+static float host_fmaf(float x, float y, float z) {
+    float r = fmaf(x, y, z);
+#ifdef _WIN32
+    if (r == 0 && z == 0 && x != 0 && y != 0) r = copysignf(r, copysignf(1, x) * copysignf(1, y));
+#endif
+    return r;
+}
 static int same(double a, double b) { return bits(a) == bits(b) || (isnan(a) && isnan(b)); }
 
 static const double special[] = {0.0, -0.0, 0.5, -0.5, 1.5, 2.5, 0.125, 9.5, 99.5, 999.5, 1e22, 1e23, 1e308, -1e308, DBL_MAX, DBL_MIN,
@@ -159,7 +166,7 @@ static void functions(double x) {
     a = host_fma(x, y, z), b = my_fma(x, y, z);
     CHECK(same(a, b), "fma %a %a %a: %a, not %a", x, y, z, b, a);
     float u = (float)x, v = (float)y, w = (float)z;
-    a = fmaf(u, v, w), b = my_fmaf(u, v, w);
+    a = host_fmaf(u, v, w), b = my_fmaf(u, v, w);
     CHECK(same(a, b), "fmaf %a %a %a: %a, not %a", u, v, w, b, a);
     a = sqrtf(u), b = my_sqrtf(u);
     CHECK(same(a, b), "sqrtf %a: %a, not %a", u, b, a);
@@ -183,6 +190,11 @@ static void bytes_and_text(void) {
      * support.c, C17's as the runtime's own calls, does not */
     if ((base == 0 || base == 2) && strstr(t, "0b")) base = 10;
     long long a = strtoll(t, &p, base), b = my_strtoll(t, &q, base);
+#ifdef _WIN32
+    /* `0x` with no digit after it is the 0 before an x (C17); Windows reads
+     * nothing there */
+    if (p == t && q > t && q[-1] == '0' && (*q == 'x' || *q == 'X')) p = q;
+#endif
     CHECK(a == b && p == q, "strtoll `%s` in base %d: %lld, not %lld", t, base, b, a);
 
     char h[12], w[5];
