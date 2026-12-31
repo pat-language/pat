@@ -350,7 +350,8 @@ pub enum FileReader {
     Stdin,
     /// no stream (std.process): 2 for a child's started with `pipes =
     /// false`, 3 for one that a file was given for, 4 for a file that is
-    /// not given, as `__file_none` of runtime/std/fs.pat
+    /// not given, 5 for one that `take` left, as `__file_none` of
+    /// runtime/std/fs.pat
     NoPipe(i64),
 }
 

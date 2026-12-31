@@ -511,6 +511,8 @@ pub(crate) fn builtin_method_n(vt: &Type, name: &str, arity: Option<usize>) -> O
             "__next_raw" => Some(sig(vec![], Type::Option(Box::new(Type::Str)))),
             // the descriptor under the file (`poll`, a child's `pass_fds`)
             "fileno" => Some(sig(vec![], Type::Int)),
+            // the open file moved out, this one left without a stream
+            "take" => Some(mut_sig(vec![], Type::Class("File".into(), vec![]))),
             // `close`, and whether a flush of every stream wrote its text
             // (std.process)
             "close" | "__flushed" => Some(sig(vec![], Type::Result(Box::new(Type::None), Box::new(Type::Error("IoError".into()))))),

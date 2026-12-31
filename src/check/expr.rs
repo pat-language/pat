@@ -784,7 +784,7 @@ impl Checker {
                         // work that runs on the pool may only use Send values
                         if name == "spawn_blocking" {
                             if let Some(a) = args.first() {
-                                self.check_send_captures(a, "spawned work", expr.span)?;
+                                self.check_send_captures(a, "spawned work", false, expr.span)?;
                             }
                         }
                         if name == "par_map" {
@@ -817,7 +817,7 @@ impl Checker {
                                 }
                             }
                             if let Some(f) = args.get(1) {
-                                self.check_send_captures(f, "a par_map worker", expr.span)?;
+                                self.check_send_captures(f, "a par_map worker", false, expr.span)?;
                             }
                         }
                         // trait bounds on the type params, checked against
@@ -958,7 +958,7 @@ impl Checker {
                 let t = self.check_expr(e);
                 self.in_spawn = saved;
                 // the work runs on another thread: only Send captures
-                self.check_send_captures(e, "spawned work", expr.span)?;
+                self.check_send_captures(e, "spawned work", true, expr.span)?;
                 Ok(Type::Task(Box::new(t?)))
             }
             HirExprKind::Propagate { expr: e } => {

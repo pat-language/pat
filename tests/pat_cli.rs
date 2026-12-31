@@ -9000,6 +9000,33 @@ fn a_child_reads_what_was_written_before_it_in_every_mode() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// `File.take` in every mode (tests/data/process/take.pat): a task has one
+/// stream of a child and the program the other, a file goes on where it was,
+/// read or written, standard input too, and the File left can only be closed.
+#[test]
+fn a_file_is_taken_out_in_every_mode() {
+    let dir = std::env::temp_dir().join(format!("pat_cli_take_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::copy(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/process/take.pat"), dir.join("t.pat")).unwrap();
+    std::fs::write(dir.join("in.txt"), "x\ny\n").unwrap();
+    let want = "500 0\n500 true 0\na\nstart_process: stdin is a closed file\n[b\nc\n] true\none two\n[x, y]\n";
+    for (mode, mut c) in every_mode_commands(&dir, "t.pat") {
+        let o = c.stdin(std::fs::File::open(dir.join("in.txt")).unwrap()).output().unwrap();
+        let err = String::from_utf8_lossy(&o.stderr);
+        assert_eq!(String::from_utf8_lossy(&o.stdout), want, "{}: {}", mode, err);
+        assert!(!o.status.success() && err.contains("panic: RuntimeError: file is closed"), "{}: {}", mode, err);
+    }
+    let left = "\"\"\"Left.\"\"\"\n\ndef main() throws IoError:\n    \"\"\"Run.\n\n    throws IoError: no.\n    \"\"\"\n    var f = open(\"in.txt\")?\n    var g = f.take()\n    print(g.read_line()?)\n    flush()\n    f.read_line()?\n";
+    std::fs::write(dir.join("left.pat"), left).unwrap();
+    for (mode, mut c) in every_mode_commands(&dir, "left.pat") {
+        let o = c.output().unwrap();
+        let err = String::from_utf8_lossy(&o.stderr);
+        assert!(o.stdout == b"x\n" && err.contains("panic: RuntimeError: the file was taken (`take`)"), "{}: {}", mode, err);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// `start_process` with files as stdin, stdout and stderr, in every mode
 /// (tests/data/process/files.pat): what this process and its children write
 /// to one file keeps its order, a child reads on where this process stopped,

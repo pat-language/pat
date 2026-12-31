@@ -267,6 +267,7 @@ impl Interp {
                     "close" => native(m_file_close),
                     "__flushed" => native(m_file_flushed),
                     "fileno" => native(m_file_fileno),
+                    "take" => native(m_file_take),
                     _ => None,
                 },
                 NativeVal::Arc(_) => match name {

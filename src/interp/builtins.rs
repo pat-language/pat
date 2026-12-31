@@ -746,6 +746,7 @@ pub(crate) fn bi_file_number(_interp: &mut Interp, args: Vec<Value>) -> InterpRe
     Ok(Value::Int(match cell.borrow().as_ref() {
         None => -2,
         Some(FileReader::NoPipe(4)) => -1,
+        Some(FileReader::NoPipe(5)) => -2,
         Some(FileReader::NoPipe(_)) => -5,
         Some(file) => {
             let fd = file.descriptor();
@@ -2547,6 +2548,7 @@ fn with_file(recv: &Value, f: impl FnOnce(&mut FileReader) -> InterpResult<Value
     let NativeVal::File(cell) = n.as_ref() else { unreachable!() };
     match cell.borrow_mut().as_mut() {
         Some(FileReader::NoPipe(3)) => Err(Signal::Panic(exception("RuntimeError", "the process has no pipe here (start_process was given a file)"))),
+        Some(FileReader::NoPipe(5)) => Err(Signal::Panic(exception("RuntimeError", "the file was taken (`take`)"))),
         Some(FileReader::NoPipe(_)) => Err(Signal::Panic(exception("RuntimeError", "the process has no pipes (it was started with pipes = false)"))),
         Some(file) => f(file),
         None => Err(Signal::Panic(exception("RuntimeError", "file is closed"))),
@@ -2715,6 +2717,14 @@ pub(crate) fn m_file_fileno(_i: &mut Interp, _recv: Value, _args: Vec<Value>) ->
 #[cfg(unix)]
 pub(crate) fn m_file_fileno(_i: &mut Interp, recv: Value, _args: Vec<Value>) -> InterpResult<Value> {
     with_file(&recv, |f| Ok(Value::Int(f.descriptor() as i64)))
+}
+
+/// `f.take()`: the open file, moved out of `f`
+pub(crate) fn m_file_take(_i: &mut Interp, recv: Value, _args: Vec<Value>) -> InterpResult<Value> {
+    with_file(&recv, |f| {
+        let taken = std::mem::replace(f, FileReader::NoPipe(5));
+        Ok(Value::Native(Rc::new(NativeVal::File(RefCell::new(Some(taken))))))
+    })
 }
 
 /// `f.close()`: the file closes (a second close does nothing). A write

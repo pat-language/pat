@@ -658,7 +658,9 @@ written uses `with`, or `f.close()?`.
   fields / payloads are. A value that is `Send` but not `Sync` goes to
   one task by `move`, or is shared as `Arc[Mutex[T]]`: an
   `Arc[Mutex[File]]` is a log that several tasks write, each holding the
-  lock for what it keeps together. `stdin()` is called by each task that
+  lock for what it keeps together. `spawn f(s.out.take())` takes the
+  `File` out of a field as it spawns: the task has it alone, and `s`
+  stays with the spawner (std.fs). `stdin()` is called by each task that
   reads standard input (stdlib.md).
 - A class decorated `@send` is `Send` and `Sync` when its other fields are: its
   `ptr[T]` fields cross threads with it. The decorator states that what

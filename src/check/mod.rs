@@ -3039,7 +3039,8 @@ impl Checker {
 
     /// Spawned work (`spawn`, `spawn_blocking`, `par_map`) may only use
     /// Send values: every enclosing name the expression reads is checked.
-    pub(crate) fn check_send_captures(&mut self, e: &HirExpr, what: &str, span: Span) -> CResult<()> {
+    /// `at_spawn`: `e` is a call whose arguments this thread evaluates.
+    pub(crate) fn check_send_captures(&mut self, e: &HirExpr, what: &str, at_spawn: bool, span: Span) -> CResult<()> {
         self.check_spawn_globals(e, what, span)?;
         let names = borrow::lambda_captures(e, &[], &|n| self.lookup_type(n).is_some());
         // a name the work only moves (`move g`) is the task's alone; any
@@ -3047,6 +3048,19 @@ impl Checker {
         // it reads (`m.db` leaves the rest of `m` to this thread)
         let mut read: Vec<(String, String, Type)> = Vec::new();
         let mut roots: HashSet<*const HirExpr> = HashSet::new();
+        // (`spawn reads(p.stdout.take())`: this thread takes the file out as
+        // it spawns, and the task has it alone)
+        if let HirExprKind::Call { args, keywords, .. } = &e.kind {
+            for a in args.iter().chain(keywords.iter().map(|(_, v)| v)).filter(|_| at_spawn) {
+                let HirExprKind::Call { func, .. } = &a.kind else { continue };
+                let HirExprKind::Attr { value, name } = &func.kind else { continue };
+                if let Some((root, _, Type::Class(c, _))) = self.field_place(value).filter(|_| name == "take") {
+                    if c == "File" {
+                        roots.insert(root as *const HirExpr);
+                    }
+                }
+            }
+        }
         crate::hir::walk_expr(e, &mut |x| {
             if let Some((root, place, t)) = self.field_place(x) {
                 if roots.insert(root as *const HirExpr) {
@@ -3073,10 +3087,11 @@ impl Checker {
                 for (_, place, t) in read.iter().filter(|(root, _, _)| *root == n) {
                     if !self.is_sync(t, &mut HashSet::new()) {
                         let shown = self.fmt(t);
+                        let give = if shown == "File" && place.contains('.') { format!("take it out for the work (`{}.take()`)", place) } else { format!("move it to the work (`move {}`)", place) };
                         return Err(self.err(
                             format!(
-                                "`{}` is not Sync ({}): {} would share it with this thread, and a shared borrow of it changes it — move it to the work (`move {}`), or share it as an Arc[Mutex[{}]]",
-                                place, shown, what, place, shown
+                                "`{}` is not Sync ({}): {} would share it with this thread, and a shared borrow of it changes it — {}, or share it as an Arc[Mutex[{}]]",
+                                place, shown, what, give, shown
                             ),
                             span,
                         ));

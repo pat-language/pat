@@ -1782,7 +1782,7 @@ fn built_for_the_host(dir: &Path, src: &str, more: &[&str], flags: &[&str]) -> P
     let objects = dir.join("objects");
     if !objects.exists() {
         std::fs::create_dir_all(&objects).unwrap();
-        run(freestanding_cc(&clang()).current_dir(&objects).args(["-Dstrerror=strerror_of_pat", "-Dsnprintf=snprintf_of_pat", "-Dmalloc=program_malloc", "-Dcalloc=program_calloc", "-Drealloc=program_realloc", "-c"]).args(flags).args(&sources));
+        run(freestanding_cc(&clang()).current_dir(&objects).args(["-Dstrerror=strerror_of_pat", "-Dsnprintf=snprintf_of_pat", "-Dfflush=fflush_of_pat", "-Dmalloc=program_malloc", "-Dcalloc=program_calloc", "-Drealloc=program_realloc", "-c"]).args(flags).args(&sources));
     }
     let objects = std::fs::read_dir(&objects).unwrap().map(|e| e.unwrap().path());
     run(Command::new(clang()).args(["-O1", "-w"]).args(flags).arg(root().join("tests/data/freestanding_sections.c")).args([dir.join("prog.o"), platform]).args(objects).arg("-o").arg(&bin).arg("-lm"));
@@ -2201,8 +2201,16 @@ fn the_pipes_of_edios_answer_as_the_hosts() {
             assert_eq!(got, want, "{:?}, {} a read, {} a write", args, reads, writes);
         }
     }
+    // a stream taken out for a task, a file taken half read or written
+    let taken = std::fs::read_to_string(root().join("tests/data/process/take.pat")).unwrap();
+    let edios = for_the_host(&dir.0, &taken);
+    let host = on_the_host(&dir.0, &dir.0.join("p.pat"));
+    let after = with_children(&host, &here, &[], &[]);
+    assert!(after.0.starts_with("500 0\n500 true 0\n") && after.0.ends_with("one two\n[, ]\n"), "{:?}", after);
+    assert_eq!(with_children(&edios, &here, &[], &[]), after);
     let checked = Dir::new("edios_children_asan");
     let Some(flags) = sanitized(&checked.0) else { return };
+    assert_eq!(with_children(&built_for_the_host(&checked.0, &taken, &[], flags), &here, &[], &[]), after, "with the sanitizer");
     let edios = built_for_the_host(&checked.0, &pipes_program(), &[], flags);
     for args in [&[][..], &["tasks"][..]] {
         assert_eq!(with_children(&edios, &here, args, &[]), want, "{:?}, with the sanitizer", args);

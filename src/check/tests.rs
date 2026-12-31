@@ -952,7 +952,8 @@ fn shared_work_must_be_sync() {
         ("    var i = stdin()\n    var t = spawn count(i)\n    print(t.join())\n", "`i` is not Sync (File)"),
         ("    var fs = [move f]\n    print(par_map(fs, lambda h: count(h)))\n", "elements are not Sync"),
         // a field shares itself, a method's work the whole
-        ("    var s = Sink(move f, [\"a\"])\n    var t = spawn count(s.out)\n    print(t.join())\n", "`s.out` is not Sync (File)"),
+        ("    var s = Sink(move f, [\"a\"])\n    var t = spawn count(s.out)\n    print(t.join())\n", "`s.out` is not Sync (File): spawned work would share it with this thread, and a shared borrow of it changes it — take it out for the work (`s.out.take()`), or share it as an Arc[Mutex[File]]"),
+        ("    var s = Sink(move f, [\"a\"])\n    var t = spawn_blocking(count(s.out.take()))\n    print(t.join())\n", "`s.out` is not Sync (File)"),
         ("    var s = [Sink(move f, [\"a\"])]\n    var t = spawn total(s[0].names)\n    print(t.join())\n", "`s` is not Sync (list[Sink])"),
     ] {
         let err = run(body).unwrap_err();
@@ -960,6 +961,7 @@ fn shared_work_must_be_sync() {
     }
     for body in [
         "    var t = spawn own_count(move f)\n    print(t.join())\n",
+        "    var s = Sink(move f, [\"a\"])\n    var t = spawn count(s.out.take())\n    print(total(s.names), t.join())\n",
         "    var a = Arc(Mutex(move f))\n    var t = spawn_blocking(count(a.lock().get()))\n    print(t.join())\n",
         "    var s = Sink(move f, [\"a\"])\n    var t = spawn total(s.names)\n    print(t.join(), par_map([1, 2], lambda x: x + total(s.names)))\n",
     ] {

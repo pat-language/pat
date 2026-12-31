@@ -73,7 +73,7 @@ class File:
     read buffer, its capacity, the first byte not yet read and the end
     of the bytes in it, the file descriptor, where the last line read
     starts, 1 for standard input's (`stdin()`: the reader
-    `read_line` reads too, kept for the program's life) and 2 to 4 for
+    `read_line` reads too, kept for the program's life) and 2 to 5 for
     a File without a stream (`__file_none`), and the errno of a read or
     a flush that failed, until it is reported.
 
@@ -236,6 +236,23 @@ class File:
             __let_go(d)
             return Err(IoError(("write: " if e > 0 else "close: ") + why))
 
+    def take(var self) -> File:
+        """The open file, moved out: what holds it may be of no other use to
+        the taker (`spawn reads(p.stdout.take())`). This File has no stream
+        from then on: an operation other than `close` panics.
+
+        returns: the file, where it was: what is read or written goes on.
+        """
+        unsafe:
+            var d: ptr[int] = ptr_at(self.__d)
+            __take(d)
+            __let_go(d)
+        var left = __file_none(5)
+        var at = left.__d
+        left.__d = self.__d
+        self.__d = at
+        return left
+
     @trait(Display)
     def fmt(self) -> str:
         """A file prints as the interpreter's native values do.
@@ -311,15 +328,16 @@ def __no_stream(d: ptr[int]) -> Never:
             panic("RuntimeError: the process has no pipes (it was started with pipes = false)")
         if d[7] == 3:
             panic("RuntimeError: the process has no pipe here (start_process was given a file)")
+        if d[7] == 5:
+            panic("RuntimeError: the file was taken (`take`)")
         panic("RuntimeError: file is closed")
 
 def __file_none(why: int) -> File:
-    """A File without a stream, for std.process: each operation but
-    `close` panics.
+    """A File without a stream: each operation but `close` panics.
 
     why: 2 for the stdin, stdout or stderr of a child started without
         pipes, 3 for one that a file was given for, 4 for a file that is
-        not given.
+        not given, 5 for one that `take` left.
     returns: the File.
     """
     unsafe:

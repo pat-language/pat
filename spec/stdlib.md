@@ -807,6 +807,13 @@ of std.net's certificates.
     `f.fileno()`), for a `poll` loop or a child's `pass_fds`; `0` for
     `stdin()`, and `fdopen(fd).fileno() == fd`. The `File` still owns
     it: closing the `File` closes it
+  - `take(var self) -> File` — the open file, moved out of what holds it,
+    with its place and what it had read or not written yet: `spawn
+    reads(p.stdout.take())` gives a task one stream of a child, and the
+    spawner keeps `p`. The `File` left behind can only be closed: another
+    operation panics with `RuntimeError: the file was taken (`take`)`
+  - a file goes to one task, or is shared behind a lock as an
+    `Arc[Mutex[File]]` ([Concurrency](ownership.md#10-concurrency))
   - reading or writing a closed file panics with `RuntimeError: file is
     closed` ([a fault](types.md#what-try-catches): a correct program does not use a file it closed)
 - `read_file(path: str) -> Result[str, IoError]` — a file's text: bytes
@@ -1876,7 +1883,8 @@ runtime's C functions).
   - `poll(self) -> Option[int]` — its exit status once it ended, None
     while it runs, without waiting (Python's `Popen.poll`); a child that
     writes more than a pipe holds (64 KiB) waits until its output is
-    read, so read it in a spawned task meanwhile
+    read, so read it in a spawned task meanwhile: `spawn
+    reads(p.stdout.take())` gives the task that stream, and `p` the rest
 - `run_process(argv: list[str], input: str = "", cwd: str = "", env:
   dict[str, str] = {}, pass_fds: list[int] = [], timeout: float = 0.0)
   -> Result[ProcessOutput, IoError]` — run to the end: `input` on its
