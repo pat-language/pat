@@ -1307,12 +1307,12 @@ static void gidtab_init(GidTab *T, char k, int64_t cap) {
 }
 
 static void gidtab_grow(GidTab *T) {
-    int64_t ncap = T->cap * 2;
+    int64_t ocap = T->cap, ncap = ocap * 2;
     uint64_t *nhk = (uint64_t *)calloc((size_t)ncap, 8);
     int64_t *ngv = (int64_t *)malloc((size_t)ncap * 8);
     Obj **nhs = T->hs ? (Obj **)calloc((size_t)ncap, sizeof(Obj *)) : NULL;
     if (!nhk || !ngv || (T->hs && !nhs)) pat_panic_msg("out of memory");
-    for (int64_t j = 0; j < T->cap; j++) {
+    for (int64_t j = 0; j < ocap; j++) {
         if (T->hk[j] == 0) continue;
         uint64_t key = T->hk[j];
         int64_t j2 = (int64_t)((key - 1) & (uint64_t)(ncap - 1));
@@ -1324,16 +1324,15 @@ static void gidtab_grow(GidTab *T) {
     free(T->hk); free(T->gv); if (T->hs) free(T->hs);
     T->hk = nhk; T->gv = ngv; T->hs = nhs;
     T->cap = ncap;
+    int counts = T->gc != NULL;
     T->lh = (uint64_t *)realloc(T->lh, (size_t)ncap * 8);
     if (T->ls) T->ls = (Obj **)realloc(T->ls, (size_t)ncap * sizeof(Obj *));
-    int64_t ocap = T->cap;
     T->lc = (int64_t *)realloc(T->lc, (size_t)ncap * 8);
+    if (counts) T->gc = (int64_t *)realloc(T->gc, (size_t)ncap * 8);
+    if (!T->lh || !T->lc || (T->hs && !T->ls) || (counts && !T->gc)) pat_panic_msg("out of memory");
+    /* a new gid's counts start at 0 */
     memset(T->lc + ocap, 0, (size_t)(ncap - ocap) * 8);
-    if (T->gc) {
-        T->gc = (int64_t *)realloc(T->gc, (size_t)ncap * 8);
-        memset(T->gc + ocap, 0, (size_t)(ncap - ocap) * 8);
-    }
-    if (!T->lh || !T->lc || (T->hs && !T->ls) || (T->gc && !T->gc)) pat_panic_msg("out of memory");
+    if (counts) memset(T->gc + ocap, 0, (size_t)(ncap - ocap) * 8);
 }
 
 /* the key hash for row i of key list K (k its storage kind) */

@@ -13134,6 +13134,45 @@ fn dataframe_verbs_as_pandas_in_every_mode() {
     }
 }
 
+/// `agg` over keys that come after the rows its estimate reads
+/// (tests/data/dataframe/late_keys.pat): the table of groups of each part of
+/// the frame grows, and the counts of its new places start at 0. In the modes
+/// that use the C kernels, one build with the address sanitizer where the C
+/// compiler has it (its new memory is not zeros).
+#[test]
+fn dataframe_groups_that_come_late_in_every_compiled_mode() {
+    let dir = std::env::temp_dir().join(format!("pat_cli_df_late_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::copy(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/dataframe/late_keys.pat"), dir.join("t.pat")).unwrap();
+    std::fs::write(dir.join("probe.c"), "int main(void) { return 0; }\n").unwrap();
+    let san = Command::new("cc").args(["-fsanitize=address", "probe.c", "-o", "probe"]).current_dir(&dir).output().is_ok_and(|o| o.status.success())
+        && Command::new(dir.join("probe")).output().is_ok_and(|o| o.status.success());
+    let mut runs = vec![("jit", Command::new(env!("CARGO_BIN_EXE_pat")))];
+    runs[0].1.args(["run", "t.pat"]);
+    for (mode, there) in [("dev", true), ("release", true), ("sanitizer", san)] {
+        if !there {
+            continue;
+        }
+        let mut c = Command::new(env!("CARGO_BIN_EXE_patc"));
+        c.args(["t.pat", "-o", mode]).current_dir(&dir);
+        match mode {
+            "release" => c.arg("--release"),
+            "sanitizer" => c.env("PAT_CFLAGS", "-fsanitize=address -g"),
+            _ => &mut c,
+        };
+        let st = c.output().unwrap();
+        assert!(st.status.success(), "{}: {}", mode, String::from_utf8_lossy(&st.stderr));
+        runs.push((mode, Command::new(dir.join(mode))));
+    }
+    for (mode, mut c) in runs {
+        let out = c.current_dir(&dir).envs([("ASAN_OPTIONS", "detect_leaks=0"), ("MALLOC_PERTURB_", "165")]).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "int 300 300\nfloat 300 300\nstr 300 300\n", "{}: {}", mode, String::from_utf8_lossy(&out.stderr));
+        assert!(out.status.success(), "{}", mode);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// std.dataframe's errors (tests/data/dataframe/faults.pat): every verb
 /// refuses a frame whose columns and height disagree with one ValueError
 /// naming the column, `columns()` panics with its text; a join kind, sort
