@@ -352,10 +352,10 @@ sqrt` is allowed and redundant); a program's own definition of the name
   buffer `read_line` reads, so the two mix; its `close()` closes
   standard input, and dropping it does not. Several tasks may read it at
   once, by `read_line` or through a `stdin()` each: a line goes whole to
-  one of them, what `lines()` or `read()` takes to the task that called
-  it, and each task finds the end. While one waits for a line, the other
-  tasks that read standard input wait for it, and the rest of the program
-  goes on. A read that fails is
+  one of them, what `lines()`, `read()` or `read_bytes(n)` takes to the
+  task that called it, and each task finds the end. While one waits for a
+  line, the other tasks that read standard input wait for it, and the rest
+  of the program goes on. A read that fails is
   `read_line`'s `Err` (`read stdin: Input/output error (os error 5)`) and
   a panic in the loop, as [a `File`'s](#stdfs)
 - `exit(code: int) -> Never` — end the program at once with that exit status,
@@ -740,16 +740,16 @@ output and standard input among them), std.gzip and std.bgzf (`Tabix.fetch`
 too), `csv_reader`, std.net, std.pty, `list_dir`'s names, `realpath`,
 `getcwd`, `readlink`, and std.process's `env_var`. A string's text is therefore always
 well-formed UTF-8. `read_file` alone refuses such bytes with an
-`IoError`; `read_bytes` gives them as they are, and std.crypto's
-`decode_utf8_lossy` replaces them the same way.
+`IoError`; `read_bytes`, a `File`'s too, gives them as they are, and
+std.crypto's `decode_utf8_lossy` replaces them the same way.
 
 A failed operation's `IoError` names it, the path and the system's
 reason, as std.process words an errno: `read /etc/shadow: Permission
 denied (os error 13)`. The operations: `open`, `read` (`read_file`,
 `read_bytes`, `read_head`), `write` (`write_file`, `write_bytes`, a
-`File`'s `write`, without a path), `remove`, `mkdir`, `makedirs`,
-`rename a to b`, `list` (`list_dir`), `stat` (`stat`, `file_size`,
-`mtime`, `file_mode`), `lstat`, `realpath`, `chmod`, `readlink`,
+`File`'s `write` and `write_bytes`, without a path), `remove`, `mkdir`,
+`makedirs`, `rename a to b`, `list` (`list_dir`), `stat` (`stat`,
+`file_size`, `mtime`, `file_mode`), `lstat`, `realpath`, `chmod`, `readlink`,
 `remove_tree` (with the path that failed, inside the tree). The
 number is the system's (WASI's own on wasm).
 
@@ -777,6 +777,9 @@ of std.net's certificates.
     operation that meets it: the file's next `write`, or its `close`, says
     it, once, wherever the flush was made. The interpreter writes at once:
     the error is the `write`'s own
+  - `write_bytes(var self, b: list[uint8]) -> Result[none, IoError]` —
+    `write`, of bytes as they are: the same buffer, in order with the
+    texts, and the same errors at the same moments
   - `close(var self) -> Result[none, IoError]` — what the buffer holds is
     written and the file closed, even when it is an error (`write: ...`,
     or `close: ...` when the system fails the close itself). A second
@@ -784,6 +787,26 @@ of std.net's certificates.
   - closed at the end of a [`with`](ownership.md#6-with-raii), which raises
     `close`'s error, and on drop (RAII), which cannot say one
   - `read(var self) -> Result[str, IoError]` — the rest of the file
+  - `read_bytes(var self, n: int) -> Result[list[uint8], IoError]` — the
+    next `n` bytes as they are, fewer at the end of the file alone, `[]`
+    once there are none (Python's `read(n)` of a file open as `"rb"`): of
+    a pipe or a terminal it waits until it has the `n` bytes or the end.
+    An `n` of 0 or less reads one byte, as `Conn.read_bytes`, so that `[]`
+    is always the end; Python's `read(0)` gives nothing and its `read(-1)`
+    the rest. The list grows as the bytes come: `f.read_bytes(1 << 40)`
+    is the rest of the file. It reads on from where `read_line`, `next`,
+    `lines` and `read` stopped, and they from where it did: a header's
+    lines, then bytes, then lines again. A file of any size is copied in
+    constant memory:
+
+    ```
+    while true:
+        var b = f.read_bytes(65536)?
+        if len(b) == 0:
+            break
+        g.write_bytes(b)?
+    ```
+
   - a line ends at `\n` or `\r\n`, and `lines`, `next`, `read_line`
     (and `GzFile`'s) remove either, as Python's text mode does; a lone
     `\r` is a byte of the line
@@ -793,12 +816,12 @@ of std.net's certificates.
     newline, `None` at the end: a `File` is an iterator, and `for line
     in f` reads one line a pass (a file of any size in constant memory)
   - a read that fails (a disk that goes away, a descriptor open for
-    writing) is the `Err` of `read_line`, `lines` and `read`, the
-    system's reason alone (`Input/output error (os error 5)`), and a
-    panic in `for line in f` and a comprehension, which have no other way
-    to say it (`RuntimeError: Input/output error (os error 5)`). What was
-    read before it and not given yet, the start of a line included, stays
-    for the next call, which reads again. The same holds of standard
+    writing) is the `Err` of `read_line`, `lines`, `read` and
+    `read_bytes`, the system's reason alone (`Input/output error (os
+    error 5)`), and a panic in `for line in f` and a comprehension, which
+    have no other way to say it (`RuntimeError: Input/output error (os
+    error 5)`). What was read before it and not given yet, the start of a
+    line included, stays for the next call, which reads again. The same holds of standard
     input, of a child's output and of the readers over a file: std.gzip,
     std.bgzf, `csv_reader`, std.table, std.zip. A read that a signal
     interrupts goes on, and a terminal whose program has gone (a pty's

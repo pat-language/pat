@@ -1137,7 +1137,7 @@ defines the second:
 |---|---|---|
 | args | `argv()` | `args` |
 | stdin | `stdin()`, `read_line()` | `read` |
-| files | `open`, `read_file`, `write_file`, `exists`, `remove`; of std.fs `read_bytes`, `write_bytes`, `read_head`, `list_dir`, `is_dir`, `is_file`, `file_size`, `mtime`, `stat`, `mkdir`, `makedirs`, `rename` | `open`, `read`, `write`, `close`, `about`, `mkdir`, `remove`, `rename` |
+| files | `open` and the `File`'s methods but `fileno()`, `read_file`, `write_file`, `exists`, `remove`; of std.fs `read_bytes`, `write_bytes`, `read_head`, `list_dir`, `is_dir`, `is_file`, `file_size`, `mtime`, `stat`, `mkdir`, `makedirs`, `rename` | `open`, `read`, `write`, `close`, `about`, `mkdir`, `remove`, `rename` |
 | clock | `perf_counter()` | `clock` |
 | stacks | generators (`yield`) | `stack`, `unstack` |
 | tasks | `spawn`, `join()`, `par_map`, `async def`, `await`, `block_on`, `gather`, `sleep`, std.sync, std.future | `ready`, `clock`, `stack`, `unstack`, `write` |
@@ -1334,7 +1334,9 @@ They answer as on the other systems, their errors' texts included.
   said once: by the write that sent it, or else by the file's next `write`
   or its `close()`. The operation that caused the sending goes on.
 - **A read** fills a buffer of 4096 bytes, which grows with the longest
-  line. A file opened to be read has no page.
+  line. A file opened to be read has no page. `read_bytes(n)` asks again
+  until it has the `n` bytes or the end; from 4096 bytes on they go straight
+  to its list.
 - **A name that holds a NUL** is refused before the system is asked, as
   everywhere (spec/stdlib.md, "std.fs").
 - `File.fileno()`, and of std.fs `chmod`, `file_mode`, `is_link`, `lstat`,
@@ -1476,10 +1478,10 @@ the methods, the headers, redirects, the ways a body ends, `to_file`.
 - A `File` reads standard input into a buffer of its own: a read may end
   anywhere, in the middle of a line or of a character. The lines are those
   of the other systems.
-- A read that fails is the `Err` of `read_line()`, `lines()` and `read()`,
-  and a panic in `for line in stdin()`, which has no other way to say it
-  (`RuntimeError: Input/output error (os error 5)`), as on the other
-  systems. The next call reads again.
+- A read that fails is the `Err` of `read_line()`, `lines()`, `read()` and
+  `read_bytes(n)`, and a panic in `for line in stdin()`, which has no other
+  way to say it (`RuntimeError: Input/output error (os error 5)`), as on the
+  other systems. The next call reads again.
 - `flush()` has nothing to do: `print` hands its text over at once.
 - **`start_process` and `run_process`** are those of the other systems
   (spec/stdlib.md, "std.process"), but for `cwd`, `env`, `pass_fds` and

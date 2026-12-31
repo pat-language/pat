@@ -301,6 +301,11 @@ def main() throws IoError:
   `f.write(text)?`. The end of the block closes the file and raises the
   `IoError` of a text that could not be written; without a `with`, end
   with `f.close()?`.
+- Bytes: `f.read_bytes(n)?` gives the next `n` as a `list[uint8]`, fewer
+  at the end alone, `[]` once there are none; `f.write_bytes(b)?` writes
+  them. A loop on `f.read_bytes(65536)?` copies a file of any size in
+  constant memory, and both mix with the lines and texts of the same
+  file.
 
 ## Collections
 

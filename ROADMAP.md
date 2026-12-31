@@ -603,6 +603,13 @@ v0.1.0 and v0.3.0:
   all inputs; read_df on one thread is about 2 times slower than
   pandas' C engine.
 
+- **After v0.7.11**, for the next release:
+  - *Files*: `File.read_bytes(n)` and `File.write_bytes(b)`, the bytes as
+    they are, in turn with the lines and the texts: a file of any size is
+    copied, served or sent in constant memory. A read of 2 GiB or more at
+    once goes well on macOS, which `read_file` and `read_bytes(path)` of a
+    file that large need.
+
 - **v0.7.11** (2026-12-30, tag `v0.7.11`): programs without an operating
   system, effects checked by the compiler, files whose every failure is
   said, and stricter HTTP.
