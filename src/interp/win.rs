@@ -119,8 +119,6 @@ static RUNTIME: std::sync::OnceLock<fn(&CStr) -> usize> = std::sync::OnceLock::n
 /// The JIT's code runs against the C runtime whose functions `find` gives.
 pub fn use_runtime(find: fn(&CStr) -> usize) {
     let _ = RUNTIME.set(find);
-    // (its std.re is TRE, as the interpreter's)
-    sci::utf8_locale();
 }
 
 /// A C function's address for the JIT's code: the runtime's, else

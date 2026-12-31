@@ -334,49 +334,10 @@ fn utf8_locale() {
     });
 }
 
-/// TRE's characters on Windows are UTF-8 text's already
-/// (runtime/c/tre/chars.c); their classes are given to it here.
+/// TRE's characters on Windows are UTF-8 text's already, with classes of
+/// its own (runtime/c/tre/chars.c).
 #[cfg(windows)]
-pub(super) fn utf8_locale() {
-    extern "C" {
-        fn pat_tre_classes(is: extern "C" fn(u32, i32) -> c_int, other: extern "C" fn(u32, i32) -> u32);
-    }
-    static ONCE: std::sync::Once = std::sync::Once::new();
-    ONCE.call_once(|| unsafe { pat_tre_classes(tre_is_class, tre_other_case) });
-}
-
-/// Whether a character is in a class of POSIX, by its number in
-/// runtime/c/tre/chars.c, as a UTF-8 locale of macOS or Linux has them.
-#[cfg(windows)]
-extern "C" fn tre_is_class(c: u32, class: i32) -> c_int {
-    let Some(c) = char::from_u32(c) else { return 0 };
-    // (a no-break space is a graphic character to C)
-    let space = c.is_whitespace() && !matches!(c, '\u{85}' | '\u{a0}' | '\u{2007}' | '\u{202f}');
-    let printed = !c.is_control() && !matches!(c, '\u{2028}' | '\u{2029}');
-    let is = match class {
-        1 => c.is_alphanumeric(),
-        2 => c.is_alphabetic(),
-        3 => c == '\t' || (space && printed),
-        4 => !printed,
-        5 => c.is_ascii_digit(),
-        6 => printed && !space,
-        7 => c.is_lowercase(),
-        8 => printed,
-        9 => printed && !space && !c.is_alphanumeric(),
-        10 => space,
-        11 => c.is_uppercase(),
-        12 => c.is_ascii_hexdigit(),
-        _ => false,
-    };
-    is as c_int
-}
-
-#[cfg(windows)]
-extern "C" fn tre_other_case(c: u32, upper: i32) -> u32 {
-    let Some(ch) = char::from_u32(c) else { return c };
-    let one = |mut it: Box<dyn Iterator<Item = char>>| it.next().filter(|_| it.next().is_none());
-    one(if upper != 0 { Box::new(ch.to_uppercase()) } else { Box::new(ch.to_lowercase()) }).map_or(c, |o| o as u32)
-}
+fn utf8_locale() {}
 
 /// The first character class name of a pattern (`[:alpha:]` inside a
 /// bracket expression) that is not ASCII letters, at most 16: the C
@@ -1039,4 +1000,70 @@ pub(crate) fn table_builtin(name: &str) -> Option<NativeFn> {
         "gz_open" => bi_gz_open,
         _ => return None,
     })
+}
+
+#[cfg(test)]
+mod tre_tables {
+    /// The characters where a set starts, and those after its last: of
+    /// two neighbours of this list, the first is the start of a run.
+    fn edges(is: impl Fn(char) -> bool) -> Vec<u32> {
+        let mut out = Vec::new();
+        let mut inside = false;
+        for c in 0..=0x110000 {
+            let now = char::from_u32(c).is_some_and(&is);
+            if now != inside {
+                out.push(c);
+                inside = now;
+            }
+        }
+        out
+    }
+
+    /// The characters whose other case is one other character, as runs
+    /// (first, last, the step between two, what to add).
+    fn case_runs(other: impl Fn(char) -> Vec<char>) -> Vec<(u32, u32, u32, i64)> {
+        let mut out: Vec<(u32, u32, u32, i64)> = Vec::new();
+        for c in ('\0'..=char::MAX).filter(|&c| other(c).len() == 1 && other(c) != [c]) {
+            let (at, by) = (c as u32, other(c)[0] as i64 - c as i64);
+            match out.last_mut() {
+                Some(r) if r.3 == by && r.0 == r.1 && at - r.1 <= 2 => (r.1, r.2) = (at, at - r.1),
+                Some(r) if r.3 == by && at - r.1 == r.2 => r.1 = at,
+                _ => out.push((at, at, 1, by)),
+            }
+        }
+        out
+    }
+
+    /// runtime/c/tre/classes.h holds the classes of characters std.re has on
+    /// Windows, those a UTF-8 locale of macOS or Linux has: Rust's Unicode
+    /// tables written out for C. `PAT_WRITE_TABLES=1 cargo test tre_tables`
+    /// writes the file anew (after a Rust with a newer Unicode).
+    #[test]
+    fn the_classes_of_tre_are_the_unicode_tables() {
+        let space = |c: char| c.is_whitespace() && !matches!(c, '\u{85}' | '\u{a0}' | '\u{2007}' | '\u{202f}'); // (a no-break space is a graphic character to C)
+        let control = |c: char| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}');
+        let mut text = String::from("/* Classes of characters, written by the test of src/interp/sci.rs that reads\n * them (tre_tables): each a list of the places where the class begins and\n * ends, in order. */\n");
+        let sets = [("alnum", edges(char::is_alphanumeric)), ("alpha", edges(char::is_alphabetic)), ("cntrl", edges(control)), ("lower", edges(char::is_lowercase)), ("space", edges(space)), ("upper", edges(char::is_uppercase))];
+        for (name, edges) in &sets {
+            text.push_str(&format!("static const uint32_t {}[] = {{\n", name));
+            for line in edges.chunks(16) {
+                text.push_str(&format!("    {},\n", line.iter().map(|e| format!("0x{:x}", e)).collect::<Vec<_>>().join(", ")));
+            }
+            text.push_str("};\n");
+        }
+        text.push_str("\n/* The other case of a character: from the first of a run to its last, one in\n * `step`, by adding `by`. */\ntypedef struct {\n    uint32_t first, last, step;\n    int32_t by;\n} CaseRun;\n");
+        for (name, runs) in [("to_lower", case_runs(|c| c.to_lowercase().collect())), ("to_upper", case_runs(|c| c.to_uppercase().collect()))] {
+            text.push_str(&format!("static const CaseRun {}[] = {{\n", name));
+            for line in runs.chunks(4) {
+                text.push_str(&format!("    {},\n", line.iter().map(|(a, b, s, by)| format!("{{ 0x{:x}, 0x{:x}, {}, {} }}", a, b, s, by)).collect::<Vec<_>>().join(", ")));
+            }
+            text.push_str("};\n");
+        }
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("runtime/c/tre/classes.h");
+        if std::env::var_os("PAT_WRITE_TABLES").is_some() {
+            std::fs::write(&path, &text).unwrap();
+        }
+        let there = std::fs::read_to_string(&path).unwrap_or_default().replace("\r\n", "\n");
+        assert!(there == text, "{} is not what Rust's Unicode tables give", path.display());
+    }
 }

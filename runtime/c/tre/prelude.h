@@ -1,9 +1,8 @@
 /* What musl's TRE (runtime/vendor/tre) takes from its C library, on
- * Windows: included before each of its files (build.rs). Windows's
+ * Windows: included before each of its files (build.rs, src/codegen/mod.rs). Windows's
  * wchar_t and wint_t have 16 bits and its C library reads text in the
  * system's code page: a character has 32 bits here, text is UTF-8, and
- * the character classes are the interpreter's (src/interp/sci.rs,
- * `tre_is_class`). */
+ * the character classes are Unicode's (chars.c). */
 #ifndef PAT_TRE_PRELUDE_H
 #define PAT_TRE_PRELUDE_H
 

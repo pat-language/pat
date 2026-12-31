@@ -1,18 +1,9 @@
-/* The characters of musl's TRE on Windows (prelude.h): UTF-8 text, and the
- * classes by the function the interpreter gives (`pat_tre_classes`). */
+/* The characters of musl's TRE on Windows (prelude.h): UTF-8 text, with the
+ * classes and cases of Unicode (classes.h). */
 #include <stddef.h>
 #include <stdint.h>
 #include <string.h>
-
-/* whether c is in the class `class_id` of `names` */
-static int (*is_class)(uint32_t c, int32_t class_id);
-/* c in upper case, or in lower case */
-static uint32_t (*other_case)(uint32_t c, int32_t upper);
-
-void pat_tre_classes(int (*is)(uint32_t, int32_t), uint32_t (*other)(uint32_t, int32_t)) {
-    is_class = is;
-    other_case = other;
-}
+#include "classes.h"
 
 /* POSIX's classes, numbered from 1 */
 int pat_tre_class(const char *name) {
@@ -22,9 +13,50 @@ int pat_tre_class(const char *name) {
     return 0;
 }
 
-int pat_tre_is_class(uint32_t c, int class_id) { return class_id && is_class(c, class_id); }
+/* whether c is in a class: an odd number of its edges are at or before c */
+static int within(const uint32_t *edges, size_t n, uint32_t c) {
+    size_t lo = 0, hi = n;
+    while (lo < hi) {
+        size_t mid = (lo + hi) / 2;
+        if (edges[mid] <= c) lo = mid + 1;
+        else hi = mid;
+    }
+    return lo & 1;
+}
+#define IN(edges) within(edges, sizeof edges / sizeof edges[0], c)
 
-uint32_t pat_tre_other_case(uint32_t c, int upper) { return other_case(c, upper); }
+int pat_tre_is_class(uint32_t c, int class_id) {
+    if (c > 0x10FFFF || (c >= 0xD800 && c <= 0xDFFF)) return 0;
+    switch (class_id) {
+    case 1: return IN(alnum);
+    case 2: return IN(alpha);
+    case 3: return c == '\t' || (IN(space) && !IN(cntrl));
+    case 4: return IN(cntrl);
+    case 5: return c >= '0' && c <= '9';
+    case 6: return !IN(cntrl) && !IN(space);
+    case 7: return IN(lower);
+    case 8: return !IN(cntrl);
+    case 9: return !IN(cntrl) && !IN(space) && !IN(alnum);
+    case 10: return IN(space);
+    case 11: return IN(upper);
+    case 12: return (c >= '0' && c <= '9') || ((c | 32) >= 'a' && (c | 32) <= 'f');
+    }
+    return 0;
+}
+
+/* c in upper case, or in lower case, where that is one character */
+uint32_t pat_tre_other_case(uint32_t c, int upper) {
+    const CaseRun *runs = upper ? to_upper : to_lower;
+    size_t lo = 0, hi = upper ? sizeof to_upper / sizeof to_upper[0] : sizeof to_lower / sizeof to_lower[0];
+    while (lo < hi) {
+        size_t mid = (lo + hi) / 2;
+        const CaseRun *r = &runs[mid];
+        if (c > r->last) lo = mid + 1;
+        else if (c < r->first) hi = mid;
+        else return (c - r->first) % r->step ? c : c + (uint32_t)r->by;
+    }
+    return c;
+}
 
 /* mbtowc of UTF-8 text: the bytes of the character at s (at most n), 0 for
  * a NUL, -1 when they are not one. */
