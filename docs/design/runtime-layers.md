@@ -138,6 +138,18 @@ of a function of `process.pat` that knows none of them: `pat_proc_start` alone
 for `pipes = false`, else `pat_proc_open` and `pat_proc_start_piped`, which
 `platform.c` has too.
 
+The section `net` (`net.c`) has what `runtime/std/net.pat` calls: the
+`pat_sock_*` functions of `platform.c` for TCP, and the C library's own
+(`accept`, `recv`, `send`, `close`, `getsockname`, `strerror`) as `pat_net_*`.
+`name_net` (`src/codegen/freestanding.rs`) gives the calls of `net.pat` those
+names, in the LIR, so that the plain ones stay the program's. The functions
+answer as a socket that does not block: each looks at what `ready` says, with
+no wait, before it moves bytes, and else fails with error 11. `net.pat` then
+calls `pat_sock_wait` or `pat_sock_wait_until`, which wait by
+`aio_wait_number` (`executor.c`), as a socket's wait does on the other
+systems. The texts of the errors that connections alone have are in `net.c`,
+the others in `streams.c`.
+
 zlib (`runtime/vendor/zlib`: `ZLIB`, `zlib_sources` in
 `src/codegen/freestanding.rs`) is no section: it asks nothing of the system
 besides `malloc` and `free`. A target with files compiles it, unmodified, for

@@ -1142,6 +1142,7 @@ defines the second:
 | stacks | generators (`yield`) | `stack`, `unstack` |
 | tasks | `spawn`, `join()`, `par_map`, `async def`, `await`, `block_on`, `gather`, `sleep`, std.sync, std.future | `ready`, `clock`, `stack`, `unstack`, `write` |
 | process | `start_process(argv, pipes = false)`, with `stdin`, `stdout` and `stderr` or not, the `Process`'s `wait()`, `poll()` and `pid` | `start`, `wait`, `poll`, `back` |
+| net | `connect`, `listen`, the `Listener`, the `Conn` but for `peer_uid()` | `connect`, `listen`, `accept`, `addresses`, `read`, `close`, and those of `tasks` |
 | pipes | `start_process(argv)`, with files for some of the streams or not, the `Process`'s `stdin`, `stdout`, `stderr` and `send()`, `pipe`, `fdopen`, `close_fd`; `run_process(argv, input)`, which uses the functions of `tasks` too | `pipe`, `read`, `write`, `close`, and those of `process` |
 
 ### The platform module
@@ -1168,6 +1169,10 @@ def start(texts: ptr[uint8], n: int, input: int, output: int, errors: int) -> in
 def wait(child: int) -> int
 def poll(child: int) -> int
 def pipe(ends: ptr[int]) -> int
+def connect(host: ptr[uint8], n: int, port: int) -> int
+def listen(host: ptr[uint8], n: int, port: int) -> int
+def accept(file: int) -> int
+def addresses(file: int, out: ptr[int]) -> int
 ```
 
 A parameter may have another name and a default value, for the module's own
@@ -1291,6 +1296,30 @@ What each function does:
   then the end to write. `read`, `write`, `close`, `ready` and `start` take
   them as those of `open`. It gives 0; after an error there is no pipe, and
   what is at `ends` is not read.
+- `connect` starts a connection to a port, 0 to 65535, of a host: `n` bytes,
+  a name or an address. It gives a number at once, or an error; the system
+  looks the name up and makes the connection meanwhile. `ready` says that the
+  number can be written once that is over, well or not, and `addresses` then
+  gives 0 or the error.
+- `listen` takes the connections to a port of this machine's address `host`;
+  port 0 is a free one, which `addresses` tells. It gives a number at once, or
+  an error. `ready` says that the number can be read when a connection waits.
+- `accept` gives the number of the next connection that waits on a listener.
+  It never waits: it is error 11 when there is none, which happens after
+  `ready` too, when two tasks or two programs wait on one listener. The
+  library then waits again.
+- `addresses` writes four ints at `out`: this end's address, its port, the
+  other end's address, its port; the last two are 0 for a listener. An address
+  is IPv4's in one int, the first byte highest: 10.0.2.15 is 0x0A00020F. It
+  gives 0, or an error: for a connection that was not made, the reason. The
+  library calls it for a number of `connect` after `ready` alone.
+- **A connection's number** is 0 to 2,147,483,647, and `read`, `write`, `close`
+  and `ready` take it as a pipe's. `read` gives 0 at the end of what the other
+  end sent, and error 104 after a reset; `write` takes what fits, and is error
+  32 or 104 once the other end is gone. The library calls either one after
+  `ready` has said that it would not wait. `close` is right at any time, on a
+  connection that is being made too, and returns at once: the system sends
+  what is left.
 
 ### Files
 
@@ -1382,7 +1411,46 @@ processor would give them; the results are the same.
   program ends. While a file has no room for its page the tasks have their
   turn, since one of them may be its reader. At the end of `main`, every
   task ends first.
-- std.net and what stands on it are refused.
+
+### Connections
+
+`connect` and `listen` of std.net, the `Conn` and the `Listener` are those of
+the other systems (spec/stdlib.md, "std.net"), from the same source
+(`runtime/std/net.pat`).
+
+- **No call stops the other futures and tasks**: a `connect`, an `accept`, a
+  `read` or a `write` that has to wait is put down as a `sleep` is, and `ready`
+  is asked for all of them at once. A task that always has bytes to move gives
+  the others a turn at each call.
+- **A `read(n)`** gives 4096 bytes at most; the next one gives what follows.
+  As everywhere, the end alone is `""`, or `[]`.
+- **The limits of `set_timeout`** are the library's, through the time that
+  `ready` is given: `read: timed out`, `write: timed out`. `connect` has the
+  system's.
+- **Before the system is asked**, a port out of 0 to 65535 is `Invalid argument
+  (os error 22)`, and a host that holds a NUL is refused.
+- **An address** is IPv4's, `"10.0.2.15"`.
+- **A number is closed once**: by `close()`, or when the last holder drops it,
+  and by `connect` when the connection is not made.
+- **A future left running** when its `block_on` returns stops there, as on the
+  other systems (spec/stdlib.md, `spawn_local`): what it holds is not dropped,
+  and its connections stay open until the program ends.
+- **The errors** have Linux's texts and numbers (`connect 10.0.2.2:80:
+  Connection refused (os error 111)`): those of the table below, and
+
+  | errno | text | errno | text |
+  |---|---|---|---|
+  | 98 | Address already in use | 107 | Transport endpoint is not connected |
+  | 99 | Cannot assign requested address | 110 | Connection timed out |
+  | 101 | Network is unreachable | 111 | Connection refused |
+  | 104 | Connection reset by peer | 113 | No route to host |
+
+  A name that does not exist is error 2.
+- **A program without TCP** has nothing of it, and its own functions may have
+  the names `accept`, `close`, `recv` and `send`; so may those of a program
+  with TCP.
+- `connect_unix`, `listen_unix`, `Conn.peer_uid()`, std.net's TLS and std.http
+  are refused.
 
 ### Arguments, standard input, programs
 
