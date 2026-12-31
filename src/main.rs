@@ -80,11 +80,6 @@ fn main() -> ExitCode {
         eprintln!("usage: patc <file.pat> [--tokens] [--ast]");
         return ExitCode::FAILURE;
     };
-    #[cfg(windows)]
-    if output.is_some() {
-        eprintln!("error: {}: run the program with `pat run`", patc::interp::win::unsupported_text("a native build (`-o`)"));
-        return ExitCode::FAILURE;
-    }
     // a file inside a project: the manifest's [build] section provides the
     // defaults (CLI flags override)
     let project = match patc::project::find_project(Path::new(&path)) {
@@ -228,7 +223,7 @@ fn main() -> ExitCode {
         };
         return match result {
             Ok(()) => {
-                println!("{}: compiled to {}{}", path, out, opts.target_note(release));
+                println!("{}: compiled to {}{}", path, opts.output(Path::new(&out)).display(), opts.target_note(release));
                 ExitCode::SUCCESS
             }
             Err(e) => {

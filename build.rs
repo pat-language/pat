@@ -9,6 +9,7 @@ use std::process::Command;
 
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo:rerun-if-changed=src/codegen/win_names.rs");
     // the source tree, where a build in the repository finds the
     // runtime's sources (src/codegen/mod.rs, pat_home); none for a
     // release archive's binaries (tools/dist.sh sets PAT_DIST), which
@@ -143,35 +144,13 @@ fn main() {
 /// rounded once.
 const WINDOWS_FLAGS: &[&str] = &["-D__USE_MINGW_ANSI_STDIO=1", "-Iruntime/c/tre", "-Iruntime/vendor/tre/include", "-Iruntime/vendor/zlib", "-include", "runtime/c/win_fma.h"];
 
-/// The C library's functions as the JIT's code finds them on Windows: a
-/// function by a name of its own (runtime/c/win.c), or the C99 one of
-/// MinGW's library, linked in, that Windows's own library has not or
-/// rounds otherwise. Any other name is Windows's C library's
-/// (src/interp/win.rs, `symbol`).
-const WINDOWS_NAMES: &[(&str, &str)] = &[
-    ("accept", "pat_win_socket_call"),
-    ("close", "pat_win_close"),
-    ("compress2", "pat_win_compress2"),
-    ("compressBound", "pat_win_compress_bound"),
-    ("crc32", "pat_win_crc32"),
-    ("dup", "_dup"),
-    ("fileno", "pat_win_fileno"),
-    ("fwrite", "pat_win_fwrite"),
-    ("getentropy", "pat_win_getentropy"),
-    ("getenv", "pat_win_getenv"),
-    ("getsockname", "pat_win_socket_call"),
-    ("gzopen", "pat_win_gzopen"),
-    ("kill", "pat_win_kill"),
-    ("lseek", "pat_win_seek"),
-    ("recv", "pat_win_socket_call"),
-    ("send", "pat_win_socket_call"),
-    ("setenv", "pat_win_setenv"),
-    ("strerror", "pat_win_strerror"),
-    ("unsetenv", "pat_win_unsetenv"),
-    ("write", "_write"),
-    ("fma", "pat_win_fma"),
-    ("fmaf", "pat_win_fmaf"),
-];
+// (WINDOWS_NAMES, WINDOWS_LONG)
+include!("src/codegen/win_names.rs");
+
+/// The C99 functions of MinGW's library, linked in, that Windows's own
+/// library has not or rounds otherwise: the JIT's code finds these with
+/// WINDOWS_NAMES' and the runtime's. Any other name is Windows's C
+/// library's (src/interp/win.rs, `symbol`).
 const WINDOWS_SAME_NAMES: &[&str] = &[
     "gzbuffer", "gzclose", "gzdopen", "gzerror", "gzread", "gzwrite", "regfree", "acos", "acosh", "asin", "asinh", "atan", "atan2", "atanh", "cbrt", "ceil", "ceilf", "copysign", "cos", "cosh", "erf",
     "erfc", "exp", "exp2", "expm1", "fabs", "floor", "floorf", "fmax", "fmin", "fmod", "hypot", "lgamma", "log", "log10", "log1p", "log2", "nearbyint", "nearbyintf", "pow", "remainder", "rint",
@@ -194,7 +173,7 @@ fn windows_symbols(objs: &[PathBuf]) -> String {
             }
         }
     }
-    names.extend(WINDOWS_NAMES.iter().map(|(n, at)| (n.to_string(), at.to_string())));
+    names.extend(WINDOWS_NAMES.iter().chain(&[("fma", "pat_win_fma"), ("fmaf", "pat_win_fmaf")]).map(|(n, at)| (n.to_string(), at.to_string())));
     names.extend(WINDOWS_SAME_NAMES.iter().map(|n| (n.to_string(), n.to_string())));
     let mut src = String::from("#include <stddef.h>\n#include <string.h>\n");
     for at in names.values().collect::<std::collections::BTreeSet<_>>() {

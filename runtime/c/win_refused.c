@@ -27,7 +27,10 @@ _Noreturn static void refused(const char *what) {
 
 REFUSED(pat_win_fileno, "a file's descriptor (`fileno`)")
 REFUSED(pat_win_kill, PROCESS)
-REFUSED(pat_win_socket_call, SOCKET_)
+REFUSED(pat_win_accept, SOCKET_)
+REFUSED(pat_win_recv, SOCKET_)
+REFUSED(pat_win_send, SOCKET_)
+REFUSED(pat_win_getsockname, SOCKET_)
 
 int64_t pat_stream_can(void *f, int64_t writes) {
     (void)f, (void)writes;

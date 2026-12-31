@@ -160,8 +160,9 @@ impl Native {
     /// build quick): the static libraries and the shared ones.
     pub fn build(&self) -> Result<(Vec<PathBuf>, Vec<PathBuf>), String> {
         #[cfg(windows)]
-        if cfg!(windows) {
-            return Err(crate::interp::win::unsupported_text(&format!("the native library of {} (`[native]`)", self.root.display())));
+        if let Some(dir) = &self.dir {
+            // (Rust's library for Windows is built on another C library)
+            return Err(crate::interp::win::unsupported_text(&format!("a package's Rust crate (`[native] crate`, {})", dir.display())));
         }
         let _lock = self.build_lock()?;
         let (a, so) = self.paths();
@@ -257,9 +258,10 @@ impl Native {
         let mut todo = Vec::new();
         let mut objs = Vec::new();
         for src in &self.c {
-            // the source's path made one name, `%` and `/` escaped: two
-            // sources never share an object (`a/b.c` and `a__b.c`)
-            let rel = src.strip_prefix(&self.root).unwrap_or(src).to_string_lossy().replace('%', "%25").replace('/', "%2F");
+            // the source's path made one name, `%` and `/` (Windows's `\` and
+            // `:`) escaped: two sources never share an object (`a/b.c` and
+            // `a__b.c`)
+            let rel = src.strip_prefix(&self.root).unwrap_or(src).to_string_lossy().replace('%', "%25").replace(['/', '\\'], "%2F").replace(':', "%3A");
             let obj = dir.join(format!("{}.o", rel));
             let dep = dir.join(format!("{}.d", rel));
             let stale = all
@@ -296,8 +298,12 @@ impl Native {
         let newest = objs.iter().filter_map(|o| mtime(o)).max();
         if !todo.is_empty() || mtime(&a).is_none() || newest > mtime(&a) {
             let _ = std::fs::remove_file(&a);
-            let ar = t.map(|t| t.cc.with_file_name("llvm-ar")).filter(|p| p.exists()).map(|p| p.to_string_lossy().to_string()).unwrap_or_else(|| "ar".to_string());
-            let o = std::process::Command::new(&ar).arg("rcs").arg(&a).args(&objs).output().map_err(|e| format!("cannot run {}: {}", ar, e))?;
+            let ar = t.map(|t| t.cc.with_file_name("llvm-ar")).filter(|p| p.exists()).map(|p| p.to_string_lossy().to_string()).unwrap_or_else(crate::codegen::host_ar);
+            let mut args = vec!["rcs".to_string(), a.display().to_string()];
+            args.extend(objs.iter().map(|o| o.display().to_string()));
+            let mut cmd = std::process::Command::new(&ar);
+            let _file = crate::codegen::add_args(&mut cmd, &args)?;
+            let o = cmd.output().map_err(|e| format!("cannot run {}: {}", ar, e))?;
             if !o.status.success() {
                 return Err(format!("archiving {} failed:\n{}", a.display(), String::from_utf8_lossy(&o.stderr)));
             }
@@ -307,19 +313,24 @@ impl Native {
         }
         let so = self.c_shared_path();
         if !todo.is_empty() || mtime(&so).is_none() || newest > mtime(&so) {
-            let mut cmd = std::process::Command::new(&cc);
+            let mut args: Vec<String> = Vec::new();
             if cfg!(target_os = "macos") {
-                cmd.args(["-dynamiclib", "-undefined", "dynamic_lookup"]);
+                args.extend(["-dynamiclib", "-undefined", "dynamic_lookup"].map(String::from));
                 for f in &self.frameworks {
-                    cmd.arg("-framework").arg(f);
+                    args.extend(["-framework".to_string(), f.clone()]);
                 }
             } else {
-                cmd.arg("-shared");
+                args.push("-shared".to_string());
             }
-            cmd.arg("-o").arg(&so).args(&objs);
-            for l in &self.libs {
-                cmd.arg(format!("-l{}", l));
+            if cfg!(windows) {
+                // (of the compiler's libraries, none stays beside the DLL)
+                args.push("-static".to_string());
             }
+            args.extend(["-o".to_string(), so.display().to_string()]);
+            args.extend(objs.iter().map(|o| o.display().to_string()));
+            args.extend(self.libs.iter().map(|l| format!("-l{}", l)));
+            let mut cmd = std::process::Command::new(&cc);
+            let _file = crate::codegen::add_args(&mut cmd, &args)?;
             let o = cmd.output().map_err(|e| format!("cannot run {}: {}", cc, e))?;
             if !o.status.success() {
                 return Err(format!("linking {} failed:\n{}", so.display(), String::from_utf8_lossy(&o.stderr)));
@@ -330,7 +341,7 @@ impl Native {
 
     /// The C library's shared library (the host's).
     fn c_shared_path(&self) -> PathBuf {
-        self.c_dir(None).join(format!("lib{}_c.{}", self.lib, if cfg!(target_os = "macos") { "dylib" } else { "so" }))
+        self.c_dir(None).join(format!("lib{}_c.{}", self.lib, if cfg!(target_os = "macos") { "dylib" } else if cfg!(windows) { "dll" } else { "so" }))
     }
 
     /// Build the crate with cargo: its static and shared libraries.
@@ -889,10 +900,12 @@ fn expand_c_glob(root: &Path, pat: &str) -> Result<Vec<PathBuf>, String> {
 }
 
 /// The inputs a compiler's dependency file (`-MMD`) lists: the source and
-/// the headers it read.
+/// the headers it read (`\ ` is a space in a name; a `\` at a line's end
+/// goes on with the next).
 fn depfile_inputs(d: &str) -> Vec<String> {
     let body = d.split_once(": ").map(|(_, b)| b).unwrap_or("");
-    body.replace("\\\n", " ").split_whitespace().filter(|w| *w != "\\").map(|w| w.to_string()).collect()
+    let one_line = body.replace("\\\r\n", " ").replace("\\\n", " ").replace("\\ ", "\0");
+    one_line.split_whitespace().filter(|w| *w != "\\").map(|w| w.replace('\0', " ")).collect()
 }
 
 /// The nearest directory holding a manifest, the path's own first.

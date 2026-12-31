@@ -1184,6 +1184,9 @@ static pthread_mutex_t g_init_mu = PTHREAD_MUTEX_INITIALIZER;
  * else in the runtime depends on it. Set once, by the first compile on
  * any thread; a compile on another thread meanwhile waits on the lock
  * until it is set (its pattern read by the same locale) */
+#ifdef _WIN32
+static void re_utf8_locale(void) {} /* (TRE's text is UTF-8: runtime/c/tre) */
+#else
 static void re_utf8_locale(void) {
     static int done = 0;
     static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
@@ -1198,6 +1201,7 @@ static void re_utf8_locale(void) {
     }
     pthread_mutex_unlock(&mu);
 }
+#endif
 
 /* A compiled pattern: the C library's, first (the caller regfrees and
  * frees the pointer), and whether the pattern holds a `$` anchor (an
@@ -2073,6 +2077,10 @@ int main(int argc, char **argv) {
 }
 #elif !defined(PAT_LIB)
 int main(int argc, char **argv) {
+#ifdef _WIN32
+    pat_win_start();
+    argv = pat_win_arguments(&argc);
+#endif
     return pat_run_program(argc, argv, pat_main, pat_main_throws);
 }
 #endif

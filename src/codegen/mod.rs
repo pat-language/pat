@@ -17,6 +17,7 @@ pub use clif::JitProgram;
 pub(crate) mod layout;
 mod llvmir;
 mod wasm;
+include!("win_names.rs");
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -647,7 +648,8 @@ pub fn mbedtls_flags(root: &Path) -> Vec<String> {
 /// a partial one). An archive: the linker takes only the objects the
 /// program reaches. None for a program that does not use TLS.
 fn compile_tls(mir: &crate::mir::MirModule, _out: &Path) -> Result<Option<PathBuf>, String> {
-    if !mir_uses_tls(mir) {
+    // (on Windows runtime/c/win_refused.c has its functions)
+    if !mir_uses_tls(mir) || target_is_windows() {
         return Ok(None);
     }
     tls_archive().map(Some)
@@ -2082,6 +2084,10 @@ fn lower_path_to_mir(entry: &Path, opts: &BuildOptions) -> Result<Lowered, Strin
         }
     }
     crate::phase_time("load and parse", t0);
+    #[cfg(windows)]
+    if let Some(e) = crate::interp::win::refused_import(&program, false).filter(|_| opts.for_windows()) {
+        return Err(e);
+    }
     let t0 = std::time::Instant::now();
     let hir = crate::modules::link(&program).map_err(|e| e.to_string())?;
     let hir = &with_runtime_library(&hir)?;
@@ -2206,7 +2212,7 @@ fn copy_contents(from: &Path, to: &Path) -> std::io::Result<()> {
 fn cc_runtime(args: &[String]) -> Result<(), String> {
     let mut c = cc_command();
     let name = c.get_program().to_string_lossy().to_string();
-    let out = c.args(args).stdout(std::process::Stdio::inherit()).output().map_err(|e| format!("cannot run {}: {}", name, e))?;
+    let out = c.args(args).stdout(std::process::Stdio::inherit()).output().map_err(|e| cannot_run(&name, &e))?;
     let text = String::from_utf8_lossy(&out.stderr);
     if !out.status.success() && header_not_found(&text, "zlib.h") {
         return Err(format!(
@@ -2228,8 +2234,53 @@ fn header_not_found(messages: &str, header: &str) -> bool {
 fn cc(args: &[&str]) -> Result<(), String> {
     let mut c = cc_command();
     let name = c.get_program().to_string_lossy().to_string();
-    let status = c.args(args).status().map_err(|e| format!("cannot run {}: {}", name, e))?;
+    let _file = add_args(&mut c, args)?;
+    let status = c.status().map_err(|e| cannot_run(&name, &e))?;
     cc_status(status, &name, args)
+}
+
+/// The error of a compiler that does not start; on Windows, where pat has
+/// one of its own, with the place it was looked for.
+fn cannot_run(name: &str, e: &std::io::Error) -> String {
+    let own = if cfg!(windows) && name == "cc" {
+        format!(" (pat's own C compiler is not in {}: install pat again from its archive, run tools/llvm_mingw.sh in the source tree, or set CC to the clang of an llvm-mingw)", windows_toolchain().display())
+    } else {
+        String::new()
+    };
+    format!("cannot run {}: {}{}", name, e, own)
+}
+
+/// The file of a command's arguments, removed with its directory once the
+/// command has ended.
+pub(crate) struct ArgsFile(Option<PathBuf>);
+
+impl Drop for ArgsFile {
+    fn drop(&mut self) {
+        if let Some(dir) = &self.0 {
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+}
+
+/// Give a compiler, linker or archiver its arguments: in a file (`@file`)
+/// where they are longer than a command line of Windows, 32767 characters.
+pub(crate) fn add_args<S: AsRef<str>>(c: &mut Command, args: &[S]) -> Result<ArgsFile, String> {
+    let size: usize = args.iter().map(|a| a.as_ref().len() + 3).sum();
+    if !cfg!(windows) || size < 30_000 {
+        c.args(args.iter().map(|a| a.as_ref()));
+        return Ok(ArgsFile(None));
+    }
+    let dir = crate::private_temp_dir("pat_args").ok_or("cannot make a temporary directory")?;
+    let file = dir.join("args");
+    let text: String = args.iter().map(|a| format!("\"{}\"\n", a.as_ref().replace('\\', "\\\\").replace('"', "\\\""))).collect();
+    let kept = ArgsFile(Some(dir));
+    std::fs::write(&file, text).map_err(|e| format!("cannot write {}: {}", file.display(), e))?;
+    if Path::new(c.get_program()).file_stem().is_some_and(|n| n == "llvm-ar") {
+        // (as clang reads the file: `\` before a character is an escape)
+        c.arg("--rsp-quoting=posix");
+    }
+    c.arg(format!("@{}", file.display()));
+    Ok(kept)
 }
 
 fn cc_status<S: AsRef<str>>(status: std::process::ExitStatus, name: &str, args: &[S]) -> Result<(), String> {
@@ -2290,6 +2341,20 @@ impl BuildOptions {
         self.freestanding = freestanding_target(name);
         self.target = if self.wasm || self.freestanding.is_some() { None } else { resolve_target(name)? };
         Ok(())
+    }
+
+    /// Whether the build is a program or a library for Windows (which only
+    /// Windows builds).
+    pub fn for_windows(&self) -> bool {
+        cfg!(windows) && self.target.is_none() && !self.llvm_only()
+    }
+
+    /// The file a build with the output `out` writes: on Windows a program
+    /// whose name has no extension gets `.exe`, without which the system
+    /// does not run it.
+    pub fn output(&self, out: &Path) -> PathBuf {
+        let program = self.for_windows() && !self.lib && !self.pymodule;
+        if program && out.extension().is_none() { out.with_extension("exe") } else { out.to_path_buf() }
     }
 
     /// Whether the build goes through LLVM whatever `--release` says.
@@ -2462,11 +2527,13 @@ pub(crate) struct BuildCtx {
     pub(crate) promises: bool,
     /// the LIR is for the check of those (lir::effects), not for a backend
     judged: bool,
+    /// the program is for Windows, which the host is
+    windows: bool,
 }
 
 impl BuildCtx {
     /// A build for the host with the default options.
-    const HOST: BuildCtx = BuildCtx { target: None, cc: None, overflow_checks: true, cflags: Vec::new(), library: false, boot_code: false, size_max: i64::MAX, layouts: None, promises: false, judged: false };
+    const HOST: BuildCtx = BuildCtx { target: None, cc: None, overflow_checks: true, cflags: Vec::new(), library: false, boot_code: false, size_max: i64::MAX, layouts: None, promises: false, judged: false, windows: cfg!(windows) };
 
     /// The default build of the same program.
     pub(crate) fn default_build(&self) -> BuildCtx {
@@ -2490,7 +2557,7 @@ pub(crate) fn install_build_ctx(ctx: BuildCtx) {
 
 /// A build starts on this thread with `opts`' settings.
 fn enter_build(opts: &BuildOptions) {
-    install_build_ctx(BuildCtx { target: opts.target.clone(), cc: None, overflow_checks: !opts.no_overflow_checks, cflags: opts.cflags.clone(), library: opts.lib || opts.pymodule, boot_code: opts.freestanding.is_some(), size_max: if opts.wasm { i32::MAX as i64 } else { i64::MAX }, layouts: build_ctx().layouts, promises: false, judged: false });
+    install_build_ctx(BuildCtx { target: opts.target.clone(), cc: None, overflow_checks: !opts.no_overflow_checks, cflags: opts.cflags.clone(), library: opts.lib || opts.pymodule, boot_code: opts.freestanding.is_some(), size_max: if opts.wasm { i32::MAX as i64 } else { i64::MAX }, layouts: build_ctx().layouts, promises: false, judged: false, windows: opts.for_windows() });
 }
 
 /// Whether the program being lowered has `@no_alloc` or `@no_panic`
@@ -2540,6 +2607,19 @@ fn target_is_macos() -> bool {
     }
 }
 
+/// Whether the build's target is Windows.
+fn target_is_windows() -> bool {
+    BUILD.with(|b| b.borrow().windows)
+}
+
+/// The C functions a program calls, by the names they have on the build's
+/// system (WINDOWS_NAMES, WINDOWS_LONG; the JIT finds the same by address).
+pub(crate) fn name_for_system(m: &mut crate::lir::Module) {
+    if target_is_windows() {
+        m.rename_externs(|name| WINDOWS_NAMES.iter().chain(WINDOWS_LONG).find(|(n, _)| *n == name).map(|(_, at)| *at));
+    }
+}
+
 /// The C compiler of the build: the host's (`host_cc`, or the compiler
 /// of LLVM IR a release build chose, `ir_cc`), or the cross target's
 /// clang with its triple and sysroot (lld links).
@@ -2557,7 +2637,7 @@ fn cc_command() -> Command {
 }
 
 /// The archiver of the build: the cross target's `llvm-ar` (beside its
-/// clang, else on the PATH), the host's `ar` otherwise. macOS's `ar`
+/// clang, else on the PATH), `host_ar` otherwise. macOS's `ar`
 /// leaves a target's ELF objects out of the archive it writes.
 fn archiver() -> String {
     match cross_target() {
@@ -2569,14 +2649,39 @@ fn archiver() -> String {
                 "llvm-ar".to_string()
             }
         }
-        None => "ar".to_string(),
+        None => host_ar(),
     }
 }
 
-/// The host's C compiler: `$CC`, else `cc` (a project's C files are
+/// The host's C compiler: `$CC`, else on Windows the one in pat's own
+/// folder (`windows_toolchain`), else `cc` (a project's C files are
 /// compiled by the same, src/project.rs).
-pub(crate) fn host_cc() -> String {
-    std::env::var("CC").ok().filter(|c| !c.trim().is_empty()).unwrap_or_else(|| "cc".to_string())
+pub fn host_cc() -> String {
+    let set = std::env::var("CC").ok().filter(|c| !c.trim().is_empty());
+    set.or_else(|| own_tool("clang.exe")).unwrap_or_else(|| "cc".to_string())
+}
+
+/// The host's archiver: the one beside `host_cc`'s compiler on Windows,
+/// else `ar`.
+pub(crate) fn host_ar() -> String {
+    let beside = PathBuf::from(host_cc()).with_file_name("llvm-ar.exe");
+    if cfg!(windows) && beside.is_absolute() && beside.is_file() {
+        return beside.to_string_lossy().to_string();
+    }
+    "ar".to_string()
+}
+
+/// The C compiler that pat has in its own folder on Windows
+/// (tools/llvm_mingw.sh): `lib/llvm-mingw`, beside `lib/pat`; for a build
+/// in the repository, `target/llvm-mingw`.
+fn windows_toolchain() -> PathBuf {
+    if home_is_source_tree() { cache_dir().join("llvm-mingw") } else { pat_home().with_file_name("llvm-mingw") }
+}
+
+/// A program of `windows_toolchain`, where there is one.
+fn own_tool(name: &str) -> Option<String> {
+    let path = cfg!(windows).then(|| windows_toolchain().join("bin").join(name))?;
+    path.is_file().then(|| path.to_string_lossy().to_string())
 }
 
 /// The host compiler of a build that compiles LLVM IR (a native release
@@ -2623,6 +2728,25 @@ fn reads_llvm_ir(cc: &str) -> bool {
 /// overflow (BuildOptions::no_overflow_checks).
 pub(crate) fn overflow_checks() -> bool {
     BUILD.with(|b| b.borrow().overflow_checks)
+}
+
+/// What a build for Windows cannot make yet: a Python module, a program on
+/// std.gpu or std.parquet (their imports are refused before:
+/// `interp::win::refused_import`; std.dataframe reaches std.parquet without
+/// one).
+#[cfg_attr(not(windows), allow(unused_variables))]
+fn check_windows(mir: &crate::mir::MirModule, opts: &BuildOptions) -> Result<(), String> {
+    #[cfg(windows)]
+    if opts.for_windows() {
+        let what = match () {
+            _ if opts.pymodule => "a Python module (`--pymodule`)",
+            _ if mir_uses_gpu(mir) => "std.gpu",
+            _ if mir_uses_parquet(mir) => "std.parquet",
+            _ => return Ok(()),
+        };
+        return Err(crate::interp::win::unsupported_text(what));
+    }
+    Ok(())
 }
 
 /// What a cross build cannot make yet: a library, a Python module, a
@@ -3167,10 +3291,13 @@ fn lto_probe(flag: &str) -> bool {
     ok
 }
 
+/// The system's name for no file.
+const NO_FILE: &str = if cfg!(windows) { "NUL" } else { "/dev/null" };
+
 /// The target triple the clang `cc` compiles for, as its driver spells
 /// it (the IR states it: a module without one draws -Woverride-module).
 pub(crate) fn clang_triple(cc: &str, target_args: &[&str]) -> Option<String> {
-    let out = Command::new(cc).args(target_args).args(["-###", "-c", "-x", "ir", "/dev/null", "-o", "/dev/null"]).output().ok()?;
+    let out = Command::new(cc).args(target_args).args(["-###", "-c", "-x", "ir", NO_FILE, "-o", NO_FILE]).output().ok()?;
     let text = String::from_utf8_lossy(&out.stderr).to_string();
     let mut words = text.split_whitespace();
     while let Some(w) = words.next() {
@@ -3248,18 +3375,52 @@ fn host_triple() -> Option<String> {
 /// (generator.c), sharing internal.h, std.math of a float32
 /// (math.c), std.math's inverse error functions and normal distribution
 /// (erfinv.c, on CORE-MATH's erfc.c), then std.math's correctly rounded
-/// functions (core_math_sources).
+/// functions (core_math_sources). On Windows, its own part (win.c) too, with
+/// the POSIX regex (TRE) and the zlib that the other systems have.
 pub(crate) fn runtime_sources() -> Vec<PathBuf> {
     let dir = pat_home().join("runtime/c");
     let mut v = vec![dir.join("core.c"), dir.join("dataframe.c"), dir.join("platform.c"), dir.join("pool.c"), dir.join("executor.c"), dir.join("green.c"), dir.join("context.c"), dir.join("generator.c"), dir.join("math.c"), dir.join("erfinv.c")];
     v.extend(core_math_sources());
+    if target_is_windows() {
+        v.extend(["win.c", "win_refused.c", "win_math.c", "tre/chars.c"].iter().map(|f| dir.join(f)));
+        let vendor = pat_home().join("runtime/vendor");
+        for d in ["tre/src", "zlib"] {
+            v.extend(c_sources(&vendor.join(d)));
+        }
+    }
     v
+}
+
+/// The C flags of one of the runtime's sources beside the build's (build.rs
+/// has the same for `pat`): on Windows printf as C99 has it, the headers of
+/// TRE and zlib, what TRE takes from its C library, and each function apart
+/// so that a program links those it reaches.
+fn runtime_source_flags(src: &Path) -> Vec<String> {
+    if !target_is_windows() {
+        return Vec::new();
+    }
+    let runtime = pat_home().join("runtime");
+    let mut flags: Vec<String> = ["-D__USE_MINGW_ANSI_STDIO=1", "-ffunction-sections", "-fdata-sections"].map(String::from).to_vec();
+    flags.extend(["c/tre", "vendor/tre/include", "vendor/zlib"].iter().map(|d| format!("-I{}", runtime.join(d).display())));
+    if src.starts_with(runtime.join("vendor/tre")) {
+        flags.extend(["-include".to_string(), runtime.join("c/tre/prelude.h").display().to_string()]);
+    }
+    if src.ends_with("win_math.c") {
+        // (what defines `fma` is no call of it)
+        flags.extend(["-fno-builtin", "-fno-lto"].map(String::from));
+    }
+    flags
 }
 
 /// CORE-MATH's sources (runtime/vendor/core-math/src, VENDORED.md): each
 /// .c file a translation unit of its own (their static helpers share
 /// names), in path order. build.rs compiles the same files into pat.
 pub(crate) fn core_math_sources() -> Vec<PathBuf> {
+    c_sources(&pat_home().join("runtime/vendor/core-math/src"))
+}
+
+/// The .c files under a directory, in path order.
+fn c_sources(dir: &Path) -> Vec<PathBuf> {
     fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
         for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
             let p = e.path();
@@ -3271,7 +3432,7 @@ pub(crate) fn core_math_sources() -> Vec<PathBuf> {
         }
     }
     let mut v = Vec::new();
-    walk(&pat_home().join("runtime/vendor/core-math/src"), &mut v);
+    walk(dir, &mut v);
     v.sort();
     v
 }
@@ -3286,11 +3447,16 @@ fn runtime_objects(out: &Path) -> Vec<PathBuf> {
 /// Compile each runtime source to its object (`runtime_os[i]` for
 /// `runtime_sources()[i]`), through the cache (`cached_c_object`): a
 /// build compiles the runtime only when its sources, its flags or the
-/// compiler changed.
+/// compiler changed. As many at once as there are cores.
 fn compile_runtime(runtime_os: &[PathBuf], lib: bool, build: RtBuild) -> Result<(), String> {
-    for (src, obj) in runtime_sources().iter().zip(runtime_os.iter()) {
+    let cmd = cc_command();
+    let compiler: Vec<String> = std::iter::once(cmd.get_program()).chain(cmd.get_args()).map(|a| a.to_string_lossy().to_string()).collect();
+    // (asked once, before the threads)
+    compiler_version(&compiler);
+    let compile = |src: &Path, obj: &Path| {
         let mut args: Vec<String> = vec!["-pthread".to_string()];
         args.extend(build.flags());
+        args.extend(runtime_source_flags(src));
         args.extend(extra_cflags());
         if lib {
             // a library has no C main of its own, and is linked into a
@@ -3302,16 +3468,37 @@ fn compile_runtime(runtime_os: &[PathBuf], lib: bool, build: RtBuild) -> Result<
         }
         args.push("-c".to_string());
         args.push(src.to_string_lossy().to_string());
-        let cmd = cc_command();
-        let compiler: Vec<String> = std::iter::once(cmd.get_program()).chain(cmd.get_args()).map(|a| a.to_string_lossy().to_string()).collect();
         cached_c_object(src, &compiler, &args, obj, |out| {
             let mut a = args.clone();
             a.push("-o".to_string());
             a.push(out.to_string_lossy().to_string());
             cc_runtime(&a)
-        })?;
-    }
-    Ok(())
+        })
+    };
+    let sources = runtime_sources();
+    let jobs: Vec<(&PathBuf, &PathBuf)> = sources.iter().zip(runtime_os).collect();
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let workers = std::thread::available_parallelism().map_or(4, |n| n.get()).min(jobs.len());
+    // the workers compile with this build's compiler and flags
+    let ctx = build_ctx();
+    let mut failed: Vec<(usize, String)> = std::thread::scope(|sc| {
+        let work = || {
+            install_build_ctx(ctx.clone());
+            loop {
+                let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let (src, obj) = jobs.get(i)?;
+                if let Err(e) = compile(src, obj) {
+                    // (the others stop)
+                    next.store(jobs.len(), std::sync::atomic::Ordering::Relaxed);
+                    return Some((i, e));
+                }
+            }
+        };
+        let threads: Vec<_> = (0..workers).map(|_| sc.spawn(work)).collect();
+        threads.into_iter().filter_map(|t| t.join().unwrap_or_else(|p| std::panic::resume_unwind(p))).collect()
+    });
+    failed.sort();
+    failed.into_iter().next().map_or(Ok(()), |(_, e)| Err(e))
 }
 
 /// The compiler's `--version` text (once per command line: a compiler
@@ -3360,6 +3547,10 @@ pub(crate) fn cached_c_object(src: &Path, compiler: &[String], args: &[String], 
     h.write(&read(src)?);
     let mut headers = Vec::new();
     quoted_includes(src, &mut headers);
+    for before in args.iter().zip(args.iter().skip(1)).filter(|(a, _)| *a == "-include").map(|(_, p)| PathBuf::from(p)) {
+        quoted_includes(&before, &mut headers);
+        headers.push(before);
+    }
     for p in &headers {
         h.write(&read(p)?);
     }
@@ -3460,15 +3651,14 @@ fn link(prog_o: &Path, runtime_os: &[PathBuf], out: &Path, opts: &BuildOptions, 
 /// Link the program's objects with the runtime's (`lto`: the LTO flag
 /// the objects were compiled with).
 fn link_objects(progs: &[PathBuf], runtime_os: &[PathBuf], out: &Path, opts: &BuildOptions, lto: Option<&str>) -> Result<(), String> {
-    let out_s = out.to_string_lossy().to_string();
+    let out_s = opts.output(out).to_string_lossy().to_string();
     if opts.lib && out_s.ends_with(".a") {
         let mut ar_args = vec!["rcs".to_string(), out_s.clone()];
         ar_args.extend(progs.iter().map(|o| o.to_string_lossy().to_string()));
         ar_args.extend(runtime_os.iter().map(|o| o.to_string_lossy().to_string()));
-        let status = Command::new(archiver())
-            .args(&ar_args)
-            .status()
-            .map_err(|e| format!("cannot run ar: {}", e))?;
+        let mut ar = Command::new(archiver());
+        let _file = add_args(&mut ar, &ar_args)?;
+        let status = ar.status().map_err(|e| format!("cannot run ar: {}", e))?;
         if !status.success() {
             return Err("ar failed".to_string());
         }
@@ -3478,6 +3668,13 @@ fn link_objects(progs: &[PathBuf], runtime_os: &[PathBuf], out: &Path, opts: &Bu
     if let Some(flag) = lto {
         // the program's module and the runtime optimized together
         args.extend(["-O2".to_string(), flag.to_string()]);
+    }
+    let windows = target_is_windows();
+    if windows {
+        // the program runs alone on another machine: of the system's own
+        // libraries it takes the DLLs, of the compiler's none. The main
+        // thread's stack is macOS's and Linux's, 8 MB
+        args.extend(["-static", "-Wl,--gc-sections", "-Wl,--stack,8388608"].map(String::from));
     }
     args.extend(extra_cflags());
     if opts.lib {
@@ -3492,10 +3689,14 @@ fn link_objects(progs: &[PathBuf], runtime_os: &[PathBuf], out: &Path, opts: &Bu
         args.push(rt.to_string_lossy().to_string());
     }
     args.extend(shim_link_args(runtime_os, target_is_macos()));
-    for l in &opts.link {
+    if windows && !(opts.link.is_empty() && opts.link_args.is_empty()) {
+        // (a library of the program's own may be a DLL)
+        args.push("-Wl,-Bdynamic".to_string());
+    }
+    for l in opts.link.iter().filter(|l| !windows || !WINDOWS_WITHIN.contains(&l.as_str())) {
         // a path links that library file; a name is looked up as
         // lib<name> in the current directory, then the system's path
-        if l.contains('/') || l.ends_with(".dylib") || l.ends_with(".so") || l.ends_with(".a") {
+        if l.contains('/') || l.ends_with(".dylib") || l.ends_with(".so") || l.ends_with(".a") || (windows && (l.contains('\\') || l.to_lowercase().ends_with(".dll"))) {
             args.push(l.clone());
             continue;
         }
@@ -3503,9 +3704,13 @@ fn link_objects(progs: &[PathBuf], runtime_os: &[PathBuf], out: &Path, opts: &Bu
         args.push(format!("-l{}", l));
     }
     args.extend(opts.link_args.iter().cloned());
-    // libm (the runtime's math; part of libc on macOS), zlib (std.gzip)
-    args.push("-lm".to_string());
-    args.push("-lz".to_string());
+    // libm (the runtime's math; part of libc on macOS), zlib (std.gzip);
+    // Windows's random bytes
+    if windows {
+        args.extend(["-Wl,-Bstatic", "-lbcrypt"].map(String::from));
+    } else {
+        args.extend(["-lm", "-lz"].map(String::from));
+    }
     if target_is_linux() {
         // dlopen/dlsym (the runtime's BLAS lookup): in libdl before glibc 2.34
         args.push("-ldl".to_string());
@@ -5097,6 +5302,7 @@ fn compile_mir_with(lowered: &Lowered, out: &Path, opts: &BuildOptions) -> Resul
         return freestanding::build(mir, out, t, opts);
     }
     check_cross(mir, opts)?;
+    check_windows(mir, opts)?;
     let obj_bytes = clif::compile_module(mir)?;
     // write the object, compile the runtime, link
     let prog_o_str = format!("{}.prog.o", out.display());
@@ -5146,11 +5352,13 @@ fn compile_release_mir_with(lowered: &Lowered, out: &Path, opts: &BuildOptions) 
         return freestanding::build(mir, out, t, opts);
     }
     check_cross(mir, opts)?;
+    check_windows(mir, opts)?;
     // the host's compiler reads the IR (`$CC` or `cc`, else clang)
     if opts.target.is_none() {
         set_build_cc(ir_cc()?);
     }
     let mut lm = llvmir::lower_module_ll(mir)?;
+    name_for_system(&mut lm);
     let executable = !opts.lib && !opts.pymodule;
     // PAT_RELEASE_PARTS=k: a native executable compiled as k modules in
     // parallel, each module's object cached, linked by ThinLTO. A faster
@@ -11518,7 +11726,7 @@ def main():
         )
         .unwrap();
         let exe = dir.join(format!("pat_{}_use", tag));
-        let status = std::process::Command::new("cc")
+        let status = std::process::Command::new(host_cc())
             // a static library leaves the runtime's libraries to this link
             .args(["-pthread", &c_src.to_string_lossy(), &lib.to_string_lossy(), "-lm", "-lz", "-o", &exe.to_string_lossy()])
             .status()

@@ -150,6 +150,8 @@ int pat_win_fprintf(FILE *f, const char *format, ...) __attribute__((format(__MI
 /* ----- the process ----- */
 /* the program's start: standard streams as bytes, UTF-8 on a console */
 void pat_win_start(void);
+/* a compiled program's arguments, UTF-8 */
+char **pat_win_arguments(int *argc);
 /* a thread's: its stack keeps room for the report of an overflow */
 void pat_win_thread(void);
 /* Ctrl-C calls `on`, which says whether it took it; else it ends the

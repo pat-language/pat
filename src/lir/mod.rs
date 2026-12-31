@@ -506,6 +506,32 @@ impl Module {
         }
     }
 
+    /// The functions of outside that `to` names again, by those names, in
+    /// their declarations and wherever the code calls them or takes their
+    /// address; the declarations the code does not use are left out (a
+    /// linker for Windows wants every function that an object declares).
+    pub fn rename_externs(&mut self, to: impl Fn(&str) -> Option<&'static str>) {
+        let own: std::collections::HashSet<&str> = self.funcs.iter().map(|f| f.name.as_str()).collect();
+        let renamed: std::collections::HashMap<String, &'static str> =
+            self.externs.iter().filter(|(n, _)| !own.contains(n.as_str())).filter_map(|(n, _)| Some((n.clone(), to(n)?))).collect();
+        let mut used = std::collections::HashSet::new();
+        for i in self.funcs.iter_mut().flat_map(|f| &mut f.blocks).flat_map(|b| &mut b.insts) {
+            let (Inst::Call(Callee::Direct(n), _) | Inst::FuncAddr(n)) = &mut i.inst else { continue };
+            if let Some(o) = renamed.get(n.as_str()) {
+                *n = o.to_string();
+            }
+            used.insert(n.clone());
+        }
+        for (n, _) in &mut self.externs {
+            if let Some(o) = renamed.get(n.as_str()) {
+                *n = o.to_string();
+            }
+        }
+        // (two names of one function: `labs`, `llabs`)
+        let mut seen = std::collections::HashSet::new();
+        self.externs.retain(|(n, _)| used.contains(n) && seen.insert(n.clone()));
+    }
+
     /// No data defined here is seen outside.
     pub fn internalize_data(&mut self) {
         for d in &mut self.data {

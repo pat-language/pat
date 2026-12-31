@@ -95,13 +95,6 @@ extern "C" {
     fn _exit(code: i32) -> !;
 }
 
-/// Why a command line cannot be served on Windows; None for one that can.
-#[cfg(windows)]
-fn refused(args: &[String]) -> Option<String> {
-    let build = args.first().is_some_and(|a| a == "build");
-    build.then(|| format!("{}: run the program with `pat run`", win::unsupported_text("`pat build`")))
-}
-
 /// The runtime linked into `pat`, for the notebook engine.
 fn notebook_runtime() -> patc::notebook::Runtime {
     patc::notebook::Runtime {
@@ -130,11 +123,6 @@ fn main() -> ExitCode {
     if let Some(k) = args.iter().take_while(|a| !a.ends_with(".pat")).position(|a| a == "--offline") {
         args.remove(k);
         patc::deps::set_offline();
-    }
-    #[cfg(windows)]
-    if let Some(why) = refused(&args) {
-        eprintln!("error: {}", why);
-        return ExitCode::FAILURE;
     }
     match args.first().map(|s| s.as_str()) {
         Some("run") => {
@@ -422,7 +410,7 @@ fn cmd_build(args: &[String]) -> ExitCode {
     };
     match result {
         Ok(()) => {
-            println!("built {}", out.display());
+            println!("built {}", opts.output(&out).display());
             ExitCode::SUCCESS
         }
         Err(e) => {
@@ -1213,6 +1201,9 @@ fn loads_foreign_library(path: &Path, uses_gpu: bool) -> bool {
 /// `lib<name>.dylib` / `lib<name>.so` (`<name>.dll` or `lib<name>.dll` on
 /// Windows) in the current directory, then in the system's library path.
 fn link_library(name: &str) -> Result<(), String> {
+    if cfg!(windows) && patc::codegen::WINDOWS_WITHIN.contains(&name) {
+        return Ok(());
+    }
     let mut candidates = Vec::new();
     if name.contains('/') || name.ends_with(".so") || name.ends_with(".dylib") {
         candidates.push(name.to_string());
@@ -1352,18 +1343,10 @@ fn load_file(path: &str, overlay: Option<&str>) -> Result<(patc::modules::Progra
 /// stands in for `main`. A compiled program gets std.gpu's shim loaded
 /// when it uses it. The errors are reported here.
 fn checked(path: &str, program: &patc::modules::Program, interp_mode: bool, entry: Option<&str>) -> Result<(patc::hir::HirModule, patc::check::ExprTypes), ExitCode> {
-    // the modules Windows has no part of yet
     #[cfg(windows)]
-    for m in &program.modules {
-        for s in &m.ast.stmts {
-            use patc::ast::StmtKind::{Import, ImportFrom};
-            let (Import { path, .. } | ImportFrom { path, .. }) = &s.kind else { continue };
-            let [std, name] = &path[..] else { continue };
-            if std == "std" && (name == "pty" || (!interp_mode && matches!(name.as_str(), "python" | "gpu" | "parquet"))) {
-                eprintln!("{}:{}:{}: error: {}", m.path.display(), s.span.line, s.span.col, win::unsupported_text(&format!("std.{}", name)));
-                return Err(ExitCode::FAILURE);
-            }
-        }
+    if let Some(e) = win::refused_import(program, interp_mode) {
+        eprintln!("{}", e);
+        return Err(ExitCode::FAILURE);
     }
     let t0 = std::time::Instant::now();
     let mut hir_module = match patc::modules::link(program) {

@@ -80,7 +80,8 @@ pub fn compile_module_verified(module: &MirModule) -> Result<Vec<u8>, String> {
 
 fn object_from(module: &MirModule, isa: Arc<dyn TargetIsa>) -> Result<Vec<u8>, String> {
     let t0 = std::time::Instant::now();
-    let (lm, _) = crate::lir::lower::lower_module(module, None)?;
+    let (mut lm, _) = crate::lir::lower::lower_module(module, None)?;
+    crate::codegen::name_for_system(&mut lm);
     crate::phase_time("lir", t0);
     let builder = ObjectBuilder::new(isa, "pat_prog".to_string(), cranelift_module::default_libcall_names()).map_err(|e| e.to_string())?;
     let mut om = ObjectModule::new(builder);

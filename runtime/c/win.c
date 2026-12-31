@@ -7,6 +7,9 @@
 #include <winioctl.h>
 #include <tlhelp32.h>
 #include <bcrypt.h>
+#ifndef PAT_JIT
+#include <corecrt_startup.h>
+#endif
 #include "win.h"
 #include "context.h"
 
@@ -615,10 +618,60 @@ static BOOL WINAPI interrupted(DWORD what) {
 }
 void pat_win_on_interrupt(int (*on)(void)) { g_on_interrupt = on; }
 
+#ifndef PAT_JIT
+/* A stack that overflows ends the program with its reason, on what
+ * pat_win_thread kept of it. (`pat` has Rust's report.) */
+static LONG WINAPI overflowed(EXCEPTION_POINTERS *e) {
+    static const char text[] = "the program has overflowed its stack\n";
+    if (e->ExceptionRecord->ExceptionCode != EXCEPTION_STACK_OVERFLOW) return EXCEPTION_CONTINUE_SEARCH;
+    DWORD n;
+    WriteFile(GetStdHandle(STD_ERROR_HANDLE), text, sizeof text - 1, &n, NULL);
+    TerminateProcess(GetCurrentProcess(), EXCEPTION_STACK_OVERFLOW);
+    return EXCEPTION_CONTINUE_SEARCH;
+}
+
+/* `exit` ends the program while its other threads (the pool's workers) run,
+ * as on the other systems. winpthreads gives its thread-local index back in
+ * an `atexit` of its own, and aborts in a thread that asks for it after,
+ * which it sees by TlsSetValue: such a thread waits here for the process to
+ * end. (`__imp_TlsSetValue` is the pointer that its static library calls
+ * TlsSetValue through; this one takes the place of kernel32's.) */
+static DWORD g_exiting; /* the thread that exits */
+static void exit_begins(void) { g_exiting = GetCurrentThreadId(); }
+static BOOL WINAPI set_local(DWORD index, void *value) {
+    typedef BOOL(WINAPI * Set)(DWORD, void *);
+    static Set set;
+    if (index == TLS_OUT_OF_INDEXES && g_exiting) {
+        if (GetCurrentThreadId() != g_exiting) Sleep(INFINITE);
+        return TRUE;
+    }
+    if (!set) set = (Set)(void *)GetProcAddress(GetModuleHandleW(L"kernel32"), "TlsSetValue");
+    return set(index, value);
+}
+BOOL(WINAPI *__imp_TlsSetValue)(DWORD, void *) = set_local;
+
+/* the program's arguments, UTF-8 */
+char **pat_win_arguments(int *argc) {
+    _configure_wide_argv(_crt_argv_unexpanded_arguments);
+    int n = *__p___argc();
+    char **all = (char **)calloc((size_t)n + 1, sizeof(char *));
+    if (!all) pat_panic_msg("out of memory");
+    for (int i = 0; i < n; i++) all[i] = utf8_of((*__p___wargv())[i]);
+    *argc = n;
+    return all;
+}
+#endif
+
 void pat_win_start(void) {
     static int done;
     if (done) return;
     done = 1;
+    /* a crash ends the program at once: no window waits for an answer */
+    SetErrorMode(SetErrorMode(0) | SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
+#ifndef PAT_JIT
+    AddVectoredExceptionHandler(0, overflowed);
+    atexit(exit_begins);
+#endif
     for (int fd = 0; fd < 3; fd++)
         if (_get_osfhandle(fd) >= 0) _setmode(fd, _O_BINARY);
     DWORD mode;

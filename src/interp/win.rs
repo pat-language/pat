@@ -26,6 +26,19 @@ pub(crate) fn unsupported(what: &str) -> Signal {
     Signal::Panic(exception("RuntimeError", &unsupported_text(what)))
 }
 
+/// The error, at its place, of a program's import of a module that Windows
+/// has no part of yet: std.pty; and compiled, std.python, std.gpu and
+/// std.parquet.
+pub fn refused_import(program: &crate::modules::Program, interp_mode: bool) -> Option<String> {
+    use crate::ast::StmtKind::{Import, ImportFrom};
+    program.modules.iter().flat_map(|m| m.ast.stmts.iter().map(move |s| (m, s))).find_map(|(m, s)| {
+        let (Import { path, .. } | ImportFrom { path, .. }) = &s.kind else { return None };
+        let [std, name] = &path[..] else { return None };
+        let refused = std == "std" && (name == "pty" || (!interp_mode && matches!(name.as_str(), "python" | "gpu" | "parquet")));
+        refused.then(|| format!("{}:{}:{}: error: {}", m.path.display(), s.span.line, s.span.col, unsupported_text(&format!("std.{}", name))))
+    })
+}
+
 /// The feature a function of the C runtime serves, by the std module that
 /// declares it (`std.process`).
 pub(crate) fn feature_of(symbol: &str) -> String {
@@ -97,18 +110,11 @@ pub(crate) fn symbol_in(handle: usize, name: &str) -> Option<usize> {
 }
 
 /// A C function's address: of the libraries loaded for the program, then
-/// of the C library. A function of C's `long` is the one of 64 bits: pat's
-/// `int` is `int64_t`, and `long` has 32 bits on Windows. 0: none.
+/// of the C library (WINDOWS_LONG's by their other names). 0: none.
 pub(crate) fn symbol(name: &str) -> usize {
     static C: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
     let loaded = LOADED.lock().unwrap_or_else(|e| e.into_inner()).iter().find_map(|&h| symbol_in(h, name));
-    let of_64_bits = match name {
-        "labs" | "llabs" => "_abs64",
-        "atol" | "atoll" => "_atoi64",
-        "strtol" | "strtoll" => "_strtoi64",
-        "strtoul" | "strtoull" => "_strtoui64",
-        n => n,
-    };
+    let of_64_bits = crate::codegen::WINDOWS_LONG.iter().find(|(n, _)| *n == name).map_or(name, |(_, at)| at);
     loaded.or_else(|| symbol_in(*C.get_or_init(|| library(C_LIBRARY)), of_64_bits)).unwrap_or(0)
 }
 
