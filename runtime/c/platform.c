@@ -645,11 +645,45 @@ static void files_settle(void) { pat_files_settle(); }
 
 /* ----- std.io ----- */
 
-/* the word runtime/std/fs.pat keeps standard input's reader in */
-int64_t *pat_stdin_cell(void) {
-    static int64_t cell;
-    return &cell;
+/* Standard input's reader, one for the program: the address of its words
+ * (runtime/std/fs.pat), 0 before it is made. */
+static int64_t g_stdin_words;
+int64_t pat_stdin_words(void) { return __atomic_load_n(&g_stdin_words, __ATOMIC_ACQUIRE); }
+void pat_stdin_made(int64_t words) { __atomic_store_n(&g_stdin_words, words, __ATOMIC_RELEASE); }
+
+#ifndef __wasi__
+/* The task that reads it has it alone. g_stdin_taken is 0 when it is free, 1
+ * when a task has it, 2 when others may wait for it too. A free one is taken,
+ * and let go, by one atomic instruction, for each line of a loop: a mutex
+ * costs some three times that. A task that waits holds the mutex from the
+ * mark it leaves to its sleep, and the one that lets go takes it to wake it,
+ * so the wake comes after the sleep; its place in the pool is another task's
+ * meanwhile (pat_pool_wait). While the program's thread is the only
+ * one that runs there is nothing to take: g_atomic_rc (internal.h) stays as
+ * it is between the two calls, which one task makes. */
+static int g_stdin_taken;
+static pthread_mutex_t g_stdin_mu = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t g_stdin_cv = PTHREAD_COND_INITIALIZER;
+void pat_stdin_lock(void) {
+    int none = 0;
+    if (!g_atomic_rc || __atomic_compare_exchange_n(&g_stdin_taken, &none, 1, 0, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) return;
+    pat_pool_wait(1);
+    pthread_mutex_lock(&g_stdin_mu);
+    while (__atomic_exchange_n(&g_stdin_taken, 2, __ATOMIC_ACQUIRE) != 0) pthread_cond_wait(&g_stdin_cv, &g_stdin_mu);
+    pthread_mutex_unlock(&g_stdin_mu);
+    pat_pool_wait(-1);
 }
+void pat_stdin_unlock(void) {
+    if (!g_atomic_rc || __atomic_exchange_n(&g_stdin_taken, 0, __ATOMIC_RELEASE) != 2) return;
+    pthread_mutex_lock(&g_stdin_mu);
+    pthread_cond_signal(&g_stdin_cv);
+    pthread_mutex_unlock(&g_stdin_mu);
+}
+#else
+/* one thread, whose tasks do not change places during a read */
+void pat_stdin_lock(void) {}
+void pat_stdin_unlock(void) {}
+#endif
 
 #ifdef __linux__
 #include <sys/ioctl.h>

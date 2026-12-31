@@ -400,6 +400,16 @@ static void pool_wait_end(void) {
     g_pool_waiting--;
 }
 
+#ifndef PAT_ONE_THREAD
+/* the same for a wait outside this file: 1 as it begins, -1 as it ends */
+void pat_pool_wait(int by) {
+    pthread_mutex_lock(&g_pool_mu);
+    if (by > 0) pool_wait_begin();
+    else pool_wait_end();
+    pthread_mutex_unlock(&g_pool_mu);
+}
+#endif
+
 #ifdef PAT_ONE_THREAD
 /* gt_place, once there is a pool: a green thread waits for a lock, for a
  * channel or in the system. Each thread knows how many places it gave up: one

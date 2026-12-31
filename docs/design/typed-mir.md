@@ -282,7 +282,7 @@ replaces deleted.
    and its functions and classes the program does not reach are pruned.
    The C platform layer keeps what differs between C libraries:
    `pat_re_compile`, `pat_re_exec` (`regex_t`, `regmatch_t`) and
-   `pat_stdin_cell`. An extern call now passes and returns pointers and
+   `pat_stdin_words`. An extern call now passes and returns pointers and
    fixed-width integers in registers, and an integer conversion
    (`int32(x)`) is checked natively; a File reads through its own
    buffer (`read(2)`, `memchr`, one copy a line). runtime.c 7,408 lines,

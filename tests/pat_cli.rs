@@ -8914,6 +8914,69 @@ fn a_child_without_pipes_shares_the_streams_in_every_mode() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Tasks that read standard input together, by a loop, `read_line` and
+/// `lines()` (tests/data/freestanding_tasks/shared_stdin.pat): each of
+/// 200,000 lines goes whole to one of them, after a loop left early and one
+/// that panicked; in every mode, on one thread of the pool and on many, and
+/// on wasm.
+#[test]
+fn tasks_read_stdin_together_in_every_mode() {
+    let dir = std::env::temp_dir().join(format!("pat_cli_shared_stdin_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::copy(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/freestanding_tasks/shared_stdin.pat"), dir.join("t.pat")).unwrap();
+    let lines: String = (1..=200_000).map(|i| format!("{}\n", i)).collect();
+    std::fs::write(dir.join("in.txt"), lines).unwrap();
+    let mut runs: Vec<(String, Command)> = Vec::new();
+    for threads in ["1", "8", "8", "8"] {
+        for (mode, mut c) in every_mode_commands(&dir, "t.pat") {
+            if mode.contains("--interp") && threads == "8" {
+                continue; // (its tasks run in turn, the same each time)
+            }
+            c.env("PAT_THREADS", threads);
+            runs.push((format!("{}, {} threads", mode, threads), c));
+        }
+    }
+    if Command::new("wasmtime").arg("--version").output().is_ok_and(|o| o.status.success()) {
+        let o = Command::new(env!("CARGO_BIN_EXE_patc")).args(["t.pat", "-o", "t.wasm", "--target", "wasm"]).current_dir(&dir).output().unwrap();
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+        let mut c = Command::new("wasmtime");
+        c.args(["run", "t.wasm"]).current_dir(&dir);
+        runs.push(("wasm".into(), c));
+    }
+    for (mode, mut c) in runs {
+        let o = c.stdin(std::fs::File::open(dir.join("in.txt")).unwrap()).output().unwrap();
+        let err = String::from_utf8_lossy(&o.stderr).into_owned();
+        assert_eq!((String::from_utf8_lossy(&o.stdout).as_ref(), err.as_str()), ("6\n4\n199996 20000099990\n[] true\n", "detached task failed: panic: one line is enough\n"), "{}", mode);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Two tasks wait for standard input, a pipe with nothing in it yet, on a
+/// pool of two threads: a third task runs meanwhile
+/// (tests/data/freestanding_tasks/patient.pat).
+#[test]
+fn tasks_that_wait_for_stdin_leave_the_others_running() {
+    use std::io::{BufRead, Read, Write};
+    use std::process::Stdio;
+    let dir = std::env::temp_dir().join(format!("pat_cli_patient_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::copy(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/freestanding_tasks/patient.pat"), dir.join("t.pat")).unwrap();
+    for (mode, mut c) in every_mode_commands(&dir, "t.pat") {
+        if mode.contains("--interp") {
+            continue; // (a task runs there when the program waits for one)
+        }
+        let mut p = c.env("PAT_THREADS", "2").stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+        let (mut out, mut first, mut rest) = (std::io::BufReader::new(p.stdout.take().unwrap()), String::new(), String::new());
+        out.read_line(&mut first).unwrap();
+        p.stdin.take().unwrap().write_all(b"1\n2\n3\n4").unwrap();
+        out.read_to_string(&mut rest).unwrap();
+        assert_eq!((first.as_str(), rest.as_str(), p.wait().unwrap().code()), ("worked 1\n", "10\n", Some(0)), "{}", mode);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// What this process wrote to a file that is still open is there for a child
 /// that starts (tests/data/process/kept.pat): `run_process` and
 /// `start_process`, on pipes, with files and without, given their arguments

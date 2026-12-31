@@ -16,6 +16,12 @@ through the File's own buffer, filled by `read(2)` (what is there, never
 waiting for more: a pipe or a terminal reads a line as it comes); a line
 is found with `memchr` and copied once, into its string.
 
+Standard input's reader is the whole program's: a task that reads it has
+it alone, from the search of a line to the line's string (`__take`,
+`__let_go`), so each line goes to one task. What the program does with the
+line, and the panic of a read that failed, come after the reader is let
+go. The string is moved out: a loop over the lines touches no count.
+
 A failed operation's IoError names it, the path and the system's
 reason, as std.process words an errno: `read /etc/shadow: Permission
 denied (os error 13)`.
@@ -29,7 +35,10 @@ extern "C":
     fn __c_fileno(f: ptr[uint8]) -> int32
     fn __c_memchr(s: ptr[uint8], c: int32, n: int) -> ptr[uint8]
     fn __c_memmove(dest: ptr[uint8], src: ptr[uint8], n: int) -> ptr[uint8]
-    fn __c_pat_stdin_cell() -> ptr[int]
+    fn __c_pat_stdin_words() -> int
+    fn __c_pat_stdin_made(words: int)
+    fn __c_pat_stdin_lock()
+    fn __c_pat_stdin_unlock()
     fn __c_pat_stream_read(fd: int, to: ptr[uint8], n: int) -> int
     fn __c_pat_stream_write(f: ptr[uint8], text: ptr[uint8], n: int) -> int
     fn __c_pat_stream_watch(f: ptr[uint8], word: ptr[int])
@@ -79,8 +88,7 @@ class File:
         """
         unsafe:
             var d: ptr[int] = ptr_at(self.__d)
-            if d[0] == 0:
-                __no_stream(d)
+            __take(d)
             return __line_or_error(d, "")
 
     def write(self, s: str) -> Result[none, IoError]:
@@ -92,12 +100,14 @@ class File:
         """
         unsafe:
             var d: ptr[int] = ptr_at(self.__d)
-            if d[0] == 0:
-                __no_stream(d)
+            __take(d)
             if d[8] == 0:
                 d[8] = __c_pat_stream_write(ptr_at(d[0]), __str_text(s), __str_bytes(s))
             if d[8] != 0:
-                return Err(IoError("write: " + __reason(d)))
+                var why = __reason(d)
+                __let_go(d)
+                return Err(IoError("write: " + why))
+            __let_go(d)
             return Ok(none)
 
     def __flushed(self) -> Result[none, IoError]:
@@ -120,15 +130,17 @@ class File:
         """
         unsafe:
             var d: ptr[int] = ptr_at(self.__d)
-            if d[0] == 0:
-                __no_stream(d)
+            __take(d)
             while __fill(d) > 0:
                 pass
             if d[8] != 0:
-                return Err(IoError(__reason(d)))
+                var why = __reason(d)
+                __let_go(d)
+                return Err(IoError(why))
             var buf: ptr[uint8] = ptr_at(d[1])
             var s = __str_make_lossy(buf.offset(d[3]), d[4] - d[3])
             d[3] = d[4]
+            __let_go(d)
             return Ok(s)
 
     def lines(self) -> Result[list[str], IoError]:
@@ -138,8 +150,7 @@ class File:
         """
         unsafe:
             var d: ptr[int] = ptr_at(self.__d)
-            if d[0] == 0:
-                __no_stream(d)
+            __take(d)
             var out: list[str] = []
             while true:
                 var n = __next_line(d)
@@ -148,7 +159,10 @@ class File:
                 var buf: ptr[uint8] = ptr_at(d[1])
                 out.append(__str_make_lossy(buf.offset(d[6]), n))
             if d[8] != 0:
-                return Err(IoError(__reason(d)))
+                var why = __reason(d)
+                __let_go(d)
+                return Err(IoError(why))
+            __let_go(d)
             return Ok(out)
 
     def next(var self) -> Option[str]:
@@ -160,15 +174,14 @@ class File:
         """
         unsafe:
             var d: ptr[int] = ptr_at(self.__d)
-            if d[0] == 0:
-                __no_stream(d)
+            __take(d)
             var n = __next_line(d)
             if n < 0:
-                if d[8] != 0:
-                    panic("RuntimeError: " + __reason(d))
-                return None
+                return __no_line(d)
             var buf: ptr[uint8] = ptr_at(d[1])
-            return Some(__str_make_lossy(buf.offset(d[6]), n))
+            var line = __str_make_lossy(buf.offset(d[6]), n)
+            __let_go(d)
+            return Some(move line)
 
     def __next_raw(var self) -> Option[str]:
         """The next line with its line end (`\n`, `\r\n`, none at the end
@@ -179,14 +192,13 @@ class File:
         """
         unsafe:
             var d: ptr[int] = ptr_at(self.__d)
-            if d[0] == 0:
-                __no_stream(d)
+            __take(d)
             if __next_line(d) < 0:
-                if d[8] != 0:
-                    panic("RuntimeError: " + __reason(d))
-                return None
+                return __no_line(d)
             var buf: ptr[uint8] = ptr_at(d[1])
-            return Some(__str_make_lossy(buf.offset(d[6]), d[3] - d[6]))
+            var line = __str_make_lossy(buf.offset(d[6]), d[3] - d[6])
+            __let_go(d)
+            return Some(move line)
 
     def fileno(self) -> int:
         """The file's descriptor, as Python's `f.fileno()`: for `poll`
@@ -210,14 +222,19 @@ class File:
         """
         unsafe:
             var d: ptr[int] = ptr_at(self.__d)
+            __hold(d)
             if d[0] == 0:
+                __let_go(d)
                 return Ok(none)
             var e = __c_pat_stream_close(ptr_at(d[0]))
             d[0] = 0
             if e == 0:
+                __let_go(d)
                 return Ok(none)
             d[8] = e if e > 0 else -e
-            return Err(IoError(("write: " if e > 0 else "close: ") + __reason(d)))
+            var why = __reason(d)
+            __let_go(d)
+            return Err(IoError(("write: " if e > 0 else "close: ") + why))
 
     @trait(Display)
     def fmt(self) -> str:
@@ -238,6 +255,51 @@ class File:
                     var buf: ptr[uint8] = ptr_at(d[1])
                     buf.free()
                 d.free()
+
+def __hold(d: ptr[int]):
+    """A File's words are this task's alone, until `__let_go`: standard
+    input's, which every task reads; another File is its owner's.
+
+    d: the File's words.
+    """
+    unsafe:
+        if d[7] == 1:
+            __c_pat_stdin_lock()
+
+def __let_go(d: ptr[int]):
+    """The end of `__hold`: the next task that waits has the words.
+
+    d: the File's words.
+    """
+    unsafe:
+        if d[7] == 1:
+            __c_pat_stdin_unlock()
+
+def __take(d: ptr[int]):
+    """`__hold`, for a read or a write: a File without a stream is a panic.
+
+    d: the File's words.
+    """
+    __hold(d)
+    unsafe:
+        if d[0] == 0:
+            __let_go(d)
+            __no_stream(d)
+
+def __no_line(d: ptr[int]) -> Option[str]:
+    """What an iteration gives when `__next_line` found none, the words
+    let go: None at the end, a panic when the read failed.
+
+    d: the File's words, taken.
+    returns: None.
+    """
+    unsafe:
+        if d[8] != 0:
+            var why = __reason(d)
+            __let_go(d)
+            panic("RuntimeError: " + why)
+    __let_go(d)
+    return None
 
 def __no_stream(d: ptr[int]) -> Never:
     """The panic of an operation on a File without a stream.
@@ -296,12 +358,14 @@ def __file_back(f: File) -> int:
     """
     unsafe:
         var d: ptr[int] = ptr_at(f.__d)
-        if d[0] == 0 or d[3] == d[4]:
-            return 0
-        var e = __c_pat_stream_back(d[5], d[4] - d[3])
-        if e == 0:
-            d[3] = 0
-            d[4] = 0
+        __hold(d)
+        var e = 0
+        if d[0] != 0 and d[3] != d[4]:
+            e = __c_pat_stream_back(d[5], d[4] - d[3])
+            if e == 0:
+                d[3] = 0
+                d[4] = 0
+        __let_go(d)
         return e if e > 0 else 0
 
 def __files_settle():
@@ -435,9 +499,9 @@ def __reason(d: ptr[int]) -> str:
         return f"{reason} (os error {e})"
 
 def __line_or_error(d: ptr[int], what: str) -> Result[str, IoError]:
-    """A reader's next line, "" at its end.
+    """A reader's next line, "" at its end, the words let go.
 
-    d: the reader's words.
+    d: the reader's words, taken.
     what: how the error's text starts.
     returns: the line, or the IoError of a read that failed before its
         end.
@@ -446,10 +510,15 @@ def __line_or_error(d: ptr[int], what: str) -> Result[str, IoError]:
         var n = __next_line(d)
         if n < 0:
             if d[8] != 0:
-                return Err(IoError(what + __reason(d)))
+                var why = __reason(d)
+                __let_go(d)
+                return Err(IoError(what + why))
+            __let_go(d)
             return Ok("")
         var buf: ptr[uint8] = ptr_at(d[1])
-        return Ok(__str_make_lossy(buf.offset(d[6]), n))
+        var line = __str_make_lossy(buf.offset(d[6]), n)
+        __let_go(d)
+        return Ok(move line)
 
 def __file_of(f: ptr[uint8]) -> File:
     """A File over a stream: writes through the stream's 64 KiB buffer
@@ -865,19 +934,21 @@ def __io_flush():
         __c_pat_console_flush()
 
 def __io_stdin_words() -> ptr[int]:
-    """Standard input's reader, made at its first read and kept for the
-    program's life (in a C word: a task may read too).
+    """Standard input's reader, made once, at its first use, and kept for
+    the program's life (in a C word). A task that reads does not delay it.
 
     returns: its words.
     """
     unsafe:
-        var cell = __c_pat_stdin_cell()
-        if cell[0] == 0:
-            var d = __read_words(__c_pat_stream_number(__c_pat_stdio(0)))
-            d[0] = __c_pat_stdio(0).addr()
-            d[7] = 1
-            cell[0] = d.addr()
-        return ptr_at(cell[0])
+        if __c_pat_stdin_words() == 0:
+            __c_pat_stdin_lock()
+            if __c_pat_stdin_words() == 0:
+                var d = __read_words(__c_pat_stream_number(__c_pat_stdio(0)))
+                d[0] = __c_pat_stdio(0).addr()
+                d[7] = 1
+                __c_pat_stdin_made(d.addr())
+            __c_pat_stdin_unlock()
+        return ptr_at(__c_pat_stdin_words())
 
 def __io_stdin() -> File:
     """`stdin()`: standard input as a File, over the reader `read_line`
@@ -895,7 +966,9 @@ def __io_read_line() -> Result[str, IoError]:
     returns: the line.
     """
     __files_settle()
-    return __line_or_error(__io_stdin_words(), "read stdin: ")
+    var d = __io_stdin_words()
+    __hold(d)
+    return __line_or_error(d, "read stdin: ")
 
 def __fs_c_text(p: ptr[uint8]) -> str:
     """A malloc'd C string as a str, freed.

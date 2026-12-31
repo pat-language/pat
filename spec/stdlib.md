@@ -350,7 +350,12 @@ sqrt` is allowed and redundant); a program's own definition of the name
   empty lines included, and ends at the end of input, where a loop on
   `read_line` cannot tell an empty line from the end. It reads the
   buffer `read_line` reads, so the two mix; its `close()` closes
-  standard input, and dropping it does not. A read that fails is
+  standard input, and dropping it does not. Several tasks may read it at
+  once, by `read_line` or through a `stdin()` each: a line goes whole to
+  one of them, what `lines()` or `read()` takes to the task that called
+  it, and each task finds the end. While one waits for a line, the other
+  tasks that read standard input wait for it, and the rest of the program
+  goes on. A read that fails is
   `read_line`'s `Err` (`read stdin: Input/output error (os error 5)`) and
   a panic in the loop, as [a `File`'s](#stdfs)
 - `exit(code: int) -> Never` — end the program at once with that exit status,
@@ -1436,7 +1441,8 @@ The functions over native arrays (spec/types.md, *Native arrays*):
   with `set_threads`'s count, else `PAT_THREADS` workers, else the CPU
   count. A thread waiting in `join`/`await`/`block_on` for a task
   runs that task when it is still queued (join-first). Otherwise, and
-  in a channel's `send` or `recv`, the waiting thread gives its place
+  in a channel's `send` or `recv` and in a read of standard input that
+  another task is making, the waiting thread gives its place
   in the pool up while it waits: when tasks are queued and no
   thread of the pool is idle, a temporary worker stands in for it and
   runs queued tasks. There are never more stand-ins than waiting

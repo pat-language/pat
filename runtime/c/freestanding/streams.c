@@ -40,6 +40,16 @@ void pat_stream_flush(void *f) {
     if (pat_files_finish) pat_files_finish(f);
 }
 
+/* One task at a time reads standard input: the others wait for it to let the
+ * reader go, and those that do not read it run meanwhile. */
+static GtMutex g_reading;
+void pat_stdin_lock(void) {
+    if (pat_tasks) pat_tasks->lock(&g_reading);
+}
+void pat_stdin_unlock(void) {
+    if (pat_tasks) pat_tasks->unlock(&g_reading);
+}
+
 /* what a File reads next: how many bytes, 0 at the end, or an error */
 int64_t pat_stream_read(int64_t file, uint8_t *to, int64_t n) {
     if (n > PAGE) n = PAGE;

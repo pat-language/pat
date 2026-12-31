@@ -2630,6 +2630,26 @@ fn a_task_of_edios_waits_while_another_works() {
     assert!(out.lines().filter(|l| l.starts_with("reader ")).count() == 6 && out.ends_with("\n3\n"), "{}", out);
 }
 
+/// Tasks that read standard input together have each line once, however few
+/// bytes a read gives: a task that waits for the rest of a line has the reader
+/// alone until the line is whole. The address sanitizer finds nothing.
+#[test]
+fn tasks_of_edios_read_stdin_together() {
+    let (dir, checked) = (Dir::new("edios_shared_stdin"), Dir::new("edios_shared_stdin_checked"));
+    let src = task_program("shared_stdin.pat");
+    let input: String = (1..=5000).map(|i| format!("{}\n", i)).collect();
+    let mut bins = vec![for_the_host(&dir.0, &src)];
+    bins.extend(sanitized(&checked.0).map(|flags| built_for_the_host(&checked.0, &src, &[], flags)));
+    for bin in &bins {
+        for most in ["3", "1000", "100000"] {
+            // (the sanitizer may say first that it does not know a task's stack)
+            let (out, err, code) = with_tasks(bin, &[("READ_MOST", most), ("ASAN_OPTIONS", "detect_leaks=0")], &input);
+            assert_eq!((out.as_str(), code), ("6\n4\n4996 12502490\n[] true\n", Some(0)), "{}, {} bytes a read: {}", bin.display(), most, err);
+            assert!(err.ends_with("detached task failed: panic: one line is enough\n") && !err.contains("ERROR"), "{}", err);
+        }
+    }
+}
+
 /// Three hundred tasks that wait at once for as many files (`ready` is asked
 /// for 128 at most), twenty thousand one after another on the same stack,
 /// three hundred that sleep; their stacks are given back.
