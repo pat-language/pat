@@ -347,7 +347,7 @@ impl Walk<'_> {
         let root = self.path[0].0;
         let file = |s: &Span| {
             let path = crate::codegen::library_file_name(s.file).or_else(|| crate::modules::file_name(s.file)).or_else(crate::modules::entry_file_name);
-            path.map_or(String::new(), |p| format!("{}:", p.trim_end_matches('>').rsplit('/').next().unwrap_or(&p)))
+            path.map_or(String::new(), |p| format!("{}:", p.trim_end_matches('>').rsplit(std::path::is_separator).next().unwrap_or(&p)))
         };
         let steps: Vec<String> = self.path.iter().map(|(i, s)| format!("`{}` ({}{})", label(*i), file(s), s.line)).collect();
         Refusal { span, message: format!("`{}` is `{}`, but {}: {}", label(root), self.promise.decorator(), why, steps.join(" -> ")) }
