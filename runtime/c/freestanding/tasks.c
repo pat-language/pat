@@ -3,7 +3,6 @@
  * (internal.h, PatTasks). */
 #include "../tasks.h"
 #include "streams.h"
-#include <stdio.h>
 
 int64_t pat_sys_ready(GtThing *things, int64_t n, int64_t until);
 int64_t pat_sys_clock(void);
@@ -23,7 +22,7 @@ int64_t pat_system_waits(GtThing *things, int64_t n, int64_t until) {
 
 void pat_wait_failed(int64_t error) {
     char text[128];
-    snprintf(text, sizeof text, "RuntimeError: waiting failed: %s (os error %lld)", strerror((int)-error), (long long)-error);
+    out_into(text, sizeof text, "RuntimeError: waiting failed: %s (os error %lld)", strerror((int)-error), (long long)-error);
     pat_panic_msg(text);
 }
 

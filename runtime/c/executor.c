@@ -2,7 +2,6 @@
  * `await`, `block_on`, `gather`, `sleep`, `spawn_local`), and std.future's
  * Event. */
 #include "tasks.h"
-#include <stdio.h>
 
 #ifdef PAT_CONTEXTS
 
@@ -564,7 +563,7 @@ void *pat_await(void *v) {
         return exec_block_on(v);
     }
     char buf[256];
-    snprintf(buf, sizeof buf, "TypeError: cannot await %s", pat_type_name(v));
+    out_into(buf, sizeof buf, "TypeError: cannot await %s", pat_type_name(v));
     pat_panic_msg(buf);
     return NULL;
 }
@@ -721,7 +720,7 @@ __attribute__((noinline)) static int future_local_drop(FutureData *fd) {
     }
     if (dropped) {
         char msg[512];
-        snprintf(msg, sizeof msg, "RuntimeError: the future started by spawn_local at %s was dropped without await or detach()", site ? site : "?");
+        out_into(msg, sizeof msg, "RuntimeError: the future started by spawn_local at %s was dropped without await or detach()", site ? site : "?");
         pat_panic_msg(msg);
     }
     return 1;

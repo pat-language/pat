@@ -1751,7 +1751,7 @@ fn with_c_for_the_host(dir: &Path, src: &str, more: &[&str]) -> PathBuf {
     let objects = dir.join("objects");
     if !objects.exists() {
         std::fs::create_dir_all(&objects).unwrap();
-        run(freestanding_cc(&clang()).current_dir(&objects).args(["-Dstrerror=strerror_of_pat", "-Dmalloc=program_malloc", "-Dcalloc=program_calloc", "-Drealloc=program_realloc", "-c"]).args(&sources));
+        run(freestanding_cc(&clang()).current_dir(&objects).args(["-Dstrerror=strerror_of_pat", "-Dsnprintf=snprintf_of_pat", "-Dmalloc=program_malloc", "-Dcalloc=program_calloc", "-Drealloc=program_realloc", "-c"]).args(&sources));
     }
     let objects = std::fs::read_dir(&objects).unwrap().map(|e| e.unwrap().path());
     run(Command::new(clang()).args(["-O1", "-w"]).arg(root().join("tests/data/freestanding_sections.c")).args([dir.join("prog.o"), platform]).args(objects).arg("-o").arg(&bin).arg("-lm"));
@@ -2356,6 +2356,17 @@ fn the_tasks_of_edios_answer_as_the_hosts() {
         }
         assert_eq!(want.2, Some(0), "{}: {:?}", name, want);
         assert_eq!(with_tasks(&edios, &[], ""), want, "{}", name);
+    }
+    // a handle let go unended, of a task and of a future, is named by its place
+    let handles = std::fs::read_to_string(root().join("tests/data/pool/handles.pat")).unwrap();
+    let edios = for_the_host(&dir.0, &handles);
+    let host = on_the_host(&dir.0, &dir.0.join("p.pat"));
+    for case in ["list", "raised", "local"] {
+        let want = answer(Command::new(&host).arg(case), b"");
+        let mut c = Command::new("perl");
+        let got = answer(c.args(["-e", "alarm 60; exec @ARGV"]).arg(&edios).arg(case).env("CLOCK", "still"), b"");
+        assert!(want.2 == Some(0) || want.1.contains("p.pat:") && want.1.contains(" was dropped without "), "{}: {:?}", case, want);
+        assert_eq!(got, want, "{}", case);
     }
 }
 

@@ -3,7 +3,6 @@
  * their boxes. Threads, mutexes and conditions are pthread's, or the green
  * ones of green.c where one thread runs everything (platform.h). */
 #include "tasks.h"
-#include <stdio.h>
 
 /* ----- std.sync's platform layer (runtime/std/sync.pat has the rest) ----- */
 
@@ -746,7 +745,7 @@ __attribute__((noinline)) static void task_unbox(TaskData *t) {
     if (reap) task_release_contents(args, nargs, outcome);
     if (dropped) {
         char msg[512];
-        snprintf(msg, sizeof msg, "RuntimeError: the task spawned at %s was dropped without join() or detach()", site ? site : "?");
+        out_into(msg, sizeof msg, "RuntimeError: the task spawned at %s was dropped without join() or detach()", site ? site : "?");
         pat_panic_msg(msg);
     }
 }
