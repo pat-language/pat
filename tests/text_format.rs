@@ -15,7 +15,7 @@ fn root() -> &'static Path {
 fn run(name: &str, flags: &[&str], needed: bool) -> Option<String> {
     let bin = std::env::temp_dir().join(format!("pat_text_format_{}_{}", name, std::process::id()));
     // quiet about the empty texts and the buffers too small on purpose
-    let cc = Command::new("cc").args(flags).arg("-w").arg(root().join("tests/data/text_format.c")).arg("-o").arg(&bin).output().expect("cc");
+    let cc = Command::new(patc::codegen::host_cc()).args(flags).arg("-w").arg(root().join("tests/data/text_format.c")).arg("-o").arg(&bin).output().expect("cc");
     if !cc.status.success() {
         assert!(!needed, "{}", String::from_utf8_lossy(&cc.stderr));
         return None;

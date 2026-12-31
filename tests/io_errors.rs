@@ -99,6 +99,7 @@ fn wasm(dir: &Dir) -> Option<(String, String)> {
 /// at every call; what was read before the failure stays for the next call,
 /// a line cut by it included; a loop panics with the reason.
 #[test]
+#[cfg_attr(windows, ignore = "std.process's pipes and descriptors: not supported on Windows yet")]
 fn a_read_of_a_file_that_fails() {
     let dir = Dir::new("reads", &data("reads.pat"));
     let want = "Err(IoError(\"Is a directory (os error 21)\"))\n".repeat(5)
@@ -115,6 +116,7 @@ fn a_read_of_a_file_that_fails() {
 /// read_head, a File, read_csv, gz_open, bgzf_open, line_reader,
 /// csv_reader), and a child's output.
 #[test]
+#[cfg_attr(windows, ignore = "std.process's pipes and descriptors: not supported on Windows yet")]
 fn each_reader_says_a_failed_read() {
     let dir = Dir::new("paths", &data("paths.pat"));
     let (why, child) = if cfg!(target_os = "macos") { (format!("Resource temporarily unavailable (os error {})", AGAIN), AGAIN) } else { ("Input/output error (os error 5)".to_string(), AGAIN) };
@@ -126,6 +128,8 @@ fn each_reader_says_a_failed_read() {
 
 /// Standard input that is a directory: `read_line()`, `stdin()`'s methods,
 /// a loop and a comprehension.
+// (Windows opens no directory as a file)
+#[cfg(unix)]
 #[test]
 fn a_read_of_standard_input_that_fails() {
     let dir = Dir::new("stdin", &data("standard_input.pat"));
@@ -159,6 +163,8 @@ fn a_gzip_file_cut_short_is_an_error() {
 
 /// What is no failure: a read that a signal interrupts goes on, and a
 /// terminal whose other side is closed ends (EIO on Linux).
+// (signals and a terminal's two sides are POSIX's)
+#[cfg(unix)]
 #[test]
 fn a_signal_and_a_hangup_are_no_errors() {
     let dir = Dir::new("resumed", &data("resumed.pat"));
@@ -167,6 +173,7 @@ fn a_signal_and_a_hangup_are_no_errors() {
 
 /// The program under a limit that no file may grow (its output is a pipe):
 /// each write fails with EFBIG.
+#[cfg(unix)]
 fn no_growth(c: &Command) -> Command {
     let mut sh = Command::new("sh");
     sh.args(["-c", "trap '' XFSZ; ulimit -f 0; exec \"$@\"", "sh"]).arg(c.get_program()).args(c.get_args()).stdin(Stdio::null());
@@ -177,6 +184,7 @@ fn no_growth(c: &Command) -> Command {
 }
 
 /// What tests/data/io/writes.pat says of a file that takes nothing.
+#[cfg(unix)]
 fn nothing_written(path: &str, why: &str) -> String {
     let compressed = |mode: &str| format!("{} IoError(\"write: {}\")\ntrue false Ok(none)\n", mode, why);
     format!("with IoError(\"write: {}\")\nwrite, close true false Ok(none)\n", why)
@@ -187,6 +195,8 @@ fn nothing_written(path: &str, why: &str) -> String {
 
 /// Each writer of std on a file that cannot grow: an error, said once, by
 /// the write, by `close` or by the end of a `with`; on wasm too.
+// (a limit on the size of files is POSIX's)
+#[cfg(unix)]
 #[test]
 fn a_write_that_fails() {
     let dir = Dir::new("writes", &data("writes.pat"));
@@ -219,6 +229,7 @@ fn a_write_to_a_full_disk() {
 /// `Process.send` to a child that ended. (The interpreter writes at once:
 /// the error is the write's own.)
 #[test]
+#[cfg_attr(windows, ignore = "std.process's pipes and descriptors: not supported on Windows yet")]
 fn a_flush_that_failed_is_said_once() {
     let dir = Dir::new("pipe", &data("broken_pipe.pat"));
     let (no, ok) = ("Err(IoError(\"write: Broken pipe (os error 32)\"))", "Ok(none)");
@@ -241,6 +252,7 @@ fn a_flush_that_failed_is_said_once() {
 /// around a `try`; a value of a type parameter or of a class with a `close`
 /// method, only dropped.
 #[test]
+#[cfg_attr(windows, ignore = "std.process's pipes and descriptors: not supported on Windows yet")]
 fn a_with_closes_its_files() {
     let dir = Dir::new("with", &data("with_files.pat"));
     let why = "IoError(\"close: Bad file descriptor (os error 9)\")";
@@ -337,6 +349,7 @@ fn a_name_that_holds_a_nul() {
 
 /// The same of the paths of sockets, descriptors and certificates.
 #[test]
+#[cfg_attr(windows, ignore = "sockets: not supported on Windows yet")]
 fn a_socket_or_a_certificate_whose_name_holds_a_nul() {
     let dir = Dir::new("nul_places", &data("nul_places.pat"));
     let mut want = String::new();
@@ -371,6 +384,7 @@ fn a_frame_or_a_figure_whose_name_holds_a_nul() {
 /// closes the connection), `listen` and `tls_listen`; `http_request` says
 /// it of the whole URL. `env_var` of such a name is None.
 #[test]
+#[cfg_attr(windows, ignore = "sockets: not supported on Windows yet")]
 fn a_host_that_holds_a_nul() {
     let dir = Dir::new("nul_hosts", &data("nul_hosts.pat"));
     let mut want = String::new();
@@ -394,6 +408,7 @@ fn a_host_that_holds_a_nul() {
 /// IoErrors before anything is connected. The server prints what it reads:
 /// a tab, `%20`, bytes above 127, a query are sent as they are.
 #[test]
+#[cfg_attr(windows, ignore = "sockets: not supported on Windows yet")]
 fn a_request_has_its_own_lines_alone() {
     let dir = Dir::new("http_lines", &data("http_lines.pat"));
     check(&dir, (&data("http_lines.txt"), "", true), |_| ());
@@ -405,6 +420,7 @@ fn a_request_has_its_own_lines_alone() {
 /// are IoErrors before anything is connected. The body's own length goes
 /// out once, and a redirect that drops the body drops it.
 #[test]
+#[cfg_attr(windows, ignore = "sockets: not supported on Windows yet")]
 fn a_request_says_its_length_once() {
     let dir = Dir::new("http_length", &data("http_length.pat"));
     check(&dir, (&data("http_length.txt"), "", true), |_| ());

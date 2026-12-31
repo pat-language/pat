@@ -5,6 +5,24 @@
 
 use std::process::Command;
 
+/// `x.round()` in integers, the bits below 1 added a half and cleared:
+/// Rust takes the C library's `round`, and MinGW-w64's errs on some of these
+/// floats.
+fn round(x: f64) -> f64 {
+    let (sign, u) = (x.to_bits() & 1 << 63, x.to_bits() & !(1 << 63));
+    let e = (u >> 52) as i64 - 1023;
+    let r = match e {
+        52.. => u, // an integer already, an infinity, NaN
+        0..=51 => {
+            let below = (1u64 << (52 - e)) - 1;
+            (u + (1u64 << (51 - e))) & !below
+        }
+        -1 => 1f64.to_bits(),
+        _ => 0,
+    };
+    f64::from_bits(sign | r)
+}
+
 /// The test's xorshift.
 fn rands(n: usize, seed: u64) -> Vec<u64> {
     let mut x = seed;
@@ -109,10 +127,13 @@ fn rust_round_and_as_match_rust() {
     let xs = floats();
     // the bits as an i64, which the program's parse_int reads
     let inputs: Vec<String> = xs.iter().map(|v| (v.to_bits() as i64).to_string()).collect();
+    if !cfg!(windows) {
+        assert!(xs.iter().all(|&x| round(x).to_bits() == x.round().to_bits() || x.is_nan()));
+    }
     let want: Vec<String> = xs
         .iter()
         .map(|&x| {
-            let r = x.round();
+            let r = round(x);
             let rs = if r.is_nan() { "NaN".to_string() } else { r.to_bits().to_string() };
             format!("{} {} {} {} {} {} {} {} {}", rs, x as i64, x as i8, x as i16, x as i32, x as u8, x as u16, x as u32, x as u64)
         })

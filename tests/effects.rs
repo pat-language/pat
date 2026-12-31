@@ -777,11 +777,10 @@ fn the_lists_say_what_the_runtime_does() {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let dir = Dir::new("lists");
     let object = dir.0.join("core.o");
-    let cc = std::env::var("CC").ok().filter(|c| !c.is_empty()).unwrap_or("cc".into());
-    let mut c = Command::new(cc);
+    let mut c = Command::new(patc::codegen::host_cc());
     c.args(["-O0", "-ffreestanding", "-fno-builtin", "-ffunction-sections", "-DPAT_FREESTANDING", "-w", "-I"]).arg(root.join("runtime/c/freestanding"));
     // (an ELF object where the compiler is clang: a function a section)
-    if cfg!(target_os = "macos") {
+    if cfg!(any(target_os = "macos", windows)) {
         c.arg("--target=x86_64-none-elf");
     }
     run(c.arg("-c").arg(root.join("runtime/c/core.c")).arg("-o").arg(&object));

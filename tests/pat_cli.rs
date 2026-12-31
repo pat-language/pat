@@ -13,6 +13,42 @@ fn pat(dir: &PathBuf, args: &[&str]) -> (bool, String, String) {
     )
 }
 
+/// A symbolic link at `path` to `target`.
+fn link(target: &str, path: &Path) {
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(target, path).unwrap();
+    #[cfg(windows)]
+    match path.parent().unwrap().join(target).is_dir() {
+        true => std::os::windows::fs::symlink_dir(target, path).unwrap(),
+        false => std::os::windows::fs::symlink_file(target.replace('/', "\\"), path).unwrap(),
+    }
+}
+
+/// The file name of the shared library `name`.
+fn shared_library(name: &str) -> String {
+    format!("{}{}{}", std::env::consts::DLL_PREFIX, name, std::env::consts::DLL_SUFFIX)
+}
+
+/// The libraries that a C program linking a static library of pat's gives
+/// (spec/ownership.md, "extern").
+const RUNTIME_LIBS: &[&str] = if cfg!(windows) { &["-pthread", "-lbcrypt"] } else { &["-pthread", "-lm", "-lz"] };
+
+/// A program's standard output, its lines ended as pat's (a C program on
+/// Windows writes `\r\n`).
+fn lines_of(stdout: &[u8]) -> String {
+    let text = String::from_utf8_lossy(stdout);
+    if cfg!(windows) { text.replace("\r\n", "\n") } else { text.to_string() }
+}
+
+/// A command's output, the paths in it written with `/`.
+fn with_slashes(out: String) -> String {
+    if cfg!(windows) { out.replace('\\', "/") } else { out }
+}
+
+/// What `pat test` says of a test that called `abort` (no signal ends a
+/// process on Windows: its status is 3).
+const KILLED: &str = if cfg!(windows) { "test_c ... FAILED" } else { "(terminated: signal: 6 (SIGABRT)" };
+
 #[test]
 fn project_commands() {
     let base = std::env::temp_dir().join(format!("pat_cli_{}", std::process::id()));
@@ -68,7 +104,7 @@ fn missing_arguments_reported_at_their_line() {
     let lib = "\"\"\"Sums.\"\"\"\n\ndef f(a: int, b: int) -> int:\n    \"\"\"Add.\n\n    a: one.\n    b: two.\n    returns: the sum.\n    \"\"\"\n    return a + b\n\ndef main():\n    \"\"\"Call f.\"\"\"\n    print(f(1, 2))\n";
     std::fs::write(app.join("src/sum.pat"), lib).unwrap();
     std::fs::write(app.join("tests/test_sum.pat"), "\"\"\"Tests.\"\"\"\n\nfrom miss.sum import f\n\ndef test_f():\n    \"\"\"One argument.\"\"\"\n    assert f(1) == 1\n").unwrap();
-    let test = app.join("tests/test_sum.pat").canonicalize().unwrap();
+    let test = patc::paths::canonical(&app.join("tests/test_sum.pat")).unwrap();
     let (ok, _, err) = pat(&app, &["check"]);
     assert!(!ok);
     assert!(err.contains(&format!("{}:7:12: error: missing argument `b` to `f`", test.display())), "{}", err);
@@ -172,9 +208,9 @@ fn run_links_a_shared_library() {
     let dir = std::env::temp_dir().join(format!("pat_cli_link_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("geo.c"), "long pat_test_triple(long x) { return 3 * x; }\n").unwrap();
-    let lib = if cfg!(target_os = "macos") { "libgeo.dylib" } else { "libgeo.so" };
-    let cc = Command::new("cc").args(["-shared", "-fPIC", "-o", lib, "geo.c"]).current_dir(&dir).status();
+    std::fs::write(dir.join("geo.c"), "long long pat_test_triple(long long x) { return 3 * x; }\n").unwrap();
+    let lib = &shared_library("geo");
+    let cc = Command::new(patc::codegen::host_cc()).args(["-shared", "-fPIC", "-o", lib, "geo.c"]).current_dir(&dir).status();
     if !cc.map(|s| s.success()).unwrap_or(false) {
         eprintln!("no C compiler: skipped");
         return;
@@ -207,14 +243,16 @@ fn values_cross_the_c_boundary_whole() {
     for f in ["values.pat", "callee.c", "caller.c"] {
         std::fs::copy(data.join(f), dir.join(f)).unwrap();
     }
-    let lib = if cfg!(target_os = "macos") { "libcallee.dylib" } else { "libcallee.so" };
+    let lib = &shared_library("callee");
     let ok = |c: &mut Command| {
         let o = c.current_dir(&dir).output().unwrap();
         assert!(o.status.success(), "{:?}: {}{}", c, String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
-        String::from_utf8_lossy(&o.stdout).to_string()
+        lines_of(&o.stdout)
     };
     let shared = dir.join(lib);
-    ok(Command::new("cc").args(["-shared", "-fPIC", "-O1", "-o"]).arg(&shared).arg(format!("-Wl,{},{}", if cfg!(target_os = "macos") { "-install_name" } else { "-soname" }, shared.display())).arg("callee.c"));
+    // (a DLL is found by its name, beside the program)
+    let named = format!("-Wl,{},{}", if cfg!(target_os = "macos") { "-install_name" } else { "-soname" }, shared.display());
+    ok(Command::new(patc::codegen::host_cc()).args(["-shared", "-fPIC", "-O1", "-o"]).arg(&shared).args((!cfg!(windows)).then_some(named)).arg("callee.c"));
     let (done, want, err) = pat(&dir, &["run", "--interp", "--link", "callee", "values.pat"]);
     assert!(done, "{}", err);
     assert!(want.contains("18446744073709551615 18446744073709551615\n") && want.ends_with("255 256\n"), "{}", want);
@@ -224,7 +262,7 @@ fn values_cross_the_c_boundary_whole() {
         ok(Command::new(env!("CARGO_BIN_EXE_patc")).args(["values.pat", "-o", "values", "--link", "callee"]).args(release).env("LIBRARY_PATH", &dir));
         assert_eq!(ok(Command::new(dir.join("values")).env("LD_LIBRARY_PATH", &dir)), want, "{:?}", release);
         ok(Command::new(env!("CARGO_BIN_EXE_patc")).args(["values.pat", "--lib", "-o", "libvalues.a"]).args(release));
-        ok(Command::new("cc").args(["-O2", "-w", "-o", "caller", "caller.c", "callee.c", "libvalues.a", "-lm", "-lz", "-lpthread"]));
+        ok(Command::new(patc::codegen::host_cc()).args(["-O2", "-w", "-o", "caller", "caller.c", "callee.c", "libvalues.a"]).args(RUNTIME_LIBS));
         assert_eq!(ok(&mut Command::new(dir.join("caller"))), "good\n", "{:?}", release);
     }
     let _ = std::fs::remove_dir_all(&dir);
@@ -243,8 +281,8 @@ fn c_integer_widths_cross_the_boundary() {
         "#include <stdint.h>\nint32_t w_neg32(int32_t x) { return -x; }\nuint8_t w_inc8(uint8_t x) { return (uint8_t)(x + 1); }\nint16_t w_twice16(int16_t x) { return (int16_t)(x * 2); }\nuint32_t w_big(void) { return 4000000000u; }\nfloat w_half(float x) { return x / 2.0f; }\nuint64_t w_top(uint64_t x) { return x | 0x8000000000000000ull; }\n",
     )
     .unwrap();
-    let lib = if cfg!(target_os = "macos") { "libw.dylib" } else { "libw.so" };
-    let cc = Command::new("cc").args(["-shared", "-fPIC", "-o", lib, "w.c"]).current_dir(&dir).status();
+    let lib = &shared_library("w");
+    let cc = Command::new(patc::codegen::host_cc()).args(["-shared", "-fPIC", "-o", lib, "w.c"]).current_dir(&dir).status();
     if !cc.map(|s| s.success()).unwrap_or(false) {
         eprintln!("no C compiler: skipped");
         return;
@@ -277,6 +315,7 @@ fn c_integer_widths_cross_the_boundary() {
 /// `pat run` (JIT and interpreter), linked by `patc`, for a program of a
 /// project depending on the package.
 #[test]
+#[cfg_attr(windows, ignore = "a package's Rust crate: not supported on Windows yet")]
 fn a_package_native_library() {
     let dir = std::env::temp_dir().join(format!("pat_cli_native_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -313,9 +352,9 @@ fn a_package_native_c_library() {
         std::fs::create_dir_all(dir.join(d)).unwrap();
     }
     std::fs::write(dir.join("geo/pat.toml"), "[package]\nname = \"geo\"\nentry = \"src/area.pat\"\n\n[native]\nlib = \"geo\"\nc = [\"c/*.c\"]\ninclude = [\"c/include\"]\ncflags = \"-DSCALE=1\"\n").unwrap();
-    std::fs::write(dir.join("geo/c/include/geo.h"), "#define FACTOR 1\nlong geo_twice(long x);\n").unwrap();
-    std::fs::write(dir.join("geo/c/area.c"), "#include <geo.h>\nlong geo_area(long w, long h) { return geo_twice(w * h) / 2 * FACTOR * SCALE; }\n").unwrap();
-    std::fs::write(dir.join("geo/c/twice.c"), "#include <geo.h>\nlong geo_twice(long x) { return 2 * x; }\n").unwrap();
+    std::fs::write(dir.join("geo/c/include/geo.h"), "#define FACTOR 1\nlong long geo_twice(long long x);\n").unwrap();
+    std::fs::write(dir.join("geo/c/area.c"), "#include <geo.h>\nlong long geo_area(long long w, long long h) { return geo_twice(w * h) / 2 * FACTOR * SCALE; }\n").unwrap();
+    std::fs::write(dir.join("geo/c/twice.c"), "#include <geo.h>\nlong long geo_twice(long long x) { return 2 * x; }\n").unwrap();
     std::fs::write(dir.join("geo/src/area.pat"), "\"\"\"Areas.\"\"\"\n\nextern \"C\":\n    fn geo_area(w: int, h: int) -> int\n\ndef area(w: int, h: int) -> int:\n    \"\"\"A rectangle's area.\n\n    w: its width.\n    h: its height.\n    returns: w * h.\n    \"\"\"\n    unsafe:\n        return geo_area(w, h)\n").unwrap();
     std::fs::write(dir.join("app/pat.toml"), "[package]\nname = \"app\"\n\n[dependencies]\ngeo = { path = \"../geo/src\" }\n").unwrap();
     std::fs::write(dir.join("app/main.pat"), "\"\"\"App.\"\"\"\n\nfrom geo.area import area\n\ndef main():\n    \"\"\"Run.\"\"\"\n    print(area(6, 7))\n").unwrap();
@@ -332,7 +371,7 @@ fn a_package_native_c_library() {
     // the header changes: area.c is compiled again (twice.c too: it
     // includes it), the program sees the new factor
     std::thread::sleep(std::time::Duration::from_millis(1100));
-    std::fs::write(dir.join("geo/c/include/geo.h"), "#define FACTOR 3\nlong geo_twice(long x);\n").unwrap();
+    std::fs::write(dir.join("geo/c/include/geo.h"), "#define FACTOR 3\nlong long geo_twice(long long x);\n").unwrap();
     let (ok, out, err) = pat(&app, &["run", "main.pat"]);
     assert!(ok, "{}", err);
     assert_eq!(out, "126\n");
@@ -3387,6 +3426,7 @@ def main():
 /// program as SIGINT, exit statuses, a program that does not exist; in
 /// the JIT and in a release build.
 #[test]
+#[cfg_attr(windows, ignore = "std.pty: not supported on Windows yet")]
 fn std_pty_runs_a_program_on_a_terminal() {
     let dir = std::env::temp_dir().join(format!("pat_pty_{}", std::process::id()));
     let _ = std::fs::create_dir_all(&dir);
@@ -3486,6 +3526,7 @@ def main() throws IoError:
 /// a child in an exchange of lines, a program that does not exist, an
 /// environment variable.
 #[test]
+#[cfg_attr(windows, ignore = "child processes: not supported on Windows yet")]
 fn std_process_runs_children() {
     let dir = std::env::temp_dir().join(format!("pat_process_{}", std::process::id()));
     let _ = std::fs::create_dir_all(&dir);
@@ -4109,7 +4150,7 @@ fn a_panic_drops_the_temporaries_in_every_mode() {
     // where the C compiler has it, a build with AddressSanitizer too: a
     // value released twice fails its run
     std::fs::write(dir.join("probe.c"), "int main(void) { return 0; }\n").unwrap();
-    let san = Command::new("cc").args(["-fsanitize=address", "probe.c", "-o", "probe"]).current_dir(&dir).output().is_ok_and(|o| o.status.success())
+    let san = Command::new(patc::codegen::host_cc()).args(["-fsanitize=address", "probe.c", "-o", "probe"]).current_dir(&dir).output().is_ok_and(|o| o.status.success())
         && Command::new(dir.join("probe")).output().is_ok_and(|o| o.status.success());
     let bins: &[&str] = if san { &["dev", "rel", "san"] } else { &["dev", "rel"] };
     let build = |src: &str, out: &str, bin: &str| {
@@ -4401,6 +4442,8 @@ fn an_augmented_store_through_a_ptr_parameter_runs_in_every_mode() {
 /// stops on its failure; a release build, which compiles LLVM IR, takes
 /// `clang` from the PATH in its place, and with no clang on the PATH
 /// stops on an error saying clang is needed.
+// (its compilers are shell scripts)
+#[cfg(unix)]
 #[test]
 fn a_single_file_build_takes_cc_and_a_release_build_needs_clang() {
     use std::os::unix::fs::PermissionsExt;
@@ -5134,6 +5177,8 @@ fn sorted_reversed_and_keyed_in_every_mode() {
 /// behind std.gpu, Accelerate). A file of 48 functions, which `pat run`
 /// compiles on several threads where there are several cores: under
 /// `pat test`, PAT_TIME names the serial compile and no thread count.
+// (it forks after the compile; on Windows each test is a process of its own)
+#[cfg(unix)]
 #[test]
 fn pat_test_compiles_on_one_thread() {
     let dir = std::env::temp_dir().join(format!("pat_cli_testthreads_{}", std::process::id()));
@@ -5175,7 +5220,7 @@ fn pat_test_runs_each_test_where_the_library_was_loaded() {
     let tests = r#""""Tests that run in the process that loaded the library."""
 
 extern "C":
-    fn getpid() -> int32
+    fn pidlib_here() -> int
     fn pidlib_loaded_by() -> int
     fn abort()
 
@@ -5183,13 +5228,13 @@ extern "C":
 def test_loaded_here():
     """The library was loaded by this very process."""
     unsafe:
-        assert pidlib_loaded_by() == int(getpid()), "loaded by another process"
+        assert pidlib_loaded_by() == pidlib_here(), "loaded by another process"
 
 
 def test_loaded_here_too():
     """So it was for the next test."""
     unsafe:
-        assert pidlib_loaded_by() == int(getpid()), "loaded by another process"
+        assert pidlib_loaded_by() == pidlib_here(), "loaded by another process"
 
 
 def test_b():
@@ -5203,10 +5248,14 @@ def test_c():
     unsafe:
         abort()
 "#;
-    let c = "#include <unistd.h>\nstatic long loaded_by;\n__attribute__((constructor)) static void pidlib_init(void) { loaded_by = (long)getpid(); }\nlong pidlib_loaded_by(void) { return loaded_by; }\n";
+    let c = "#include <unistd.h>\nstatic long long loaded_by;\n__attribute__((constructor)) static void pidlib_init(void) { loaded_by = getpid(); }\nlong long pidlib_loaded_by(void) { return loaded_by; }\nlong long pidlib_here(void) { return getpid(); }\n";
     let base = std::env::temp_dir().join(format!("pat_cli_testlib_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&base);
     for how in ["link", "native", "native_false", "forked", "forked_libs"] {
+        // (Windows has no fork: each test loads the library)
+        if cfg!(windows) && how.starts_with("forked") {
+            continue;
+        }
         let dir = base.join(how);
         std::fs::create_dir_all(&dir).unwrap();
         // a native library that says `fork_safe = "true"` is forked
@@ -5214,12 +5263,12 @@ def test_c():
         // compiling process; one with no key, or another value, is not
         let forked = how.starts_with("forked");
         let wrong = if forked { "loaded by the test's own process" } else { "loaded by another process" };
-        let tests = if forked { tests.replace("== int(getpid()), \"loaded by another process\"", "!= int(getpid()), \"loaded by the test's own process\"") } else { tests.to_string() };
+        let tests = if forked { tests.replace("== pidlib_here(), \"loaded by another process\"", "!= pidlib_here(), \"loaded by the test's own process\"") } else { tests.to_string() };
         std::fs::write(dir.join("lib_test.pat"), tests).unwrap();
         std::fs::write(dir.join("pidlib.c"), c).unwrap();
         if how == "link" {
-            let lib = if cfg!(target_os = "macos") { "libpidlib.dylib" } else { "libpidlib.so" };
-            let cc = Command::new("cc").args(["-shared", "-fPIC", "-o", lib, "pidlib.c"]).current_dir(&dir).status();
+            let lib = &shared_library("pidlib");
+            let cc = Command::new(patc::codegen::host_cc()).args(["-shared", "-fPIC", "-o", lib, "pidlib.c"]).current_dir(&dir).status();
             if !cc.map(|s| s.success()).unwrap_or(false) {
                 eprintln!("no C compiler: skipped");
                 let _ = std::fs::remove_dir_all(&base);
@@ -5247,7 +5296,7 @@ def test_c():
             format!("{}::test_b ... FAILED", f),
             format!("{}::test_c ... FAILED", f),
             format!("---- {}::test_b ----\nout b\npanic: b broke", f),
-            "(terminated: signal: 6 (SIGABRT)".to_string(),
+            KILLED.to_string(),
             "2 passed, 2 failed".to_string(),
         ] {
             assert!(out.contains(&line), "{}: missing {:?} in\n{}{}", how, line, out, err);
@@ -5496,8 +5545,8 @@ fn plot_facets_annotations_ticks_and_pdf() {
 fn plot_svg_is_what_savefig_writes() {
     let dir = std::env::temp_dir().join(format!("pat_plot_svg_{}", std::process::id()));
     let _ = std::fs::create_dir_all(&dir);
-    let svg = dir.join("f.svg");
-    let src = format!("\"\"\"Svg.\"\"\"\n\nfrom std.plot import Figure\nfrom std.fs import read_file\n\ndef main() throws IoError, ValueError:\n    \"\"\"Run.\n\n    throws IoError: the file.\n    throws ValueError: the figure.\n    \"\"\"\n    var fig = Figure(300, 200)\n    var ax = fig.add_axes()\n    ax.line([1.0, 2.0, 3.0], [1.0, 4.0, 9.0])\n    fig.attach(ax)\n    fig.savefig(\"{}\")\n    print(fig.svg() == read_file(\"{}\")?)\n", svg.display(), svg.display());
+    let svg = with_slashes(dir.join("f.svg").display().to_string());
+    let src = format!("\"\"\"Svg.\"\"\"\n\nfrom std.plot import Figure\nfrom std.fs import read_file\n\ndef main() throws IoError, ValueError:\n    \"\"\"Run.\n\n    throws IoError: the file.\n    throws ValueError: the figure.\n    \"\"\"\n    var fig = Figure(300, 200)\n    var ax = fig.add_axes()\n    ax.line([1.0, 2.0, 3.0], [1.0, 4.0, 9.0])\n    fig.attach(ax)\n    fig.savefig(\"{}\")\n    print(fig.svg() == read_file(\"{}\")?)\n", svg, svg);
     let file = dir.join("svg.pat");
     std::fs::write(&file, src).unwrap();
     for args in [&["run"][..], &["run", "--interp"][..]] {
@@ -6946,7 +6995,7 @@ def main() -> int:
     let (ok, _, err) = pat(&app, &["build"]);
     assert!(ok, "{}", err);
     let bin = app.join("target/release/app");
-    assert!(bin.exists(), "manifest release = true should build to target/release");
+    assert!(bin.with_extension(std::env::consts::EXE_EXTENSION).exists(), "manifest release = true should build to target/release");
     let out = std::process::Command::new(&bin).output().unwrap();
     assert_eq!(out.status.code(), Some(0), "manifest no_overflow_checks should wrap");
     // pat run honors it too
@@ -7008,7 +7057,7 @@ def test_d() throws IoError, ValueError:
             format!("{}::test_d ... ok", f),
             format!("---- {}::test_b ----\nout b\npanic: b broke", f),
             // Linux adds " (core dumped)" where core dumps are on
-            "(terminated: signal: 6 (SIGABRT)".to_string(),
+            KILLED.to_string(),
             "2 passed, 2 failed".to_string(),
         ] {
             assert!(out.contains(&line), "{:?}: missing {:?} in\n{}", args, line, out);
@@ -7086,6 +7135,7 @@ def test_big():
     .unwrap();
     for mode in [&["test"][..], &["test", "--interp"][..]] {
         let (ok, out, _) = pat(&app, mode);
+        let out = with_slashes(out);
         assert!(!ok, "{:?}: {}", mode, out);
         for line in [
             "calc_test.pat::test_add ... ok",
@@ -7119,6 +7169,7 @@ def test_big():
     .unwrap();
     for mode in [&["test", "std_test.pat"][..], &["test", "--interp", "std_test.pat"][..]] {
         let (ok, out, _) = pat(&app, mode);
+        let out = with_slashes(out);
         assert!(ok && out.contains("std_test.pat::test_schema ... ok"), "{:?}: {}", mode, out);
     }
     let _ = std::fs::remove_dir_all(&base);
@@ -7352,6 +7403,7 @@ def main() throws IoError:
 /// (a fault, as a closed file's read) — the same in the interpreter, the
 /// JIT and both compiled backends.
 #[test]
+#[cfg_attr(windows, ignore = "sockets: not supported on Windows yet")]
 fn closed_socket_is_a_fault_in_every_mode() {
     let dir = std::env::temp_dir().join(format!("pat_cli_sockets_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -7864,18 +7916,23 @@ fn list_insert_str_repeat_fs_dirs_json_in_every_mode() {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("t.pat"), INSERT_JSON).unwrap();
-    std::os::unix::fs::symlink(".", dir.join("lnk")).unwrap();
+    link(".", &dir.join("lnk"));
+    // (a file has no permission bits on Windows yet)
+    let want = match cfg!(windows) {
+        true => INSERT_JSON_OUT.replace("true true true\ntrue Ok(489)", "true false true\nfalse Err(IoError(\"stat d/h.txt: reading or setting a file's permission bits is not supported on Windows yet\"))"),
+        false => INSERT_JSON_OUT.to_string(),
+    };
     for args in [&["run", "t.pat"][..], &["run", "--interp", "t.pat"][..]] {
         let _ = std::fs::remove_dir_all(dir.join("d"));
         let st = Command::new(env!("CARGO_BIN_EXE_pat")).args(args).current_dir(&dir).output().unwrap();
-        assert_eq!(String::from_utf8_lossy(&st.stdout), INSERT_JSON_OUT, "{:?}: {}", args, String::from_utf8_lossy(&st.stderr));
+        assert_eq!(String::from_utf8_lossy(&st.stdout), want, "{:?}: {}", args, String::from_utf8_lossy(&st.stderr));
     }
     for rel in [&[][..], &["--release"][..]] {
         let _ = std::fs::remove_dir_all(dir.join("d"));
         let st = Command::new(env!("CARGO_BIN_EXE_patc")).args(["t.pat", "-o", "tbin"]).args(rel).current_dir(&dir).output().unwrap();
         assert!(st.status.success(), "{}", String::from_utf8_lossy(&st.stderr));
         let run = Command::new(dir.join("tbin")).current_dir(&dir).output().unwrap();
-        assert_eq!(String::from_utf8_lossy(&run.stdout), INSERT_JSON_OUT, "{:?}", rel);
+        assert_eq!(String::from_utf8_lossy(&run.stdout), want, "{:?}", rel);
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -8014,6 +8071,7 @@ ValueError("Expecting value: line 2 column 3 (char 3)")
 /// same in every mode (an existing path refused, a missing one an
 /// IoError worded as TCP's).
 #[test]
+#[cfg_attr(windows, ignore = "Unix domain sockets: not supported on Windows yet")]
 fn unix_sockets_and_bytes_in_every_mode() {
     let dir = std::env::temp_dir().join(format!("pat_cli_unix_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -8167,6 +8225,8 @@ fn every_mode_commands(dir: &Path, file: &str) -> Vec<(String, Command)> {
 /// a missing path, a file, and a directory it may not write give
 /// `remove_tree <path>: <reason> (os error N)`, naming the path that
 /// failed.
+// (a directory it may not write is one by its permission bits)
+#[cfg(unix)]
 #[test]
 fn remove_tree_in_every_mode() {
     use std::os::unix::fs::{symlink, PermissionsExt};
@@ -8389,6 +8449,7 @@ def main() throws IoError:
 /// has no peer uid (an IoError that says so); the same in every mode.
 /// The wasm target refuses both at compile time.
 #[test]
+#[cfg_attr(windows, ignore = "child processes: not supported on Windows yet")]
 fn peer_uid_and_getuid_in_every_mode() {
     let dir = std::env::temp_dir().join(format!("pat_cli_peer_uid_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -8472,6 +8533,7 @@ def main() throws IoError:
 /// an existing path is refused as by `listen_unix(path)`, the process's
 /// umask is left alone, `listen_unix(path)` is unchanged; every mode.
 #[test]
+#[cfg_attr(windows, ignore = "Unix domain sockets: not supported on Windows yet")]
 fn listen_unix_with_a_mode_in_every_mode() {
     let dir = std::env::temp_dir().join(format!("pat_cli_unix_mode_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -8552,6 +8614,7 @@ def main() throws IoError:
 /// polling; the same in every mode. An Event is not Send: spawned work
 /// that would set it from another thread is a compile error.
 #[test]
+#[cfg_attr(windows, ignore = "Unix domain sockets: not supported on Windows yet")]
 fn event_wakes_a_long_poll_in_every_mode() {
     let dir = std::env::temp_dir().join(format!("pat_cli_event_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -8700,6 +8763,7 @@ def main():
 /// repr); a JSON integer beyond the int range reads as a float — the
 /// same in every mode. std.process (compiled modes): `env` and `poll`.
 #[test]
+#[cfg_attr(windows, ignore = "child processes: not supported on Windows yet")]
 fn own_runtime_names_trim_float_repr_process_env_poll_in_every_mode() {
     let dir = std::env::temp_dir().join(format!("pat_cli_gaps_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -8822,6 +8886,7 @@ const GAPS_PROCESS_OUT: &str = "2 a:b c\nNone\nSome(5) 5 5\n0 Some(0)\nSome(x y)
 /// when `head` has read enough, by every way to start it. The program
 /// ignores its own: a write to a child that ended does not end it.
 #[test]
+#[cfg_attr(windows, ignore = "child processes: not supported on Windows yet")]
 fn children_start_with_sigpipe_at_its_default() {
     let src = r#""""Children whose reader ends first."""
 
@@ -8878,6 +8943,7 @@ async def main() throws IoError:
 /// does, after what it printed, and reads what it has not read; `send` and
 /// each operation of the `Process`'s files but `close` panic.
 #[test]
+#[cfg_attr(windows, ignore = "child processes: not supported on Windows yet")]
 fn a_child_without_pipes_shares_the_streams_in_every_mode() {
     let dir = std::env::temp_dir().join(format!("pat_cli_shared_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -8983,6 +9049,7 @@ fn tasks_that_wait_for_stdin_leave_the_others_running() {
 /// alone or an environment and a time limit too; and a program on a
 /// pseudo-terminal, in the modes that have std.pty.
 #[test]
+#[cfg_attr(windows, ignore = "child processes: not supported on Windows yet")]
 fn a_child_reads_what_was_written_before_it_in_every_mode() {
     let dir = std::env::temp_dir().join(format!("pat_cli_kept_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -9004,6 +9071,7 @@ fn a_child_reads_what_was_written_before_it_in_every_mode() {
 /// stream of a child and the program the other, a file goes on where it was,
 /// read or written, standard input too, and the File left can only be closed.
 #[test]
+#[cfg_attr(windows, ignore = "child processes: not supported on Windows yet")]
 fn a_file_is_taken_out_in_every_mode() {
     let dir = std::env::temp_dir().join(format!("pat_cli_take_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -9034,6 +9102,7 @@ fn a_file_is_taken_out_in_every_mode() {
 /// descriptor is left open. The same with files under the numbers 0 to 2
 /// (low_files.pat).
 #[test]
+#[cfg_attr(windows, ignore = "child processes: not supported on Windows yet")]
 fn a_child_is_given_files_in_every_mode() {
     let dir = std::env::temp_dir().join(format!("pat_cli_child_files_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -9077,6 +9146,7 @@ fn a_childs_file_keeps_its_own_error() {
 /// they hold; a NUL in one, a name that is empty or has an `=`, is an
 /// IoError, by std.process in every mode and by std.pty.
 #[test]
+#[cfg_attr(windows, ignore = "child processes: not supported on Windows yet")]
 fn a_childs_arguments_hold_any_byte_in_every_mode() {
     let src = r#""""Arguments of any bytes."""
 
@@ -9241,12 +9311,12 @@ fn library_dir(tag: &str) -> PathBuf {
 fn library_run(dir: &Path, args: &[&str], c: &str, lib: &str) -> String {
     let st = Command::new(env!("CARGO_BIN_EXE_patc")).args(args).current_dir(dir).output().unwrap();
     assert!(st.status.success(), "{:?}: {}", args, String::from_utf8_lossy(&st.stderr));
-    let rpath = format!("-Wl,-rpath,{}", dir.display());
-    let st = Command::new("cc").args(["-pthread", c, lib, "-lm", "-lz", &rpath, "-o", "use"]).current_dir(dir).output().unwrap();
+    let rpath = (!cfg!(windows)).then(|| format!("-Wl,-rpath,{}", dir.display()));
+    let st = Command::new(patc::codegen::host_cc()).args([c, lib]).args(RUNTIME_LIBS).args(rpath).args(["-o", "use"]).current_dir(dir).output().unwrap();
     assert!(st.status.success(), "{}", String::from_utf8_lossy(&st.stderr));
     let run = Command::new(dir.join("use")).current_dir(dir).output().unwrap();
     assert!(run.status.success(), "{:?}: {}{}", args, String::from_utf8_lossy(&run.stdout), String::from_utf8_lossy(&run.stderr));
-    String::from_utf8_lossy(&run.stdout).to_string()
+    lines_of(&run.stdout)
 }
 
 /// The first exported call of a library runs its top-level statements, in
@@ -9257,7 +9327,7 @@ fn library_run(dir: &Path, args: &[&str], c: &str, lib: &str) -> String {
 #[test]
 fn a_library_initialises_its_modules_at_the_first_exported_call() {
     let dir = library_dir("init");
-    let shared = if cfg!(target_os = "macos") { "libcounts.dylib" } else { "libcounts.so" };
+    let shared = &shared_library("counts");
     let want = "shelf\ncounts\nthreads 306 306\nbump 1 3 4\nrate 1.50 2.50\ntable 25\nhistory shelf counts\n";
     for lib in ["libcounts.a", shared] {
         for flags in [&[][..], &["--release"][..]] {
@@ -9302,10 +9372,10 @@ fn a_c_constructor_calls_an_export_before_main() {
         .replace("    print(\"main\", probe(7))", "    unsafe:\n        print(\"main\", probe(7), early_here())");
     std::fs::write(dir.join("linked.pat"), src).unwrap();
     for c in [&["-c", "early.c", "-o", "early.o"][..], &["-DHOST", "-c", "early.c", "-o", "host.o"][..]] {
-        assert!(Command::new("cc").args(c).current_dir(&dir).status().unwrap().success());
+        assert!(Command::new(patc::codegen::host_cc()).args(c).current_dir(&dir).status().unwrap().success());
     }
-    assert!(Command::new("ar").args(["rcs", "libearly.a", "early.o"]).current_dir(&dir).status().unwrap().success());
-    let shared = if cfg!(target_os = "macos") { "libprobe.dylib" } else { "libprobe.so" };
+    assert!(Command::new(patc::codegen::host_ar()).args(["rcs", "libearly.a", "early.o"]).current_dir(&dir).status().unwrap().success());
+    let shared = &shared_library("probe");
     let early = format!("{}early 6\n", probe_shows(5));
     for flags in [&[][..], &["--release"][..]] {
         let st = Command::new(env!("CARGO_BIN_EXE_patc"))
@@ -9319,7 +9389,7 @@ fn a_c_constructor_calls_an_export_before_main() {
         let run = Command::new(dir.join("linked")).env("PAT_MEMSTATS", "1").output().unwrap();
         let err = String::from_utf8_lossy(&run.stderr).to_string();
         assert!(run.status.success(), "{:?}: {} {}", flags, run.status, err);
-        assert_eq!(String::from_utf8_lossy(&run.stdout), format!("{}{}main 8 1\n", early, probe_shows(7)), "{:?}", flags);
+        assert_eq!(lines_of(&run.stdout), format!("{}{}main 8 1\n", early, probe_shows(7)), "{:?}", flags);
         assert!(err.contains(" class=2 "), "{:?}: {}", flags, err);
         for lib in ["libprobe.a", shared] {
             let mut args = vec!["early.pat", "--lib", "-o", lib];
@@ -9566,6 +9636,7 @@ def main() throws ValueError:
 /// turn before an executor pauses on its sockets (it hung there), so
 /// both modes answer.
 #[test]
+#[cfg_attr(windows, ignore = "sockets: not supported on Windows yet")]
 fn a_task_serves_while_main_connects_in_every_mode() {
     let dir = std::env::temp_dir().join(format!("pat_cli_serve_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -9640,6 +9711,7 @@ def main() throws IoError:
 /// keeps the kernel's name. The source and the words are made without a
 /// GPU: `pat run`, `patc` and `patc --release`.
 #[test]
+#[cfg_attr(windows, ignore = "std.gpu: not supported on Windows yet")]
 fn kernel_named_like_a_std_function() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/gpu");
     let want = "true true\ntrue true\n[4294967295] [1073741824]\n";
@@ -9732,6 +9804,7 @@ def main() throws GpuError:
 /// project's entry) and compiles (`patc`, which lowers every kernel to
 /// WGSL), so they cannot rot unseen.
 #[test]
+#[cfg_attr(windows, ignore = "std.gpu: not supported on Windows yet")]
 fn gpu_examples_check_and_compile() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let base = std::env::temp_dir().join(format!("pat_cli_gpu_examples_{}", std::process::id()));
@@ -10003,6 +10076,7 @@ fn module_level_bindings_immutable_in_functions() {
 /// errors (`in`, a buffer's element type, a write to a buffer declared
 /// without `var`) the same, the last under `pat check` too.
 #[test]
+#[cfg_attr(windows, ignore = "std.gpu: not supported on Windows yet")]
 fn kernel_errors_at_their_construct() {
     let dir = std::env::temp_dir().join(format!("pat_cli_kernel_errors_{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
@@ -10986,6 +11060,7 @@ def many() -> int:
 /// LLVM build (patc links the shim's archive with its system libraries);
 /// the interpreter raises the IoError spec/stdlib.md promises.
 #[test]
+#[cfg_attr(windows, ignore = "std.parquet: not supported on Windows yet")]
 fn parquet_round_trip_in_every_mode() {
     let dir = std::env::temp_dir().join(format!("pat_cli_parquet_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -11211,6 +11286,7 @@ def main() throws IoError:
 /// mismatch in the compiled modes, nothing written past the lists (the
 /// interpreter has no parquet: its IoError says so).
 #[test]
+#[cfg_attr(windows, ignore = "std.parquet: not supported on Windows yet")]
 fn parquet_footer_row_mismatch_is_an_io_error_in_every_mode() {
     let prog = r#""""read_parquet on a file whose footer declares fewer rows than its data."""
 
@@ -11380,8 +11456,10 @@ def main():
         "ValueError(\"invalid regex `[[:{e}:]]`: the character class name `{e}` is not ASCII letters, at most 16 ([:alpha:], [:digit:], [:space:], ...)\")\n\
          ValueError(\"invalid regex `[[:aaaaaaaaaaaaaaaaa:]]`: the character class name `aaaaaaaaaaaaaaaaa` is not ASCII letters, at most 16 ([:alpha:], [:digit:], [:space:], ...)\")\n\
          ValueError(\"invalid regex `x[^[:dígit:]]`: the character class name `dígit` is not ASCII letters, at most 16 ([:alpha:], [:digit:], [:space:], ...)\")\n\
-         ok false false\nok false false\nok false false\nok true true\nok true true\n",
-        e = e
+         ok false false\nok false false\nok false false\nok true true\n{last}\n",
+        e = e,
+        // (musl's TRE, Windows's regex, has no collating elements)
+        last = if cfg!(windows) { "ValueError(\"invalid regex `[[.-.][:alnum:]]`: Unknown collating element\")" } else { "ok true true" }
     );
     for (mode, ok, out, err) in malformed_in_four_modes("regex_class", &[], prog) {
         assert!(ok, "{}: {}", mode, err);
@@ -11434,6 +11512,11 @@ def main():
         want.push_str("false\n");
     }
     for (mode, ok, out, err) in malformed_in_four_modes("regex_nul", &[], prog) {
+        // (musl's TRE, Windows's regex, reads a text up to its first NUL)
+        if cfg!(windows) {
+            assert!(!ok && out.is_empty() && err.contains("ValueError: the text holds a NUL byte, which this C library's regexec cannot match past"), "{}: {}{}", mode, out, err);
+            continue;
+        }
         assert_eq!(out, want, "{}: {}", mode, err);
         if cfg!(target_os = "macos") {
             assert!(!ok && err.contains("ValueError: the text holds a NUL byte and the pattern a `$`"), "{}: {}", mode, err);
@@ -11587,6 +11670,7 @@ fn toml_cases_in_every_mode() {
 /// and what it started, and `wait_timeout` gives None while a child
 /// runs. The same output in every mode.
 #[test]
+#[cfg_attr(windows, ignore = "child processes: not supported on Windows yet")]
 fn fs_errors_readlink_glob_gzip_timeout_in_every_mode() {
     let want = "read g/none: No such file or directory (os error 2)\n\
 read g/a: Is a directory (os error 21)\n\
@@ -11738,6 +11822,7 @@ def main() throws IoError:
 /// IoErrors. Each mode runs its own parent and child; the wasm target
 /// refuses std.process.
 #[test]
+#[cfg_attr(windows, ignore = "child processes: not supported on Windows yet")]
 fn pass_fds_hands_a_pipe_to_a_child_in_every_mode() {
     let dir = std::env::temp_dir().join(format!("pat_cli_pass_fds_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -11853,6 +11938,7 @@ def main() throws IoError:
 /// `exe_path` against `realpath(argv()[0])`. The same output in the four
 /// modes; the wasm target refuses std.process.
 #[test]
+#[cfg_attr(windows, ignore = "child processes: not supported on Windows yet")]
 fn raw_descriptors_in_every_mode() {
     let dir = std::env::temp_dir().join(format!("pat_cli_raw_fds_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -12390,7 +12476,7 @@ fn audit_reports_capabilities() {
         &format!("def area() -> int:\n{}    unsafe:\n        return geo_area(6, 7)\n", doc("An area")),
     );
     std::fs::create_dir_all(base.join("geo/c")).unwrap();
-    std::fs::write(base.join("geo/c/area.c"), "long geo_area(long w, long h) { return w * h * SCALE; }\n").unwrap();
+    std::fs::write(base.join("geo/c/area.c"), "long long geo_area(long long w, long long h) { return w * h * SCALE; }\n").unwrap();
     let app = base.join("app");
     std::fs::create_dir_all(&app).unwrap();
     std::fs::write(
@@ -12404,6 +12490,7 @@ fn audit_reports_capabilities() {
     )
     .unwrap();
     let (ok, out, err) = pat(&app, &["audit"]);
+    let out = with_slashes(out);
     assert!(ok, "{}{}", out, err);
     // the project first, then the dependencies by name
     let order: Vec<&str> = out.lines().filter(|l| l.ends_with("(the project)") || l.ends_with("(dependency)")).collect();
@@ -12432,6 +12519,7 @@ fn audit_reports_capabilities() {
     // --deny: a dependency's use fails, naming it; the project's own are
     // not checked
     let (ok, _, err) = pat(&app, &["audit", "--deny", "process"]);
+    let err = with_slashes(err);
     assert!(!ok);
     assert!(err.contains("denied: spawner uses process: src/spawner.pat:10:11  run_process"), "{}", err);
     assert!(err.contains("denied: mid uses process: src/mid.pat:9:12 calls shell -> spawner"), "{}", err);
@@ -12459,7 +12547,7 @@ fn audit_reports_capabilities() {
     assert_eq!(via["via"][0]["calls"], "shell");
     assert_eq!(via["via"][0]["function"], "listing");
     let geo = pkgs.iter().find(|p| p["name"] == "geo").unwrap();
-    assert_eq!(geo["native"]["c"][0], "c/area.c");
+    assert_eq!(with_slashes(geo["native"]["c"][0].as_str().unwrap().to_string()), "c/area.c");
     assert_eq!(geo["native"]["built"], false);
     let _ = std::fs::remove_dir_all(&base);
 }
@@ -12484,11 +12572,11 @@ fn audit_git_dependency_and_diff() {
     let base = std::env::temp_dir().join(format!("pat_cli_audit_git_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&base);
     std::fs::create_dir_all(&base).unwrap();
-    let base = base.canonicalize().unwrap();
+    let base = patc::paths::canonical(&base).unwrap();
     let cache = base.join("cache");
     let pat_in = |dir: &Path, args: &[&str]| -> (bool, String, String) {
         let out = Command::new(env!("CARGO_BIN_EXE_pat")).args(args).current_dir(dir).env("XDG_CACHE_HOME", &cache).env_remove("PAT_OFFLINE").output().unwrap();
-        (out.status.success(), String::from_utf8_lossy(&out.stdout).to_string(), String::from_utf8_lossy(&out.stderr).to_string())
+        (out.status.success(), with_slashes(String::from_utf8_lossy(&out.stdout).to_string()), String::from_utf8_lossy(&out.stderr).to_string())
     };
     let lib = base.join("lib");
     let doc = "    \"\"\"A value.\n\n    returns: it.\n    \"\"\"\n";
@@ -12509,7 +12597,7 @@ fn audit_git_dependency_and_diff() {
     assert!(ok, "{}", err);
     let (ok, out, err) = pat_in(&app, &["audit"]);
     assert!(ok, "{}", err);
-    assert!(out.contains(&format!("source: git {} main@{} (commit {}); the cached source matches the lock", lib.display(), &first[..7], first)), "{}", out);
+    assert!(out.contains(&format!("source: git {} main@{} (commit {}); the cached source matches the lock", with_slashes(lib.display().to_string()), &first[..7], first)), "{}", out);
     assert!(out.contains("lib (dependency)\n") && !out.contains("process"), "{}", out);
     // the next commit spawns a process; `pat update` takes it
     std::fs::copy(app.join("pat.lock"), base.join("old.lock")).unwrap();
@@ -12699,7 +12787,7 @@ def main() throws Bad:
 /// through the C library's standard output; `eprint`, a panic (of `main`,
 /// a closure, a generator, a task) and an error come after what was
 /// printed; `flush`, a read of standard input and `exit` write what is
-/// buffered, and C's `_exit` loses it. A pipe nobody reads ends a compiled
+/// buffered, and C's `_exit` loses it (Windows's writes it). A pipe nobody reads ends a compiled
 /// program by SIGPIPE.
 #[test]
 fn output_keeps_its_order_at_every_end() {
@@ -12770,7 +12858,7 @@ def main() throws ValueError:
         ),
         ("input", "var a = read_line().unwrap()\n    print(\"got\", a)", "first\ngot \ndrop 1\n", Some(0)),
         ("exit", "eprint(\"err\")\n    print(\"last\")\n    exit(7)", "first\nerr\nlast\n", Some(7)),
-        ("_exit", "flush()\n    print(\"lost\")\n    unsafe:\n        _exit(int32(3))", "first\n", Some(3)),
+        ("_exit", "flush()\n    print(\"lost\")\n    unsafe:\n        _exit(int32(3))", if cfg!(windows) { "first\nlost\n" } else { "first\n" }, Some(3)),
         ("panic", "print(boom(2))", "first\nboom 2\ndrop 1\npanic: no 2\n", Some(1)),
         ("closure", "print(sorted([5, 4], key=lambda x: boom(x)))", "first\nboom 5\ndrop 1\npanic: no 5\n", Some(1)),
         ("generator", "for x in count(3):\n        print(x)", "first\n1\nboom 3\ndrop 1\npanic: no 3\n", Some(1)),
@@ -13046,6 +13134,7 @@ fn a_receiver_only_drop_without_own_is_an_error_in_every_mode() {
 /// timeout, plain http_get, SSL_CERT_FILE, read_bytes. The test CA and
 /// certificates (tests/data/tls) were made once, valid until 2126.
 #[test]
+#[cfg_attr(windows, ignore = "TLS: not supported on Windows yet")]
 fn https_and_tls_in_every_mode() {
     let dir = std::env::temp_dir().join(format!("pat_cli_https_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -13085,6 +13174,7 @@ true
 /// port of the first URL, and are gone for good once a redirect leaves
 /// them; the others go everywhere.
 #[test]
+#[cfg_attr(windows, ignore = "sockets: not supported on Windows yet")]
 fn a_redirect_keeps_the_secrets_at_their_place() {
     let dir = std::env::temp_dir().join(format!("pat_cli_redirect_headers_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -13105,6 +13195,7 @@ fn a_redirect_keeps_the_secrets_at_their_place() {
 /// A real https URL through the system's CA bundle (skipped when the
 /// network is not there: the connection fails before TLS).
 #[test]
+#[cfg_attr(windows, ignore = "TLS: not supported on Windows yet")]
 fn https_get_of_a_public_site() {
     let dir = std::env::temp_dir().join(format!("pat_cli_https_public_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -13259,7 +13350,7 @@ fn dataframe_groups_that_come_late_in_every_compiled_mode() {
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::copy(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/dataframe/late_keys.pat"), dir.join("t.pat")).unwrap();
     std::fs::write(dir.join("probe.c"), "int main(void) { return 0; }\n").unwrap();
-    let san = Command::new("cc").args(["-fsanitize=address", "probe.c", "-o", "probe"]).current_dir(&dir).output().is_ok_and(|o| o.status.success())
+    let san = Command::new(patc::codegen::host_cc()).args(["-fsanitize=address", "probe.c", "-o", "probe"]).current_dir(&dir).output().is_ok_and(|o| o.status.success())
         && Command::new(dir.join("probe")).output().is_ok_and(|o| o.status.success());
     let mut runs = vec![("jit", Command::new(env!("CARGO_BIN_EXE_pat")))];
     runs[0].1.args(["run", "t.pat"]);
@@ -13874,6 +13965,7 @@ fn tls_upgrade_starttls_in_every_mode() {
 /// served meanwhile (fixed bug: accept ran the handshake, and the silent
 /// client held every later accept). Every mode std.net's TLS supports.
 #[test]
+#[cfg_attr(windows, ignore = "TLS: not supported on Windows yet")]
 fn tls_accept_silent_client_in_every_mode() {
     let dir = std::env::temp_dir().join(format!("pat_cli_silent_accept_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -13894,6 +13986,7 @@ fn tls_accept_silent_client_in_every_mode() {
 /// of a TLS one (tests/data/tls/addrs.pat): each side's peer is the
 /// other's local address. Every mode std.net's TLS supports.
 #[test]
+#[cfg_attr(windows, ignore = "sockets: not supported on Windows yet")]
 fn socket_addresses_in_every_mode() {
     let dir = std::env::temp_dir().join(format!("pat_cli_addrs_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -13973,7 +14066,7 @@ fn embed_files_in_every_mode() {
     std::fs::write(dir.join("app/blob.bin"), &blob).unwrap();
     std::fs::write(dir.join("app/lib/note.txt"), "from lib\n").unwrap();
     std::fs::write(dir.join("outside.txt"), "outside\n").unwrap();
-    std::os::unix::fs::symlink("../outside.txt", dir.join("app/link.txt")).unwrap();
+    link("../outside.txt", &dir.join("app/link.txt"));
     std::fs::write(
         dir.join("app/lib/helper.pat"),
         "\"\"\"A module embedding its own file.\"\"\"\n\ndef note() -> str:\n    \"\"\"The note.\n\n    returns: its text.\n    \"\"\"\n    return embed_str(\"note.txt\") + embed_str(\"../lib/../lib/note.txt\")\n",
@@ -14221,6 +14314,7 @@ fn audit_sees_a_call_before_a_shadowing_local() {
     std::fs::write(app.join("pat.toml"), "[package]\nname = \"app\"\nentry = \"main.pat\"\n\n[dependencies]\nlib = { path = \"../lib/src\" }\n").unwrap();
     std::fs::write(app.join("main.pat"), "\"\"\"App.\"\"\"\nfrom lib.lib import size\n\n\ndef main():\n    \"\"\"Run.\"\"\"\n    print(size(\"x\"))\n").unwrap();
     let (ok, out, err) = pat(&app, &["audit"]);
+    let out = with_slashes(out);
     assert!(ok, "{}{}", out, err);
     assert!(out.contains("capabilities: fs-read") && out.contains("src/lib.pat:11:8  read_file"), "{}", out);
     let _ = std::fs::remove_dir_all(&base);
@@ -14264,6 +14358,7 @@ fn huge_ranges_in_every_mode() {
 /// what has arrived, in every mode (the interpreter took the port
 /// modulo 65536 and aborted on the read's allocation).
 #[test]
+#[cfg_attr(windows, ignore = "sockets: not supported on Windows yet")]
 fn net_port_and_read_bounds_in_every_mode() {
     data_program_in_every_mode("net", "bounds", None);
 }
@@ -14520,6 +14615,7 @@ fn mutating_receivers_refused_in_every_mode() {
 /// for the reads that follow. Every mode std.net's TLS supports, run side
 /// by side (one case waits 10 s: a slow machine's handshake fits).
 #[test]
+#[cfg_attr(windows, ignore = "sockets: not supported on Windows yet")]
 fn conn_timeouts_in_every_mode() {
     let dir = std::env::temp_dir().join(format!("pat_cli_conn_timeout_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -14554,6 +14650,7 @@ fn conn_timeouts_in_every_mode() {
 /// (the interpreter refused `c.write(...)` on one), and its
 /// `set_timeout` is refused in every mode, as a mutating method.
 #[test]
+#[cfg_attr(windows, ignore = "sockets: not supported on Windows yet")]
 fn conn_receivers_in_every_mode() {
     let dir = std::env::temp_dir().join(format!("pat_cli_conn_receivers_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -14653,7 +14750,7 @@ fn static_memory_of_modules_and_libraries() {
         let o = c.output().unwrap();
         assert_eq!(String::from_utf8_lossy(&o.stdout), "101 213 false false\n", "{}: {}", mode, String::from_utf8_lossy(&o.stderr));
     }
-    std::fs::write(dir.join("host.c"), "#include <stdio.h>\nlong probe(long);\nint main(void) { long a = probe(1); printf(\"%ld %ld\\n\", a, (long)probe(2)); return 0; }\n").unwrap();
+    std::fs::write(dir.join("host.c"), "#include <stdio.h>\nlong long probe(long long);\nint main(void) { long long a = probe(1); printf(\"%lld %lld\\n\", a, probe(2)); return 0; }\n").unwrap();
     for flags in [&[][..], &["--release"][..]] {
         let mut args = vec!["two.pat", "--lib", "-o", "libtwo.a"];
         args.extend(flags);
@@ -14764,9 +14861,9 @@ fn c_layout_in_every_mode() {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("l.c"), LAYOUT_C).unwrap();
-    let st = Command::new("cc").args(["l.c", "-o", "l"]).current_dir(&dir).output().unwrap();
+    let st = Command::new(patc::codegen::host_cc()).args(["l.c", "-o", "l"]).current_dir(&dir).output().unwrap();
     assert!(st.status.success(), "{}", String::from_utf8_lossy(&st.stderr));
-    assert_eq!(String::from_utf8_lossy(&Command::new(dir.join("l")).output().unwrap().stdout), numbers, "the C compiler's");
+    assert_eq!(lines_of(&Command::new(dir.join("l")).output().unwrap().stdout), numbers, "the C compiler's");
     let _ = std::fs::remove_dir_all(&dir);
     let want = "at 3\nat 1\n9 5 4 0\n9 5 4\n77 77\nat 1\n200 3735928559 3.0 0.25 true -3 -4 0\n3735928559 86\n3735928559 -4\nat 2\nat 2\nat 1\nat 2\n9 2.5 12 12 0\nat 3\n[0, -11, 12] 9\n4 true\n3\n";
     runs_everywhere("c_layout", &src, &format!("{}{}", numbers, want));
@@ -14780,6 +14877,7 @@ fn c_layout_in_every_mode() {
 /// among its fields.
 #[test]
 fn c_layout_is_shared_with_c() {
+    #[cfg(unix)]
     let tm = r#""""C's date."""
 
 from std.ptr import alloc
@@ -14824,6 +14922,8 @@ def main():
         out[1].year += 10
         print(timegm(out.offset(1)), r[0].rest[1], r[0].gmtoff, r[0].zone.is_null())
 "#;
+    // (`gmtime_r`, `timegm` and the last two fields are POSIX's)
+    #[cfg(unix)]
     runs_in_every_mode("c_layout_tm", tm, "true 71 0 2 1 1 1 0\n347245261 1 0 false\n");
     let dir = std::env::temp_dir().join(format!("pat_cli_layout_shared_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -15154,6 +15254,31 @@ fn through_shell(c: &Command, script: &str) -> std::process::Output {
     sh.stdin(std::process::Stdio::null()).output().unwrap()
 }
 
+/// What a command says, with its status, when its output is a pipe whose
+/// reader has left.
+#[cfg(unix)]
+fn to_nobody(c: &Command) -> String {
+    let o = through_shell(c, "{ sleep 0.2; \"$@\"; echo \"status $?\" >&2; } | :");
+    String::from_utf8_lossy(&o.stderr).into_owned()
+}
+
+#[cfg(windows)]
+fn to_nobody(c: &Command) -> String {
+    let (reader, writer) = std::io::pipe().unwrap();
+    drop(reader);
+    let mut c = again(c);
+    let o = c.stdout(writer).stderr(std::process::Stdio::piped()).spawn().unwrap().wait_with_output().unwrap();
+    format!("{}status {}\n", String::from_utf8_lossy(&o.stderr), o.status.code().unwrap())
+}
+
+/// The same command, to run once more.
+#[cfg(windows)]
+fn again(c: &Command) -> Command {
+    let mut a = Command::new(c.get_program());
+    a.args(c.get_args()).current_dir(c.get_current_dir().unwrap()).stdin(std::process::Stdio::null());
+    a
+}
+
 /// A program whose printed text is refused says so and ends with status 1:
 /// at a print, at an `eprint` or a `flush()` after one, and at its end.
 #[test]
@@ -15161,6 +15286,7 @@ fn a_refused_print_ends_the_program() {
     let dir = std::env::temp_dir().join(format!("pat_cli_refused_print_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
+    let closed = if cfg!(windows) { "The pipe is being closed. (os error 232)" } else { "Broken pipe (os error 32)" };
     // (the count bounds a program that would go on)
     let programs = [
         ("many", "    for i in range(3000000):\n        print(i)\n    eprint(\"went on\")\n", ""),
@@ -15176,9 +15302,8 @@ fn a_refused_print_ends_the_program() {
         std::fs::write(dir.join("main.pat"), src).unwrap();
         for (mode, c) in every_mode_commands(&dir, "main.pat") {
             // the reader has left when the program starts
-            let o = through_shell(&c, "{ sleep 0.2; \"$@\"; echo \"status $?\" >&2; } | :");
-            let err = String::from_utf8_lossy(&o.stderr);
-            assert_eq!(err, format!("{}error: print: Broken pipe (os error 32)\nstatus 1\n", before), "{} {}", name, mode);
+            let err = to_nobody(&c);
+            assert_eq!(err, format!("{}error: print: {}\nstatus 1\n", before, closed), "{} {}", name, mode);
             if cfg!(target_os = "linux") {
                 let o = through_shell(&c, "\"$@\" > /dev/full; echo \"status $?\" >&2");
                 let err = String::from_utf8_lossy(&o.stderr);
@@ -15188,20 +15313,21 @@ fn a_refused_print_ends_the_program() {
     }
     // the program's own error is the one reported; no standard output is
     // no error
-    for (body, script, want) in [
-        ("    print(\"a\")\n    print([1][2])\n", "{ sleep 0.2; \"$@\"; echo \"status $?\" >&2; } | :", "panic: IndexError: list index out of bounds\nstatus 1\n"),
-        ("    print(\"a\")\n    eprint(\"went on\")\n", "\"$@\" >&-; echo \"status $?\" >&2", "went on\nstatus 0\n"),
-    ] {
-        std::fs::write(dir.join("main.pat"), format!("\"\"\"Print.\"\"\"\n\ndef main():\n    \"\"\"Run.\"\"\"\n{}", body)).unwrap();
-        for (mode, c) in every_mode_commands(&dir, "main.pat") {
-            let o = through_shell(&c, script);
-            assert_eq!(String::from_utf8_lossy(&o.stderr), want, "{} {}", mode, body);
-        }
+    std::fs::write(dir.join("main.pat"), "\"\"\"Print.\"\"\"\n\ndef main():\n    \"\"\"Run.\"\"\"\n    print(\"a\")\n    print([1][2])\n").unwrap();
+    for (mode, c) in every_mode_commands(&dir, "main.pat") {
+        assert_eq!(to_nobody(&c), "panic: IndexError: list index out of bounds\nstatus 1\n", "{}", mode);
+    }
+    std::fs::write(dir.join("main.pat"), "\"\"\"Print.\"\"\"\n\ndef main():\n    \"\"\"Run.\"\"\"\n    print(\"a\")\n    eprint(\"went on\")\n").unwrap();
+    for (mode, c) in every_mode_commands(&dir, "main.pat") {
+        let o = through_shell(&c, "\"$@\" >&-; echo \"status $?\" >&2");
+        assert_eq!(String::from_utf8_lossy(&o.stderr), "went on\nstatus 0\n", "{}", mode);
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// Without zlib's header, the error of a build says what to install.
+// (its compiler is a shell script; on Windows zlib is pat's own)
+#[cfg(unix)]
 #[test]
 fn a_missing_zlib_header_is_named() {
     let dir = std::env::temp_dir().join(format!("pat_cli_no_zlib_{}", std::process::id()));

@@ -11,7 +11,7 @@ fn base(name: &str) -> PathBuf {
     let d = std::env::temp_dir().join(format!("pat_fetched_{}_{}", name, std::process::id()));
     let _ = std::fs::remove_dir_all(&d);
     std::fs::create_dir_all(&d).unwrap();
-    d.canonicalize().unwrap()
+    patc::paths::canonical(&d).unwrap()
 }
 
 /// `pat` in `dir` with its own cache: (ok, stdout, stderr).
@@ -327,7 +327,7 @@ fn a_lock_that_does_not_match_its_entries_is_refused() {
     let good = std::fs::read_to_string(app.join("pat.lock")).unwrap();
     let fresh = d.join("cache_fresh");
     // a package fetched from another repository than its identity's
-    let swapped = good.replace(&format!("git = \"{}\"", geo.display()), &format!("git = \"{}\"", other.display()));
+    let swapped = good.replace(&format!("git = {:?}", geo.display().to_string()), &format!("git = {:?}", other.display().to_string()));
     assert_ne!(swapped, good);
     std::fs::write(app.join("pat.lock"), &swapped).unwrap();
     let (ok, _, err) = pat(&app, &fresh, &["check"], &[]);

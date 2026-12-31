@@ -2663,7 +2663,7 @@ pub fn host_cc() -> String {
 
 /// The host's archiver: the one beside `host_cc`'s compiler on Windows,
 /// else `ar`.
-pub(crate) fn host_ar() -> String {
+pub fn host_ar() -> String {
     let beside = PathBuf::from(host_cc()).with_file_name("llvm-ar.exe");
     if cfg!(windows) && beside.is_absolute() && beside.is_file() {
         return beside.to_string_lossy().to_string();
@@ -5745,6 +5745,11 @@ mod tests {
         }
     }
 
+    /// A source whose files of `/tmp` are in the system's temporary directory.
+    fn in_temp(src: &str) -> String {
+        src.replace("/tmp/", &format!("{}/", std::env::temp_dir().display().to_string().replace('\\', "/")))
+    }
+
     /// Compile `src` to a native binary and run it; returns (stdout,
     /// stderr, exit code).
     fn compile_and_run(name: &str, src: &str) -> (String, String, i32) {
@@ -5773,7 +5778,7 @@ mod tests {
         let svg = std::env::temp_dir().join(format!("pat_codegen_test_{}_collide.svg", std::process::id()));
         let src = format!(
             "\"\"\"Collide.\"\"\"\n\nfrom std.plot import Figure\n\nclass Layer:\n    \"\"\"Mine.\n\n    depth: how deep.\n    \"\"\"\n    depth: int\n\ndef colormap(name: str) -> int:\n    \"\"\"Mine: the length.\n\n    name: a name.\n    returns: its length.\n    \"\"\"\n    return name.len()\n\ndef main() throws IoError, ValueError:\n    \"\"\"Run.\n\n    throws IoError: write.\n    throws ValueError: plot.\n    \"\"\"\n    var fig = Figure(120, 90)\n    var ax = fig.add_axes()\n    ax.heat([[1.0, 2.0], [3.0, 4.0]], cmap = \"magma\")\n    fig.attach(ax)\n    fig.savefig(\"{}\")\n    print(colormap(\"viridis\"), Layer(3).depth)\n",
-            svg.display()
+            svg.display().to_string().replace('\\', "/")
         );
         let (out, err, code) = compile_and_run("collide", &src);
         assert_eq!(code, 0, "{}", err);
@@ -5829,7 +5834,7 @@ mod tests {
             bytes.extend(x.to_le_bytes());
         }
         std::fs::write(&npy, bytes).unwrap();
-        let src3 = format!("\"\"\"Strides.\"\"\"\n\ndef main() throws IoError:\n    \"\"\"Run.\n\n    throws IoError: no file.\n    \"\"\"\n    var m: ndarray[int, 2] = ndarray((4, 3), 0)\n    for r in range(4):\n        for k in range(3):\n            m[r, k] = 10 * r + k\n    var col = m[:, 1]\n    var s = 0\n    for i in range(4):\n        s += col[i]\n    print(s)\n    var f: ndarray[int, 1] = map_npy(\"{}\")?\n    print(f[2])\n    for i in range(4):\n        f[i] = f[i] + 1\n    print(f)\n", npy.display());
+        let src3 = format!("\"\"\"Strides.\"\"\"\n\ndef main() throws IoError:\n    \"\"\"Run.\n\n    throws IoError: no file.\n    \"\"\"\n    var m: ndarray[int, 2] = ndarray((4, 3), 0)\n    for r in range(4):\n        for k in range(3):\n            m[r, k] = 10 * r + k\n    var col = m[:, 1]\n    var s = 0\n    for i in range(4):\n        s += col[i]\n    print(s)\n    var f: ndarray[int, 1] = map_npy(\"{}\")?\n    print(f[2])\n    for i in range(4):\n        f[i] = f[i] + 1\n    print(f)\n", npy.display().to_string().replace('\\', "/"));
         let (out, err, code) = compile_and_run("versioned_strides", &src3);
         let _ = std::fs::remove_file(&npy);
         assert_ne!(code, 0);
@@ -5841,6 +5846,7 @@ mod tests {
     /// a `var` one `read_write`; std.math, Python's abs/min/max and
     /// f32_from_bits are WGSL's builtins, on float32 as on float.
     #[test]
+    #[cfg_attr(windows, ignore = "std.gpu: not supported on Windows yet")]
     fn kernel_wgsl_bindings_and_builtins() {
         let src = "\"\"\"Kernel.\"\"\"\n\nfrom std.gpu import GpuBuffer, f32_from_bits\n\n@kernel\ndef k(a: GpuBuffer[float32], p: GpuBuffer[uint32], out: var GpuBuffer[float32], id: simd[int, 4]):\n    \"\"\"Out of a.\n\n    a: the input.\n    p: a parameter.\n    out: the output.\n    id: the invocation.\n    \"\"\"\n    var x = a[id[0]]\n    out[id[0]] = max(exp(x), abs(x)) + min(sqrt(x), f32_from_bits(p[0]))\n\ndef main():\n    \"\"\"Print the WGSL.\"\"\"\n    print(k__wgsl())\n";
         let (out, err, code) = compile_and_run("kernel_wgsl", src);
@@ -5881,6 +5887,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(windows, ignore = "std.gpu: not supported on Windows yet")]
     fn kernel_wgsl_workgroup_memory_and_coop_tiles() {
         let src = "\"\"\"Kernel.\"\"\"\n\nfrom std.gpu import GpuBuffer, Workgroup, WorkgroupSize, workgroup_barrier\n\n@kernel(WorkgroupSize[32, 2, 1])\ndef k(a: GpuBuffer[float32], c: var GpuBuffer[float32], t: Workgroup[float32, 100], local_id: simd[int, 4]):\n    \"\"\"Through workgroup memory.\n\n    a: the input.\n    c: the output.\n    t: the tile.\n    local_id: the invocation.\n    \"\"\"\n    t[local_id[0]] = a[local_id[0]]\n    workgroup_barrier()\n    var m: CoopMat[8, 8, float32, A] = coop_load(t, 0, 8)\n    var b: CoopMat[8, 8, float32, B] = coop_load(t, 0, 8)\n    var acc: CoopMat[8, 8, float32, C] = coop_mat()\n    acc = coop_mul_add(m, b, acc)\n    coop_store(t, 0, 8, acc)\n    coop_store(c, 0, 8, acc)\n\ndef main():\n    \"\"\"Print the WGSL.\"\"\"\n    print(k__wgsl())\n";
         let (out, err, code) = compile_and_run("kernel_workgroup", src);
@@ -6378,6 +6385,7 @@ mod tests {
     /// (rounded), a bool 0 or 1; an int outside int32's range a panic
     /// naming the kernel and the parameter. Plain host code.
     #[test]
+    #[cfg_attr(windows, ignore = "std.gpu: not supported on Windows yet")]
     fn kernel_params_companion_words() {
         let src = "\"\"\"Words.\"\"\"\n\nfrom std.gpu import GpuBuffer\n\n@kernel\ndef k(a: var GpuBuffer[float32], n: int, x: float, b: bool, m: int32, u: uint32, h: float32, off: bool, id: simd[int, 4]):\n    \"\"\"K.\n\n    a: a.\n    n: n.\n    x: x.\n    b: b.\n    m: m.\n    u: u.\n    h: h.\n    off: off.\n    id: the invocation.\n    \"\"\"\n    a[id[0]] = float32(x)\n\n@kernel\ndef bare(a: var GpuBuffer[float32], id: simd[int, 4]):\n    \"\"\"No scalar.\n\n    a: a.\n    id: the invocation.\n    \"\"\"\n    a[id[0]] = 0.0\n\ndef main():\n    \"\"\"Print the words.\"\"\"\n    print(k__params(-7, 0.1, true, int32(-2147483648), uint32(4000000000), float32(-2.5), false))\n    print(k__params(2147483647, 1e40, false, int32(5), uint32(0), float32(0.0), true))\n    print(bare__params())\n    print(k__params(-2147483648, 1.0, true, int32(0), uint32(0), float32(1.0), true))\n    print(k__params(2147483648, 1.0, true, int32(0), uint32(0), float32(1.0), true))\n";
         let (out, err, code) = compile_and_run("kernel_params", src);
@@ -6726,6 +6734,7 @@ mod tests {
     /// `<name>__params(...)` of a uint64 scalar: two words, its low 32
     /// bits then its high ones. Plain host code.
     #[test]
+    #[cfg_attr(windows, ignore = "std.gpu: not supported on Windows yet")]
     fn kernel_params_companion_uint64() {
         let src = "\"\"\"Words.\"\"\"\n\nfrom std.gpu import GpuBuffer\n\n@kernel\ndef k(a: var GpuBuffer[uint64], s: uint64, n: int, t: var uint64, id: simd[int, 4]):\n    \"\"\"K.\n\n    a: a.\n    s: s.\n    n: n.\n    t: t.\n    id: the invocation.\n    \"\"\"\n    t += s\n    a[id[0]] = t + uint64(n)\n\ndef main():\n    \"\"\"Print the words.\"\"\"\n    print(k__params(uint64(18446744073709551615), -3, uint64(4294967296)))\n    print(k__params(uint64(81985529216486895), 7, uint64(0)))\n";
         let (out, err, code) = compile_and_run("kernel_params_u64", src);
@@ -8802,16 +8811,19 @@ class W:
 
 def main():
     """Run."""
-    var w = W(open("/dev/stdout", "w").unwrap())
+    var w = W(open("/tmp/pat_file_field.txt", "w").unwrap())
     w.out.write("hi\n").unwrap()
 "#;
 
     #[test]
     fn a_file_field_without_formatting() {
-        let (out, _, code) = compile_and_run("filefield", FILE_FIELD_SRC);
-        assert_eq!((out.as_str(), code), ("hi\n", 0));
-        let (out, _, code) = compile_release_and_run("filefield", FILE_FIELD_SRC);
-        assert_eq!((out.as_str(), code), ("hi\n", 0));
+        let file = std::env::temp_dir().join("pat_file_field.txt");
+        for run in [compile_and_run, compile_release_and_run] {
+            let _ = std::fs::remove_file(&file);
+            let (_, err, code) = run("filefield", &in_temp(FILE_FIELD_SRC));
+            assert_eq!((std::fs::read_to_string(&file).unwrap().as_str(), code), ("hi\n", 0), "{}", err);
+        }
+        let _ = std::fs::remove_file(&file);
     }
 
     /// The interpreter's output on the checked program (what `pat run
@@ -9269,17 +9281,17 @@ def main() throws IoError:
 
     #[test]
     fn cranelift_std_fs() {
-        let (out, _, code) = compile_and_run("fs", FS_SRC);
+        let (out, _, code) = compile_and_run("fs", &in_temp(FS_SRC));
         assert_eq!(code, 0);
-        assert_eq!(out, interp_output(FS_SRC));
+        assert_eq!(out, interp_output(&in_temp(FS_SRC)));
         assert_eq!(out, "true\nhello fs\nline1\nline2\n\ntrue\n");
     }
 
     #[test]
     fn release_std_fs() {
-        let (out, _, code) = compile_release_and_run("fs", FS_SRC);
+        let (out, _, code) = compile_release_and_run("fs", &in_temp(FS_SRC));
         assert_eq!(code, 0);
-        assert_eq!(out, interp_output(FS_SRC));
+        assert_eq!(out, interp_output(&in_temp(FS_SRC)));
         assert_eq!(out, "true\nhello fs\nline1\nline2\n\ntrue\n");
     }
 
@@ -9407,6 +9419,7 @@ def main() throws ValueError:
     /// from a pipe (zlib reads the descriptor from its start: a pipe's
     /// magic number cannot be read back, and /dev/stdin reopened shares
     /// the offset on macOS).
+    #[cfg(unix)]
     const GZ_STDIN_SRC: &str = r#""""gz_open on a pipe."""
 
 from std.gzip import gz_open
@@ -9425,6 +9438,8 @@ def main() throws IoError:
     print(n, last)
 "#;
 
+    // (`/dev/stdin` is a file of POSIX systems)
+    #[cfg(unix)]
     #[test]
     fn gz_open_reads_a_pipe() {
         let dir = std::env::temp_dir();
@@ -9615,17 +9630,17 @@ def main() throws IoError:
 
     #[test]
     fn cranelift_cond_and_file_iteration() {
-        let (out, _, code) = compile_and_run("cond", COND_SRC);
+        let (out, _, code) = compile_and_run("cond", &in_temp(COND_SRC));
         assert_eq!(code, 0);
-        assert_eq!(out, interp_output(COND_SRC));
+        assert_eq!(out, interp_output(&in_temp(COND_SRC)));
         assert_eq!(out, "1\n0\nline one\nline two\n");
     }
 
     #[test]
     fn release_cond_and_file_iteration() {
-        let (out, _, code) = compile_release_and_run("cond", COND_SRC);
+        let (out, _, code) = compile_release_and_run("cond", &in_temp(COND_SRC));
         assert_eq!(code, 0);
-        assert_eq!(out, interp_output(COND_SRC));
+        assert_eq!(out, interp_output(&in_temp(COND_SRC)));
         assert_eq!(out, "1\n0\nline one\nline two\n");
     }
 
@@ -11435,6 +11450,10 @@ def main():
         let sleeps = "woke 0\nwoke 1\nwoke 2\nwoke 3\nwoke 4\nwoke 5\nwoke 6\nwoke 7\nwoke 8\nwoke 9\n[0, 1, 2, 3, 4, 5, 6, 7, 8, 9]\nwoke 3\nwoke 2\nwoke 1\n[1, 2, 3]\n";
         let http = "hello /a\nerror: IoError(\"HTTP 404\")\n[2, 0]\nIoError(\"http_get: the URL must start with http:// or https://\") | refused\n";
         for (name, src, expected) in [("aiosleep", AIO_SLEEP_SRC, sleeps), ("aiohttp", AIO_HTTP_SRC, http)] {
+            // (sockets are not supported on Windows yet)
+            if cfg!(windows) && name == "aiohttp" {
+                continue;
+            }
             let start = std::time::Instant::now();
             // the interpreter's std.http runs over the C functions `pat`
             // links (runtime/std/http.pat): tests/pat_cli.rs runs it there
@@ -11722,18 +11741,20 @@ def main():
         let c_src = dir.join(format!("pat_{}_use.c", tag));
         std::fs::write(
             &c_src,
-            "#include <stdio.h>\nlong pat_answer(void);\ndouble pat_scale(double x, long k);\nint main(void) { printf(\"%ld %.1f\\n\", pat_answer(), pat_scale(1.5, 4)); return 0; }\n",
+            "#include <stdio.h>\nlong long pat_answer(void);\ndouble pat_scale(double x, long long k);\nint main(void) { printf(\"%lld %.1f\\n\", pat_answer(), pat_scale(1.5, 4)); return 0; }\n",
         )
         .unwrap();
         let exe = dir.join(format!("pat_{}_use", tag));
         let status = std::process::Command::new(host_cc())
             // a static library leaves the runtime's libraries to this link
-            .args(["-pthread", &c_src.to_string_lossy(), &lib.to_string_lossy(), "-lm", "-lz", "-o", &exe.to_string_lossy()])
+            .args(["-pthread", &c_src.to_string_lossy(), &lib.to_string_lossy()])
+            .args(if cfg!(windows) { &["-lbcrypt"][..] } else { &["-lm", "-lz"] })
+            .args(["-o", &exe.to_string_lossy()])
             .status()
             .expect("cannot run cc");
         assert!(status.success(), "linking the C program against the pat library failed");
         let output = std::process::Command::new(&exe).output().expect("cannot run the C program");
-        assert_eq!(String::from_utf8_lossy(&output.stdout), "42 6.0\n");
+        assert_eq!(String::from_utf8_lossy(&output.stdout).trim_end(), "42 6.0");
         for f in [&lib, &c_src, &exe] {
             let _ = std::fs::remove_file(f);
         }
@@ -11762,7 +11783,7 @@ def main():
         );
         let output = std::process::Command::new("python3").args(["-c", &code]).output().expect("cannot run python3");
         assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
-        assert_eq!(String::from_utf8_lossy(&output.stdout), "42 6.0\n");
+        assert_eq!(String::from_utf8_lossy(&output.stdout).trim_end(), "42 6.0");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

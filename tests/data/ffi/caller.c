@@ -1,15 +1,25 @@
 /* calls values.pat's exported functions, with garbage in the bits of an
- * argument's register above its type; a narrow result is taken as 32 bits */
+ * argument's register above its type; a narrow result is taken as 32 bits,
+ * but on Windows, whose C has the caller extend it */
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
 static int bad;
 #define EQ(e, w) do { long long g_ = (long long)(e), w_ = (long long)(w); if (g_ != w_) { bad = 1; printf("%s: %lld, not %lld\n", #e, g_, w_); } } while (0)
-int32_t x_int8(uint64_t, uint64_t);
-int32_t x_int16(uint64_t, uint64_t);
+#ifdef _WIN32
+typedef int8_t of_int8;
+typedef int16_t of_int16;
+typedef uint8_t of_uint8;
+typedef uint16_t of_uint16;
+#else
+typedef int32_t of_int8, of_int16;
+typedef uint32_t of_uint8, of_uint16;
+#endif
+of_int8 x_int8(uint64_t, uint64_t);
+of_int16 x_int16(uint64_t, uint64_t);
 int32_t x_int32(uint64_t, uint64_t);
-uint32_t x_uint8(uint64_t, uint64_t);
-uint32_t x_uint16(uint64_t, uint64_t);
+of_uint8 x_uint8(uint64_t, uint64_t);
+of_uint16 x_uint16(uint64_t, uint64_t);
 uint32_t x_uint32(uint64_t, uint64_t);
 uint64_t x_uint64(uint64_t, uint64_t);
 int64_t x_int(int64_t, int64_t);

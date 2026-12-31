@@ -33,13 +33,14 @@ fn compile(cc: &str, target: &str, src: &Path, obj: &Path) -> Result<(), String>
     Err(format!("{}: {}", cc, String::from_utf8_lossy(&out.stderr)))
 }
 
-/// A clang that compiles for `target`: CC when it is one, else the PATH's
-/// `clang`, else `cc`. The check does not pass without one.
+/// A clang that compiles for `target`: the builds' compiler (`host_cc`)
+/// when it is one, else the PATH's `clang`. The check does not pass without
+/// one.
 fn clang_for(target: &str, dir: &Path) -> String {
     let probe = dir.join("probe.c");
     std::fs::write(&probe, "#include <stdint.h>\nint64_t probe(void) { return 1; }\n").unwrap();
     let mut tried = Vec::new();
-    for cc in std::env::var("CC").ok().into_iter().filter(|c| !c.is_empty()).chain(["clang".to_string(), "cc".to_string()]) {
+    for cc in [patc::codegen::host_cc(), "clang".to_string()] {
         match compile(&cc, target, &probe, &dir.join("probe.o")) {
             Ok(()) => return cc,
             Err(e) => tried.push(e),

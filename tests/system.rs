@@ -1,5 +1,5 @@
-//! `pat run`, `pat test` and `pat repl` over the system they run on, the
-//! compiled programs and the interpreter's alike: files, compressed files,
+//! `pat run`, `pat test`, `pat repl` and the programs `patc` builds, over the
+//! system they run on, the compiled programs and the interpreter's alike: files, compressed files,
 //! regular expressions, the environment, stacks, sockets, with the same
 //! output on macOS, Linux and Windows; and what Windows has not yet: each
 //! use one error naming it.
@@ -35,11 +35,25 @@ fn pat(dir: &Path, args: &[&str]) -> Output {
 /// in memory, interpreted.
 const MODES: [&[&str]; 2] = [&[], &["--interp"]];
 
+/// The modes of `ran`: those, and the two builds of `patc`.
+const EVERY: [&[&str]; 4] = [MODES[0], MODES[1], &["patc"], &["patc", "--release"]];
+
+/// A file compiled by `patc`, to a program whose name has a space and an
+/// accent.
+fn built(dir: &Path, name: &str, flags: &[&str]) -> PathBuf {
+    let o = Command::new(env!("CARGO_BIN_EXE_patc")).args([name, "-o", "un programme bâti"]).args(flags).current_dir(dir).output().unwrap();
+    assert!(o.status.success(), "{:?}: {}", flags, String::from_utf8_lossy(&o.stderr));
+    dir.join(format!("un programme bâti{}", std::env::consts::EXE_SUFFIX))
+}
+
 /// A program of tests/data/system run in a mode: its output, its errors
 /// (the lint's warnings aside), and its exit status.
 fn ran(dir: &Path, mode: &[&str], name: &str, args: &[&str]) -> (String, String, Option<i32>) {
     std::fs::copy(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/system").join(name), dir.join(name)).unwrap();
-    let o = pat(dir, &[&["run"], mode, &[name], args].concat());
+    let o = match mode {
+        ["patc", flags @ ..] => Command::new(built(dir, name, flags)).args(args).current_dir(dir).stdin(Stdio::null()).output().unwrap(),
+        _ => pat(dir, &[&["run"], mode, &[name], args].concat()),
+    };
     (String::from_utf8(o.stdout).unwrap(), String::from_utf8(o.stderr).unwrap(), o.status.code())
 }
 
@@ -81,7 +95,7 @@ fn a_program_meets_the_same_system_everywhere() {
         None true true\n\
         20 false ba7816bf\n\
         true true\n";
-    for mode in MODES {
+    for mode in EVERY {
         let dir = Dir::new("files");
         assert_eq!(ran(&dir.0, mode, "system.pat", &[]), (want.replace("un, deux", "un\r, deux"), String::new(), Some(0)), "{:?}", mode);
     }
@@ -107,7 +121,7 @@ fn stacks_of_their_own() {
         2.0 0.75 1.4142135623730951 1000000000000000000 2 0\n\
         -4.25 3.0 -5.5 2.25\n\
         un\ndeux\n4\n";
-    for (mode, depth) in MODES.into_iter().zip(["10000", "200"]) {
+    for (mode, depth) in EVERY.into_iter().zip(["10000", "200", "10000", "10000"]) {
         let dir = Dir::new("contexts");
         let got = ran(&dir.0, mode, "contexts.pat", &[depth]);
         assert_eq!(got, (want.to_string(), "panic: IndexError: list index out of bounds\n".to_string(), Some(1)), "{:?}", mode);
@@ -135,7 +149,7 @@ fn every_std_module_loads() {
 /// the interpreter only yet).
 #[test]
 fn a_tcp_connection() {
-    for mode in MODES.into_iter().filter(|m| !cfg!(windows) || !m.is_empty()) {
+    for mode in EVERY.into_iter().filter(|m| !cfg!(windows) || *m == MODES[1]) {
         let dir = Dir::new("tcp");
         assert_eq!(ran(&dir.0, mode, "tcp.pat", &[]), ("server ping é\nclient pong 300000\nrefused true\n".to_string(), String::new(), Some(0)), "{:?}", mode);
     }
@@ -237,19 +251,21 @@ fn what_windows_has_not_yet_is_named() {
         ("tls_listen", "std.net's TLS (and std.http, which runs over it)", ""),
         ("fileno", "a file's descriptor (`fileno`)", ""),
     ] {
-        for (mode, what) in MODES.into_iter().zip([compiled, if interpreted.is_empty() { compiled } else { interpreted }]) {
+        for (mode, what) in EVERY.into_iter().zip([compiled, if interpreted.is_empty() { compiled } else { interpreted }, compiled, compiled]) {
             let want = ("before\n".to_string(), format!("panic: RuntimeError: {} is not supported on Windows yet\n", what), Some(1));
             assert_eq!(ran(&dir.0, mode, "windows_refused.pat", &[case]), want, "{:?} {}", mode, case);
         }
     }
-    for mode in MODES {
+    for mode in EVERY {
         let (out, err, code) = ran(&dir.0, mode, "windows_refused.pat", &["unix"]);
         assert!(err.starts_with("error: IoError: connect s.sock: a Unix domain socket is not supported on Windows yet") && out == "before\n" && code == Some(1), "{:?} {} {}", mode, out, err);
         let (out, err, code) = ran(&dir.0, mode, "windows_refused.pat", &["listen_unix"]);
         assert!(out.contains("a Unix domain socket is not supported on Windows yet") && err.is_empty() && code == Some(0), "{:?} {} {}", mode, out, err);
         let (out, err, code) = ran(&dir.0, mode, "windows_refused.pat", &["file_mode"]);
-        assert_eq!(out.matches("reading or setting a file's permission bits is not supported on Windows yet").count(), 2, "{:?} {} {}", mode, out, err);
+        assert_eq!(out.matches(": reading or setting a file's permission bits is not supported on Windows yet").count(), 2, "{:?} {} {}", mode, out, err);
         assert_eq!(code, Some(0));
+    }
+    for mode in MODES {
         for (src, what) in [
             ("from std.pty import start_pty\n\n\ndef main():\n    \"\"\"Run.\"\"\"\n    print(start_pty([\"cmd\"]).is_ok())\n", "std.pty is not supported on Windows yet"),
             ("from std.python import py_eval\n\n\ndef main() throws ValueError:\n    \"\"\"Run.\n\n    throws ValueError: never.\n    \"\"\"\n    print(py_eval(\"1\")?)\n", "std.python is not supported on Windows yet"),
@@ -273,27 +289,65 @@ fn the_libraries_windows_has_not_yet_are_named() {
         ("from std.dataframe import read_parquet\n\n\ndef main() throws IoError, ValueError:\n    \"\"\"Run.\n\n    throws IoError: no file.\n    throws ValueError: not a table.\n    \"\"\"\n    print(read_parquet(\"a\"))\n", "std.parquet"),
     ] {
         std::fs::write(dir.0.join("a.pat"), format!("\"\"\"A.\"\"\"\n\n{}", src)).unwrap();
-        let o = pat(&dir.0, &["run", "a.pat"]);
-        let err = String::from_utf8(o.stderr).unwrap();
-        assert!(err.contains(&format!("error: {} is not supported on Windows yet", what)) && err.lines().count() == 1 && o.status.code() == Some(1), "{}", err);
+        let patc = |flags: &[&str]| Command::new(env!("CARGO_BIN_EXE_patc")).args(["a.pat", "-o", "a"]).args(flags).current_dir(&dir.0).output().unwrap();
+        for o in [pat(&dir.0, &["run", "a.pat"]), patc(&[]), patc(&["--release"])] {
+            let err = String::from_utf8(o.stderr).unwrap();
+            assert!(err.contains(&format!("error: {} is not supported on Windows yet", what)) && err.lines().count() == 1 && o.status.code() == Some(1), "{}", err);
+        }
     }
 }
 
-/// `pat run --link`: the functions of a DLL, its arguments integers and
-/// floats in turn, some of them on the stack.
+/// `--link`: the functions of a DLL, its arguments integers and floats in
+/// turn, some of them on the stack.
 #[cfg(windows)]
 #[test]
 fn a_dll_is_linked() {
     let dir = Dir::new("dll");
     let c = "long long geo_area(long long w, long long h) { return w * h; }\ndouble geo_mix(long long a, double b, long long c, double d, double e, long long f) { return a + 2 * b + 3 * c + 4 * d + 5 * e + 6 * f; }\n";
     std::fs::write(dir.0.join("geo.c"), c).unwrap();
-    let built = std::process::Command::new("cc").args(["-shared", "-o", "geo.dll", "geo.c"]).current_dir(&dir.0).status().unwrap();
-    assert!(built.success());
+    let cc = Command::new(patc::codegen::host_cc()).args(["-shared", "-o", "geo.dll", "geo.c"]).current_dir(&dir.0).status().unwrap();
+    assert!(cc.success());
     let src = "\"\"\"A library.\"\"\"\n\nextern \"C\":\n    fn geo_area(w: int, h: int) -> int\n    fn geo_mix(a: int, b: float, c: int, d: float, e: float, f: int) -> float\n\n\ndef main():\n    \"\"\"Run.\"\"\"\n    unsafe:\n        print(geo_area(6, 7), geo_mix(1, 0.5, 2, 0.25, 1.5, 3))\n";
     std::fs::write(dir.0.join("a.pat"), src).unwrap();
     for mode in MODES {
         let o = pat(&dir.0, &[&["run"], mode, &["--link", "geo", "a.pat"]].concat());
         assert_eq!((String::from_utf8_lossy(&o.stdout).as_ref(), o.status.code()), ("42 34.5\n", Some(0)), "{:?} {}", mode, String::from_utf8_lossy(&o.stderr));
+    }
+    for flags in [&["--link", "geo"][..], &["--link", "geo", "--link", "m", "--link", "z", "--release"]] {
+        let o = Command::new(built(&dir.0, "a.pat", flags)).output().unwrap();
+        assert_eq!((String::from_utf8_lossy(&o.stdout).as_ref(), o.status.code()), ("42 34.5\n", Some(0)), "{:?} {}", flags, String::from_utf8_lossy(&o.stderr));
+    }
+}
+
+/// A program runs on a PC that has only Windows: the DLLs it asks for are
+/// the system's (`api-ms-win-crt-...` is its C library), whatever part of
+/// the runtime it reaches.
+#[cfg(windows)]
+#[test]
+fn a_program_asks_for_windows_dlls_only() {
+    use cranelift_object::object::{self, Object};
+    let dir = Dir::new("imports");
+    std::fs::copy(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/system/system.pat"), dir.0.join("system.pat")).unwrap();
+    for flags in [&[][..], &["--release"]] {
+        let bytes = std::fs::read(built(&dir.0, "system.pat", flags)).unwrap();
+        let file = object::File::parse(&*bytes).unwrap();
+        let dlls: std::collections::BTreeSet<String> = file.imports().unwrap().map(|i| String::from_utf8_lossy(i.unwrap().library()).to_lowercase()).collect();
+        assert!(dlls.contains("kernel32.dll"), "{:?}", dlls);
+        let own: Vec<&String> = dlls.iter().filter(|d| !d.starts_with("api-ms-win-crt-") && !["kernel32.dll", "bcrypt.dll"].contains(&d.as_str())).collect();
+        assert!(own.is_empty(), "{:?} {:?}", flags, own);
+    }
+}
+
+/// A program ends while the pool's threads run, each time with its own
+/// status.
+#[test]
+fn a_program_ends_with_threads_running() {
+    let dir = Dir::new("ends");
+    std::fs::write(dir.0.join("a.pat"), "\"\"\"A.\"\"\"\n\n\ndef twice(n: int) -> int:\n    \"\"\"2n.\n\n    n: a number.\n    returns: it.\n    \"\"\"\n    return 2 * n\n\n\ndef main():\n    \"\"\"Run.\"\"\"\n    print((spawn twice(21)).join())\n    exit(3)\n").unwrap();
+    let exe = built(&dir.0, "a.pat", &[]);
+    for i in 0..100 {
+        let o = Command::new(&exe).output().unwrap();
+        assert_eq!((String::from_utf8_lossy(&o.stdout).as_ref(), String::from_utf8_lossy(&o.stderr).as_ref(), o.status.code()), ("42\n", "", Some(3)), "run {}", i);
     }
 }
 
@@ -305,28 +359,44 @@ fn a_dll_is_linked() {
 fn an_endless_recursion_ends() {
     let dir = Dir::new("endless");
     let down = "\"\"\"A.\"\"\"\n\n\ndef down(n: int) -> int:\n    \"\"\"Deeper.\n\n    n: a number.\n    returns: never.\n    \"\"\"\n    return 1 + down(n + 1)\n\n\ndef values() -> Iterator[int]:\n    \"\"\"One value.\n\n    returns: it.\n    \"\"\"\n    yield down(0)\n\n\ndef main():\n    \"\"\"Run.\"\"\"\n";
-    for (mode, last) in [(MODES[1], "print(down(0))"), (MODES[0], "print(down(0))"), (MODES[0], "print(list(values()))"), (MODES[0], "print((spawn down(0)).join())")] {
+    for (mode, last) in [
+        (MODES[1], "print(down(0))"),
+        (MODES[0], "print(down(0))"),
+        (MODES[0], "print(list(values()))"),
+        (MODES[0], "print((spawn down(0)).join())"),
+        (EVERY[2], "print(down(0))"),
+        (EVERY[2], "print(list(values()))"),
+        (EVERY[2], "print((spawn down(0)).join())"),
+    ] {
         std::fs::write(dir.0.join("a.pat"), format!("{}    {}\n", down, last)).unwrap();
+        let exe = (mode == EVERY[2]).then(|| built(&dir.0, "a.pat", &[]));
         let start = std::time::Instant::now();
-        let o = pat(&dir.0, &[&["run"], mode, &["a.pat"]].concat());
+        let o = match exe {
+            Some(exe) => Command::new(exe).output().unwrap(),
+            None => pat(&dir.0, &[&["run"], mode, &["a.pat"]].concat()),
+        };
         let err = String::from_utf8_lossy(&o.stderr);
         assert!(!o.status.success() && err.contains("has overflowed its stack"), "{:?} {} {:?} {}", mode, last, o.status, err);
         assert!(start.elapsed().as_secs() < 60, "{:?}", start.elapsed());
     }
 }
 
-/// The commands Windows has not yet: one error that names what to use.
-#[cfg(windows)]
+/// The commands on a project, whose build runs.
 #[test]
-fn the_commands_windows_has_not_yet_are_named() {
+fn the_commands_of_a_project() {
     let dir = Dir::new("commands");
     assert!(pat(&dir.0, &["new", "demo"]).status.success());
     let demo = dir.0.join("demo");
-    let o = pat(&demo, &["build"]);
-    let err = String::from_utf8(o.stderr).unwrap();
-    assert_eq!((o.stdout.len(), err.as_str(), o.status.code()), (0, "error: `pat build` is not supported on Windows yet: run the program with `pat run`\n", Some(1)));
     for args in [&["check"][..], &["fmt"], &["run"], &["run", "src/main.pat"], &["run", "--interp"], &["test"], &["test", "--interp"], &["audit"]] {
         let o = pat(&demo, args);
         assert!(o.status.success(), "{:?}: {}{}", args, String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+    }
+    let want = pat(&demo, &["run"]).stdout;
+    for (args, at) in [(&["build"][..], "debug"), (&["build", "--release"], "release")] {
+        let o = pat(&demo, args);
+        let exe = demo.join("target").join(at).join(format!("demo{}", std::env::consts::EXE_SUFFIX));
+        let (out, err) = (String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+        assert!(o.status.success() && out.contains(&format!("demo{}", std::env::consts::EXE_SUFFIX)), "{:?}: {}{}", args, out, err);
+        assert_eq!(Command::new(exe).output().unwrap().stdout, want, "{:?}", args);
     }
 }

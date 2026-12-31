@@ -187,8 +187,6 @@ fn cranelift_runs_the_cases() {
     }
 }
 
-// (it compiles with clang, for the native builds Windows has not yet)
-#[cfg(not(windows))]
 #[test]
 fn llvm_runs_the_cases() {
     let (m, want) = cases();
@@ -199,11 +197,11 @@ fn llvm_runs_the_cases() {
     std::fs::write(&ll, &ir).unwrap();
     let mut main = String::from("#include <stdio.h>\n");
     for (n, _) in &want {
-        main.push_str(&format!("long {}(void);\n", n));
+        main.push_str(&format!("long long {}(void);\n", n));
     }
     main.push_str("int main(void) {\n");
     for (n, _) in &want {
-        main.push_str(&format!("  printf(\"%ld\\n\", {}());\n", n));
+        main.push_str(&format!("  printf(\"%lld\\n\", {}());\n", n));
     }
     main.push_str("  return 0;\n}\n");
     std::fs::write(&c, main).unwrap();

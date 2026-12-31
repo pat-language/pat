@@ -461,17 +461,9 @@ fn log_is_correctly_rounded_in_every_mode() {
         }
     };
     for args in [&["run", "l.pat"][..], &["run", "--interp", "l.pat"][..]] {
-        // (Windows has the interpreter only)
-        if cfg!(windows) && args[1] != "--interp" {
-            continue;
-        }
         let st = Command::new(env!("CARGO_BIN_EXE_pat")).args(args).current_dir(&dir).output().unwrap();
         assert!(st.status.success(), "{:?}: {}", args, String::from_utf8_lossy(&st.stderr));
         check(&format!("{:?}", args), &st.stdout);
-    }
-    if cfg!(windows) {
-        let _ = std::fs::remove_dir_all(&dir);
-        return;
     }
     for rel in [&[][..], &["--release"][..]] {
         let st = Command::new(env!("CARGO_BIN_EXE_patc")).args(["l.pat", "-o", "lbin"]).args(rel).current_dir(&dir).output().unwrap();

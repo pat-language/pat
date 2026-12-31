@@ -48,6 +48,15 @@ static uint64_t bits(double x) { uint64_t u; memcpy(&u, &x, 8); return u; }
 
 static long cases, bad;
 #define CHECK(ok, ...) do { cases++; if (!(ok) && bad++ < 20) { printf(__VA_ARGS__); puts(""); } } while (0)
+/* the host's fma; Windows's own gives 0.0 for a negative product too small
+   to show beside z = 0.0, which is -0.0 */
+static double host_fma(double x, double y, double z) {
+    double r = fma(x, y, z);
+#ifdef _WIN32
+    if (r == 0 && z == 0 && x != 0 && y != 0) r = copysign(r, copysign(1, x) * copysign(1, y));
+#endif
+    return r;
+}
 static int same(double a, double b) { return bits(a) == bits(b) || (isnan(a) && isnan(b)); }
 
 static const double special[] = {0.0, -0.0, 0.5, -0.5, 1.5, 2.5, 0.125, 9.5, 99.5, 999.5, 1e22, 1e23, 1e308, -1e308, DBL_MAX, DBL_MIN,
@@ -147,7 +156,7 @@ static void functions(double x) {
     a = fmod(x, y), b = my_fmod(x, y);
     CHECK(same(a, b), "fmod %a %a: %a, not %a", x, y, b, a);
     if (rnd() & 1) z = -x * y * (rnd() & 1 ? 1 : 1 + DBL_EPSILON); /* what is left is small */
-    a = fma(x, y, z), b = my_fma(x, y, z);
+    a = host_fma(x, y, z), b = my_fma(x, y, z);
     CHECK(same(a, b), "fma %a %a %a: %a, not %a", x, y, z, b, a);
     float u = (float)x, v = (float)y, w = (float)z;
     a = fmaf(u, v, w), b = my_fmaf(u, v, w);

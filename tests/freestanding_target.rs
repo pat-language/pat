@@ -42,7 +42,8 @@ fn patc(target: &str, src: &Path, out: &Path, more: &[&str]) -> Result<(), Strin
         return Ok(());
     }
     assert!(!out.exists(), "an output beside an error: {}", text);
-    Err(text.lines().filter(|l| l.contains("error")).collect::<Vec<_>>().join("\n"))
+    let errors = text.lines().filter(|l| l.contains("error")).collect::<Vec<_>>().join("\n");
+    Err(if cfg!(windows) { errors.replace('\\', "/") } else { errors })
 }
 
 const PROGRAM: &str = r#""""A program for a machine without an operating system."""
@@ -399,11 +400,16 @@ fn a_panic_allocates_nothing() {
     let dir = Dir::new("panic");
     let bin = dir.0.join("panic");
     // (what the panic does not reach is left out, with what it calls)
-    let unused = if cfg!(target_os = "macos") { "-Wl,-dead_strip" } else { "-Wl,--gc-sections" };
+    let unused = match std::env::consts::OS {
+        "macos" => "-Wl,-dead_strip",
+        // (lld asks for every name of an object there, reached or not)
+        "windows" => "-Wl,--gc-sections,-Xlink=-force:unresolved",
+        _ => "-Wl,--gc-sections",
+    };
     run(freestanding_cc(&cc()).args(["-ffunction-sections", "-fdata-sections"]).arg(root().join("tests/data/freestanding_panic.c")).arg(unused).arg("-o").arg(&bin));
     for (asked, whole) in [("5", 5), ("1023", 1023), ("1024", 1023), ("2999", 1023)] {
         let head = if whole == 5 { "abcde" } else { "abcdefghijkl" };
-        assert_eq!(run(Command::new(&bin).arg(asked)), format!("0 {} {}\n", whole, head));
+        assert_eq!(run(Command::new(&bin).arg(asked)), format!("0 {} {}{}", whole, head, if cfg!(windows) { "\r\n" } else { "\n" }));
     }
     let src = "\"\"\"P.\"\"\"\n\nexport def check(n: int) -> int:\n    \"\"\"P.\"\"\"\n    assert n > 0\n    assert n > 1, \"one\"\n    if n == 2:\n        panic(\"two\")\n    return n\n";
     let file = dir.0.join("check.pat");
@@ -431,7 +437,7 @@ fn run(c: &mut Command) -> String {
 }
 
 fn cc() -> String {
-    std::env::var("CC").ok().filter(|c| !c.is_empty()).unwrap_or("cc".into())
+    patc::codegen::host_cc()
 }
 
 /// A compiler that reads LLVM IR: `cc`, else `clang`.
@@ -461,6 +467,8 @@ fn the_float_functions_are_the_hosted_ones_bit_for_bit() {
     assert!(sources.len() > 40, "{} sources", sources.len());
     let mut hosted = Command::new(cc());
     hosted.args(["-O2", "-w"]);
+    // (the C library of Windows has no `roundeven`)
+    let of_windows = cfg!(windows).then(|| root().join("runtime/c/win_math.c"));
     let mut texts = Vec::new();
     for (name, mut c) in [("hosted", hosted), ("freestanding", freestanding_cc(&cc()))] {
         let d = dir.0.join(name);
@@ -468,7 +476,7 @@ fn the_float_functions_are_the_hosted_ones_bit_for_bit() {
         run(c.current_dir(&d).arg("-c").args(&sources));
         let objects: Vec<PathBuf> = std::fs::read_dir(&d).unwrap().map(|e| e.unwrap().path()).collect();
         assert_eq!(objects.len(), sources.len());
-        run(Command::new(cc()).args(["-O1", "-w", "-DCASES=40000"]).arg(root().join("tests/data/freestanding_math.c")).args(objects).arg("-o").arg(d.join("print")).arg("-lm"));
+        run(Command::new(cc()).args(["-O1", "-w", "-DCASES=40000"]).arg(root().join("tests/data/freestanding_math.c")).args(of_windows.clone()).args(objects).arg("-o").arg(d.join("print")).arg("-lm"));
         texts.push(run(&mut Command::new(d.join("print"))));
     }
     assert_eq!(texts[0].lines().count(), 53, "{}", texts[0]);
@@ -839,7 +847,16 @@ class Port:
     }
 
     let host = dir.0.join("host");
-    let o = Command::new(env!("CARGO_BIN_EXE_patc")).arg("--release").arg(&file).arg("-o").arg(&host).output().unwrap();
+    let mut hosted = Command::new(env!("CARGO_BIN_EXE_patc"));
+    hosted.arg("--release").arg(&file).arg("-o").arg(&host);
+    if cfg!(windows) {
+        // (the C library has no `sync` there)
+        std::fs::write(dir.0.join("sync.c"), "void sync(void) {}\n").unwrap();
+        run(Command::new(cc()).current_dir(&dir.0).args(["-c", "sync.c"]));
+        run(Command::new(patc::codegen::host_ar()).current_dir(&dir.0).args(["rcs", "libsync.a", "sync.o"]));
+        hosted.current_dir(&dir.0).args(["--link", "sync"]);
+    }
+    let o = hosted.output().unwrap();
     assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
     let ll = Command::new(clang()).args(["-O3", "-S", "-emit-llvm", "-w", "-o", "-"]).arg(dir.0.join("host.ll")).output().unwrap();
     assert!(ll.status.success(), "{}", String::from_utf8_lossy(&ll.stderr));
@@ -1873,6 +1890,7 @@ fn answer(c: &mut Command, input: &[u8]) -> (String, String, Option<i32>) {
 /// longer than the reader's buffer, one cut anywhere between two reads, a
 /// last one without its end, a NUL inside; a failed read is an IoError.
 #[test]
+#[cfg_attr(windows, ignore = "the system under these programs (tests/data/freestanding_sections.c) is POSIX's")]
 fn the_edios_sections_answer_as_the_hosts() {
     let dir = Dir::new("edios_runs");
     let src = main_of(
@@ -1939,6 +1957,7 @@ fn calls_of(trace: &str, call: &str) -> Vec<i64> {
 /// system is asked for a stack only when none is kept, and has back those
 /// that finish past sixteen.
 #[test]
+#[cfg_attr(windows, ignore = "the system under these programs (tests/data/freestanding_sections.c) is POSIX's")]
 fn the_generators_of_edios_answer_as_the_hosts() {
     let dir = Dir::new("edios_generators");
     let wrap = root().join("skill/pat/examples/09_wrap_generator.pat");
@@ -1970,6 +1989,7 @@ fn the_generators_of_edios_answer_as_the_hosts() {
 /// generator nobody handles, by no memory for a stack: the message, the
 /// status, and the pages of the open files sent before.
 #[test]
+#[cfg_attr(windows, ignore = "the system under these programs (tests/data/freestanding_sections.c) is POSIX's")]
 fn a_panic_in_a_generator_of_edios_ends_the_program() {
     let dir = Dir::new("edios_gen_panics");
     let here = dir.0.join("here");
@@ -2008,6 +2028,7 @@ fn a_panic_in_a_generator_of_edios_ends_the_program() {
 /// boundary, and the program goes on: the jump keeps every register a call
 /// keeps, each stack is used again.
 #[test]
+#[cfg_attr(windows, ignore = "the system under these programs (tests/data/freestanding_sections.c) is POSIX's")]
 fn a_panic_in_a_generator_of_edios_stops_at_a_boundary() {
     let dir = Dir::new("edios_boundary");
     let src = r#""""A panic that stops."""
@@ -2077,6 +2098,7 @@ def main():
 /// A child of a program of edios: its texts, its number, its status as the
 /// system gives it, the errors of its start.
 #[test]
+#[cfg_attr(windows, ignore = "the system under these programs (tests/data/freestanding_sections.c) is POSIX's")]
 fn a_program_of_edios_starts_others() {
     let dir = Dir::new("edios_starts");
     let body = "print(\"before\")\nvar long = \"x\" * 5000\nfor argv in [[\"bin/a\"], [\"b\", \"7\", \"\", \"c d\"], [\"c\", \"256\"], [\"none\"], [\"odd\"], [\"d\", long], [\"e\\0\"], [\"f\", \"\\0\"]]:\n    match start_process(argv, pipes = false):\n        case Ok(q):\n            var p = move q\n            print(p.pid, p.wait(), p.wait())\n        case Err(e):\n            print(e.message())\nmatch start_process([\"g\"], pipes = false):\n    case Ok(p):\n        p.stdin.close()\n        print(p.stdout.read_line())\n    case Err(e):\n        print(e.message())";
@@ -2096,6 +2118,7 @@ fn a_program_of_edios_starts_others() {
 /// waiting. Its status is asked for until the system gives it, by `poll()`
 /// or by `wait()`, and the `Process` has it from then on.
 #[test]
+#[cfg_attr(windows, ignore = "the system under these programs (tests/data/freestanding_sections.c) is POSIX's")]
 fn a_program_of_edios_asks_whether_a_child_ended() {
     let dir = Dir::new("edios_polls");
     let body = "var a = start_process([\"slow\", \"7\"], pipes = false).unwrap()\nvar b = start_process([\"slow\", \"256\"], pipes = false).unwrap()\n\
@@ -2171,6 +2194,7 @@ fn a_program_of_edios_links_without_a_function_it_does_not_reach() {
 /// child's input starts where the program stopped, and it stays the
 /// program's, which goes on in it after the child and closes it once.
 #[test]
+#[cfg_attr(windows, ignore = "the system under these programs (tests/data/freestanding_sections.c) is POSIX's")]
 fn a_child_of_edios_is_given_files() {
     let dir = Dir::new("edios_gives");
     let children = std::fs::read_to_string(root().join("tests/data/freestanding_children.pat")).unwrap();
@@ -2252,6 +2276,7 @@ fn with_children(bin: &Path, at: &Path, args: &[&str], settings: &[(&str, &str)]
 /// tasks at the two ends of one. The system closes no number twice and has
 /// none left open. The address sanitizer finds nothing.
 #[test]
+#[cfg_attr(windows, ignore = "the system under these programs (tests/data/freestanding_sections.c) is POSIX's")]
 fn the_pipes_of_edios_answer_as_the_hosts() {
     let dir = Dir::new("edios_children");
     let here = dir.0.join("here");
@@ -2287,6 +2312,7 @@ fn the_pipes_of_edios_answer_as_the_hosts() {
 /// the error, every end that was made closed once (the system says it when
 /// one is not) and nothing started.
 #[test]
+#[cfg_attr(windows, ignore = "the system under these programs (tests/data/freestanding_sections.c) is POSIX's")]
 fn a_start_on_pipes_that_edios_refuses_leaves_nothing_open() {
     let dir = Dir::new("edios_no_pipes");
     let here = dir.0.join("here");
@@ -2346,6 +2372,7 @@ fn a_start_on_pipes_that_edios_refuses_leaves_nothing_open() {
 /// run's, and an interrupted wait goes on. A number that is not open is said
 /// by its first use.
 #[test]
+#[cfg_attr(windows, ignore = "the system under these programs (tests/data/freestanding_sections.c) is POSIX's")]
 fn a_run_of_edios_waits_for_its_pipes_at_once() {
     let dir = Dir::new("edios_runs_pipes");
     let here = dir.0.join("here");
@@ -2384,6 +2411,7 @@ fn in_a_new_directory(bin: &Path, at: &Path, settings: &[(&str, &str)], input: &
 /// Files answer as on the host, errors included, however few bytes or
 /// names a call of the system moves.
 #[test]
+#[cfg_attr(windows, ignore = "the system under these programs (tests/data/freestanding_sections.c) is POSIX's")]
 fn the_files_of_edios_answer_as_the_hosts() {
     let dir = Dir::new("edios_files");
     let file = root().join("tests/data/freestanding_files.pat");
@@ -2404,6 +2432,7 @@ fn the_files_of_edios_answer_as_the_hosts() {
 /// the program asks of the system: another file, a program, its end,
 /// whichever end it is.
 #[test]
+#[cfg_attr(windows, ignore = "the system under these programs (tests/data/freestanding_sections.c) is POSIX's")]
 fn what_a_file_of_edios_holds_is_sent() {
     let dir = Dir::new("edios_pages");
     let here = dir.0.join("here");
@@ -2440,6 +2469,7 @@ fn what_a_file_of_edios_holds_is_sent() {
 /// the write that sent the bytes, or by the file's next write or its close
 /// when another operation did; the file is closed all the same.
 #[test]
+#[cfg_attr(windows, ignore = "the system under these programs (tests/data/freestanding_sections.c) is POSIX's")]
 fn a_write_that_edios_refuses_is_an_error_of_its_file() {
     let dir = Dir::new("edios_errors");
     let here = dir.0.join("here");
@@ -2468,6 +2498,7 @@ fn a_write_that_edios_refuses_is_an_error_of_its_file() {
 /// A read that fails is an error with the system's reason, of a file and
 /// of a directory.
 #[test]
+#[cfg_attr(windows, ignore = "the system under these programs (tests/data/freestanding_sections.c) is POSIX's")]
 fn a_read_that_edios_refuses_is_an_error() {
     let dir = Dir::new("edios_reads");
     let here = dir.0.join("here");
@@ -2481,6 +2512,7 @@ fn a_read_that_edios_refuses_is_an_error() {
 /// The memory runs out: what a file holds is sent before the program ends,
 /// whether it is a value or a list's room that is refused.
 #[test]
+#[cfg_attr(windows, ignore = "the system under these programs (tests/data/freestanding_sections.c) is POSIX's")]
 fn a_file_of_edios_is_sent_when_the_memory_runs_out() {
     let dir = Dir::new("edios_memory");
     let here = dir.0.join("here");
@@ -2496,6 +2528,7 @@ fn a_file_of_edios_is_sent_when_the_memory_runs_out() {
 /// `makedirs` goes past the parents that exist, which `mkdir` refuses with
 /// error 17, and stops at any other error, with its reason.
 #[test]
+#[cfg_attr(windows, ignore = "the system under these programs (tests/data/freestanding_sections.c) is POSIX's")]
 fn the_parents_of_edios_may_exist() {
     let dir = Dir::new("edios_parents");
     let here = dir.0.join("here");
@@ -2515,6 +2548,7 @@ fn the_parents_of_edios_may_exist() {
 /// A name that holds a NUL is refused before the system is asked, as the
 /// interpreter refuses it; the error's text shows it as `\0`.
 #[test]
+#[cfg_attr(windows, ignore = "the system under these programs (tests/data/freestanding_sections.c) is POSIX's")]
 fn a_name_of_edios_holds_no_nul() {
     let dir = Dir::new("edios_nul");
     let body = "n = \"a\\0b\"\nprint(write_file(n, \"x\"), read_file(n), read_bytes(n), read_head(n, 3), write_bytes(n, [uint8(1)]))\nprint(exists(n), is_dir(n), is_file(n), open(n), open(n, \"w\"))\nprint(mkdir(n), makedirs(n), remove(n), rename(n, \"c\"), rename(\"c\", n), list_dir(n), list_dir(\".\"))\nprint(file_size(n), mtime(n), stat(n))";
@@ -2536,6 +2570,7 @@ fn a_name_of_edios_holds_no_nul() {
 /// zlib, whose names a linker finds in it, and asks for no function besides
 /// those of files and tasks. The address sanitizer finds nothing.
 #[test]
+#[cfg_attr(windows, ignore = "the system under these programs (tests/data/freestanding_sections.c) is POSIX's")]
 fn a_figure_of_edios_has_the_files_of_the_hosts() {
     let dir = Dir::new("edios_figure");
     let here = dir.0.join("here");
@@ -2644,7 +2679,7 @@ fn a_platform_module_gives_the_functions_of_its_system() {
     let (file, obj) = (dir.0.join("m.pat"), dir.0.join("m.o"));
     let compile = |src: &str, target: &str, more: &[&str]| {
         std::fs::write(&file, src).unwrap();
-        patc(target, &file, &obj, more).map_err(|e| e.replace(&format!("{}/", dir.0.display()), ""))
+        patc(target, &file, &obj, more).map_err(|e| e.replace(&format!("{}/", dir.0.display().to_string().replace('\\', "/")), ""))
     };
     let refused = |src: &str| compile(src, "aarch64-edios", &[PLATFORM_FLAG]).unwrap_err();
     compile(&good, "aarch64-edios", &[PLATFORM_FLAG]).unwrap();
@@ -2719,6 +2754,7 @@ fn with_tasks(bin: &Path, settings: &[(&str, &str)], input: &str) -> (String, St
 /// Tasks, channels, locks, events, the errors and the panics of tasks give
 /// what they give on the host.
 #[test]
+#[cfg_attr(windows, ignore = "the system under these programs (tests/data/freestanding_sections.c) is POSIX's")]
 fn the_tasks_of_edios_answer_as_the_hosts() {
     let dir = Dir::new("edios_tasks");
     let mut programs: Vec<(String, String)> = ["channels", "concurrency", "copy_classes", "events", "sync", "unwrap_panics", "kitchen_sink"]
@@ -2757,6 +2793,7 @@ fn the_tasks_of_edios_answer_as_the_hosts() {
 /// of a pipe of the program's own: it prints more than its reader takes
 /// before the input's end.
 #[test]
+#[cfg_attr(windows, ignore = "the system under these programs (tests/data/freestanding_sections.c) is POSIX's")]
 fn the_tasks_of_edios_wait_for_one_another_in_the_system() {
     use std::io::{BufRead, Read, Write};
     let dir = Dir::new("edios_pipes");
@@ -2799,6 +2836,7 @@ fn the_tasks_of_edios_wait_for_one_another_in_the_system() {
 /// A task waits for a child, for the input, for a lock that is held over a
 /// sleep, while another one goes on.
 #[test]
+#[cfg_attr(windows, ignore = "the system under these programs (tests/data/freestanding_sections.c) is POSIX's")]
 fn a_task_of_edios_waits_while_another_works() {
     let dir = Dir::new("edios_waits");
     let bin = for_the_host(&dir.0, &task_program("waits.pat"));
@@ -2815,6 +2853,7 @@ fn a_task_of_edios_waits_while_another_works() {
 /// bytes a read gives: a task that waits for the rest of a line has the reader
 /// alone until the line is whole. The address sanitizer finds nothing.
 #[test]
+#[cfg_attr(windows, ignore = "the system under these programs (tests/data/freestanding_sections.c) is POSIX's")]
 fn tasks_of_edios_read_stdin_together() {
     let (dir, checked) = (Dir::new("edios_shared_stdin"), Dir::new("edios_shared_stdin_checked"));
     let src = task_program("shared_stdin.pat");
@@ -2835,6 +2874,7 @@ fn tasks_of_edios_read_stdin_together() {
 /// for 128 at most), twenty thousand one after another on the same stack,
 /// three hundred that sleep; their stacks are given back.
 #[test]
+#[cfg_attr(windows, ignore = "the system under these programs (tests/data/freestanding_sections.c) is POSIX's")]
 fn many_tasks_of_edios_run_at_once_and_in_turn() {
     let dir = Dir::new("edios_many");
     let bin = for_the_host(&dir.0, &task_program("many.pat"));
@@ -2857,6 +2897,7 @@ fn many_tasks_of_edios_run_at_once_and_in_turn() {
 /// `exit()` in a task or beside one ends them all, a panic of `main` too; the
 /// open files' pages are sent first.
 #[test]
+#[cfg_attr(windows, ignore = "the system under these programs (tests/data/freestanding_sections.c) is POSIX's")]
 fn a_program_of_edios_ends_with_its_tasks() {
     let dir = Dir::new("edios_ends");
     let here = dir.0.join("here");
@@ -2887,6 +2928,7 @@ fn a_program_of_edios_ends_with_its_tasks() {
 /// limit or by a signal before it, with the lock; a lock goes to those that
 /// wait in their order.
 #[test]
+#[cfg_attr(windows, ignore = "the system under these programs (tests/data/freestanding_sections.c) is POSIX's")]
 fn a_condition_of_green_threads_has_a_time_limit() {
     let dir = Dir::new("edios_green");
     let src = "\"\"\"One.\"\"\"\n\nextern \"C\":\n    fn condition_with_a_limit() -> int\n    fn readers_and_writers() -> int\n\ndef main():\n    \"\"\"Run.\"\"\"\n    unsafe:\n        print(condition_with_a_limit(), readers_and_writers())\n";
