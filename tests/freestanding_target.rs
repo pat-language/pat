@@ -2882,3 +2882,141 @@ fn a_condition_of_green_threads_has_a_time_limit() {
         assert_eq!(with_tasks(&bin, &[("CLOCK", clock)], ""), ("12345236 12453\n".into(), String::new(), Some(0)), "{}", clock);
     }
 }
+
+/// A program on the system of freestanding_sections.c, with its sockets on
+/// the host's clock; it ends within a minute.
+fn with_sockets(bin: &Path, settings: &[(&str, &str)]) -> (String, String, Option<i32>) {
+    let mut c = Command::new("perl");
+    c.args(["-e", "alarm 60; exec @ARGV"]).arg(bin).env("CLOCK", "real").env("ASAN_OPTIONS", "detect_leaks=0").envs(settings.iter().copied());
+    answer(&mut c, b"")
+}
+
+/// Every number that the system gave for a socket was closed, and once (a
+/// second close, or a number left open at the end of `main`, is the end of
+/// the program: freestanding_sections.c).
+fn numbers_are_closed(trace: &str) -> usize {
+    let given: usize = ["connect", "listen", "accept"].iter().map(|c| calls_of(trace, c).iter().filter(|n| **n >= 0).count()).sum();
+    assert_eq!(calls_of(trace, "close").iter().filter(|n| **n == 0).count(), given);
+    given
+}
+
+/// Clients and servers give what they give on the host, in the interpreter
+/// and compiled: many side by side, two futures and two tasks on one
+/// listener, a megabyte each way, a slow reader, an end that leaves, limits of
+/// time, what is refused, the addresses; however few bytes a call moves,
+/// however long a connection takes, and when another program takes one first.
+/// Each number is closed once. The address sanitizer finds nothing.
+#[test]
+fn the_connections_of_edios_answer_as_the_hosts() {
+    let dir = Dir::new("edios_net");
+    let file = root().join("tests/data/freestanding_net.pat");
+    let src = std::fs::read_to_string(&file).unwrap();
+    let limited = |bin: &Path, args: &[&str]| answer(Command::new("perl").args(["-e", "alarm 60; exec @ARGV"]).arg(bin).args(args).arg(&file).env("PAT_THREADS", "8"), b"");
+    let edios = for_the_host(&dir.0, &src);
+    let want = limited(&on_the_host(&dir.0, &dir.0.join("p.pat")), &[]);
+    assert_eq!((want.1.as_str(), want.2), ("", Some(0)), "{}", want.0);
+    assert!(want.0.contains("many: [60, 60]\n") && want.0.contains("each way: [sent, received, sent, received]\n") && want.0.contains("tasks: [10, 10] [5, 5, 5, 5]\n"), "{}", want.0);
+    for args in [&["run"][..], &["run", "--interp"]] {
+        assert_eq!(limited(Path::new(env!("CARGO_BIN_EXE_pat")), args), want, "{:?}", args);
+    }
+    let every: &[&[(&str, &str)]] = &[
+        &[],
+        &[("READ_MOST", "100"), ("WRITE_MOST", "77")],
+        &[("CONNECT_LOOKS", "20"), ("READ_MOST", "4095")],
+        &[("ACCEPT_FAILS_AT", "3")],
+        &[("READ_FAILS_AT", "9"), ("READ_FAILS", "11")],
+        &[("READ_FAILS_AT", "9"), ("READ_FAILS", "4")],
+        &[("READY_FAILS_AT", "9"), ("READY_FAILS", "4")],
+    ];
+    for settings in every {
+        assert_eq!(with_sockets(&edios, settings), want, "{:?}", settings);
+    }
+    let (out, trace, code) = with_sockets(&edios, &[("TRACE", "1")]);
+    assert_eq!((out, code), (want.0.clone(), Some(0)));
+    // (two for each connection of the program with itself)
+    let closed = numbers_are_closed(&trace);
+    assert!(closed > 250, "{}", closed);
+    let checked = Dir::new("edios_net_asan");
+    let Some(flags) = sanitized(&checked.0) else { return };
+    let edios = built_for_the_host(&checked.0, &src, &[], flags);
+    for settings in [every[0], every[3]] {
+        let (out, err, code) = with_sockets(&edios, settings);
+        assert!((&out, code) == (&want.0, Some(0)) && !err.contains("ERROR"), "{:?}, with the sanitizer: {}{}", settings, out, err);
+    }
+}
+
+/// A task whose bytes are always there, so that it never waits, leaves the
+/// others their turns.
+#[test]
+fn a_connection_of_edios_stops_no_task() {
+    let dir = Dir::new("edios_net_turns");
+    let parts = "from std.future import sleep\nfrom std.net import connect, listen\nfrom std.sync import Atomic\n\n\
+        def ticks(n: Atomic):\n    \"\"\"Count now and then.\n\n    n: the count.\n    \"\"\"\n    for _ in range(5):\n        block_on(sleep(0.001))\n        n.add(1)\n\n\
+        async def busy(n: Atomic) -> bool throws IoError:\n    \"\"\"Read bytes that are there until the count is 5.\n\n    n: the count.\n    returns: whether it came to it.\n    throws IoError: a socket failed.\n    \"\"\"\n    \
+        l = listen(\"127.0.0.1\", 0)?\n    a = await connect(\"127.0.0.1\", l.port())\n    b = await l.accept()\n    await a.write(\"x\" * 40_000)\n    await sleep(0.1)\n    \
+        t = spawn ticks(n.clone())\n    var came = false\n    for _ in range(40_000):\n        await b.read(1)\n        came = came or n.load() == 5\n    t.join()\n    return came\n";
+    let src = main_that_throws(parts, "print(block_on(busy(Atomic(0))))");
+    let bin = for_the_host(&dir.0, &src);
+    assert_eq!(with_sockets(&bin, &[]), ("true\n".into(), String::new(), Some(0)));
+}
+
+/// An error of the system is that of the call, with Linux's text and number;
+/// a connection that is not made is closed, one that fails is its owner's.
+#[test]
+fn an_error_of_a_connection_of_edios_is_told() {
+    let dir = Dir::new("edios_net_errors");
+    let body = "l = listen(\"127.0.0.1\", 0)?\nprint(block_on(says(l)))\nprint(block_on(says(l)))\nmatch listen(\"no..name\", 1):\n    case Ok(_):\n        print(\"listens\")\n    case Err(e):\n        print(e.message())";
+    let says = "from std.net import connect, listen\n\nasync def says(l: Listener) -> str:\n    \"\"\"Talk.\n\n    l: a listener.\n    returns: what is said.\n    \"\"\"\n    try:\n        a = await connect(\"127.0.0.1\", l.port())\n        b = await l.accept()\n        await a.write(\"x\")\n        return await b.read(1)\n    except IoError as e:\n        return e.message().replace(str(l.port()), \"PORT\")\n";
+    let src = main_that_throws(says, body);
+    let bin = for_the_host(&dir.0, &src);
+    let none = "listen no..name:1: No such file or directory (os error 2)";
+    let said = |first: &str, second: &str| (format!("{first}\n{second}\n{none}\n"), Some(0));
+    for (call, errno, text) in [
+        ("CONNECT", "24", "connect 127.0.0.1:PORT: Too many open files (os error 24)"),
+        ("ACCEPT", "24", "accept: Too many open files (os error 24)"),
+        ("ACCEPT", "99", "accept: Cannot assign requested address (os error 99)"),
+        ("READ", "104", "read: Connection reset by peer (os error 104)"),
+        ("READ", "110", "read: Connection timed out (os error 110)"),
+        ("READ", "777", "read: Unknown error (os error 777)"),
+        ("WRITE", "32", "write: Broken pipe (os error 32)"),
+        ("WRITE", "113", "write: No route to host (os error 113)"),
+    ] {
+        // (those of `accept` are at each multiple of the place)
+        let (at, want) = if call == "ACCEPT" { ("1", said(text, text)) } else { ("1", said(text, "x")) };
+        // a connection that nobody took is the next one's to accept
+        let (out, trace, code) = with_sockets(&bin, &[(&format!("{}_FAILS", call), errno), (&format!("{}_FAILS_AT", call), at), ("TRACE", "1")]);
+        assert_eq!((out, code), want, "{} {}: {}", call, errno, trace);
+        numbers_are_closed(&trace);
+    }
+    // what `addresses` says of a connection that was not made
+    for (errno, text) in [("111", "Connection refused"), ("110", "Connection timed out"), ("113", "No route to host"), ("101", "Network is unreachable"), ("2", "No such file or directory")] {
+        let (out, trace, code) = with_sockets(&bin, &[("MAKING_FAILS", errno), ("TRACE", "1")]);
+        let text = format!("connect 127.0.0.1:PORT: {} (os error {})", text, errno);
+        assert_eq!((out, code), said(&text, &text), "{}", trace);
+        assert_eq!((numbers_are_closed(&trace), calls_of(&trace, "accept").len()), (3, 0), "{}", trace);
+    }
+}
+
+/// The C library's names that std.net calls are a program's own, with TCP and
+/// without: those it exports, and those of the C it is linked with.
+#[test]
+fn the_sockets_names_are_a_programs_own() {
+    let dir = Dir::new("net_names");
+    let (file, lib) = (dir.0.join("n.pat"), dir.0.join("n.a"));
+    let own: String = ["accept", "send", "recv"].iter().map(|n| format!("export def {}(n: int) -> int:\n    \"\"\"Mine.\n\n    n: a.\n    returns: b.\n    \"\"\"\n    return n + 1\n\n", n)).collect();
+    let own = format!("extern \"C\":\n    fn close(n: int32) -> int32\n\n{}", own);
+    for (imports, body, net) in [(own.clone(), "", false), (format!("{}\n{}", CONNECTS, own), "print(block_on(asks()))\n", true)] {
+        std::fs::write(&file, main_of(&imports, &format!("{}unsafe:\n    print(accept(send(recv(1))), close(int32(3)))", body))).unwrap();
+        patc("aarch64-edios", &file, &lib, &[]).unwrap();
+        let bytes = std::fs::read(&lib).unwrap();
+        let (members, index) = read_archive(&bytes);
+        assert_eq!(members.iter().any(|(m, _)| m == "net.o"), net);
+        for name in ["accept", "send", "recv"] {
+            assert_eq!(index.iter().filter(|(n, _)| n == name).collect::<Vec<_>>(), [&(name.to_string(), "prog.o".to_string())]);
+        }
+        let (_, undefined) = read_object("prog.o", members.iter().find(|(m, _)| m == "prog.o").unwrap().1, object::Architecture::Aarch64);
+        assert!(undefined.contains("close"));
+        assert_eq!(["pat_net_close", "pat_net_accept", "pat_net_send", "pat_net_recv"].iter().all(|n| undefined.contains(*n)), net);
+        assert_eq!(undefined.iter().any(|n| n.starts_with("pat_net_") || n.starts_with("pat_sock_")), net);
+    }
+}
