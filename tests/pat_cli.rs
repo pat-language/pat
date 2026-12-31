@@ -4952,7 +4952,7 @@ def main():
 "#,
         3 * n
     );
-    runs_in_every_mode("tables", &src, &"2100\n".repeat(16));
+    runs_in_every_mode("task_tables", &src, &"2100\n".repeat(16));
 }
 
 /// Parallel and serial phases in turn (tests/data/pool/phases.pat): the

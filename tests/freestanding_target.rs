@@ -2548,7 +2548,8 @@ fn the_tasks_of_edios_answer_as_the_hosts() {
     programs.extend(["sleeps.pat", "panics.pat"].map(|n| (n.to_string(), task_program(n))));
     for (name, src) in programs {
         let edios = for_the_host(&dir.0, &src);
-        let mut want = answer(&mut Command::new(on_the_host(&dir.0, &dir.0.join("p.pat"))), b"");
+        // (a place in the pool for every task, as there, on any machine)
+        let mut want = answer(Command::new(on_the_host(&dir.0, &dir.0.join("p.pat"))).env("PAT_THREADS", "16"), b"");
         if name == "panics.pat" {
             // a panic's text is cut to its room there
             let cut = format!("panic: task 6 {}", "x".repeat(3000));
@@ -2563,7 +2564,7 @@ fn the_tasks_of_edios_answer_as_the_hosts() {
     let edios = for_the_host(&dir.0, &handles);
     let host = on_the_host(&dir.0, &dir.0.join("p.pat"));
     for case in ["list", "raised", "local"] {
-        let want = answer(Command::new(&host).arg(case), b"");
+        let want = answer(Command::new(&host).arg(case).env("PAT_THREADS", "16"), b"");
         let mut c = Command::new("perl");
         let got = answer(c.args(["-e", "alarm 60; exec @ARGV"]).arg(&edios).arg(case).env("CLOCK", "still"), b"");
         assert!(want.2 == Some(0) || want.1.contains("p.pat:") && want.1.contains(" was dropped without "), "{}: {:?}", case, want);
