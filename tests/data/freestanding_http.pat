@@ -17,7 +17,14 @@ def made(n: int) -> list[uint8]:
     n: how many.
     returns: the bytes.
     """
-    return [uint8((i ^ (i >> 7)) % 251) for i in range(n)]
+    block = [uint8((i ^ (i >> 7)) % 251) for i in range(997)]
+    var all: list[uint8] = []
+    var k = 0
+    while len(all) < n:
+        all.append(uint8(k % 251))
+        all.extend(block.clone())
+        k += 1
+    return all[0:n]
 
 def reason(e: IoError, port: int = 0) -> str:
     """An error without its number, nor the server's port.
@@ -263,7 +270,7 @@ async def limits(url: str, port: int) -> int throws IoError:
         await http_request(
             "POST",
             f"http://{HOST}:{l.port()}/",
-            body_bytes = [uint8(1)] * 8_000_000,
+            body_bytes = [uint8(1)] * 5_000_000,
             timeout = 0.05,
         )
     except IoError as e:

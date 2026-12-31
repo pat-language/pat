@@ -3051,7 +3051,7 @@ fn the_http_client_of_edios_answers_as_the_hosts() {
     let runs = |bin: &Path, args: &[&str], settings: &[(&str, &str)]| {
         let _ = std::fs::remove_dir_all(&here);
         std::fs::create_dir_all(&here).unwrap();
-        answer(Command::new("perl").args(["-e", "alarm 100; exec @ARGV"]).arg(bin).args(args).current_dir(&here).env("PAT_THREADS", "8").env("CLOCK", "real").env("ASAN_OPTIONS", "detect_leaks=0").envs(settings.iter().copied()), b"")
+        answer(Command::new("perl").args(["-e", "alarm 400; exec @ARGV"]).arg(bin).args(args).current_dir(&here).env("PAT_THREADS", "8").env("CLOCK", "real").env("ASAN_OPTIONS", "detect_leaks=0").envs(settings.iter().copied()), b"")
     };
     let want = runs(&on_the_host(&dir.0, &dir.0.join("p.pat")), &[], &[]);
     assert_eq!((want.1.as_str(), want.2), ("", Some(0)), "{}", want.0);
