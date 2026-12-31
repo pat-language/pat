@@ -1143,6 +1143,7 @@ defines the second:
 | tasks | `spawn`, `join()`, `par_map`, `async def`, `await`, `block_on`, `gather`, `sleep`, std.sync, std.future | `ready`, `clock`, `stack`, `unstack`, `write` |
 | process | `start_process(argv, pipes = false)`, with `stdin`, `stdout` and `stderr` or not, the `Process`'s `wait()`, `poll()` and `pid` | `start`, `wait`, `poll`, `back` |
 | net | `connect`, `listen`, the `Listener`, the `Conn` but for `peer_uid()` | `connect`, `listen`, `accept`, `addresses`, `read`, `close`, and those of `tasks` |
+| net and files | std.http, for `http://` URLs | those of both |
 | pipes | `start_process(argv)`, with files for some of the streams or not, the `Process`'s `stdin`, `stdout`, `stderr` and `send()`, `pipe`, `fdopen`, `close_fd`; `run_process(argv, input)`, which uses the functions of `tasks` too | `pipe`, `read`, `write`, `close`, and those of `process` |
 
 ### The platform module
@@ -1449,8 +1450,25 @@ the other systems (spec/stdlib.md, "std.net"), from the same source
 - **A program without TCP** has nothing of it, and its own functions may have
   the names `accept`, `close`, `recv` and `send`; so may those of a program
   with TCP.
-- `connect_unix`, `listen_unix`, `Conn.peer_uid()`, std.net's TLS and std.http
-  are refused.
+- `connect_unix`, `listen_unix`, `Conn.peer_uid()` and std.net's TLS
+  (`tls_connect`, `tls_upgrade`, `tls_listen`) are refused.
+
+### HTTP
+
+`http_request` and `http_get` are those of the other systems (spec/stdlib.md,
+"std.http"), from the same source (`runtime/std/http.pat`), for `http://` URLs:
+the methods, the headers, redirects, the ways a body ends, `to_file`.
+
+- **An `https://` URL** compiles, and is an IoError when it is met, the
+  program's own or a redirect's: `tls example.org:443: this target has no TLS`.
+  Nothing is connected for it. `max_redirects = 0` gives the redirect as the
+  response.
+- **`timeout`** limits each wait, that of the connection too, the search for
+  its host included: `connect example.org:80: Connection timed out (os error
+  110)`. The connection's number is closed then.
+- **`to_file`** writes as a `File` does, 4096 bytes a call, and the file is
+  whole and closed when the response comes. A program with std.http has the
+  functions of `files` for it, whether it gives `to_file` or not.
 
 ### Arguments, standard input, programs
 
