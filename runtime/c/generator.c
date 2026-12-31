@@ -48,7 +48,7 @@ typedef struct GenData {
 static PAT_TLS GenData *t_gen;
 
 #ifdef PAT_FREESTANDING
-/* the hooks of the only boxes there are outside core.c (support.c) */
+/* the hooks of their boxes (support.c) */
 static void gen_drop(void *box) { pat_gen_free(((Obj *)box)->u.gen); }
 static void gen_display(void *box, Out *to) { (void)box, out_str(to, "<generator>"); }
 static int gen_is_iterator(void *box) { (void)box; return 1; }
@@ -57,7 +57,7 @@ static const PatExt g_gen_ext = { gen_drop, gen_display, pat_gen_method, gen_is_
 
 void *pat_gen_new(void *tramp, Slot *args, int64_t nargs, int64_t kind) {
 #ifdef PAT_FREESTANDING
-    pat_ext = &g_gen_ext;
+    pat_ext[EXT_GEN] = &g_gen_ext;
 #endif
     Obj *o = box(TAG_GEN);
     GenData *g = (GenData *)calloc(1, sizeof(GenData));
@@ -317,7 +317,7 @@ void pat_gen_free(void *gd) {
     if (g->state == GEN_SUSPENDED) {
         void *e = gen_close(g);
         if (e) {
-            pat_console_write(CONSOLE_ERR, NULL, 0);
+            console_put(CONSOLE_ERR, NULL, 0);
             pat_error_report("generator closed with an error: ", e);
             pat_release(e);
         }

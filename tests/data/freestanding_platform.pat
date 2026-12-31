@@ -22,6 +22,7 @@ BACK = 12
 POLL = 13
 STACK = 14
 UNSTACK = 15
+READY = 16
 
 def ask(call: int, a: int = 0, b: int = 0, c: int = 0, d: int = 0, e: int = 0) -> int:
     """Ask the system.
@@ -198,3 +199,14 @@ def unstack(address: int) -> int:
     """
     unsafe:
         return ask(UNSTACK, address)
+
+def ready(things: ptr[int], n: int, until: int) -> int:
+    """Wait until something is there.
+
+    things: what for, three words each.
+    n: how many.
+    until: the time the wait ends at, -1 for none.
+    returns: how many are there, or an error.
+    """
+    unsafe:
+        return ask(READY, things.addr(), n, until)

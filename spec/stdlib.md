@@ -1471,8 +1471,10 @@ The functions over native arrays (spec/types.md, *Native arrays*):
   channel` (a task is named by its spawn number and its function; the
   waits are `joins`, `waits at its end for`, `receives from an empty
   channel`, `sends to a full channel`, `locks a lock a blocked task
-  holds`). The compiled programs have no deadlock detection: a
-  deadlocked program waits forever.
+  holds`). The compiled programs have no deadlock detection where tasks
+  are threads: a deadlocked program waits forever. Where one thread runs
+  them all (wasm, `--target aarch64-edios`), `main` panics:
+  `deadlock: every task is waiting and nothing can wake one`.
 - Detached failures: at program end (after `main` completes normally)
   every task is drained and each failed task that was never joined or
   awaited is reported on stderr, in spawn order: `detached task failed:
@@ -1526,7 +1528,9 @@ The functions over native arrays (spec/types.md, *Native arrays*):
   it, not only an `async` one: futures are stackful, so a future driven
   by `gather` yields from any depth of its calls. With no other future
   ready, or outside an event loop (the interpreter drives each future to
-  its end), it does nothing. The use: interleaving work that waits on
+  its end), it does nothing; where one thread runs every task (wasm,
+  `--target aarch64-edios`), the tasks that can run have a turn first.
+  The use: interleaving work that waits on
   memory — `p.prefetch(i)`, then `yield_now()`, then read `p[i]`, while
   the other futures compute.
 - `spawn_blocking(<expr>)` — run blocking work on the thread pool from

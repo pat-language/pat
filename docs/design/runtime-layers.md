@@ -7,7 +7,7 @@
 | `generator.c` | generators | `core.c`, `context.c` |
 | `pool.c`, `tasks.h` | std.sync's locks, atomics and channels, the thread pool and its tasks | `core.c`, `context.c`, threads (`platform.h`) |
 | `executor.c` | futures, the event loop they run on, `Event` | `pool.c`, `context.c`, the system's `poll` and clock |
-| `green.c` | green threads: the threads' functions where one thread runs everything | `context.c` |
+| `green.c`, `green.h` | green threads: pthread's names where one thread runs everything, and the one place where the program waits | `context.c`, `poll` or the `ready` of a platform module |
 | `platform.c`, `platform.h` | files, sockets, processes, the clocks, the entry point; the threads' functions by their names | the operating system |
 | `win.c`, `win.h`, `win_jump.h`, `win_refused.c` | Windows's part of the platform (below) | Win32, MinGW-w64's C library and winpthreads |
 | `dataframe.c` | std.dataframe's kernels | threads and files |
@@ -39,7 +39,27 @@ A build says what its system has by two names (`context.h`):
   under a boundary leaves its context, where the others `longjmp`.
 
 wasm with tasks, channels, async or generators defines both; a wasm build
-without them has no context.
+without them has no context. `PAT_FREESTANDING` implies `PAT_ONE_THREAD`, with
+the switch of `context.c`.
+
+## One thread
+
+`green.h` gives pthread's names to green threads, so that `pool.c` is one
+source for every build. One runs until it waits, and there is one way to
+wait, `gt_wait(queue, things, n, until)`: until another thread takes this one
+out of a queue (a lock, a condition), until one of n things is there (a file
+that can be read or written, a child that ended), or until a time. A lock is
+a flag and a queue, handed over to the first that waits; a condition is a
+queue; the executor's wait is a `gt_wait` for its descriptors, its first
+timer and the end of the tasks its futures wait for.
+
+When no thread can run, `system_ask` asks the system once, for all that they
+wait for: `poll` on wasm, the platform module's `ready` on `aarch64-edios`.
+With nothing to ask for it is a deadlock, and the main thread's panic. The
+threads that wait there are looked at every 64 switches as well, so that
+tasks which never wait do not keep them out. A program whose threads only
+wait for one another reaches `system_ask` by no name (`gt_ask` is set by the
+first wait in the system), and is linked without `ready`.
 
 ## Windows
 
@@ -72,8 +92,9 @@ object with `core.c`, `math.c`, `erfinv.c`, CORE-MATH and
 
 `support.c` gives the core what `symbols.txt` lists and nobody else
 provides there: the C library's functions, the lock, the `pat_ext_*`
-hooks (over the table `pat_ext`, which the part of the runtime that makes
-such boxes sets: `generator.c`), and the entry points. Its definitions are
+hooks (over the table `pat_ext`, an entry for each kind of box, which the
+part of the runtime that makes such boxes sets: `generator.c`, `pool.c`,
+`executor.c`), and the entry points. Its definitions are
 weak, so a program's own take their place. `freestanding/program.txt` lists what is left to the
 program's boot code, `freestanding/object.txt` what a program's object
 calls outside `core.c` and the float functions.
@@ -96,6 +117,14 @@ with `generator.c`, `context.c` and `setjmp.c`, whose `setjmp` and `longjmp`
 are in assembly. A panic under a boundary goes back to it through
 `pat_panic_caught`, which `core.c` calls before the program's end: `context.c`
 defines it, over a weak one of `support.c` that does nothing.
+
+The section `tasks` (`tasks.c`) comes with `pool.c`, `executor.c` and
+`green.c`. The other sections ask for a turn through a table, `pat_tasks`,
+which the first green thread sets: before a `read`, a `write` or a child's
+`wait` they call `wait_for`, which returns at once when no other thread could
+run meanwhile. Without a thread the table is empty and the call is made
+straight. What the console is given goes the same way (`console_put`,
+`pat_console_put` in the program).
 
 The system's side is a pat module (spec/tooling.md, "The platform module").
 `src/codegen/platform.rs` checks its functions against `sections.txt`,

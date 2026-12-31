@@ -940,6 +940,9 @@ void *pat_stdio(int64_t which);
 #define CONSOLE_ERR 2
 #define CONSOLE_ERR_MORE 3
 void pat_console_write(int64_t which, const char *p, int64_t n);
+#ifndef PAT_FREESTANDING
+#define console_put pat_console_write /* the runtime's own calls (else below) */
+#endif
 /* what was printed reaches standard output now */
 void pat_console_flush(void);
 /* the process ends with that status, what was written shown (`cold`, as
@@ -951,6 +954,30 @@ _Noreturn void pat_exit_now(int64_t code) __attribute__((cold));
  * error, and the process ends */
 _Noreturn void pat_panic_end(char *text) __attribute__((cold));
 #ifdef PAT_FREESTANDING
+/* The runtime's own way to pat_console_write, which the boot code defines: a
+ * program with tasks lets the others run while the text waits for room. */
+void pat_console_put(int64_t which, const char *p, int64_t n);
+#define console_put pat_console_put
+/* core.c: the text of a panic, cut to its size */
+#define PAT_PANIC_TEXT 1024
+extern char pat_panic_text[PAT_PANIC_TEXT];
+/* What the rest of the runtime asks of tasks, once the program has one
+ * (freestanding/tasks.c); NULL until then, and from the program's end on. */
+typedef struct {
+    /* until a file can be read or written, or a child has ended (green.h's
+     * GtThing), the others run; at once when there are no others */
+    void (*wait_for)(int64_t kind, int64_t which);
+    /* is it there now? */
+    int (*look)(int64_t kind, int64_t which);
+    /* pat_console_write, the others running while there is no room */
+    void (*print)(int64_t which, const char *p, int64_t n);
+    /* a lock, a word of zeros and two pointers (GtMutex) */
+    void (*lock)(void *l);
+    void (*unlock)(void *l);
+    /* the end of `main`: every task ends */
+    void (*finish)(void);
+} PatTasks;
+extern const PatTasks *pat_tasks;
 /* core.c: the program is about to end */
 void pat_ending(void);
 /* A panic whose drops have run, before the program ends by it: the boundary
@@ -982,8 +1009,9 @@ void *pat_ext_method(void *box, const char *name, Slot *args);
 int pat_ext_is_iterator(void *box);
 void *pat_ext_next(void *box);
 #ifdef PAT_FREESTANDING
-/* Without platform.c, the hooks of the part of the runtime that makes such
- * boxes, once it has made one (generator.c): support.c's call them. */
+/* Without platform.c, the hooks of the parts of the runtime that make such
+ * boxes, each once it has made one: support.c's call them. It has those of an
+ * Arc and an Atomic, which the program makes by itself. */
 typedef struct {
     void (*drop)(void *box);
     void (*display)(void *box, Out *to);
@@ -991,7 +1019,8 @@ typedef struct {
     int (*is_iterator)(void *box);
     void *(*next)(void *box);
 } PatExt;
-extern const PatExt *pat_ext;
+enum { EXT_GEN, EXT_TASK, EXT_FUTURE, EXT_CHAN, EXT_LOCK, EXT_KINDS };
+extern const PatExt *pat_ext[EXT_KINDS];
 #endif
 const char *pat_str_cstr(void *v);
 void *pat_str_from_cstr(const char *s);
@@ -1123,6 +1152,33 @@ inline int64_t pat_mod_int(int64_t a, int64_t b) {
     if (b == -1) return 0;
     int64_t r = a % b;
     return (r != 0 && ((r ^ b) < 0)) ? r + b : r;
+}
+
+/* std.sync's boxes (runtime/std/sync.pat has the rest): an Arc, an Rc, a
+ * Mutex, an RwLock and a guard are boxes whose words after the box's three
+ * are written by the library: the value and its storage kind (98: a box),
+ * then a Mutex's or RwLock's LockData; a guard's lock box (retained) and its
+ * GuardData (tasks.h). */
+#define SYNC_W(o) ((int64_t *)(o))
+
+/* the value of an Arc, an Rc, a Mutex or an RwLock as a box (*fresh:
+ * the caller's to release) */
+static inline void *sync_value_box(void *b, int *fresh) {
+    int64_t *w = SYNC_W(b);
+    if (w[4] == 'b') {
+        *fresh = 0;
+        return (void *)(intptr_t)w[3];
+    }
+    *fresh = 1;
+    return box_of_bits((char)w[4], w[3]);
+}
+
+/* an Arc's display, or an Rc's */
+static inline void arc_display(void *box, Out *to) {
+    int fresh;
+    void *v = sync_value_box(box, &fresh);
+    display_to_stream(v, to);
+    if (fresh) pat_release(v);
 }
 
 #endif /* PAT_RUNTIME_INTERNAL_H */

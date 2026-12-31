@@ -34,6 +34,7 @@ int64_t pat_stream_back(int64_t file, int64_t n) {
 
 /* the system's status as it is; -1 for no such child, as platform.c's */
 int64_t pat_proc_wait(int64_t child) {
+    if (pat_tasks) pat_tasks->wait_for(GT_CHILD, child);
     int64_t status = pat_sys_wait(child);
     return status < 0 ? -1 : status;
 }

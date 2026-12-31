@@ -2,12 +2,14 @@
  * `await`, `block_on`, `gather`, `sleep`, `spawn_local`), and std.future's
  * Event. */
 #include "tasks.h"
+#include <stdio.h>
 
 #ifdef PAT_CONTEXTS
 
 PAT_TLS Exec *t_exec = NULL;
 
 void *pat_future_new(void *tramp, Slot *args, int64_t nargs) {
+    EXT_MADE(EXT_FUTURE, pat_future_ext);
     Obj *o = box(TAG_FUTURE);
     FutureData *fd = (FutureData *)malloc(sizeof(FutureData));
     if (!fd) pat_panic_msg("out of memory");
@@ -33,9 +35,10 @@ void *pat_future_drive(void *fut) {
 /* ----- the async executor: stackful coroutines over an event loop -----
  * `block_on(fut)` runs `fut` as the root coroutine of an executor (one
  * per thread) and loops: run the ready coroutines in FIFO order; when
- * none is ready, wait (poll) for the earliest timer or a watched socket
- * and wake the coroutines it concerns (expired timers first, by
- * deadline then registration; then sockets in registration order).
+ * none is ready, wait (poll, or gt_wait where one thread runs everything)
+ * for the earliest timer or a watched socket and wake the coroutines it
+ * concerns (expired timers first, by deadline then registration; then
+ * sockets in registration order).
  * `await` runs a future inline, on the current coroutine's stack; only
  * `gather` starts coroutines (one per future, run concurrently), and
  * only the leaf operations (sleep, socket reads/writes/accepts,
@@ -49,6 +52,9 @@ typedef struct Waiter {
     double deadline;       /* a timer: the monotonic time it fires at */
     int fd, events;        /* a socket wait: the fd and POLLIN/POLLOUT */
     int fd2;               /* a second fd that wakes it when readable (-1: none) */
+#ifdef PAT_ONE_THREAD
+    TaskData *task;        /* a pool task's end */
+#endif
     int paired;            /* one of a socket wait and a timer of one coroutine
                             * (aio_wait_fd_for): the first to fire wakes it,
                             * the other goes */
@@ -62,6 +68,9 @@ struct Exec {
     Coro *rq_head, *rq_tail;
     Waiter *timers;        /* sorted by (deadline, seq) */
     Waiter *fds;           /* in registration order */
+#ifdef PAT_ONE_THREAD
+    Waiter *joins;         /* the tasks its coroutines wait for, in registration order */
+#endif
     int64_t seq;
     uint64_t id;           /* unique among the executors (std.future's Event) */
     Exec *outer;           /* the executor this one's block_on was called in */
@@ -69,11 +78,19 @@ struct Exec {
 
 void *pat_await(void *v);
 
+#ifdef PAT_ONE_THREAD
+double pat_mono_now(void) { return (double)gt_now() / 1e9; }
+
+/* a time of pat_mono_now as one of gt_now, not before it (a microsecond is
+ * more than a double's step there); -1 is none */
+static int64_t gt_time(double at) { return at < 9e9 ? (int64_t)(at * 1e9) + 1000 : -1; }
+#else
 double pat_mono_now(void) {
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
     return (double)ts.tv_sec + (double)ts.tv_nsec / 1e9;
 }
+#endif
 
 static void coro_main(void *a);
 
@@ -141,7 +158,7 @@ static void local_report(Coro *c) {
     if (c->awaited || !ro || ro->tag != TAG_ENUM) return;
     EnumData *ed = (EnumData *)ro->u.e;
     if (ed->vid != VID_ERR) return;
-    pat_console_write(CONSOLE_ERR, NULL, 0);
+    console_put(CONSOLE_ERR, NULL, 0);
     pat_error_report("detached future failed: ", ed->npayload > 0 ? ed->payload[0].p : pat_box_none());
 }
 
@@ -179,6 +196,7 @@ static Waiter *exec_add_timer(Exec *ex, Coro *c, double deadline) {
     return w;
 }
 
+#ifndef PAT_FREESTANDING
 static Waiter *exec_add_fd(Exec *ex, Coro *c, int fd, int events, int fd2) {
     Waiter *w = (Waiter *)calloc(1, sizeof(Waiter));
     if (!w) pat_panic_msg("out of memory");
@@ -192,41 +210,90 @@ static Waiter *exec_add_fd(Exec *ex, Coro *c, int fd, int events, int fd2) {
     *at = w;
     return w;
 }
+#endif
+
+#ifdef PAT_ONE_THREAD
+static void exec_add_join(Exec *ex, Coro *c, TaskData *t) {
+    Waiter *w = (Waiter *)calloc(1, sizeof(Waiter));
+    if (!w) pat_panic_msg("out of memory");
+    w->coro = c;
+    w->task = t;
+    Waiter **at = &ex->joins;
+    while (*at) at = &(*at)->next;
+    *at = w;
+}
+
+/* the coroutines whose task has ended can run */
+static void exec_joins(Exec *ex) {
+    Waiter **at = &ex->joins;
+    while (*at) {
+        Waiter *w = *at;
+        if (pat_task_done(w->task)) {
+            *at = w->next;
+            exec_ready(ex, w->coro);
+            free(w);
+        } else {
+            at = &w->next;
+        }
+    }
+}
+
+/* the sockets as gt_wait has them */
+typedef GtThing Watched;
+#define WATCH(w, number, events) ((w).which = (number), (w).kind = (events) == EXEC_READ ? GT_READ : GT_WRITE)
+#define IS_THERE(w) ((w).there != 0)
+#else
+typedef struct pollfd Watched;
+#define WATCH(w, number, want) ((w).fd = (number), (w).events = (short)(want))
+#define IS_THERE(w) ((w).revents != 0)
+#endif
+#ifdef PAT_FREESTANDING
+#define EXEC_READ 1
+#else
+#define EXEC_READ POLLIN
+#endif
 
 /* wait for the earliest timer or a watched socket, then wake: expired
  * timers (in order), then ready sockets (in registration order) */
 static void exec_wait(Exec *ex) {
+#ifdef PAT_ONE_THREAD
+    /* (a task may have ended while this thread waited elsewhere) */
+    exec_joins(ex);
+    if (ex->rq_head) return;
+    if (!ex->timers && !ex->fds && !ex->joins) pat_panic_msg("deadlock: every future is waiting and nothing can wake one");
+#else
     if (!ex->timers && !ex->fds) pat_panic_msg("deadlock: every future is waiting and nothing can wake one");
+#endif
     int nfds = 0;
     for (Waiter *w = ex->fds; w; w = w->next) nfds += w->fd2 >= 0 ? 2 : 1;
-    struct pollfd *pfds = (struct pollfd *)calloc((size_t)(nfds > 0 ? nfds : 1), sizeof(struct pollfd));
+    Watched *watched = (Watched *)calloc((size_t)(nfds > 0 ? nfds : 1), sizeof(Watched));
+    if (!watched) pat_panic_msg("out of memory");
     int i = 0;
     for (Waiter *w = ex->fds; w; w = w->next) {
-        pfds[i].fd = w->fd;
-        pfds[i].events = (short)w->events;
+        WATCH(watched[i], w->fd, w->events);
         i++;
         if (w->fd2 >= 0) {
-            pfds[i].fd = w->fd2;
-            pfds[i].events = POLLIN;
+            WATCH(watched[i], w->fd2, EXEC_READ);
             i++;
         }
     }
+#ifdef PAT_ONE_THREAD
+    /* the pool's green threads run while this one waits, and a task's end
+     * wakes it when a coroutine waits for one */
+    if (gt_place) gt_place(1);
+    int64_t r = gt_wait(ex->joins ? pat_task_ends : NULL, watched, nfds, ex->timers ? gt_time(ex->timers->deadline) : -1);
+    if (gt_place) gt_place(-1);
+    exec_joins(ex);
+#else
     int timeout = -1;
     if (ex->timers) {
         double ms = (ex->timers->deadline - pat_mono_now()) * 1000.0;
         timeout = ms <= 0 ? 0 : (int)ms + 1;
     }
-#ifdef PAT_ONE_THREAD
-    /* the pool's green threads run while this one would wait (a task a
-     * future awaits progresses only then); then a look, not a wait */
-    if (gt_ready_head) {
-        gt_yield();
-        timeout = 0;
-    }
-#endif
-    int r = poll(pfds, (nfds_t)nfds, timeout);
+    int r = poll(watched, (nfds_t)nfds, timeout);
     if (r < 0 && errno != EINTR) pat_panic_msg("poll failed");
-    double now = pat_mono_now();
+#endif
+    double now = ex->timers ? pat_mono_now() : 0;
     while (ex->timers && ex->timers->deadline <= now) {
         Waiter *w = ex->timers;
         ex->timers = w->next;
@@ -246,7 +313,7 @@ static void exec_wait(Exec *ex) {
         if (!w->coro) {
             *at = w->next;
             free(w);
-        } else if (r > 0 && (pfds[i].revents || (n == 2 && pfds[i + 1].revents))) {
+        } else if (r > 0 && (IS_THERE(watched[i]) || (n == 2 && IS_THERE(watched[i + 1])))) {
             *at = w->next;
             /* a paired socket wait: its timer goes */
             if (w->paired) {
@@ -268,7 +335,7 @@ static void exec_wait(Exec *ex) {
         }
         i += n;
     }
-    free(pfds);
+    free(watched);
 }
 
 /* the event loop of a root future: run until it is done */
@@ -291,6 +358,9 @@ static void *exec_block_on(void *fut) {
             exec_run(&ex, c);
             /* a spawn_local coroutine nobody holds is freed once it ends */
             if (c->done && c->local && !c->handle_alive) coro_free(c);
+#ifdef PAT_ONE_THREAD
+            gt_turn();
+#endif
         } else {
             exec_wait(&ex);
         }
@@ -387,6 +457,14 @@ void pat_future_event_wait(void *ev) {
  * the others run first (std.future); outside an executor, nothing */
 void pat_yield_now(void) {
     Exec *ex = t_exec;
+#ifdef PAT_ONE_THREAD
+    /* the pool's threads too: this one may wait for what a task does */
+    if (gt_place) {
+        gt_place(1);
+        gt_yield();
+        gt_place(-1);
+    }
+#endif
     if (!ex || !ex->current || !ex->rq_head) return;
 #if defined(__SANITIZE_ADDRESS__)
     exec_ready(ex, ex->current);
@@ -409,6 +487,7 @@ void pat_yield_now(void) {
 #endif
 }
 
+#ifndef PAT_FREESTANDING
 /* a leaf operation waits for a socket, or for fd2 to be readable when
  * it is not -1 (outside an executor: blocks on them) */
 void aio_wait_fd2(int fd, int events, int fd2) {
@@ -454,14 +533,20 @@ int aio_wait_fd_for(int fd, int events, double seconds) {
     }
 }
 #endif
+#endif /* !PAT_FREESTANDING */
 
 /* wait for a pool task without blocking the event loop: check it every
- * millisecond (outside an executor: join it) */
+ * millisecond, or be woken by its end where one thread runs everything
+ * (outside an executor: join it) */
 static void *aio_task_outcome(TaskData *t) {
     Exec *ex = t_exec;
     if (ex && ex->current) {
         while (!pat_task_done(t)) {
+#ifdef PAT_ONE_THREAD
+            exec_add_join(ex, ex->current, t);
+#else
             exec_add_timer(ex, ex->current, pat_mono_now() + 0.001);
+#endif
             coro_suspend();
         }
     }
@@ -499,8 +584,14 @@ static void *sleep_tramp_body(Slot *caps, Slot *args, int64_t nargs) {
         exec_add_timer(ex, ex->current, pat_mono_now() + secs);
         coro_suspend();
     } else if (secs > 0) {
+#ifdef PAT_ONE_THREAD
+        if (gt_place) gt_place(1);
+        gt_wait(NULL, NULL, 0, gt_time(pat_mono_now() + secs));
+        if (gt_place) gt_place(-1);
+#else
         struct timespec ts = { (time_t)secs, (long)((secs - (double)(time_t)secs) * 1e9) };
         nanosleep(&ts, NULL);
+#endif
     }
     return pat_result_ok(pat_box_none());
 }
@@ -653,5 +744,21 @@ void pat_future_detach(void *fut) {
     if (fd->tramp != (void *)local_tramp) return;
     ((Coro *)(intptr_t)((Obj *)fd->args[0].p)->u.i)->detached = 1;
 }
+
+/* the methods of a future's box (pool.c, pat_ext_method) */
+void *pat_future_method(void *fut, const char *name, Slot *args) {
+    (void)args;
+    if (strcmp(name, "detach") != 0) return NULL;
+    pat_future_detach(fut);
+    return pat_result_ok(pat_box_none());
+}
+
+#ifdef PAT_FREESTANDING
+static void future_drop(void *box) { pat_future_free((FutureData *)((Obj *)box)->u.fu); }
+static void future_display(void *box, Out *to) { (void)box, out_str(to, "<future>"); }
+static int no_iterator(void *box) { return (void)box, 0; }
+static void *no_next(void *box) { return (void)box, NULL; }
+const PatExt pat_future_ext = { future_drop, future_display, pat_future_method, no_iterator, no_next };
+#endif
 
 #endif /* PAT_CONTEXTS */

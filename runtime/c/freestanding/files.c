@@ -23,46 +23,105 @@ enum { TO_READ, TO_WRITE, TO_ADD, TO_LIST };
 
 static Stream *g_files; /* the files open for writing */
 
-/* send n bytes: 0, or the errno */
+/* the next bytes to a file, n of them or fewer: how many, or an error */
+static int64_t send_some(int64_t file, const char *p, int64_t n) {
+    int64_t done = pat_sys_write(file, p, n < PAGE ? n : PAGE);
+    return done ? done : -E_IO; /* it would never end */
+}
+
+/* send n bytes, the other tasks running while there is no room: 0, or the
+ * errno */
 static int64_t send_bytes(int64_t file, const char *p, int64_t n) {
     while (n > 0) {
-        int64_t done = pat_sys_write(file, p, n < PAGE ? n : PAGE);
+        if (pat_tasks) pat_tasks->wait_for(GT_WRITE, file);
+        int64_t done = send_some(file, p, n);
         if (done < 0) return -done;
-        if (done == 0) return E_IO; /* it would never end */
         p += done;
         n -= done;
     }
     return 0;
 }
 
-/* send what a file holds: 0, or the errno; what is not sent is lost */
-static int64_t send_page(Stream *s) {
-    int64_t n = s->used;
-    s->used = 0;
-    return send_bytes(s->number, s->page, n);
+/* Send what a file holds: 0, or the errno; what is not sent then is lost.
+ * What is sent is counted as it goes: the end of the program sends the rest,
+ * wherever a task was. `waits`: for room, else what there is room for. */
+static int64_t send_page(Stream *s, int waits) {
+    while (s->sent < s->used) {
+        if (pat_tasks && waits) pat_tasks->wait_for(GT_WRITE, s->number);
+        else if (pat_tasks && !pat_tasks->look(GT_WRITE, s->number)) return 0;
+        int64_t done = send_some(s->number, s->page + s->sent, s->used - s->sent);
+        if (done < 0) {
+            s->used = s->sent = 0;
+            return -done;
+        }
+        s->sent += done;
+    }
+    s->used = s->sent = 0;
+    return 0;
 }
 
+/* one task at a time writes a file */
+static void hold(Stream *s) {
+    if (pat_tasks) pat_tasks->lock(&s->busy);
+}
+static void let_go(Stream *s) {
+    if (pat_tasks) pat_tasks->unlock(&s->busy);
+}
+
+/* an errno nobody has asked for: the file's next write or its close says it */
+static void keep_error(Stream *s, int64_t e) {
+    int64_t *kept = s->word ? s->word : &s->err;
+    if (e && !*kept) *kept = e;
+}
+
+/* (it waits for nothing while there are tasks: the list of the files stays as
+ * it is; a file that a task is writing is that task's) */
 static void send_all(void) {
-    for (Stream *s = g_files; s; s = s->next) {
-        if (!s->used) continue;
-        int64_t e = send_page(s);
-        int64_t *kept = s->word ? s->word : &s->err;
-        if (e && !*kept) *kept = e;
+    for (Stream *s = g_files; s; s = s->next)
+        if (s->used && !(pat_tasks && s->busy.held)) keep_error(s, send_page(s, 0));
+}
+
+/* The end of the program: what every file holds, whoever writes it, the ones
+ * that have room first. A file may be closed during a wait: the list is read
+ * again after it. */
+static void send_at_end(void) {
+    for (Stream *full;;) {
+        full = NULL;
+        for (Stream *s = g_files; s; s = s->next) {
+            if (s->used) keep_error(s, send_page(s, 0));
+            if (s->used && !full) full = s;
+        }
+        if (!full) return;
+        pat_tasks->wait_for(GT_WRITE, full->number);
     }
+}
+
+static int64_t finish_file(Stream *s) {
+    hold(s);
+    keep_error(s, send_page(s, 1));
+    let_go(s);
+    return 0;
 }
 
 static int64_t close_file(Stream *s) {
     int64_t kept = 0;
     if (s->page) {
+        hold(s);
         kept = s->word ? *s->word : s->err;
-        int64_t e = send_page(s);
+        int64_t e = send_page(s, 1);
         if (!kept) kept = e;
         Stream **at = &g_files;
         while (*at != s) at = &(*at)->next;
         *at = s->next;
         free(s->page);
     }
-    int64_t e = s->number == GIVEN_FILE ? 0 : pat_sys_close(s->number);
+    int64_t number = s->number;
+    s->number = GIVEN_FILE;
+    while (s->busy.waiters.head) { /* tasks that were to write it find it closed */
+        let_go(s);
+        hold(s);
+    }
+    int64_t e = number == GIVEN_FILE ? 0 : pat_sys_close(number);
     free(s);
     return kept ? kept : e < 0 ? e : 0;
 }
@@ -96,7 +155,8 @@ int64_t pat_fs_fopen(const char *path, int64_t n, const char *mode) {
     pat_stream_source = pat_sys_read;
     pat_files_send = send_all;
     pat_files_close = close_file;
-    pat_at_end = send_all;
+    pat_files_finish = finish_file;
+    pat_at_end = send_at_end;
     Stream *s = calloc(1, sizeof *s);
     if (!s) return -E_NO_MEMORY;
     int64_t how = mode[0] == 'r' ? TO_READ : mode[0] == 'w' ? TO_WRITE : TO_ADD;
@@ -122,9 +182,12 @@ int64_t pat_fs_fopen(const char *path, int64_t n, const char *mode) {
 int64_t pat_stream_write(void *f, const uint8_t *p, int64_t n) {
     Stream *s = f;
     if (!s->page || s->number == GIVEN_FILE) return E_BAD_FILE;
-    while (n > 0) {
-        int64_t e = 0;
-        if (!s->used && n >= PAGE) {
+    int64_t e = 0;
+    hold(s);
+    if (s->number == GIVEN_FILE) e = E_BAD_FILE; /* closed meanwhile */
+    while (n > 0 && !e) {
+        if (s->sent) e = send_page(s, 1); /* a page begun goes first */
+        else if (!s->used && n >= PAGE) {
             int64_t pages = n - n % PAGE;
             e = send_bytes(s->number, (const char *)p, pages);
             p += pages;
@@ -135,11 +198,11 @@ int64_t pat_stream_write(void *f, const uint8_t *p, int64_t n) {
             s->used += k;
             p += k;
             n -= k;
-            if (s->used == PAGE) e = send_page(s);
+            if (s->used == PAGE) e = send_page(s, 1);
         }
-        if (e) return e;
     }
-    return 0;
+    let_go(s);
+    return e;
 }
 
 /* out: the kind (1 a file, 2 a directory, 3 anything else), the size, the

@@ -719,12 +719,51 @@ WEAK size_t pat_usable_size(void *p) { (void)p; return 0; }
 WEAK void pat_core_lock(void) {}
 WEAK void pat_core_unlock(void) {}
 
-__attribute__((weak)) const PatExt *pat_ext;
-WEAK void pat_ext_drop(void *box) { if (pat_ext) pat_ext->drop(box); }
-WEAK void pat_ext_display(void *box, Out *to) { if (pat_ext) pat_ext->display(box, to); }
-WEAK void *pat_ext_method(void *box, const char *name, Slot *args) { return pat_ext ? pat_ext->method(box, name, args) : NULL; }
-WEAK int pat_ext_is_iterator(void *box) { return pat_ext && pat_ext->is_iterator(box); }
-WEAK void *pat_ext_next(void *box) { return pat_ext ? pat_ext->next(box) : NULL; }
+/* The boxes outside core.c, each kind by the hooks of the part of the runtime
+ * that makes it. The program makes an Arc and an Atomic by itself: theirs are
+ * here. */
+__attribute__((weak)) const PatExt *pat_ext[EXT_KINDS];
+static const PatExt *ext_of(void *box) {
+    switch (((Obj *)box)->tag) {
+    case TAG_GEN: return pat_ext[EXT_GEN];
+    case TAG_TASK: return pat_ext[EXT_TASK];
+    case TAG_FUTURE: return pat_ext[EXT_FUTURE];
+    case TAG_CHAN: return pat_ext[EXT_CHAN];
+    case TAG_MUTEX:
+    case TAG_RWLOCK:
+    case TAG_GUARD: return pat_ext[EXT_LOCK];
+    }
+    return NULL;
+}
+WEAK void pat_ext_drop(void *box) {
+    const PatExt *e = ext_of(box);
+    if (e) e->drop(box);
+    else if (((Obj *)box)->tag == TAG_ARC && SYNC_W(box)[4] == 'b') pat_release((void *)(intptr_t)SYNC_W(box)[3]);
+}
+WEAK void pat_ext_display(void *box, Out *to) {
+    const PatExt *e = ext_of(box);
+    if (e) e->display(box, to);
+    else if (((Obj *)box)->tag == TAG_ARC) arc_display(box, to);
+    else if (((Obj *)box)->tag == TAG_ATOMIC) out_fmt(to, "Atomic(%lld)", (long long)((Obj *)box)->u.i);
+}
+WEAK void *pat_ext_method(void *box, const char *name, Slot *args) {
+    const PatExt *e = ext_of(box);
+    return e ? e->method(box, name, args) : NULL;
+}
+WEAK int pat_ext_is_iterator(void *box) {
+    const PatExt *e = ext_of(box);
+    return e && e->is_iterator(box);
+}
+WEAK void *pat_ext_next(void *box) {
+    const PatExt *e = ext_of(box);
+    return e ? e->next(box) : NULL;
+}
+
+/* the console, for the runtime and for a program of a target that has tasks */
+WEAK void pat_console_put(int64_t which, const char *p, int64_t n) {
+    if (pat_tasks) pat_tasks->print(which, p, n);
+    else pat_console_write(which, p, n);
+}
 
 /* no boundary stops a panic: context.c's takes its place in a program that
  * has contexts */
@@ -768,6 +807,7 @@ WEAK int64_t pat_start(void) {
         if (strcmp(ed->variant, "Err") == 0) pat_raise_obj(payload ? payload : pat_box_none());
         v = (Obj *)payload;
     }
+    if (pat_tasks) pat_tasks->finish();
     int64_t code = v && v->tag == TAG_INT ? v->u.i & 0xff : 0;
     pat_release(r);
     pat_ending();

@@ -1,18 +1,19 @@
 /* pat runtime: tasks, std.sync's locks and channels (pool.c), the async
  * executor (executor.c) and the green threads of a build that has one thread
- * (green.c): what they share, and what platform.c asks of them. */
+ * (green.c, green.h): what they share, and what platform.c asks of them. */
 #ifndef PAT_RUNTIME_TASKS_H
 #define PAT_RUNTIME_TASKS_H
 
-#include "platform.h"
 #include "context.h"
+#ifdef PAT_FREESTANDING
+#include "green.h"
+#else
+#include "platform.h"
+#endif
 
-/* std.sync (runtime/std/sync.pat has the rest): an Arc, an Rc, a Mutex, an
- * RwLock and a guard are boxes whose words after the box's three are
- * written by the library: the value and its storage kind (98: a box),
- * then a Mutex's or RwLock's LockData; a guard's lock box (retained) and
- * its GuardData. The C layer keeps the pthread locks, the holds a panic
- * releases (poisoning the lock), and the boxes' destruction. */
+/* std.sync's locks (runtime/std/sync.pat has the rest; internal.h, SYNC_W):
+ * the C layer keeps the pthread locks, the holds a panic releases (poisoning
+ * the lock), and the boxes' destruction. */
 typedef struct {
     pthread_mutex_t m;
     pthread_rwlock_t rw;
@@ -28,9 +29,6 @@ typedef struct {
     int released;
 } GuardData;
 
-/* a sync box's words */
-#define SYNC_W(o) ((int64_t *)(o))
-
 /* what the task, future and channel boxes hold */
 typedef struct TaskData {
     void *tramp;
@@ -43,7 +41,11 @@ typedef struct TaskData {
     char *panic;   /* the message when the work panicked */
     int unboxed;   /* the Task value is gone: reap the task when done */
     int registered; /* in the registry (submitted to the pool) */
+#ifdef PAT_ONE_THREAD
+    pthread_cond_t ended;   /* its joiners wait here */
+#else
     pthread_cond_t *waiter; /* the joiner's own condition, while it waits */
+#endif
     struct TaskData *next;     /* queue links (doubly linked) */
     struct TaskData *prev;
     struct TaskData *all_next; /* registry links (spawn order) */
@@ -92,6 +94,21 @@ typedef struct Coro {
 #endif
 } Coro;
 
+/* A box of a kind is made: without an operating system, the kind's hooks are
+ * known from now on (internal.h, pat_ext). */
+#ifdef PAT_FREESTANDING
+extern const PatExt pat_lock_ext, pat_chan_ext, pat_task_ext, pat_future_ext;
+#define EXT_MADE(kind, hooks) (pat_ext[kind] = &(hooks))
+/* freestanding/tasks.c: what pat_tasks is once there is a green thread, and
+ * one call that waits in the system */
+extern const PatTasks pat_green_tasks;
+int64_t pat_system_waits(GtThing *things, int64_t n, int64_t until);
+/* the panic of a wait that gave that error */
+void pat_wait_failed(int64_t error);
+#else
+#define EXT_MADE(kind, hooks) ((void)0)
+#endif
+
 /* ----- pool.c ----- */
 
 /* the guards this thread holds, innermost last: a task's panic
@@ -104,6 +121,10 @@ extern PAT_TLS int64_t t_nheld, t_capheld;
 
 /* has the task ended? */
 int pat_task_done(TaskData *t);
+#ifdef PAT_ONE_THREAD
+/* the queue of the threads that any task's end wakes */
+extern GtQueue *pat_task_ends;
+#endif
 /* wait for the task: its Result, retained; its panic goes on here */
 void *pat_task_outcome(TaskData *t);
 /* the program's end: every task ends, the failures nobody saw are said */
@@ -120,9 +141,11 @@ void *pat_future_drive(void *fut);
 /* a future's drop, a spawn_local handle's included */
 void pat_future_free(FutureData *fd);
 void pat_future_detach(void *fut);
+void *pat_future_method(void *fut, const char *name, Slot *args);
 
 /* the monotonic clock, in seconds */
 double pat_mono_now(void);
+#ifndef PAT_FREESTANDING
 /* a leaf operation waits for a socket (`events`: POLLIN, POLLOUT), or for
  * fd2 to be readable when it is not -1: the running coroutine is suspended
  * meanwhile, or the thread where there is none */
@@ -133,29 +156,6 @@ void aio_wait_fd(int fd, int events);
  * out */
 int aio_wait_fd_for(int fd, int events, double seconds);
 #endif
-
-/* ----- green.c ----- */
-
-#ifdef PAT_ONE_THREAD
-/* a green thread: a pool thread on this one, with what the native code
- * keeps per thread (swapped in when it runs) */
-typedef struct GThread {
-    void *sp;                  /* the context it is in (a coroutine of its own, maybe) */
-    void *(*fn)(void *);
-    void *arg;
-    struct GThread *next;      /* the ready queue, or a condition's waiters */
-    pthread_cond_t join_cv;    /* task_wait's own condition */
-    int join_cv_ready;
-    /* the thread-locals, while it is switched out */
-    void *held, *exec, *gen, *catchp, *frames, *floor;
-    int64_t nheld, capheld;
-    char *panic_msg;
-} GThread;
-
-extern GThread *gt_cur;       /* the running one */
-extern GThread *gt_ready_head; /* those that can run, the first to run first */
-/* the others that can run have their turn */
-void gt_yield(void);
 #endif
 
 /* ----- platform.c ----- */

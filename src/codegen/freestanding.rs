@@ -89,7 +89,7 @@ pub const FREESTANDING: [Freestanding; 3] = [
         flags: AARCH64_FLAGS,
         attrs: "nounwind",
         dir: "aarch64-edios",
-        sections: &["args", "stdin", "files", "clock", "stacks", "process"],
+        sections: &["args", "stdin", "files", "clock", "stacks", "process", "tasks"],
         platform: false,
     },
 ];
@@ -193,6 +193,7 @@ const SIGNATURES: &[(&str, &str)] = &[
     ("ldexp", "ddi"),
     ("fmod", "ddd"),
     ("pat_usable_size", "np"),
+    ("pat_console_put", "vlpl"),
     ("pat_core_lock", "v"),
     ("pat_core_unlock", "v"),
     ("pat_ext_drop", "vp"),
@@ -297,8 +298,8 @@ fn sources() -> Vec<PathBuf> {
 }
 
 /// The sources of the target's sections, and those they stand on or that
-/// stand on them: streams.c, which several share, and the generators, whose
-/// stacks are a section.
+/// stand on them: streams.c, which several share, the generators, whose
+/// stacks are a section, and tasks.
 fn section_sources(target: &Freestanding) -> Vec<PathBuf> {
     let dir = super::pat_home().join("runtime/c");
     let mut v: Vec<PathBuf> = target.sections.iter().map(|s| dir.join(format!("freestanding/{}.c", s))).collect();
@@ -307,6 +308,9 @@ fn section_sources(target: &Freestanding) -> Vec<PathBuf> {
     }
     if target.sections.contains(&"stacks") {
         v.extend(["generator.c", "context.c", "freestanding/setjmp.c"].map(|f| dir.join(f)));
+    }
+    if target.sections.contains(&"tasks") {
+        v.extend(["pool.c", "executor.c", "green.c"].map(|f| dir.join(f)));
     }
     v
 }
@@ -467,7 +471,13 @@ fn build_in(mir: &crate::mir::MirModule, out: &Path, target: &Freestanding, arch
     let attrs = format!("{} {} \"no-builtins\"", super::clang_fn_attrs_of(Command::new(cc).args(&flags)), target.attrs);
     // the object names its source: not the output's path, so that the same
     // program gives the same bytes
-    let ir = format!("source_filename = \"prog\"\ntarget triple = \"{}\"\n{}", target.triple, lir::to_llvm::module_text_for(&lm, attrs.trim())?);
+    let mut ir = format!("source_filename = \"prog\"\ntarget triple = \"{}\"\n{}", target.triple, lir::to_llvm::module_text_for(&lm, attrs.trim())?);
+    // where there are tasks, `print` lets the others run while its text
+    // waits for room (runtime/c/internal.h); a program that declares or
+    // defines the console's function calls that one
+    if target.sections.contains(&"tasks") && !own_externs.contains("pat_console_write") && !exports.iter().any(|(f, _)| export_symbol(&f.name) == "pat_console_write") {
+        ir = ir.replace("@pat_console_write(", "@pat_console_put(");
+    }
     let ll = PathBuf::from(format!("{}.ll", out.display()));
     std::fs::write(&ll, &ir).map_err(|e| format!("cannot write {}: {}", ll.display(), e))?;
     let prog = dir.join("prog.o");
@@ -543,10 +553,12 @@ fn write_archive(members: &[(String, Vec<u8>)], index: &[Vec<String>]) -> Vec<u8
 
 /// The stdlib files whose values need the platform's part of the runtime
 /// without calling it where they are made (sync: an Arc's release, a
-/// guard's; table: its readers' files), and table's scanners, which read
-/// eight bytes wherever a field starts: an access this target does not make
-/// (`lir::Module::natural`).
-const REFUSED_MODULES: &[&str] = &["runtime/std/sync.pat", "runtime/std/table.pat"];
+/// guard's, where the target has no tasks; table: its readers' files), and
+/// table's scanners, which read eight bytes wherever a field starts: an
+/// access this target does not make (`lir::Module::natural`).
+fn refused_modules(target: &Freestanding) -> &'static [&'static str] {
+    if target.sections.contains(&"tasks") { &["runtime/std/table.pat"] } else { &["runtime/std/sync.pat", "runtime/std/table.pat"] }
+}
 
 /// The program reaches nothing the target does not have, or an error for
 /// each use, at its place: a call in the program's own functions of a
@@ -566,7 +578,7 @@ fn check(m: &lir::Module, roots: &[&str], there: &HashSet<String>, target: &Free
         funcs.get(name)?.sites.iter().filter(|(c, _)| !ours(c)).find_map(|(c, _)| lacks(c, funcs, bad, ours, seen))
     }
     let bad = |name: &str| match funcs.get(name) {
-        Some(f) => library(f).is_some_and(|p| REFUSED_MODULES.contains(&p)),
+        Some(f) => library(f).is_some_and(|p| refused_modules(target).contains(&p)),
         None => !there.contains(name),
     };
     // every function reached from the entry points
@@ -662,7 +674,7 @@ fn called_text(span: Span) -> Option<String> {
 fn feature(symbol: &str, module: Option<Option<String>>, called: Option<String>, target: &Freestanding) -> String {
     let s = symbol.strip_prefix("pat_").unwrap_or(symbol);
     // a system that has some of a module: the function it lacks, by name
-    if let Some(f) = ["time_ns", "local_utc_offset", "sleep"].into_iter().find(|f| !target.sections.is_empty() && s.starts_with(f)) {
+    if let Some(f) = ["time_ns", "local_utc_offset"].into_iter().find(|f| !target.sections.is_empty() && s.starts_with(f)) {
         return match (module.flatten(), called) {
             (Some(m), Some(c)) => format!("{} (`{}`)", m, c),
             (Some(m), None) => m,

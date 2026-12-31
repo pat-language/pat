@@ -3,6 +3,7 @@
  * their boxes. Threads, mutexes and conditions are pthread's, or the green
  * ones of green.c where one thread runs everything (platform.h). */
 #include "tasks.h"
+#include <stdio.h>
 
 /* ----- std.sync's platform layer (runtime/std/sync.pat has the rest) ----- */
 
@@ -10,6 +11,7 @@
 int64_t pat_lock_new(int64_t rw) {
     LockData *ld = (LockData *)calloc(1, sizeof(LockData));
     if (!ld) pat_panic_msg("out of memory");
+    EXT_MADE(EXT_LOCK, pat_lock_ext);
     if (rw) pthread_rwlock_init(&ld->rw, NULL);
     else pthread_mutex_init(&ld->m, NULL);
     return (int64_t)(intptr_t)ld;
@@ -103,19 +105,6 @@ static void guards_release_on_panic(int64_t mark) {
     }
 }
 
-/* the value of an Arc, an Rc, a Mutex or an RwLock as a box (*fresh:
- * the caller's to release) */
-static void *sync_value_box(void *b, int *fresh) {
-    int64_t *w = SYNC_W(b);
-    if (w[4] == 'b') {
-        *fresh = 0;
-        return (void *)(intptr_t)w[3];
-    }
-    *fresh = 1;
-    return box_of_bits((char)w[4], w[3]);
-}
-
-
 #ifdef PAT_CONTEXTS
 
 /* ----- tasks & futures: the thread pool (Phase 7) -----
@@ -203,6 +192,17 @@ static void task_release_contents(Slot *args, int64_t nargs, void *outcome) {
     pat_release(outcome);
 }
 
+#ifdef PAT_FREESTANDING
+/* the text of a panic that a boundary caught, a copy: the core's own is the
+ * next panic's too (it stays that one when there is no memory for another) */
+static char *panic_text_kept(char *text) {
+    char *copy = strdup(text);
+    return copy ? copy : text;
+}
+#else
+#define panic_text_kept(text) (text)
+#endif
+
 /* call_closure_catching(f, args, nargs, msg) — a framework's boundary
  * (a server's request, as main and the REPL are the program's): the
  * call's outcome as pat_call_closure gives it, or NULL with *msg set to
@@ -250,7 +250,7 @@ void *pat_call_closure_catching(void *f, Slot *args, int64_t nargs, char **msg) 
     if (setjmp(jb) == 0) {
         out = pat_call_closure(f, args, nargs);
     } else {
-        *msg = t_panic_msg;
+        *msg = panic_text_kept(t_panic_msg);
         guards_release_on_panic(saved_held);
         t_exec = saved_exec;
         out = NULL;
@@ -308,7 +308,7 @@ static int run_task(TaskData *t, int worker) {
         PatTrampFn tr = (PatTrampFn)t->tramp;
         t->outcome = drive_if_future(p_of(tr(t->caps, t->args, t->nargs)));
     } else {
-        t->panic = t_panic_msg;
+        t->panic = panic_text_kept(t_panic_msg);
         guards_release_on_panic(saved_held);
         t_exec = saved_exec; /* the panic left a coroutine's executor */
     }
@@ -320,7 +320,11 @@ static int run_task(TaskData *t, int worker) {
 #endif
     pthread_mutex_lock(&g_pool_mu);
     t->state = 2;
+#ifdef PAT_ONE_THREAD
+    pthread_cond_broadcast(&t->ended);
+#else
     if (t->waiter) pthread_cond_signal(t->waiter);
+#endif
     pthread_cond_broadcast(&g_done_cv);
     /* a detached task (its value already gone) that succeeded is
      * reclaimed now; a failed one stays for the end-of-program report */
@@ -396,6 +400,19 @@ static void pool_wait_begin(void) {
 static void pool_wait_end(void) {
     g_pool_waiting--;
 }
+
+#ifdef PAT_ONE_THREAD
+/* gt_place, once there is a pool: a green thread waits for a lock, for a
+ * channel or in the system. Each thread knows how many places it gave up: one
+ * that a deadlock takes out of its wait has them back. */
+static void place_by(int by) {
+    gt_cur->places += by;
+    if (by > 0) pool_wait_begin();
+    else pool_wait_end();
+}
+static int pool_queued(void) { return g_q_head != NULL; }
+GtQueue *pat_task_ends = &g_done_cv.waiters;
+#endif
 
 /* ----- plain counts while the pool is idle -----
  * The counts and free lists are shared (g_atomic_rc 1: atomic counts,
@@ -508,20 +525,30 @@ static void *pool_worker(void *arg) {
     pthread_mutex_lock(&g_pool_mu);
     for (;;) {
         if (temporary) {
+#ifdef PAT_ONE_THREAD
+            int64_t until = 0;
+#define UNTIL until
+#else
             struct timespec until;
+#define UNTIL &until
+#endif
             int lingering = 0;
             while (!g_q_head || g_pool_temps > g_pool_waiting) {
                 if (!lingering) {
+#ifdef PAT_ONE_THREAD
+                    until = gt_now() + 1000000;
+#else
                     clock_gettime(CLOCK_REALTIME, &until);
                     until.tv_nsec += 1000000;
                     if (until.tv_nsec >= 1000000000) {
                         until.tv_sec++;
                         until.tv_nsec -= 1000000000;
                     }
+#endif
                     lingering = 1;
                     g_pool_lingering++;
                 }
-                if (pthread_cond_timedwait(&g_linger_cv, &g_pool_mu, &until) != 0
+                if (pthread_cond_timedwait(&g_linger_cv, &g_pool_mu, UNTIL) != 0
                     && (!g_q_head || g_pool_temps > g_pool_waiting)) {
                     g_pool_lingering--;
                     g_pool_idle--;
@@ -570,12 +597,19 @@ static void pool_start(void) {
     if (g_pool_started) return;
     g_pool_started = 1;
     long n = g_pool_threads;
+#ifndef PAT_FREESTANDING
     const char *env = getenv("PAT_THREADS");
     if (n <= 0 && env && *env) n = atol(env);
     if (n <= 0) n = sysconf(_SC_NPROCESSORS_ONLN);
+#endif
     if (n < 1) n = 1;
+#ifdef PAT_ONE_THREAD
+    gt_place = place_by;
+    gt_queued = pool_queued;
+#else
     /* from here on, the counts are shared between threads */
     flag_set(1);
+#endif
     /* fewer workers than asked when the system starts no more; none
      * is a panic, the lock released first */
     long started = 0;
@@ -612,7 +646,9 @@ static TaskData *task_submit(void *tramp, Slot *caps, Slot *args, int64_t nargs)
     /* counts shared again before the task can reach a pool thread (see
      * pool_quiet_check); written only when 0, which only the thread
      * outside the pool can see here */
+#ifndef PAT_ONE_THREAD
     if (!g_atomic_rc) flag_set(1);
+#endif
     t->prev = g_q_tail;
     if (g_q_tail) g_q_tail->next = t; else g_q_head = t;
     g_q_tail = t;
@@ -629,11 +665,8 @@ static TaskData *task_submit(void *tramp, Slot *caps, Slot *args, int64_t nargs)
 }
 
 /* wait for a task to complete, running queued tasks meanwhile */
+#ifndef PAT_ONE_THREAD
 /* a joining thread's own condition (TaskData.waiter) */
-#ifdef PAT_ONE_THREAD
-#define t_join_cv (gt_cur->join_cv)
-#define t_join_cv_ready (gt_cur->join_cv_ready)
-#else
 static PAT_TLS pthread_cond_t t_join_cv;
 static PAT_TLS int t_join_cv_ready = 0;
 #endif
@@ -648,6 +681,11 @@ static void task_wait(TaskData *t) {
             run_task(t, 0);
             pthread_mutex_lock(&g_pool_mu);
         } else {
+#ifdef PAT_ONE_THREAD
+            place_by(1);
+            pthread_cond_wait(&t->ended, &g_pool_mu);
+            place_by(-1);
+#else
             pool_wait_begin();
             /* the first joiner waits on its own condition, woken by
              * this task's end alone */
@@ -660,9 +698,12 @@ static void task_wait(TaskData *t) {
             }
             pthread_cond_wait(t->waiter == &t_join_cv ? &t_join_cv : &g_done_cv, &g_pool_mu);
             pool_wait_end();
+#endif
         }
     }
+#ifndef PAT_ONE_THREAD
     if (t->waiter == &t_join_cv) t->waiter = NULL;
+#endif
     pool_quiet_check();
     pthread_mutex_unlock(&g_pool_mu);
 }
@@ -711,6 +752,7 @@ __attribute__((noinline)) static void task_unbox(TaskData *t) {
 }
 
 static void *box_task(TaskData *td) {
+    EXT_MADE(EXT_TASK, pat_task_ext);
     Obj *o = box(TAG_TASK);
     o->u.t = td;
     return o;
@@ -744,6 +786,7 @@ int64_t pat_chan_new(int64_t bound, int64_t kind) {
     if (bound < 0) pat_panic_msg("RuntimeError: Channel: the capacity must be at least 0");
     ChanData *ch = (ChanData *)calloc(1, sizeof(ChanData));
     if (!ch) pat_panic_msg("out of memory");
+    EXT_MADE(EXT_CHAN, pat_chan_ext);
     pthread_mutex_init(&ch->m, NULL);
     pthread_cond_init(&ch->can_recv, NULL);
     pthread_cond_init(&ch->can_send, NULL);
@@ -755,6 +798,11 @@ int64_t pat_chan_new(int64_t bound, int64_t kind) {
 /* wait on `cv` (ch->m held), the thread's place in the pool given up
  * meanwhile (pool_wait_begin) */
 static void chan_wait(ChanData *ch, pthread_cond_t *cv) {
+#ifdef PAT_ONE_THREAD
+    if (gt_place) gt_place(1);
+    pthread_cond_wait(cv, &ch->m);
+    if (gt_place) gt_place(-1);
+#else
     pthread_mutex_lock(&g_pool_mu);
     pool_wait_begin();
     pthread_mutex_unlock(&g_pool_mu);
@@ -763,12 +811,21 @@ static void chan_wait(ChanData *ch, pthread_cond_t *cv) {
     pool_wait_end();
     pool_quiet_check();
     pthread_mutex_unlock(&g_pool_mu);
+#endif
 }
+
+/* Where one thread runs everything, a send or a recv that has nothing to
+ * wait for is a function of its own: asyncify makes one that may wait
+ * slower throughout. */
+#ifdef PAT_ONE_THREAD
+#define MAY_WAIT __attribute__((noinline))
+#else
+#define MAY_WAIT
+#endif
 
 /* send: wait while full; the slot to write the item to (the channel
  * stays locked until pat_chan_commit). A closed channel panics. */
-int64_t pat_chan_reserve(int64_t c) {
-    ChanData *ch = (ChanData *)(intptr_t)c;
+MAY_WAIT static int64_t chan_reserve(ChanData *ch) {
     pthread_mutex_lock(&ch->m);
     while (!ch->closed && ch->bound > 0 && ch->len >= ch->bound) chan_wait(ch, &ch->can_send);
     if (ch->closed) {
@@ -788,6 +845,17 @@ int64_t pat_chan_reserve(int64_t c) {
     return (int64_t)(intptr_t)&ch->ring[(ch->head + ch->len) % ch->size];
 }
 
+int64_t pat_chan_reserve(int64_t c) {
+    ChanData *ch = (ChanData *)(intptr_t)c;
+#ifdef PAT_ONE_THREAD
+    if (!ch->m.held && !ch->closed && (ch->bound <= 0 || ch->len < ch->bound) && ch->len < ch->size) {
+        ch->m.held = 1;
+        return (int64_t)(intptr_t)&ch->ring[(ch->head + ch->len) % ch->size];
+    }
+#endif
+    return chan_reserve(ch);
+}
+
 void pat_chan_commit(int64_t c) {
     ChanData *ch = (ChanData *)(intptr_t)c;
     ch->len++;
@@ -798,8 +866,7 @@ void pat_chan_commit(int64_t c) {
 /* recv (block 1) / try_recv (block 0): the oldest item's slot to read
  * (the channel stays locked until pat_chan_taken), or 0 when there is
  * none to give: closed and drained, or empty for try_recv */
-int64_t pat_chan_take(int64_t c, int64_t block) {
-    ChanData *ch = (ChanData *)(intptr_t)c;
+MAY_WAIT static int64_t chan_take(ChanData *ch, int64_t block) {
     pthread_mutex_lock(&ch->m);
     while (block && ch->len == 0 && !ch->closed) chan_wait(ch, &ch->can_recv);
     if (ch->len == 0) {
@@ -807,6 +874,17 @@ int64_t pat_chan_take(int64_t c, int64_t block) {
         return 0;
     }
     return (int64_t)(intptr_t)&ch->ring[ch->head];
+}
+
+int64_t pat_chan_take(int64_t c, int64_t block) {
+    ChanData *ch = (ChanData *)(intptr_t)c;
+#ifdef PAT_ONE_THREAD
+    if (!ch->m.held && ch->len > 0) {
+        ch->m.held = 1;
+        return (int64_t)(intptr_t)&ch->ring[ch->head];
+    }
+#endif
+    return chan_take(ch, block);
 }
 
 void pat_chan_taken(int64_t c) {
@@ -910,11 +988,14 @@ void pat_tasks_finish(void) {
     g_draining = 1;
     pthread_mutex_unlock(&g_pool_mu);
     for (TaskData *t = g_all_head; t; t = t->all_next) task_wait(t);
-    pat_console_write(CONSOLE_ERR, NULL, 0);
+    console_put(CONSOLE_ERR, NULL, 0);
     for (TaskData *t = g_all_head; t; t = t->all_next) {
         if (t->joined) continue;
         if (t->panic) {
-            fprintf(stderr, "detached task failed: panic: %s\n", t->panic);
+            static const char what[] = "detached task failed: panic: ";
+            console_put(CONSOLE_ERR_MORE, what, sizeof what - 1);
+            console_put(CONSOLE_ERR_MORE, t->panic, (int64_t)strlen(t->panic));
+            console_put(CONSOLE_ERR_MORE, "\n", 1);
             continue;
         }
         Obj *ro = (Obj *)t->outcome;
@@ -984,7 +1065,73 @@ void *pat_call_closure_catching(void *f, Slot *args, int64_t nargs, char **msg) 
 
 #endif /* __wasi__ */
 
-/* ----- what the value model asks of the kinds above (internal.h) ----- */
+/* ----- what the value model asks of the kinds above (internal.h) -----
+ * A part for each kind. With an operating system pat_ext_* are here;
+ * without one freestanding/support.c has them, and a kind is known to them
+ * once there is a box of it (pat_ext), so that a program is linked with the
+ * kinds it uses. */
+
+static void lock_drop(void *box) {
+    Obj *o = (Obj *)box;
+    int64_t *w = SYNC_W(o);
+    if (o->tag == TAG_GUARD) {
+        GuardData *gd = (GuardData *)(intptr_t)w[4];
+        guard_release(gd);
+        free(gd);
+        pat_release((void *)(intptr_t)w[3]);
+        return;
+    }
+    if (w[4] == 'b') pat_release((void *)(intptr_t)w[3]);
+    LockData *ld = (LockData *)(intptr_t)w[5];
+    if (o->tag == TAG_MUTEX) pthread_mutex_destroy(&ld->m);
+    else pthread_rwlock_destroy(&ld->rw);
+    free(ld);
+}
+
+/* a lock's value; a guard's, its lock's value */
+static void lock_display(void *box, Out *to) {
+    Obj *x = (Obj *)box;
+    void *holder = x->tag == TAG_GUARD ? (void *)(intptr_t)SYNC_W(x)[3] : box;
+    int fresh;
+    void *v = sync_value_box(holder, &fresh);
+    if (x->tag != TAG_GUARD) out_str(to, x->tag == TAG_MUTEX ? "Mutex(" : "RwLock(");
+    display_to_stream(v, to);
+    if (x->tag != TAG_GUARD) out_str(to, ")");
+    if (fresh) pat_release(v);
+}
+
+#ifdef PAT_CONTEXTS
+static void chan_drop(void *box) {
+    int64_t c = ((Obj *)box)->u.i;
+    if (c) chan_free((ChanData *)(intptr_t)c);
+}
+
+static void chan_display(void *box, Out *to) { out_fmt(to, "Channel(%lld)", (long long)pat_chan_len(((Obj *)box)->u.i)); }
+
+static void *task_method(void *box, const char *name, Slot *args) {
+    (void)args;
+    if (strcmp(name, "join") == 0) return pat_task_join(box);
+    if (strcmp(name, "detach") == 0) {
+        pat_task_detach(box);
+        return pat_result_ok(pat_box_none());
+    }
+    return NULL;
+}
+#endif
+
+#ifdef PAT_FREESTANDING
+
+static void *no_method(void *box, const char *name, Slot *args) { return (void)box, (void)name, (void)args, NULL; }
+static int no_iterator(void *box) { return (void)box, 0; }
+static void *no_next(void *box) { return (void)box, NULL; }
+static void task_drop(void *box) { task_unbox((TaskData *)((Obj *)box)->u.t); }
+static void task_display(void *box, Out *to) { (void)box, out_str(to, "<task>"); }
+
+const PatExt pat_lock_ext = { lock_drop, lock_display, no_method, no_iterator, no_next };
+const PatExt pat_chan_ext = { chan_drop, chan_display, no_method, no_iterator, no_next };
+const PatExt pat_task_ext = { task_drop, task_display, task_method, no_iterator, no_next };
+
+#else
 
 /* what a box holds, let go on the thread that released it last (core.c,
  * destroy: the count is pinned meanwhile, and the box freed after).
@@ -994,40 +1141,17 @@ void pat_ext_drop(void *box) {
     Obj *o = (Obj *)box;
     switch (o->tag) {
 #ifdef PAT_CONTEXTS
-    case TAG_TASK:
-        task_unbox((TaskData *)o->u.t);
-        break;
-    case TAG_FUTURE:
-        pat_future_free((FutureData *)o->u.fu);
-        break;
-    case TAG_GEN:
-        pat_gen_free(o->u.gen);
-        break;
-    case TAG_CHAN:
-        if (o->u.i) chan_free((ChanData *)(intptr_t)o->u.i);
-        break;
+    case TAG_TASK: task_unbox((TaskData *)o->u.t); break;
+    case TAG_FUTURE: pat_future_free((FutureData *)o->u.fu); break;
+    case TAG_GEN: pat_gen_free(o->u.gen); break;
+    case TAG_CHAN: chan_drop(box); break;
 #endif
     case TAG_ARC:
+        if (SYNC_W(o)[4] == 'b') pat_release((void *)(intptr_t)SYNC_W(o)[3]);
+        break;
     case TAG_MUTEX:
-    case TAG_RWLOCK: {
-        int64_t *w = SYNC_W(o);
-        if (w[4] == 'b') pat_release((void *)(intptr_t)w[3]);
-        if (o->tag != TAG_ARC) {
-            LockData *ld = (LockData *)(intptr_t)w[5];
-            if (o->tag == TAG_MUTEX) pthread_mutex_destroy(&ld->m);
-            else pthread_rwlock_destroy(&ld->rw);
-            free(ld);
-        }
-        break;
-    }
-    case TAG_GUARD: {
-        int64_t *w = SYNC_W(o);
-        GuardData *gd = (GuardData *)(intptr_t)w[4];
-        guard_release(gd);
-        free(gd);
-        pat_release((void *)(intptr_t)w[3]);
-        break;
-    }
+    case TAG_RWLOCK:
+    case TAG_GUARD: lock_drop(box); break;
     }
 }
 
@@ -1035,26 +1159,16 @@ void pat_ext_display(void *box, Out *to) {
     Obj *x = (Obj *)box;
     switch (x->tag) {
 #ifdef PAT_CONTEXTS
-    case TAG_CHAN: out_fmt(to, "Channel(%lld)", (long long)pat_chan_len(x->u.i)); break;
+    case TAG_CHAN: chan_display(box, to); break;
 #endif
     case TAG_TASK: out_str(to, "<task>"); break;
     case TAG_FUTURE: out_str(to, "<future>"); break;
     case TAG_GEN: out_str(to, "<generator>"); break;
     case TAG_ATOMIC: out_fmt(to, "Atomic(%lld)", (long long)pat_atomic_load((int64_t)(intptr_t)&x->u.i)); break;
+    case TAG_ARC: arc_display(box, to); break;
     case TAG_GUARD:
-    case TAG_ARC:
     case TAG_MUTEX:
-    case TAG_RWLOCK: {
-        /* a guard: its lock's value */
-        void *holder = x->tag == TAG_GUARD ? (void *)(intptr_t)SYNC_W(x)[3] : (void *)x;
-        int fresh;
-        void *v = sync_value_box(holder, &fresh);
-        if (x->tag == TAG_MUTEX || x->tag == TAG_RWLOCK) out_str(to, x->tag == TAG_MUTEX ? "Mutex(" : "RwLock(");
-        display_to_stream(v, to);
-        if (x->tag == TAG_MUTEX || x->tag == TAG_RWLOCK) out_str(to, ")");
-        if (fresh) pat_release(v);
-        break;
-    }
+    case TAG_RWLOCK: lock_display(box, to); break;
     }
 }
 
@@ -1062,19 +1176,8 @@ void *pat_ext_method(void *box, const char *name, Slot *args) {
 #ifdef PAT_CONTEXTS
     switch (((Obj *)box)->tag) {
     case TAG_GEN: return pat_gen_method(box, name, args);
-    case TAG_TASK:
-        if (strcmp(name, "join") == 0) return pat_task_join(box);
-        if (strcmp(name, "detach") == 0) {
-            pat_task_detach(box);
-            return pat_result_ok(pat_box_none());
-        }
-        break;
-    case TAG_FUTURE:
-        if (strcmp(name, "detach") == 0) {
-            pat_future_detach(box);
-            return pat_result_ok(pat_box_none());
-        }
-        break;
+    case TAG_TASK: return task_method(box, name, args);
+    case TAG_FUTURE: return pat_future_method(box, name, args);
     }
 #endif
     return NULL;
@@ -1095,3 +1198,5 @@ void *pat_ext_next(void *box) {
     return NULL;
 #endif
 }
+
+#endif

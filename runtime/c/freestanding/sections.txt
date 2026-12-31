@@ -13,7 +13,8 @@
 # directory). streams.c has their texts. A name is n bytes of UTF-8, without
 # a zero among them; nothing is said of the byte after them. A call moves
 # 4096 bytes at most, and may move fewer. The number -4096 is this program's
-# own standard stream.
+# own standard stream; its output is -4095 and its errors -4094 where the
+# tasks of a program wait to write them.
 
 # argv()
 [args]
@@ -63,6 +64,19 @@ clock() -> int
 stack(bytes: int) -> int
 # Takes back a stack, given the address that `stack` gave. Gives 0.
 unstack(address: int) -> int
+
+# spawn, par_map, async, sleep, std.sync, std.future: the one place where a
+# program with tasks waits. (`clock`, `stack` and `unstack` are asked for too,
+# and `write`, for what is printed while other tasks run.)
+[tasks]
+# Waits until one of n things is there, or until a time. things has three
+# words for each: what is waited for (0 a file can be read, 1 a file can be
+# written, 2 a child has ended), its number, and a word to write: 1 when it is
+# there, else 0. n is 0 to 128. until is a time of `clock`, -1 for none; one
+# that is past asks for a look, without a wait. Gives how many are there, 0
+# when the time came first. Nothing is taken: the `read`, `write` or `wait`
+# that comes next would not wait. A number that stands for nothing is there.
+ready(things: ptr[int], n: int, until: int) -> int
 
 # start_process(argv, pipes = false), with files as stdin, stdout and
 # stderr, its Process's wait(), poll() and pid

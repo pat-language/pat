@@ -36,6 +36,10 @@ void pat_ending(void) {}
 void pat_raise_obj(void *e) { (void)e; abort(); }
 void *pat_box_none(void) { return NULL; }
 void pat_release(void *p) { (void)p; }
+const void *pat_tasks;
+void pat_console_write(int64_t which, const char *p, int64_t n) { (void)which, (void)p, (void)n; }
+void *box_of_bits(int64_t tag, int64_t bits) { (void)tag, (void)bits; return NULL; }
+void display_to_stream(void *v, void *to) { (void)v, (void)to; }
 
 static uint64_t r = 88172645463325252ull;
 static uint64_t rnd(void) { r ^= r << 13; r ^= r >> 7; r ^= r << 17; return r; }

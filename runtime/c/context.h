@@ -10,12 +10,15 @@
 
 /* What a build says of its system:
  *   PAT_ONE_THREAD  one thread runs everything: the pool's threads are
- *                   green threads on it, each a context (platform.c);
+ *                   green threads on it, each a context (green.c);
  *   PAT_ASYNCIFY    Binaryen's asyncify switches the contexts and there is
  *                   no setjmp (wasm, PAT_ONE_THREAD too); else the switch
  *                   is the processor's.
  * A wasm build without them has no context: no task, future, generator or
- * channel. */
+ * channel. A target without an operating system has one thread. */
+#if defined(PAT_FREESTANDING) && !defined(PAT_ONE_THREAD)
+#define PAT_ONE_THREAD 1
+#endif
 #if !defined(__wasi__) || defined(PAT_ASYNCIFY)
 #define PAT_CONTEXTS 1
 #endif
@@ -61,10 +64,16 @@ void *pat_context_on(void *stack, size_t bytes, void (*entry)(void *), void *arg
 void pat_coro_switch(void **save, void *to);
 
 #ifdef PAT_ONE_THREAD
-/* a context on a new stack of `bytes` bytes, a green thread's */
-void *pat_context_new(size_t bytes, void (*entry)(void *), void *arg);
+/* The memory of a green thread's context, which has a stack of `stack`
+ * bytes: pat_context_bytes(stack) bytes for pat_context_on, or NULL; and its
+ * end. */
+size_t pat_context_bytes(size_t stack);
+void *pat_context_alloc(size_t stack);
+void pat_context_free(void *block, size_t stack);
 #endif
 #ifdef PAT_ASYNCIFY
+/* a context on new memory (free() ends it) */
+void *pat_context_new(size_t stack, void (*entry)(void *), void *arg);
 /* the contexts' base: runs `first`, and those it switches to, until its
  * entry returns */
 void co_base(void *first);

@@ -7,9 +7,12 @@
 int64_t (*pat_stream_source)(int64_t file, uint8_t *to, int64_t n);
 void (*pat_files_send)(void);
 int64_t (*pat_files_close)(Stream *s);
+int64_t (*pat_files_finish)(Stream *s);
 
 /* send what every open file holds; a failure waits for the file's next
- * write, or its close */
+ * write, or its close, and so does, while there are other tasks, what a file
+ * has no room for: a task that reads it at the other end may be the one that
+ * is here */
 void pat_files_settle(void) {
     if (pat_files_send) pat_files_send();
 }
@@ -27,7 +30,9 @@ int64_t pat_stream_room(void) { return PAGE; }
 int64_t pat_stream_can(void *f, int64_t writes) {
     Stream *s = f;
     if (s->number == GIVEN_FILE) return -4;
-    return (s->page != NULL) == (writes != 0) ? 0 : -3;
+    if ((s->page != NULL) != (writes != 0)) return -3;
+    if (s->page && pat_files_finish) pat_files_finish(s); /* the child's writes come after */
+    return 0;
 }
 
 /* A child was given the stream's file: the number this program knows it
@@ -42,6 +47,7 @@ int64_t pat_stream_pass(void *f) {
 int64_t pat_stream_read(int64_t file, uint8_t *to, int64_t n) {
     if (file == GIVEN_FILE) return -E_BAD_FILE;
     if (n > PAGE) n = PAGE;
+    if (pat_tasks) pat_tasks->wait_for(GT_READ, file);
     int64_t got = pat_stream_source ? pat_stream_source(file, to, n) : 0;
     return got > n ? n : got;
 }

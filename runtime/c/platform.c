@@ -2025,13 +2025,10 @@ static void gt_main_entry(void *a) {
 #endif
 
 static int gt_run_main(int argc, char **argv, Word (*mainf)(void), int64_t throws) {
-    GThread *g = (GThread *)calloc(1, sizeof(GThread));
-    if (!g) pat_panic_msg("out of memory");
-    gt_cur = g;
 #ifdef PAT_ASYNCIFY
     GtMain m = { argc, argv, mainf, throws, 0 };
-    g->sp = pat_context_new(8u << 20, gt_main_entry, &m);
-    co_base(g->sp);
+    gt_cur->sp = pat_context_new(8u << 20, gt_main_entry, &m);
+    co_base(gt_cur->sp);
     return m.status;
 #else
     return pat_run_program(argc, argv, mainf, throws);

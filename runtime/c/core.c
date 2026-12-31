@@ -119,17 +119,28 @@ void box_free(void *p, size_t size) {
 }
 
 /* standard error, a piece at a time (Out's sink) */
-static void err_sink(const char *s, size_t n) { pat_console_write(CONSOLE_ERR_MORE, s, (int64_t)n); }
+static void err_sink(const char *s, size_t n) { console_put(CONSOLE_ERR_MORE, s, (int64_t)n); }
 
 #ifdef PAT_FREESTANDING
 /* what the end of the program runs first, whichever end it is, once: the
  * files' part of the runtime sends what they hold (freestanding/files.c).
  * It takes no memory. */
 void (*pat_at_end)(void);
+/* what the runtime asks of the program's tasks, once it has one
+ * (freestanding/tasks.c). At the end they run while a file has no room: one
+ * may be reading what it is to take. A panic's text is kept meanwhile, as
+ * during its drops. */
+const PatTasks *pat_tasks;
 void pat_ending(void) {
     void (*f)(void) = pat_at_end;
     pat_at_end = NULL;
-    if (f) f();
+    if (f) {
+        int walk = t_in_panic_walk;
+        t_in_panic_walk = 1;
+        f();
+        t_in_panic_walk = walk;
+    }
+    pat_tasks = NULL;
 }
 #endif
 
@@ -142,7 +153,7 @@ __attribute__((always_inline)) static inline _Noreturn void out_of_memory(void) 
 #ifdef PAT_FREESTANDING
     pat_ending();
 #endif
-    pat_console_write(CONSOLE_ERR_MORE, text, sizeof text - 1);
+    console_put(CONSOLE_ERR_MORE, text, sizeof text - 1);
     pat_exit_now(1);
 }
 
@@ -183,7 +194,7 @@ static int64_t g_frame_slots_skipped;
 void pat_mem_report(void) {
     if (!g_memstats) return;
     Out err = { NULL, 0, 0, 0, err_sink };
-    pat_console_write(CONSOLE_ERR, NULL, 0);
+    console_put(CONSOLE_ERR, NULL, 0);
     out_str(&err, "live boxes at exit:");
     for (uint64_t t = 0; t < TAG_COUNT; t++) {
         int64_t n = __atomic_load_n(&g_live[t], __ATOMIC_RELAXED);
@@ -610,9 +621,11 @@ void pat_unwind_leave(void) { t_unwinding--; }
  * freed (pat_panic_text_free). Without an operating system it is always
  * here (one core runs pat code, and a panic ends it, or a generator's goes
  * on at once in its resumer): the program's own malloc may be what
- * panics. */
+ * panics. A task's panic is copied where it is caught (pool.c), and
+ * kept apart while a drop of the walk lets another task run (green.c). */
 #ifdef PAT_FREESTANDING
-static char g_panic_oom_text[1024];
+char pat_panic_text[PAT_PANIC_TEXT];
+#define g_panic_oom_text pat_panic_text
 #else
 static char g_panic_oom_text[256];
 #endif
@@ -6097,7 +6110,7 @@ void pat_error_report(const char *what, void *e) {
  * Result-returning — a raise is a `return Err`, so this is only reached
  * when an error escapes `main`) */
 void pat_raise_obj(void *e) {
-    pat_console_write(CONSOLE_ERR, NULL, 0);
+    console_put(CONSOLE_ERR, NULL, 0);
     pat_error_report("error: ", e);
 #ifdef PAT_FREESTANDING
     pat_ending();

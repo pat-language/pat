@@ -45,48 +45,10 @@
 
 /* One thread runs everything (context.h; wasm with tasks, channels, async
  * and generators, src/codegen/wasm.rs): the pool's threads are green
- * threads there, so the pthread calls below are the green ones: a mutex or
- * a condition waited on lets the other green threads run. */
+ * threads there, and pthread's names are the green ones'. */
 #ifdef PAT_ONE_THREAD
 #include <poll.h>
-int gt_create(pthread_t *th, const pthread_attr_t *attr, void *(*fn)(void *), void *arg);
-int gt_detach(pthread_t th);
-int gt_attr_init(pthread_attr_t *a);
-int gt_attr_destroy(pthread_attr_t *a);
-int gt_attr_setstacksize(pthread_attr_t *a, size_t n);
-int gt_mutex_init(pthread_mutex_t *m, const pthread_mutexattr_t *a);
-int gt_mutex_destroy(pthread_mutex_t *m);
-int gt_mutex_lock(pthread_mutex_t *m);
-int gt_mutex_unlock(pthread_mutex_t *m);
-int gt_cond_init(pthread_cond_t *c, const pthread_condattr_t *a);
-int gt_cond_destroy(pthread_cond_t *c);
-int gt_cond_wait(pthread_cond_t *c, pthread_mutex_t *m);
-int gt_cond_timedwait(pthread_cond_t *c, pthread_mutex_t *m, const struct timespec *until);
-int gt_cond_signal(pthread_cond_t *c);
-int gt_cond_broadcast(pthread_cond_t *c);
-int gt_rwlock_init(pthread_rwlock_t *l, const pthread_rwlockattr_t *a);
-int gt_rwlock_rdlock(pthread_rwlock_t *l);
-int gt_rwlock_wrlock(pthread_rwlock_t *l);
-int gt_rwlock_unlock(pthread_rwlock_t *l);
-#define pthread_create gt_create
-#define pthread_detach gt_detach
-#define pthread_attr_init gt_attr_init
-#define pthread_attr_destroy gt_attr_destroy
-#define pthread_attr_setstacksize gt_attr_setstacksize
-#define pthread_mutex_init gt_mutex_init
-#define pthread_mutex_destroy gt_mutex_destroy
-#define pthread_mutex_lock gt_mutex_lock
-#define pthread_mutex_unlock gt_mutex_unlock
-#define pthread_cond_init gt_cond_init
-#define pthread_cond_destroy gt_cond_destroy
-#define pthread_cond_wait gt_cond_wait
-#define pthread_cond_timedwait gt_cond_timedwait
-#define pthread_cond_signal gt_cond_signal
-#define pthread_cond_broadcast gt_cond_broadcast
-#define pthread_rwlock_init gt_rwlock_init
-#define pthread_rwlock_rdlock gt_rwlock_rdlock
-#define pthread_rwlock_wrlock gt_rwlock_wrlock
-#define pthread_rwlock_unlock gt_rwlock_unlock
+#include "green.h"
 #endif
 
 #endif /* PAT_RUNTIME_PLATFORM_H */

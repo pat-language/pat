@@ -7,12 +7,14 @@
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <poll.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 
 static int g_argc;
@@ -57,12 +59,44 @@ _Noreturn void pat_panic_end(char *text) {
 /* The system under tests/data/freestanding_platform.pat: one function, its
  * calls by number. An error is the host's errno under Linux's number,
  * negated. */
-enum { ARGS, READ, OPEN, WRITE, CLOSE, ABOUT, MKDIR, REMOVE, RENAME, CLOCK, START, WAIT, BACK, POLL, STACK, UNSTACK };
-static const char *const NAMES[] = {"args", "read", "open", "write", "close", "about", "mkdir", "remove", "rename", "clock", "start", "wait", "back", "poll", "stack", "unstack"};
+enum { ARGS, READ, OPEN, WRITE, CLOSE, ABOUT, MKDIR, REMOVE, RENAME, CLOCK, START, WAIT, BACK, POLL, STACK, UNSTACK, READY };
+static const char *const NAMES[] = {"args", "read", "open", "write", "close", "about", "mkdir", "remove", "rename", "clock", "start", "wait", "back", "poll", "stack", "unstack", "ready"};
 #define OWN (-4096)
+#define OWN_OUTPUT (-4095)
+#define OWN_ERRORS (-4094)
+
+/* a call that breaks what sections.txt says, or that would never end */
+static _Noreturn void wrong(const char *what) {
+    dprintf(2, "the system: %s\n", what);
+    _exit(93);
+}
+
+/* A pipe between two tasks: the file `pipe:x`, opened to be written and to be
+ * read, holds PIPE bytes. A read of an empty one that is written still, and a
+ * write of a full one, would stop the program for good. */
+typedef struct Pipe {
+    char name[32], *bytes;
+    int64_t room, used;
+    int readers, writers, ended; /* ended: its last writer closed it */
+    struct Pipe *next;
+} Pipe;
+static Pipe *g_pipes;
+
+static Pipe *pipe_of(const char *name) {
+    for (Pipe *p = g_pipes; p; p = p->next)
+        if (strcmp(p->name, name) == 0) return p;
+    Pipe *p = calloc(1, sizeof *p);
+    strncpy(p->name, name, sizeof p->name - 1);
+    p->room = setting("PIPE", 100);
+    p->bytes = malloc((size_t)p->room);
+    p->next = g_pipes;
+    return g_pipes = p;
+}
 
 /* an open file or directory; its number is its place, from 0 */
-static struct { int used, fd, mode; int64_t taken; DIR *dir; } g_open[64];
+#define FILES 1024
+static struct { int used, fd, mode; int64_t taken; DIR *dir; Pipe *pipe; } g_open[FILES];
+static int is_open(int64_t file) { return file >= 0 && file < FILES && g_open[file].used; }
 
 static int64_t error_of_host(void) { return errno == ENOTEMPTY ? -39 : errno == ELOOP ? -40 : errno == ENAMETOOLONG ? -36 : -errno; }
 static int64_t told(int r) { return r < 0 ? error_of_host() : 0; }
@@ -86,15 +120,23 @@ static int64_t sys_args(char *to, int64_t n) {
 }
 
 static int fd_of(int64_t file) {
-    if (file == OWN) return 0;
-    return file < 0 || file >= 64 || !g_open[file].used ? -1 : g_open[file].fd;
+    if (file <= OWN_ERRORS && file >= OWN) return (int)(file - OWN);
+    return is_open(file) ? g_open[file].fd : -1;
 }
 
 static int64_t sys_read(int64_t file, char *to, int64_t n) {
     static long reads;
     if (n < 1 || n > 4096) _exit(97);
     if (++reads == setting("READ_FAILS_AT", 0)) return -setting("READ_FAILS", EIO);
-    if (file >= 0 && file < 64 && g_open[file].dir) {
+    if (is_open(file) && g_open[file].pipe) {
+        Pipe *p = g_open[file].pipe;
+        if (!p->used && !p->ended) wrong("a read that would wait for ever");
+        if (n > p->used) n = p->used;
+        memcpy(to, p->bytes, (size_t)n);
+        memmove(p->bytes, p->bytes + n, (size_t)(p->used -= n));
+        return n;
+    }
+    if (is_open(file) && g_open[file].dir) {
         if (n != 4096) _exit(96);
         int64_t all = 0, names = setting("READ_MOST", 1 << 20);
         for (struct dirent *e; all < 3000 && names-- > 0 && (e = readdir(g_open[file].dir));) {
@@ -111,15 +153,25 @@ static int64_t sys_read(int64_t file, char *to, int64_t n) {
 
 /* WRITE_MOST: the bytes one write takes; DISK: those there is room for;
  * WRITE_FAILS: the errno of the write WRITE_FAILS_AT */
-static int64_t sys_write(int64_t file, const char *p, int64_t n) {
+static int64_t sys_write(int64_t file, const char *bytes, int64_t n) {
     static long writes, written;
     if (n < 1 || n > 4096) _exit(95);
+    if (file < 0 && getenv("OWN_FAILS")) return -9; /* a system that knows no such number */
     if (++writes == setting("WRITE_FAILS_AT", 0)) return -setting("WRITE_FAILS", EIO);
     long most = setting("WRITE_MOST", 1 << 20), room = setting("DISK", 1 << 30) - written;
     if (room <= 0) return -28;
     if (n > most) n = most;
     if (n > room) n = room;
-    ssize_t k = write(fd_of(file), p, (size_t)n);
+    if (is_open(file) && g_open[file].pipe) {
+        Pipe *p = g_open[file].pipe;
+        if (p->ended == 2) return -32; /* no one reads it any more */
+        if (p->used == p->room) wrong("a write that would wait for ever");
+        if (n > p->room - p->used) n = p->room - p->used;
+        memcpy(p->bytes + p->used, bytes, (size_t)n);
+        p->used += n;
+        return n;
+    }
+    ssize_t k = write(fd_of(file), bytes, (size_t)n);
     if (k > 0) written += k;
     return k < 0 ? error_of_host() : k;
 }
@@ -127,13 +179,18 @@ static int64_t sys_write(int64_t file, const char *p, int64_t n) {
 static int64_t sys_open(int64_t name, int64_t n, int64_t mode) {
     static const int flags[] = {O_RDONLY, O_WRONLY | O_CREAT | O_TRUNC, O_WRONLY | O_CREAT | O_APPEND};
     int at = 0;
-    while (at < 64 && g_open[at].used) at++;
-    if (at == 64) return -EMFILE;
+    while (at < FILES && g_open[at].used) at++;
+    if (at == FILES) return -EMFILE;
     char *t = text(name, n);
     struct stat s;
     int fd = -1;
     DIR *dir = NULL;
-    if (mode == 3) {
+    Pipe *pipe = NULL;
+    if (strncmp(t, "pipe:", 5) == 0) {
+        pipe = pipe_of(t);
+        if (mode == 0) pipe->readers++;
+        else pipe->writers++;
+    } else if (mode == 3) {
         dir = opendir(t);
     } else if (stat(t, &s) == 0 && S_ISDIR(s.st_mode)) {
         errno = EISDIR;
@@ -141,15 +198,21 @@ static int64_t sys_open(int64_t name, int64_t n, int64_t mode) {
         fd = open(t, flags[mode], 0644);
     }
     free(t);
-    if (fd < 0 && !dir) return error_of_host();
-    g_open[at].used = 1, g_open[at].fd = fd, g_open[at].mode = (int)mode, g_open[at].dir = dir, g_open[at].taken = 0;
+    if (fd < 0 && !dir && !pipe) return error_of_host();
+    g_open[at].used = 1, g_open[at].fd = fd, g_open[at].mode = (int)mode, g_open[at].dir = dir, g_open[at].taken = 0, g_open[at].pipe = pipe;
     return at;
 }
 
 /* CLOSE_FAILS: the errno of every close, which closes all the same */
 static int64_t sys_close(int64_t file) {
-    if (file < 0 || file >= 64 || !g_open[file].used) return -EBADF;
+    if (!is_open(file)) return -EBADF;
     g_open[file].used = 0;
+    if (g_open[file].pipe) {
+        Pipe *p = g_open[file].pipe;
+        if (g_open[file].mode == 0) p->ended = --p->readers ? p->ended : 2;
+        else p->ended = --p->writers ? p->ended : 1;
+        return 0;
+    }
     int r = g_open[file].dir ? closedir(g_open[file].dir) : close(g_open[file].fd);
     return getenv("CLOSE_FAILS") ? -setting("CLOSE_FAILS", EIO) : told(r);
 }
@@ -247,16 +310,19 @@ static int64_t sys_start(const char *texts, int64_t n, int64_t input, int64_t ou
 /* The stacks: STACKS, how many the system has room for (error 12 past
  * them). Each is over a page that is not mapped, and full of bytes that are
  * not zero. The trace shows how many there are. */
-static void *g_stacks[256];
+static void *g_stacks[1024];
+static size_t g_sizes[1024];
 static int g_nstacks;
 
 static int64_t sys_stack(int64_t bytes) {
-    if (bytes != 2 << 20) _exit(92);
-    if (g_nstacks >= setting("STACKS", 256)) return -12;
+    if (bytes != 2 << 20 && bytes != 8 << 20) _exit(92);
+    if (g_nstacks >= setting("STACKS", 1024)) return -12;
     size_t page = (size_t)sysconf(_SC_PAGESIZE);
     char *p = mmap(NULL, (size_t)bytes + page, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
     if (p == MAP_FAILED || mprotect(p, page, PROT_NONE)) _exit(91);
-    memset(p + page, 0xa5, (size_t)bytes);
+    size_t top = bytes > 1 << 21 ? 1 << 18 : (size_t)bytes; /* of a large one, what is used */
+    memset(p + page + bytes - top, 0xa5, top);
+    g_sizes[g_nstacks] = (size_t)bytes;
     g_stacks[g_nstacks++] = p + page;
     return (int64_t)(intptr_t)(p + page);
 }
@@ -265,13 +331,71 @@ static int64_t sys_unstack(int64_t address) {
     int at = 0;
     while (at < g_nstacks && (int64_t)(intptr_t)g_stacks[at] != address) at++;
     if (at == g_nstacks) _exit(90);
+    size_t page = (size_t)sysconf(_SC_PAGESIZE), bytes = g_sizes[at];
     g_stacks[at] = g_stacks[--g_nstacks];
-    size_t page = (size_t)sysconf(_SC_PAGESIZE);
-    return told(munmap((char *)(intptr_t)address - page, (2 << 20) + page));
+    g_sizes[at] = g_sizes[g_nstacks];
+    return told(munmap((char *)(intptr_t)address - page, bytes + page));
+}
+
+/* The clock: 1.5 s after the last look; or, with CLOCK=still, moved by
+ * `ready` alone, to the time it waits until, so that a program sleeps in no
+ * time; or, with CLOCK=real, the host's. */
+static int64_t g_now = 5000000000;
+static int64_t sys_clock(void) {
+    const char *how = getenv("CLOCK");
+    if (!how) return g_now += 1500000000;
+    if (strcmp(how, "still") == 0) return g_now;
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (int64_t)t.tv_sec * 1000000000 + t.tv_nsec;
+}
+
+/* Is it there? A child runs for as many looks as g_running says. */
+static int is_there(const int64_t *thing, int *outside) {
+    int64_t kind = thing[0], which = thing[1];
+    if (kind == 2) {
+        if (which < 40 || which >= 40 + g_children) return 1;
+        *outside = 1; /* it ends by itself */
+        return g_running[which - 40]-- <= 0;
+    }
+    if (is_open(which) && g_open[which].pipe) {
+        Pipe *p = g_open[which].pipe;
+        return kind == 0 ? p->used > 0 || p->ended : p->used < p->room || p->ended == 2;
+    }
+    struct pollfd f = {fd_of(which), kind == 0 ? POLLIN : POLLOUT, 0};
+    if (f.fd < 0) return 1;
+    *outside = 1;
+    return poll(&f, 1, 0) != 0;
+}
+
+/* READY_FAILS: the errno of the call READY_FAILS_AT */
+static int64_t sys_ready(int64_t *things, int64_t n, int64_t until) {
+    static long calls;
+    if (n < 0 || n > 128) wrong("ready: how many things");
+    if (until < -1) wrong("ready: until when");
+    if (n == 0 && until == -1) wrong("ready: for nothing, for ever");
+    if (n > 0 && !things) wrong("ready: no things");
+    if (++calls == setting("READY_FAILS_AT", 0)) return -setting("READY_FAILS", EINTR);
+    int still = getenv("CLOCK") && strcmp(getenv("CLOCK"), "still") == 0;
+    for (int look = 0;; look++) {
+        int64_t there = 0;
+        int outside = 0;
+        for (int64_t i = 0; i < n; i++) {
+            if (things[3 * i] < 0 || things[3 * i] > 2) wrong("ready: a thing of no kind");
+            there += things[3 * i + 2] = is_there(things + 3 * i, &outside);
+        }
+        if (there) return there;
+        if (until >= 0 && sys_clock() >= until) return 0;
+        if (until < 0 && !outside) wrong("ready: for what nobody else can do");
+        if (until >= 0 && still && (!outside || look == 20)) {
+            g_now = until;
+            return 0;
+        }
+        usleep(500);
+    }
 }
 
 static int64_t answer(int64_t call, int64_t a, int64_t b, int64_t c, int64_t d, int64_t e) {
-    static int64_t now = 5000000000;
     char *t;
     int64_t r;
     switch (call) {
@@ -284,13 +408,14 @@ static int64_t answer(int64_t call, int64_t a, int64_t b, int64_t c, int64_t d, 
     case MKDIR: return sys_mkdir(a, b);
     case REMOVE: t = text(a, b), r = told(remove(t)), free(t); return r;
     case RENAME: return sys_rename(a, b, c, d);
-    case CLOCK: return now += 1500000000; /* 1.5 s after the last look */
+    case CLOCK: return sys_clock();
     case START: return sys_start((const char *)(intptr_t)a, b, c, d, e);
     case WAIT: return sys_ended(a, 1);
     case POLL: return sys_ended(a, 0);
     case BACK: return sys_back(a, b);
     case STACK: return sys_stack(a);
     case UNSTACK: return sys_unstack(a);
+    case READY: return sys_ready((int64_t *)(intptr_t)a, b, c);
     default: _exit(93);
     }
 }

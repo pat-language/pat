@@ -1140,6 +1140,7 @@ defines the second:
 | files | `open`, `read_file`, `write_file`, `exists`, `remove`; of std.fs `read_bytes`, `write_bytes`, `read_head`, `list_dir`, `is_dir`, `is_file`, `file_size`, `mtime`, `stat`, `mkdir`, `makedirs`, `rename` | `open`, `read`, `write`, `close`, `about`, `mkdir`, `remove`, `rename` |
 | clock | `perf_counter()` | `clock` |
 | stacks | generators (`yield`) | `stack`, `unstack` |
+| tasks | `spawn`, `join()`, `par_map`, `async def`, `await`, `block_on`, `gather`, `sleep`, std.sync, std.future | `ready`, `clock`, `stack`, `unstack`, `write` |
 | process | `start_process(argv, pipes = false)`, with `stdin`, `stdout` and `stderr` or not, the `Process`'s `wait()`, `poll()` and `pid` | `start`, `wait`, `poll`, `back` |
 
 ### The platform module
@@ -1161,6 +1162,7 @@ def rename(name: ptr[uint8], n: int, to: ptr[uint8], m: int) -> int
 def clock() -> int
 def stack(bytes: int) -> int
 def unstack(address: int) -> int
+def ready(things: ptr[int], n: int, until: int) -> int
 def start(texts: ptr[uint8], n: int, input: int, output: int, errors: int) -> int
 def wait(child: int) -> int
 def poll(child: int) -> int
@@ -1236,6 +1238,27 @@ What each function does:
   highest multiple of 16 in the stack for its top.
 - `unstack` takes back a stack, given the address that `stack` gave, which
   the program uses no more. It gives 0; after an error the program goes on.
+- `ready` waits until one of `n` things is there, or until a time. At
+  `things` there are three ints for each: what is waited for, 0 for a file
+  that can be read, 1 for a file that can be written, 2 for a child that has
+  ended; its number, the one that `read`, `write` or `wait` is then called
+  with; and a word that the function writes, 1 when it is there and 0 when it
+  is not. `n` is 0 to 128. `until` is a time of `clock`, or -1 for no limit;
+  one that is past asks for a look, without a wait. It gives how many are
+  there, 0 when the time came first, or an error for the call as a whole; the
+  library calls again after error 4. It takes nothing: a file can be read
+  when a `read` would not wait, whether it gives bytes, the end or an error,
+  and written when a `write` of one byte would not wait, or would give an
+  error; a file on a disk always can. A number that stands for nothing is
+  there: the call that follows says the error. With `n` 0 and a time it is a
+  sleep; it is never called with `n` 0 and -1. It may come back some
+  milliseconds after the time, or before it: the library looks at `clock`.
+- **The numbers of this program's own streams** in `ready` are -4096 for
+  standard input, as in `read`, -4095 for standard output and -4094 for
+  standard error: 0, 1 and 2 are files that `open` gave. `write` takes the
+  last two as well, for what is printed while other tasks run: it takes what
+  there is room for. After an error there, `pat_console_write` is given the
+  rest.
 - `start` starts a program: `n` bytes of texts each ended by a zero, the
   program first, then its arguments. `input`, `output` and `errors` are the
   numbers of the files it reads and writes, that `open` gave, or -4096 for
@@ -1289,8 +1312,56 @@ items, `throw()`, `close()`, the errors, the drops, a panic inside.
   after the open files' pages are sent.
 - **The platform module runs on the generator's stack** when the body reads,
   writes or panics: `pat_panic_end` too is called there.
-- `spawn`, `async def`, `await`, `sleep`, `par_map`, std.sync and
-  std.future are refused.
+
+### Tasks
+
+They are those of the other systems (spec/stdlib.md, "std.task",
+"std.sync", "std.future"), on the program's one thread: a task runs until it
+waits, then the next one that can runs. The tasks take the turns that one
+processor would give them; the results are the same.
+
+- **The program waits in one place.** A task that would wait in the system
+  (a `read`, a `write`, a child's `wait`, `sleep`) is put down with what it
+  waits for, and the others run. When none can, `ready` is called once, for
+  everything that the tasks and the event loops wait for and the first of
+  their times. `read`, `write` and `wait` are then called for what is there.
+  So a task that reads a pipe and one that fills it, whichever programs are
+  between them, both go on.
+- **More than 128 things** are asked about in slices of 128: a look at each,
+  then a wait of 10 ms at most on one of them, in turn, until something is
+  there. While tasks always can run, those that wait are looked at every 64
+  turns.
+- **A program that runs one task alone calls straight.** `ready` is not
+  asked when nothing else could run meanwhile, but for a time (`sleep`) and
+  an event loop. A program that uses locks, channels or generators and has
+  neither a task, a future nor `sleep` is linked with a platform module that
+  lacks `ready`.
+- **`print` in a task** waits for room as a write does, the bytes of one call
+  together. Before an operation on files, the pages of the others are sent as
+  far as there is room for them; the rest goes with the next operation, the
+  file's `close()`, or the end.
+- **A loop that waits for another task's effect gives it a turn**: `recv()`,
+  `lock()`, `sleep` and `yield_now()` do. One that only reads an `Atomic`
+  or calls `try_recv()` runs for ever, as in the interpreter.
+- **A deadlock is said**: when every task waits for another one, `main`
+  panics (`deadlock: every task is waiting and nothing can wake one`). An
+  error of `ready` is its panic too (`RuntimeError: waiting failed: Invalid
+  argument (os error 22)`).
+- **A stack** of a task's thread is of 8 MB (8,388,608 bytes), that of a
+  future which `gather`, `block_on` or `spawn_local` starts of 2 MB, kept and
+  given back as a generator's. Two of 8 MB are kept for the next tasks. There
+  is one thread for the tasks that are queued, or `set_threads(n)`, and one
+  more for each task that waits; when `stack` gives an error for one of
+  these, the tasks queued wait for their turn; a future's stack that cannot
+  be had is a panic (`out of memory (coroutine stack)`).
+- **A panic's text** in a task is cut to 1023 bytes, as everywhere on this
+  target.
+- **The end** (`exit()` in any task, a panic of `main`, an error that leaves
+  it) does not wait for the tasks: the open files' pages are sent and the
+  program ends. While a file has no room for its page the tasks have their
+  turn, since one of them may be its reader. At the end of `main`, every
+  task ends first.
+- std.net and what stands on it are refused.
 
 ### Arguments, standard input, programs
 

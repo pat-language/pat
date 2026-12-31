@@ -1558,6 +1558,7 @@ const USES: &[(&str, &str, &str)] = &[
     ("clock", "from std.time import perf_counter", "print(perf_counter() >= 0.0)"),
     ("stacks", "def numbers(n: int) -> Iterator[int]:\n    \"\"\"Numbers.\n\n    n: how many.\n    returns: them.\n    \"\"\"\n    for i in range(n):\n        yield i\n", "var g = numbers(3)\nprint(g.next())"),
     ("process", "from std.process import start_process", "match start_process([\"a\", \"b\"], pipes = false):\n    case Ok(q):\n        var p = move q\n        print(p.pid, p.poll(), p.wait())\n    case Err(e):\n        print(e)"),
+    ("tasks", "from std.future import sleep\n\ndef work(n: int) -> int:\n    \"\"\"Work.\n\n    n: a.\n    returns: b.\n    \"\"\"\n    return n\n", "var t = spawn work(3)\nblock_on(sleep(0.1))\nprint(t.join())"),
 ];
 
 /// A program of `main`'s lines.
@@ -1567,7 +1568,8 @@ fn main_of(imports: &str, body: &str) -> String {
 }
 
 /// The functions that programs leave undefined for each section of
-/// sections.txt, by their linker names; `files` reads with `stdin`'s.
+/// sections.txt, by their linker names; `files` reads with `stdin`'s, tasks
+/// have the clock, stacks, and `write` for what they print.
 fn sections() -> std::collections::BTreeMap<String, BTreeSet<String>> {
     let text = std::fs::read_to_string(root().join("runtime/c/freestanding/sections.txt")).unwrap();
     let (mut all, mut at) = (std::collections::BTreeMap::new(), String::new());
@@ -1581,6 +1583,8 @@ fn sections() -> std::collections::BTreeMap<String, BTreeSet<String>> {
     }
     let read = all["stdin"].clone();
     all.get_mut("files").unwrap().extend(read);
+    let stands_on: Vec<String> = all["clock"].iter().chain(&all["stacks"]).cloned().chain(["pat_sys_write".to_string()]).collect();
+    all.get_mut("tasks").unwrap().extend(stands_on);
     all
 }
 
@@ -1617,11 +1621,15 @@ fn the_edios_library_needs_the_sections_it_uses() {
         assert_eq!(needed, want, "the sections {:?}", used);
         assert_eq!(index.into_iter().collect::<BTreeSet<_>>(), places);
         let holds = |name: &str| members.iter().any(|(m, _)| *m == format!("{}.o", name));
+        let tasks = used.contains(&"tasks");
         for s in given.keys() {
-            assert_eq!(holds(s), used.contains(&s.as_str()), "{} for {:?}", s, used);
+            assert_eq!(holds(s), used.contains(&s.as_str()) || (s == "stacks" && tasks), "{} for {:?}", s, used);
         }
         for s in ["generator", "context", "setjmp"] {
-            assert_eq!(holds(s), used.contains(&"stacks"), "{} for {:?}", s, used);
+            assert_eq!(holds(s), used.contains(&"stacks") || tasks, "{} for {:?}", s, used);
+        }
+        for s in ["pool", "executor", "green"] {
+            assert_eq!(holds(s), tasks, "{} for {:?}", s, used);
         }
     }
 }
@@ -1639,7 +1647,6 @@ fn what_edios_lacks_is_refused_by_its_name() {
     for (imports, line, what) in [
         ("from std.time import time_ns", "print(time_ns())", "std.time (`time_ns`)"),
         ("import std.time as t", "print(t.time_ns())", "std.time (`time_ns`)"),
-        ("from std.time import sleep", "sleep(0.1)", "std.time (`sleep`)"),
         ("", "print(stdin().fileno())", "std.fs"),
         ("", "print(open(\"x\").unwrap().fileno())", "std.fs"),
         ("from std.fs import chmod", "print(chmod(\"x\", 0o600))", "std.fs (`chmod`)"),
@@ -1663,18 +1670,24 @@ fn what_edios_lacks_is_refused_by_its_name() {
         ("from std.process import env_var", "print(env_var(\"HOME\"))", "std.process (`env_var`)"),
         ("from std.process import read_fd", "print(read_fd(0, 10))", "std.process (`read_fd`)"),
         ("from std.net import listen", "print(listen(\"a\", 3).is_ok())", "std.net (`listen`)"),
-        ("from std.sync import Arc", "var a = Arc([1, 2])", "std.sync (`Arc`)"),
     ] {
         let e = refused("aarch64-edios", imports, line);
         let e = e.rsplit("/").next().unwrap();
         assert!(e.starts_with("r.pat:7:") && e.contains(&format!("error: the aarch64-edios target does not support {}", what)), "{}: {}", line, e);
         assert!(!e.contains("operating system") && !e.contains("pat_"), "{}: {}", line, e);
     }
-    // tasks and async, beside generators
-    let work = "def work(n: int) -> int:\n    \"\"\"Work.\n\n    n: a.\n    returns: b.\n    \"\"\"\n    return n\n\nasync def later(n: int) -> int:\n    \"\"\"Work.\n\n    n: a.\n    returns: b.\n    \"\"\"\n    return n\n";
-    for line in ["var t = spawn work(3)\nprint(t.join())", "print(block_on(later(3)))", "print(par_map([1, 2], work))"] {
-        let e = refused("aarch64-edios", work, line);
-        assert!(e.contains("error: the aarch64-edios target does not support tasks and async"), "{}: {}", line, e);
+    // tasks, async and std.sync are the systems'
+    let work = "from std.sync import Arc\n\ndef work(n: int) -> int:\n    \"\"\"Work.\n\n    n: a.\n    returns: b.\n    \"\"\"\n    return n\n\nasync def later(n: int) -> int:\n    \"\"\"Work.\n\n    n: a.\n    returns: b.\n    \"\"\"\n    return n\n";
+    for (line, what) in [
+        ("var t = spawn work(3)\nprint(t.join())", "tasks and async"),
+        ("print(block_on(later(3)))", "tasks and async"),
+        ("print(par_map([1, 2], work))", "tasks and async"),
+        ("var a = Arc([1, 2])", "std.sync (`Arc`)"),
+    ] {
+        for target in ["aarch64-none", "x86_64-none"] {
+            let e = refused(target, work, line);
+            assert!(e.contains(&format!("error: the {} target does not support {}", target, what)) && e.contains(": it has no operating system"), "{}: {}", line, e);
+        }
     }
     for target in ["aarch64-none", "x86_64-none"] {
         for (_, imports, body) in USES {
@@ -1722,7 +1735,7 @@ fn with_c_for_the_host(dir: &Path, src: &str, more: &[&str]) -> PathBuf {
         object_for_the_host(&dir.join("s.o.ll"), &platform);
     }
     let c = root().join("runtime/c");
-    let mut sources: Vec<PathBuf> = ["core.c", "math.c", "erfinv.c", "context.c", "generator.c"].iter().map(|f| c.join(f)).collect();
+    let mut sources: Vec<PathBuf> = ["core.c", "math.c", "erfinv.c", "context.c", "generator.c", "pool.c", "executor.c", "green.c"].iter().map(|f| c.join(f)).collect();
     sources.extend(more.iter().map(|f| root().join("tests/data").join(f)));
     sources.extend(std::fs::read_dir(c.join("freestanding")).unwrap().map(|e| e.unwrap().path()).filter(|p| p.extension().is_some_and(|x| x == "c")));
     let mut dirs = vec![root().join("runtime/vendor/core-math/src")];
@@ -2015,7 +2028,9 @@ fn a_program_of_edios_links_without_a_function_it_does_not_reach() {
     let process = |asks: &str| main_of("from std.process import start_process", &format!("var p = start_process([\"a\"], pipes = false).unwrap()\nprint({})", asks));
     let numbers = USES.iter().find(|(n, _, _)| *n == "stacks").unwrap();
     let (generator, inlined) = (main_of(numbers.1, numbers.2), main_of(numbers.1, "for i in numbers(3):\n    print(i)"));
-    let (poll, stacks): (&[&str], &[&str]) = (&["pat_sys_poll"], &["pat_sys_stack", "pat_sys_unstack"]);
+    let (poll, stacks, ready): (&[&str], &[&str], &[&str]) = (&["pat_sys_poll"], &["pat_sys_stack", "pat_sys_unstack"], &["pat_sys_ready"]);
+    let alone = main_of("from std.sync import Arc, Mutex, RwLock, Channel, Atomic", "var m = Arc(Mutex(1))\nm.lock().set(2)\nprint(m.lock().get(), RwLock(3).read().get(), Atomic(4))\nvar c = Channel(1)\nc.send(5)\nprint(c.recv(), c)");
+    let tasks = USES.iter().find(|(n, _, _)| *n == "tasks").unwrap();
     for (lacks, src, drops, links) in [
         (poll, process("p.wait()"), true, true),
         (poll, process("p.poll()"), true, false),
@@ -2023,7 +2038,12 @@ fn a_program_of_edios_links_without_a_function_it_does_not_reach() {
         // no generator is made: nothing of theirs is in the library
         (stacks, process("p.poll()"), false, true),
         (stacks, inlined, false, true),
-        (stacks, generator, true, false),
+        (stacks, generator.clone(), true, false),
+        // no task, no `sleep`: the program waits for nothing but its calls
+        (ready, generator, false, true),
+        (ready, alone, true, true),
+        (ready, main_of(tasks.1, "print((spawn work(3)).join())"), true, false),
+        (ready, main_of(tasks.1, "block_on(sleep(0.1))"), true, false),
     ] {
         let gives: String = sections().into_values().flatten().collect::<BTreeSet<_>>().iter().filter(|f| !lacks.contains(&f.as_str())).map(|f| format!("long long {}(void) {{ return 0; }}\n", f)).collect();
         std::fs::write(&system, format!("{}{}", KERNEL, gives)).unwrap();
@@ -2300,4 +2320,165 @@ fn a_platform_module_gives_the_functions_of_its_system() {
     assert!(e.contains("a platform module is an object the system's programs are linked with"), "{}", e);
     let e = compile("\"\"\"A program.\"\"\"\n\nexport def pat_sys_clock() -> int:\n    \"\"\"Mine.\n\n    returns: 0.\n    \"\"\"\n    return 0\n\ndef main():\n    \"\"\"Run.\"\"\"\n    print(1)\n", "aarch64-edios", &[]).unwrap_err();
     assert!(e.contains("pat_sys_clock"), "{}", e);
+}
+
+/// The text of a program of tests/data/freestanding_tasks.
+fn task_program(name: &str) -> String {
+    std::fs::read_to_string(root().join("tests/data/freestanding_tasks").join(name)).unwrap()
+}
+
+/// A program on the system of freestanding_sections.c, whose clock moves when
+/// the program waits alone; it ends within a minute.
+fn with_tasks(bin: &Path, settings: &[(&str, &str)], input: &str) -> (String, String, Option<i32>) {
+    let mut c = Command::new("perl");
+    c.args(["-e", "alarm 60; exec @ARGV"]).arg(bin).env("CLOCK", "still").envs(settings.iter().copied());
+    answer(&mut c, input.as_bytes())
+}
+
+/// Tasks, channels, locks, events, the errors and the panics of tasks give
+/// what they give on the host.
+#[test]
+fn the_tasks_of_edios_answer_as_the_hosts() {
+    let dir = Dir::new("edios_tasks");
+    let mut programs: Vec<(String, String)> = ["channels", "concurrency", "copy_classes", "events", "sync", "unwrap_panics", "kitchen_sink"]
+        .iter()
+        .map(|n| (n.to_string(), std::fs::read_to_string(root().join("examples").join(format!("{}.pat", n))).unwrap()))
+        .collect();
+    programs.extend(["sleeps.pat", "panics.pat"].map(|n| (n.to_string(), task_program(n))));
+    for (name, src) in programs {
+        let edios = for_the_host(&dir.0, &src);
+        let mut want = answer(&mut Command::new(on_the_host(&dir.0, &dir.0.join("p.pat"))), b"");
+        if name == "panics.pat" {
+            // a panic's text is cut to its room there
+            let cut = format!("panic: task 6 {}", "x".repeat(3000));
+            assert!(want.1.contains(&cut), "{}", want.1);
+            want.1 = want.1.replace(&cut, &cut[..7 + 1023]);
+        }
+        assert_eq!(want.2, Some(0), "{}: {:?}", name, want);
+        assert_eq!(with_tasks(&edios, &[], ""), want, "{}", name);
+    }
+}
+
+/// Tasks at the two ends of a pipe that holds less than they carry (the
+/// system stops a program that reads an empty one or writes a full one), and
+/// of a pipe of the program's own: it prints more than its reader takes
+/// before the input's end.
+#[test]
+fn the_tasks_of_edios_wait_for_one_another_in_the_system() {
+    use std::io::{BufRead, Read, Write};
+    let dir = Dir::new("edios_pipes");
+    let bin = for_the_host(&dir.0, &task_program("pipes.pat"));
+    for room in ["1", "7", "100", "5000"] {
+        let got = with_tasks(&bin, &[("PIPE", room)], "");
+        assert_eq!(got, ("93890 5000\n100000\n".into(), String::new(), Some(0)), "a pipe of {} bytes", room);
+    }
+    // an interrupted wait goes on; an error of the wait is the program's end,
+    // what the files hold sent through the program's own pipes first
+    let (out, err, code) = with_tasks(&bin, &[("READY_FAILS_AT", "9"), ("READY_FAILS", "4")], "");
+    assert_eq!((out.as_str(), code), ("93890 5000\n100000\n", Some(0)), "{}", err);
+    let (_, err, code) = with_tasks(&bin, &[("READY_FAILS_AT", "9"), ("READY_FAILS", "22")], "");
+    assert!(code == Some(1) && err.contains("RuntimeError: waiting failed: Invalid argument (os error 22)"), "{}", err);
+
+    let bin = for_the_host(&dir.0, &task_program("full.pat"));
+    let whole = |out: &str| out.lines().count() == 6000 && out.lines().all(|l| l.split_once(' ').is_some_and(|(_, xs)| xs == "x".repeat(200)));
+    for settings in [&[][..], &[("OWN_FAILS", "1")][..]] {
+        let (out, err, code) = with_tasks(&bin, settings, "a\nb\nc\n");
+        assert!(code == Some(0) && err == "three\n3\n" && whole(&out), "{:?}: {}", settings, err);
+    }
+    let mut p = Command::new("perl");
+    p.args(["-e", "alarm 60; exec @ARGV"]).arg(&bin).env("CLOCK", "real");
+    p.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
+    let mut p = p.spawn().unwrap();
+    let (mut to, mut says) = (p.stdin.take().unwrap(), std::io::BufReader::new(p.stderr.take().unwrap()));
+    let lines = "a line of an input longer than the pipe that carries it\n".repeat(4000);
+    let (mut first, mut rest, mut out) = (String::new(), String::new(), String::new());
+    // (a program that waits for its reader here takes no more of its input)
+    to.write_all(lines.as_bytes()).unwrap();
+    says.read_line(&mut first).unwrap();
+    to.write_all(lines.as_bytes()).unwrap();
+    drop(to);
+    p.stdout.take().unwrap().read_to_string(&mut out).unwrap();
+    says.read_to_string(&mut rest).unwrap();
+    assert_eq!((first.as_str(), rest.as_str(), p.wait().unwrap().code()), ("three\n", "8000\n", Some(0)));
+    assert!(whole(&out));
+}
+
+/// A task waits for a child, for the input, for a lock that is held over a
+/// sleep, while another one goes on.
+#[test]
+fn a_task_of_edios_waits_while_another_works() {
+    let dir = Dir::new("edios_waits");
+    let bin = for_the_host(&dir.0, &task_program("waits.pat"));
+    let (out, err, code) = with_tasks(&bin, &[], "a\nb\nc");
+    let at = |l: &str| out.lines().position(|x| x == l).unwrap_or_else(|| panic!("no `{}`: {}{}", l, out, err));
+    assert_eq!((err.as_str(), code), ("", Some(0)), "{}", out);
+    assert!(at("waiting for slow") < at("tick 0") && at("tick 0") < at("7") && at("7") < at("tick 3"), "{}", out);
+    assert_eq!(out.lines().filter(|l| l.starts_with("input ")).collect::<Vec<_>>(), ["input a", "input b", "input c"]);
+    assert_eq!(out.lines().filter(|l| l.starts_with("writer ")).collect::<Vec<_>>(), ["writer 1", "writer 4", "writer 7"]);
+    assert!(out.lines().filter(|l| l.starts_with("reader ")).count() == 6 && out.ends_with("\n3\n"), "{}", out);
+}
+
+/// Three hundred tasks that wait at once for as many files (`ready` is asked
+/// for 128 at most), twenty thousand one after another on the same stack,
+/// three hundred that sleep; their stacks are given back.
+#[test]
+fn many_tasks_of_edios_run_at_once_and_in_turn() {
+    let dir = Dir::new("edios_many");
+    let bin = for_the_host(&dir.0, &task_program("many.pat"));
+    let (out, trace, code) = with_tasks(&bin, &[("TRACE", "1")], "");
+    assert_eq!((out.as_str(), code), ("44850\n199990000\n44850\n", Some(0)), "{}", &trace[trace.len().saturating_sub(500)..]);
+    let (taken, given) = (calls_of(&trace, "stack"), calls_of(&trace, "unstack"));
+    assert!(taken.len() < 1300 && taken.iter().max() > Some(&300) && given.last() < Some(&60), "{} taken, {:?} left", taken.len(), given.last());
+    // with room for twenty stacks the tasks take turns
+    let few = main_of(
+        "from std.sync import Channel\n\ndef takes(c: Channel[int]) -> int:\n    \"\"\"Wait.\n\n    c: for this.\n    returns: an item.\n    \"\"\"\n    return c.recv().unwrap()\n",
+        "var c: Channel[int] = Channel(1)\nvar ts = [spawn takes(c.clone()) for i in range(300)]\nfor i in range(300):\n    c.send(i)\nprint(sum([t.join() for t in ts]))",
+    );
+    let bin = for_the_host(&dir.0, &few);
+    assert_eq!(with_tasks(&bin, &[("STACKS", "20")], ""), ("44850\n".into(), String::new(), Some(0)));
+    let (_, err, code) = with_tasks(&bin, &[("STACKS", "0")], "");
+    assert_eq!((err.as_str(), code), ("panic: RuntimeError: cannot start the thread pool (no thread could be created)\n", Some(1)));
+}
+
+/// The end of a program with tasks: nothing left to wait for is a deadlock,
+/// `exit()` in a task or beside one ends them all, a panic of `main` too; the
+/// open files' pages are sent first.
+#[test]
+fn a_program_of_edios_ends_with_its_tasks() {
+    let dir = Dir::new("edios_ends");
+    let here = dir.0.join("here");
+    let parts = "from std.future import sleep\nfrom std.sync import Channel, Arc, Mutex\n\n\
+        def waits(c: Channel[int]) -> int:\n    \"\"\"Wait.\n\n    c: for this.\n    returns: an item.\n    \"\"\"\n    return c.recv().unwrap()\n\n\
+        def leaves():\n    \"\"\"End the program.\"\"\"\n    var f = open(\"g\", \"w\").unwrap()\n    f.write(\"too\").unwrap()\n    exit(9)\n";
+    let open = "var f = open(\"f\", \"w\").unwrap()\nf.write(\"kept\").unwrap()\nvar c: Channel[int] = Channel(1)\n";
+    let deadlock = "panic: deadlock: every task is waiting and nothing can wake one\n";
+    for (body, out, err, status) in [
+        ("var t = spawn waits(c.clone())\nprint(t.join())", "", deadlock, 1),
+        ("var t = spawn waits(c.clone())\nblock_on(sleep(0.1))\nprint(\"slept\")\nprint(t.join())", "slept\n", deadlock, 1),
+        ("var t = spawn waits(c.clone())\nblock_on(sleep(0.1))\nt.detach()\nprint(\"end\")", "end\n", deadlock, 1),
+        ("var m = Arc(Mutex(1))\nvar g = m.lock()\nvar h = m.lock()\nprint(h.get(), g.get())", "", deadlock, 1),
+        ("var t = spawn waits(c.clone())\nblock_on(sleep(0.1))\nexit(7)\nt.detach()", "", "", 7),
+        ("var t = spawn leaves()\nprint(c.recv())\nt.detach()", "", "", 9),
+        ("var t = spawn waits(c.clone())\nblock_on(sleep(0.1))\nt.detach()\npanic(\"enough\")", "", "panic: enough\n", 1),
+    ] {
+        let bin = for_the_host(&dir.0, &main_of(parts, &format!("{}{}", open, body)));
+        let got = in_a_new_directory(&bin, &here, &[("CLOCK", "still")], "");
+        assert_eq!(got, (out.to_string(), err.to_string(), Some(status)), "{}", body);
+        assert_eq!(std::fs::read_to_string(here.join("f")).unwrap(), "kept", "{}", body);
+        assert_eq!(std::fs::read_to_string(here.join("g")).ok(), body.contains("leaves").then(|| "too".to_string()), "{}", body);
+    }
+}
+
+/// The locks and the conditions of green threads as C uses them
+/// (tests/data/freestanding_green.c): a wait with a time limit ends by the
+/// limit or by a signal before it, with the lock; a lock goes to those that
+/// wait in their order.
+#[test]
+fn a_condition_of_green_threads_has_a_time_limit() {
+    let dir = Dir::new("edios_green");
+    let src = "\"\"\"One.\"\"\"\n\nextern \"C\":\n    fn condition_with_a_limit() -> int\n    fn readers_and_writers() -> int\n\ndef main():\n    \"\"\"Run.\"\"\"\n    unsafe:\n        print(condition_with_a_limit(), readers_and_writers())\n";
+    let bin = with_c_for_the_host(&dir.0, src, &["freestanding_green.c"]);
+    for clock in ["still", "real"] {
+        assert_eq!(with_tasks(&bin, &[("CLOCK", clock)], ""), ("12345236 12453\n".into(), String::new(), Some(0)), "{}", clock);
+    }
 }

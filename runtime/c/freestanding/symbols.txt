@@ -16,8 +16,10 @@ realloc
 free
 pat_usable_size
 
-# Console: bytes to standard output or standard error.
-pat_console_write
+# Console: bytes to standard output or standard error. support.c hands them
+# to the boot code's pat_console_write, or to the tasks of a program that has
+# some (tasks.c), which wait for room there.
+pat_console_put
 
 # End: the program's exit, and a panic's once its drops have run.
 pat_exit_now

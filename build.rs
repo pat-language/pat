@@ -228,6 +228,7 @@ fn jit_runtime(out: &std::path::Path, windows: bool) {
     println!("cargo:rerun-if-changed=runtime/c/internal.h");
     println!("cargo:rerun-if-changed=runtime/c/platform.h");
     println!("cargo:rerun-if-changed=runtime/c/tasks.h");
+    println!("cargo:rerun-if-changed=runtime/c/green.h");
     println!("cargo:rerun-if-changed=runtime/c/context.h");
     println!("cargo:rerun-if-changed=runtime/c/text.h");
     // Ryu's sources, which core.c includes (runtime/vendor/ryu)

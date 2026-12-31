@@ -1,7 +1,7 @@
 /* pat runtime: contexts (context.h): the switch between two stacks, a
  * stack's first context, the stacks kept for the next one, and the
- * boundary of a panic. platform.c's coroutines and green threads and
- * generator.c's generators stand on it. */
+ * boundary of a panic. The coroutines of executor.c, the green threads of
+ * green.c and the generators of generator.c stand on it. */
 #include "context.h"
 
 #ifdef PAT_CONTEXTS
@@ -67,12 +67,17 @@ void *pat_context_on(void *block, size_t size, void (*entry)(void *), void *arg)
     return c;
 }
 
-/* (free() ends it) */
-void *pat_context_new(size_t shadow, void (*entry)(void *), void *arg) {
-    size_t size = sizeof(Ctx) + CO_UNWIND_SIZE + shadow;
-    void *block = malloc(size);
+size_t pat_context_bytes(size_t stack) { return sizeof(Ctx) + CO_UNWIND_SIZE + stack; }
+void *pat_context_alloc(size_t stack) { return malloc(pat_context_bytes(stack)); }
+void pat_context_free(void *block, size_t stack) {
+    (void)stack;
+    free(block);
+}
+
+void *pat_context_new(size_t stack, void (*entry)(void *), void *arg) {
+    void *block = pat_context_alloc(stack);
     if (!block) pat_panic_msg("out of memory (a context)");
-    return pat_context_on(block, size, entry, arg);
+    return pat_context_on(block, pat_context_bytes(stack), entry, arg);
 }
 
 /* switch from the running context to `to`, storing the running one in
@@ -265,11 +270,9 @@ void pat_panic_caught(char *text) {
 #endif
 
 #ifdef PAT_ONE_THREAD
-void *pat_context_new(size_t bytes, void (*entry)(void *), void *arg) {
-    void *stack = pat_stack_map(bytes);
-    if (!stack) pat_panic_msg("out of memory (a context)");
-    return pat_context_on(stack, bytes, entry, arg);
-}
+size_t pat_context_bytes(size_t stack) { return stack; }
+void *pat_context_alloc(size_t stack) { return pat_stack_map(stack); }
+void pat_context_free(void *block, size_t stack) { pat_stack_unmap(block, stack); }
 #endif
 
 #endif
