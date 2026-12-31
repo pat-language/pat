@@ -99,16 +99,25 @@ class File:
             earlier one the buffer had taken.
         """
         unsafe:
-            var d: ptr[int] = ptr_at(self.__d)
-            __take(d)
-            if d[8] == 0:
-                d[8] = __c_pat_stream_write(ptr_at(d[0]), __str_text(s), __str_bytes(s))
-            if d[8] != 0:
-                var why = __reason(d)
-                __let_go(d)
-                return Err(IoError("write: " + why))
-            __let_go(d)
-            return Ok(none)
+            return __put(ptr_at(self.__d), __str_text(s), __str_bytes(s))
+
+    def write_bytes(self, b: list[uint8]) -> Result[none, IoError]:
+        """Write bytes, as they are.
+
+        b: the bytes.
+        returns: as `write`.
+        """
+        unsafe:
+            if __list_rawk(b):
+                return __put(ptr_at(self.__d), __list_items(b), len(b))
+            # (boxes of them)
+            var n = len(b)
+            var run: ptr[uint8] = alloc(n + 1)
+            for i in range(n):
+                run[i] = b[i]
+            var r = __put(ptr_at(self.__d), run, n)
+            run.free()
+            return r
 
     def __flushed(self) -> Result[none, IoError]:
         """Whether this one's text is written, after a flush of every
@@ -142,6 +151,25 @@ class File:
             d[3] = d[4]
             __let_go(d)
             return Ok(s)
+
+    def read_bytes(self, n: int) -> Result[list[uint8], IoError]:
+        """The next bytes, as they are: it waits until it has them all or
+        the file ends.
+
+        n: how many (1 when not positive).
+        returns: the bytes, fewer than `n` at the end of the file alone,
+            [] once there are none.
+        """
+        unsafe:
+            var d: ptr[int] = ptr_at(self.__d)
+            __take(d)
+            var out = __next_bytes(d, n if n > 0 else 1)
+            if d[8] != 0:
+                var why = __reason(d)
+                __let_go(d)
+                return Err(IoError(why))
+            __let_go(d)
+            return Ok(move out)
 
     def lines(self) -> Result[list[str], IoError]:
         """The remaining lines, without their newlines.
@@ -457,6 +485,81 @@ def __fill(d: ptr[int]) -> int:
             return 0
         d[4] = d[4] + got
         return got
+
+def __next_bytes(d: ptr[int], n: int) -> list[uint8]:
+    """The next bytes of a reader. Fewer than its buffer holds are copied
+    out of it; more are read into the list itself, after what the buffer
+    has, and the list grows as they come (`n` may be far more than there
+    is).
+
+    d: the reader's words.
+    n: how many, 1 at least.
+    returns: the bytes, fewer than `n` at the end of the file; [] when a
+        read failed (d[8] is its errno): what was read before it is in the
+        buffer, for a later read.
+    """
+    unsafe:
+        var room = d[2]
+        while n < room and d[4] - d[3] < n and __fill(d) > 0:
+            pass
+        if d[8] != 0:
+            return []
+        var buf: ptr[uint8] = ptr_at(d[1])
+        var start = buf.offset(d[3])
+        var got = d[4] - d[3]
+        if got > n:
+            got = n
+        d[3] = d[3] + got
+        if n < room:
+            return start.to_bytes(got)
+        var out: list[uint8] = __list_new()
+        # (1 MiB at first over a buffer of 64 KiB)
+        var first = got + (16 * room if room < 65536 else 1048576)
+        __list_reserve(out, n if n < first else first)
+        var l = __list_data(out)
+        var items: ptr[uint8] = ptr_at(l[0])
+        __c_memmove(items, start, got)
+        l[1] = got
+        while got < n:
+            if got == l[2]:
+                __list_reserve(out, n - got if n - got < got else got)
+                items = ptr_at(l[0])
+            var more = __c_pat_stream_read(d[5], items.offset(got), l[2] - got)
+            if more < 0:
+                d[8] = -more
+                if got > d[2]:
+                    buf = buf.resize(got)
+                    d[1] = buf.addr()
+                    d[2] = got
+                __c_memmove(buf, items, got)
+                d[3] = 0
+                d[4] = got
+                return []
+            if more == 0:
+                break
+            got += more
+            l[1] = got
+        return out
+
+def __put(d: ptr[int], p: ptr[uint8], n: int) -> Result[none, IoError]:
+    """A File's write of a run of bytes.
+
+    d: the File's words.
+    p: the bytes.
+    n: how many.
+    returns: Ok, or the IoError of a failed write: this one, or an earlier
+        one the buffer had taken.
+    """
+    __take(d)
+    unsafe:
+        if d[8] == 0:
+            d[8] = __c_pat_stream_write(ptr_at(d[0]), p, n)
+        if d[8] != 0:
+            var why = __reason(d)
+            __let_go(d)
+            return Err(IoError("write: " + why))
+    __let_go(d)
+    return Ok(none)
 
 def __next_line(d: ptr[int]) -> int:
     """The next line of a reader, its newline (`\n` or `\r\n`) removed:

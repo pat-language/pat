@@ -327,6 +327,23 @@ pub(crate) fn bi_read_file(_interp: &mut Interp, args: Vec<Value>) -> InterpResu
     }
 }
 
+/// Bytes as a `list[uint8]`.
+fn list_of_bytes(b: &[u8]) -> Value {
+    Value::List(Rc::new(RefCell::new(b.iter().map(|&b| Value::IntN(crate::num::Num::U8, b as i64)).collect())))
+}
+
+/// The bytes of a `list[uint8]` given to `write_bytes`.
+fn bytes_of(d: &Value) -> InterpResult<Vec<u8>> {
+    let Value::List(l) = d else { return Err(type_error("write_bytes() data must be list[uint8]".to_string())) };
+    let l = l.borrow();
+    l.iter()
+        .map(|v| match v {
+            Value::IntN(_, b) | Value::Int(b) => Ok(*b as u8),
+            other => Err(type_error(format!("write_bytes() data must be list[uint8], it holds a {}", type_name(other)))),
+        })
+        .collect()
+}
+
 /// `read_bytes(path) -> Result[list[uint8], IoError]` (std.fs)
 pub(crate) fn bi_read_bytes(_interp: &mut Interp, args: Vec<Value>) -> InterpResult<Value> {
     let path = match &one_arg(args, "read_bytes")? {
@@ -334,10 +351,7 @@ pub(crate) fn bi_read_bytes(_interp: &mut Interp, args: Vec<Value>) -> InterpRes
         other => return Err(type_error(format!("read_bytes() path must be str, got {}", type_name(other)))),
     };
     match std::fs::read(&path) {
-        Ok(bytes) => {
-            let items: Vec<Value> = bytes.into_iter().map(|b| Value::IntN(crate::num::Num::U8, b as i64)).collect();
-            Ok(enum_val("Result", "Ok", vec![Value::List(Rc::new(RefCell::new(items)))]))
-        }
+        Ok(bytes) => Ok(ok_val(list_of_bytes(&bytes))),
         Err(e) => Ok(enum_val("Result", "Err", vec![exception("IoError", &fs_err("read", &path, e))])),
     }
 }
@@ -355,10 +369,7 @@ pub(crate) fn bi_read_head(_interp: &mut Interp, args: Vec<Value>) -> InterpResu
         Ok(out)
     });
     match r {
-        Ok(bytes) => {
-            let items: Vec<Value> = bytes.into_iter().map(|b| Value::IntN(crate::num::Num::U8, b as i64)).collect();
-            Ok(enum_val("Result", "Ok", vec![Value::List(Rc::new(RefCell::new(items)))]))
-        }
+        Ok(bytes) => Ok(ok_val(list_of_bytes(&bytes))),
         Err(e) => Ok(enum_val("Result", "Err", vec![exception("IoError", &fs_err("read", &path, e))])),
     }
 }
@@ -402,16 +413,7 @@ pub(crate) fn bi_is_link(_interp: &mut Interp, args: Vec<Value>) -> InterpResult
 pub(crate) fn bi_write_bytes(_interp: &mut Interp, args: Vec<Value>) -> InterpResult<Value> {
     let [p, d] = <[Value; 2]>::try_from(args).map_err(|_| type_error("write_bytes() takes 2 arguments".to_string()))?;
     let path = path_arg(&p, "write_bytes")?;
-    let Value::List(l) = d else { return Err(type_error("write_bytes() data must be list[uint8]".to_string())) };
-    let bytes: Vec<u8> = l
-        .borrow()
-        .iter()
-        .map(|v| match v {
-            Value::IntN(_, b) | Value::Int(b) => Ok(*b as u8),
-            other => Err(type_error(format!("write_bytes() data must be list[uint8], it holds a {}", type_name(other)))),
-        })
-        .collect::<InterpResult<_>>()?;
-    io_result(std::fs::write(&path, bytes).map(|_| Value::None).map_err(|e| fs_err("write", &path, e)))
+    io_result(std::fs::write(&path, bytes_of(&d)?).map(|_| Value::None).map_err(|e| fs_err("write", &path, e)))
 }
 
 /// `file_mode(path) -> Result[int, IoError]` (std.fs): the permission bits.
@@ -2607,12 +2609,33 @@ pub(crate) fn m_file_next_raw(_i: &mut Interp, recv: Value, _args: Vec<Value>) -
 }
 
 pub(crate) fn m_file_write(_i: &mut Interp, recv: Value, args: Vec<Value>) -> InterpResult<Value> {
-    let s = one_arg(args, "write")?;
-    with_file(&recv, |f| {
+    file_put(&recv, to_display(&one_arg(args, "write")?).as_bytes())
+}
+
+/// `f.write_bytes(b)` — bytes, as they are
+pub(crate) fn m_file_write_bytes(_i: &mut Interp, recv: Value, args: Vec<Value>) -> InterpResult<Value> {
+    file_put(&recv, &bytes_of(&one_arg(args, "write_bytes")?)?)
+}
+
+fn file_put(recv: &Value, b: &[u8]) -> InterpResult<Value> {
+    with_file(recv, |f| {
         // spec: Result[none, IoError]
-        match f.write_all(to_display(&s).as_bytes()) {
+        match f.write_all(b) {
             Ok(()) => Ok(ok_val(Value::None)),
             Err(e) => Ok(err_val(exception("IoError", &format!("write: {}", e)))),
+        }
+    })
+}
+
+/// `f.read_bytes(n)` — the next `n` bytes, fewer at the end alone; 1 when
+/// `n` is not positive, as std.net's
+pub(crate) fn m_file_read_bytes(_i: &mut Interp, recv: Value, args: Vec<Value>) -> InterpResult<Value> {
+    let Value::Int(n) = one_arg(args, "read_bytes")? else { return Err(type_error("read_bytes(n: int)".to_string())) };
+    with_file(&recv, |f| {
+        let mut b = Vec::new();
+        match f.read_most(n.max(1) as u64, &mut b) {
+            Ok(_) => Ok(ok_val(list_of_bytes(&b))),
+            Err(e) => Ok(err_val(exception("IoError", &e.to_string()))),
         }
     })
 }

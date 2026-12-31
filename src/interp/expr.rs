@@ -264,6 +264,8 @@ impl Interp {
                     "read" => native(m_file_read),
                     "lines" => native(m_file_lines),
                     "write" => native(m_file_write),
+                    "read_bytes" => native(m_file_read_bytes),
+                    "write_bytes" => native(m_file_write_bytes),
                     "close" => native(m_file_close),
                     "__flushed" => native(m_file_flushed),
                     "fileno" => native(m_file_fileno),

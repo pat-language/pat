@@ -453,6 +453,17 @@ fn read_held_until(held: &mut Vec<u8>, buf: &mut Vec<u8>, delim: u8, read: impl 
     read_held(held, buf, read)
 }
 
+/// `read_held` of `n` bytes at most, which `held` may have already.
+fn read_held_most(held: &mut Vec<u8>, buf: &mut Vec<u8>, n: u64, from: &mut impl std::io::Read) -> std::io::Result<usize> {
+    use std::io::Read;
+    let has = held.len() as u64;
+    if has >= n {
+        buf.extend(held.drain(..n as usize));
+        return Ok(n as usize);
+    }
+    read_held(held, buf, |to| from.take(n - has).read_to_end(to))
+}
+
 /// A read of standard input, given its `held`. Rust gives a descriptor 0 that is not
 /// open for reading as empty: a read of no byte tells it from the end.
 fn read_stdin(read: impl FnOnce(&mut std::io::StdinLock, &mut Vec<u8>) -> std::io::Result<usize>) -> std::io::Result<usize> {
@@ -489,6 +500,15 @@ impl FileReader {
         match self {
             FileReader::Disk(r) => read_held(&mut r.held, buf, |to| r.from.read_to_end(to)),
             FileReader::Stdin => read_stdin(|f, held| read_held(held, buf, |to| f.read_to_end(to))),
+            FileReader::NoPipe(_) => Ok(0),
+        }
+    }
+
+    /// The next `n` bytes, fewer at the end alone.
+    pub fn read_most(&mut self, n: u64, buf: &mut Vec<u8>) -> std::io::Result<usize> {
+        match self {
+            FileReader::Disk(r) => read_held_most(&mut r.held, buf, n, &mut r.from),
+            FileReader::Stdin => read_stdin(|f, held| read_held_most(held, buf, n, f)),
             FileReader::NoPipe(_) => Ok(0),
         }
     }

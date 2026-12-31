@@ -700,8 +700,9 @@ static int is_pty_master(int fd) { (void)fd; return 0; }
 /* what a File of runtime/std/fs.pat (and a plain file of std.gzip) reads
  * next: how many bytes, 0 at the end, or the errno of a failed read,
  * negated. A read that a signal interrupts starts again; a pty's master
- * ends when its other side is closed. */
+ * ends when its other side is closed. macOS refuses a read of 2 GiB. */
 int64_t pat_stream_read(int64_t fd, uint8_t *to, int64_t n) {
+    if (n > 1 << 30) n = 1 << 30;
     for (;;) {
         ssize_t r = read((int)fd, to, (size_t)n);
         if (r >= 0) return (int64_t)r;

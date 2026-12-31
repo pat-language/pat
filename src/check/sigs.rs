@@ -528,6 +528,15 @@ pub(crate) fn builtin_method_n(vt: &Type, name: &str, arity: Option<usize>) -> O
                 vec![],
                 Type::Result(Box::new(Type::Str), Box::new(Type::Error("IoError".into()))),
             )),
+            // the next bytes, and bytes to write, as they are
+            "read_bytes" => Some(sig(
+                vec![Type::Int],
+                Type::Result(Box::new(Type::List(Box::new(Type::Num(crate::num::Num::U8)))), Box::new(Type::Error("IoError".into()))),
+            )),
+            "write_bytes" => Some(sig(
+                vec![Type::List(Box::new(Type::Num(crate::num::Num::U8)))],
+                Type::Result(Box::new(Type::None), Box::new(Type::Error("IoError".into()))),
+            )),
             "lines" => Some(sig(
                 vec![],
                 Type::Result(Box::new(Type::List(Box::new(Type::Str))), Box::new(Type::Error("IoError".into()))),
