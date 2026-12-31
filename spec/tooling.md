@@ -1310,6 +1310,15 @@ They answer as on the other systems, their errors' texts included.
 - `File.fileno()`, and of std.fs `chmod`, `file_mode`, `is_link`, `lstat`,
   `realpath` and `getcwd`, are refused.
 
+### Figures
+
+`Figure.savefig` of std.plot writes an svg, a png or a pdf, the bytes of the
+other systems, with the same errors. zlib, which compresses the last two
+(`runtime/vendor/zlib`), is in the library of a program that calls
+`savefig`, about 70 KB, and in no other; it takes its memory from the
+program's `malloc`. `savefig` uses the section files, and drawing the
+section tasks, as `svg()` does. std.gzip is refused.
+
 ### Generators
 
 They are those of the other systems (spec/types.md, "Generators"): the
@@ -1580,7 +1589,7 @@ pat-<version>-<triple>/
 ```
 
 and works from any directory. What a build compiles once (the runtime's
-objects, mimalloc, zlib for wasm, a split release build's modules) is
+objects, mimalloc, zlib for wasm and `aarch64-edios`, a split release build's modules) is
 cached in the source tree's `target/` for a build in the repository,
 else in `$XDG_CACHE_HOME/pat` (default `~/.cache/pat`, on Windows
 `%LOCALAPPDATA%\pat`): an installation's own directory stays read-only.

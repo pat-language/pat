@@ -215,6 +215,7 @@ extern "C" {
     fn malloc(n: usize) -> *mut c_void;
     fn fclose(f: *mut c_void) -> c_int;
     fn fflush(f: *mut c_void) -> c_int;
+    fn fwrite(p: *const u8, size: usize, n: usize, f: *mut c_void) -> usize;
     fn _fileno(f: *mut c_void) -> c_int;
     fn _fdopen(fd: c_int, mode: *const c_char) -> *mut c_void;
     fn _close(fd: c_int) -> c_int;
@@ -301,6 +302,17 @@ extern "C" fn fopen(path: *const c_char, mode: *const c_char) -> *mut c_void {
     let kept: String = mode.chars().take(1).chain(plus.then_some('+')).chain(['b']).collect();
     let kept = CString::new(kept).unwrap_or_default();
     unsafe { _fdopen(fd, kept.as_ptr()) }
+}
+
+/// `fopen`'s stream, or minus the error.
+extern "C" fn fs_fopen(path: *const c_char, _n: i64, mode: *const c_char) -> i64 {
+    let f = fopen(path, mode);
+    if f.is_null() { -errno() } else { f as i64 }
+}
+
+/// 0, or an error.
+extern "C" fn stream_write(f: *mut c_void, p: *const u8, n: i64) -> i64 {
+    if unsafe { fwrite(p, 1, n as usize, f) } == n as usize { 0 } else { FAILURE }
 }
 
 extern "C" fn close_stream(f: *mut c_void) -> c_int {
@@ -715,6 +727,8 @@ pub(crate) fn stand_in(symbol: &str) -> usize {
         "pat_files_settle" => files_settle as *const (),
         "pat_fopen" => fopen as *const (),
         "pat_fclose" => close_stream as *const (),
+        "pat_fs_fopen" => fs_fopen as *const (),
+        "pat_stream_write" => stream_write as *const (),
         "pat_stream_number" => stream_number as *const (),
         "close" => _close as *const (),
         "getentropy" => getentropy as *const (),

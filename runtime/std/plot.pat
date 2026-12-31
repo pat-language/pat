@@ -7,7 +7,8 @@ heat, radar, km, annotations...). `fig.savefig("out.svg")`, `("out.png")`
 or `("out.pdf")` renders. Everything is pure pat — the same code runs in
 the interpreter and in every compiled mode, so the output files are
 byte-identical. PNG and PDF use zlib through the runtime's extern C
-symbols (linked into every binary).
+symbols, and a file is written as std.fs writes one (`pat_fs_fopen`,
+`pat_stream_write`).
 
 A figure is laid out into a scene of primitives (paths, circles, texts,
 cells); the three writers draw the same scene. The plots follow
@@ -19,8 +20,8 @@ extern "C":
     fn __c_memset(dest: ptr[uint8], c: int32, n: int) -> ptr[uint8]
     fn __c_compress2(dest: ptr[uint8], dest_len: ptr[int], src: ptr[uint8], n: int, level: int32) -> int32
     fn __c_crc32(crc: int, buf: ptr[uint8], n: uint32) -> int
-    fn __c_pat_fopen(path: str, mode: str) -> ptr[uint8]
-    fn __c_fwrite(buf: ptr[uint8], size: int, n: int, f: ptr[uint8]) -> int
+    fn __c_pat_fs_fopen(path: str, n: int, mode: str) -> int
+    fn __c_pat_stream_write(f: ptr[uint8], text: ptr[uint8], n: int) -> int
     fn __c_pat_fclose(f: ptr[uint8]) -> int32
 
 # ---------------------------------------------------------------- buffers
@@ -110,17 +111,44 @@ def __pbuf_save(b: ptr[int], path: str) throws IoError:
     if __name_holds_nul(path):
         __pbuf_free(b)
         raise __nul_error("std.plot: cannot open", path)
+    __files_settle()
     unsafe:
-        var f = __c_pat_fopen(path, "wb")
-        if f.addr() == 0:
+        var opened = __c_pat_fs_fopen(path, path.byte_len(), "wb")
+        if opened < 0:
             __pbuf_free(b)
             raise IoError("std.plot: cannot open " + path + " for writing")
-        var n = b[1]
-        var done = __c_fwrite(ptr_at(b[0]), 1, n, f)
+        var f: ptr[uint8] = ptr_at(opened)
+        var e = __c_pat_stream_write(f, ptr_at(b[0]), b[1])
         var shut = __c_pat_fclose(f)
         __pbuf_free(b)
-        if done != n or int(shut) != 0:
+        if e != 0 or int(shut) != 0:
             raise IoError("std.plot: cannot write " + path)
+
+def __compressed(to: ptr[uint8], src: ptr[uint8], n: int) -> int:
+    """Compress bytes with zlib, as a PNG's are.
+
+    to: where they go, `__compressed_room(n)` bytes.
+    src: the bytes.
+    n: how many.
+    returns: how many there are compressed.
+    """
+    unsafe:
+        var len: ptr[int] = alloc(1)
+        len[0] = __compressed_room(n)
+        if int(__c_compress2(to, len, src, n, 6)) != 0:
+            # zlib has no room to work in
+            panic("out of memory")
+        var done = len[0]
+        len.free()
+        return done
+
+def __compressed_room(n: int) -> int:
+    """The most bytes that n bytes compressed take.
+
+    n: how many.
+    returns: the room for them.
+    """
+    return n + n / 1000 + 64
 
 def __pbuf_deflate(b: ptr[int]) -> ptr[int]:
     """A buffer's bytes compressed with zlib, as a PNG's are.
@@ -130,13 +158,8 @@ def __pbuf_deflate(b: ptr[int]) -> ptr[int]:
     """
     unsafe:
         var n = b[1]
-        var bound = n + n / 1000 + 64
         var z = __pbuf_new()
-        var zlen: ptr[int] = alloc(1)
-        zlen[0] = bound
-        __c_compress2(__pbuf_room(z, bound), zlen, ptr_at(b[0]), n, 6)
-        z[1] = zlen[0]
-        zlen.free()
+        z[1] = __compressed(__pbuf_room(z, __compressed_room(n)), ptr_at(b[0]), n)
         __pbuf_free(b)
         return z
 
@@ -10857,11 +10880,8 @@ def __png_encode_slow(px: ptr[uint8], w: int, h: int) -> ptr[int]:
             raw[base] = 0  # filter: none
             __c_memcpy(raw.offset(base + 1), px.offset(y * w * 3), w * 3)
             y = y + 1
-        var bound = raw_n + raw_n / 1000 + 64
-        var z: ptr[uint8] = alloc(bound)
-        var zlen: ptr[int] = alloc(1)
-        zlen[0] = bound
-        __c_compress2(z, zlen, raw, raw_n, 6)
+        var z: ptr[uint8] = alloc(__compressed_room(raw_n))
+        var zlen = __compressed(z, raw, raw_n)
         var out = __pbuf_new()
         # signature
         var sig = [137, 80, 78, 71, 13, 10, 26, 10]
@@ -10880,12 +10900,11 @@ def __png_encode_slow(px: ptr[uint8], w: int, h: int) -> ptr[int]:
         __pbuf_byte(ihdr, 0)
         __png_chunk_slow(out, "IHDR", ihdr)
         # IDAT
-        __png_chunk_data_slow(out, "IDAT", z, zlen[0])
+        __png_chunk_data_slow(out, "IDAT", z, zlen)
         # IEND
         __png_chunk_slow(out, "IEND", __pbuf_new())
         raw.free()
         z.free()
-        zlen.free()
         return out
 
 def __pbuf_byte(b: ptr[int], x: int):

@@ -138,6 +138,15 @@ of a function of `process.pat` that knows none of them: `pat_proc_start` alone
 for `pipes = false`, else `pat_proc_open` and `pat_proc_start_piped`, which
 `platform.c` has too.
 
+zlib (`runtime/vendor/zlib`: `ZLIB`, `zlib_sources` in
+`src/codegen/freestanding.rs`) is no section: it asks nothing of the system
+besides `malloc` and `free`. A target with files compiles it, unmodified, for
+a program whose library code calls one of its functions, `compress2` or
+`crc32`, which std.plot does; in any other program its names are free.
+`freestanding/fcntl.h` and `freestanding/sys/types.h` are the two headers it
+includes and uses nothing of. std.plot writes its files with
+`pat_fs_fopen` and `pat_stream_write`, as std.fs does.
+
 The system's side is a pat module (spec/tooling.md, "The platform module").
 `src/codegen/platform.rs` checks its functions against `sections.txt`,
 before the names are linked, and adds to it an `export def pat_sys_NAME`

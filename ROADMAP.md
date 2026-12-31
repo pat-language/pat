@@ -621,7 +621,8 @@ v0.1.0 and v0.3.0:
     platform module written in pat (`--platform`): arguments, standard
     input, files, std.fs, a clock, generators, tasks, async, std.sync, and
     processes with `start_process(..., pipes = false)`, files given as a
-    child's streams, `wait()` and `poll()` (spec/tooling.md).
+    child's streams, `wait()` and `poll()`, and std.plot's files
+    (spec/tooling.md).
   - *Effects*: `@no_alloc` and `@no_panic` on a function are checked
     through everything it reaches, overflow and bounds included; the error
     shows the way to what it refuses (spec/effects.md). `-> Never` is the

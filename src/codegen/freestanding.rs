@@ -321,6 +321,15 @@ fn section_sources(target: &Freestanding) -> Vec<PathBuf> {
     v
 }
 
+/// The C library functions the stdlib calls that zlib gives.
+const ZLIB: &[&str] = &["compress2", "crc32"];
+
+/// zlib's sources (runtime/vendor/zlib) that those stand on.
+fn zlib_sources() -> Vec<PathBuf> {
+    let dir = super::pat_home().join("runtime/vendor/zlib");
+    ["adler32.c", "compress.c", "crc32.c", "deflate.c", "trees.c", "zutil.c"].iter().map(|f| dir.join(f)).collect()
+}
+
 /// The objects of `sources` for the target: (the archive member's name, the
 /// object), each compiled once per source and flags.
 fn objects(sources: Vec<PathBuf>, cc: &str, flags: &[String], dir: &Path) -> Result<Vec<(String, Vec<u8>)>, String> {
@@ -331,6 +340,7 @@ fn objects(sources: Vec<PathBuf>, cc: &str, flags: &[String], dir: &Path) -> Res
     // reads the quoted ones itself)
     let mut key = args.clone();
     let mut names: Vec<PathBuf> = std::fs::read_dir(&headers).map_err(|e| format!("cannot read {}: {}", headers.display(), e))?.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "h")).collect();
+    names.push(headers.join("sys/types.h"));
     names.sort();
     for h in names {
         key.push(std::fs::read_to_string(&h).map_err(|e| format!("cannot read {}: {}", h.display(), e))?);
@@ -420,7 +430,7 @@ fn build_in(mir: &crate::mir::MirModule, out: &Path, target: &Freestanding, arch
     }
     let mut exports: Vec<(&crate::mir::MirFunc, Span)> = Vec::new();
     // the runtime's own names
-    let runtime_defines = there.clone();
+    let mut runtime_defines = there.clone();
     if target.platform {
         // its functions run before the runtime has its tables
         there.retain(|f| lir::effects::works_early(f) || program_symbols().any(|p| p == f));
@@ -450,6 +460,16 @@ fn build_in(mir: &crate::mir::MirModule, out: &Path, target: &Freestanding, arch
     let lowered = super::llvmir::lower_module_ll(mir);
     lir::record_sites(false);
     let mut lm = lowered?;
+    // zlib, for a program that the stdlib takes there; in any other, its
+    // names are the program's own
+    if target.sections.contains(&"files") && lm.externs.iter().any(|(f, _)| ZLIB.contains(&f.as_str()) && !own_externs.contains(f.as_str())) {
+        for (name, bytes) in objects(zlib_sources(), cc, &flags, dir)? {
+            let (defined, undefined) = symbols(&name, &bytes)?;
+            there.extend(defined.iter().cloned());
+            runtime_defines.extend(defined.iter().cloned());
+            unused.push((name, bytes, defined, undefined));
+        }
+    }
     let entries = ["pat_main", "pat_init", "pat_top"];
     if target.platform {
         super::static_top(mir)?;

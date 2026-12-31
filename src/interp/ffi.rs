@@ -154,6 +154,28 @@ extern "C" fn stand_in_fdopen(fd: i64, mode: *const c_char) -> *mut c_void {
     unsafe { fdopen(fd as c_int, mode) }
 }
 
+/// The stream, or minus the errno.
+#[cfg(unix)]
+extern "C" fn stand_in_fs_fopen(path: *const c_char, _n: i64, mode: *const c_char) -> i64 {
+    let f = stand_in_fopen(path, mode);
+    if f.is_null() { -last_errno() } else { f as i64 }
+}
+
+/// 0, or the errno.
+#[cfg(unix)]
+extern "C" fn stand_in_stream_write(f: *mut c_void, p: *const u8, n: i64) -> i64 {
+    extern "C" {
+        fn fwrite(p: *const u8, size: usize, n: usize, f: *mut c_void) -> usize;
+    }
+    if unsafe { fwrite(p, 1, n as usize, f) } == n as usize { 0 } else { last_errno() }
+}
+
+/// The errno of the call that just failed.
+#[cfg(unix)]
+fn last_errno() -> i64 {
+    std::io::Error::last_os_error().raw_os_error().map_or(5, i64::from)
+}
+
 #[cfg(unix)]
 extern "C" fn stand_in_stream_number(f: *mut c_void) -> i64 {
     extern "C" {
@@ -171,6 +193,8 @@ fn runtime_stand_in(sym: &str) -> usize {
         "pat_files_settle" => stand_in_files_settle as usize,
         "pat_fclose" => stand_in_fclose as usize,
         "pat_fopen" => stand_in_fopen as usize,
+        "pat_fs_fopen" => stand_in_fs_fopen as usize,
+        "pat_stream_write" => stand_in_stream_write as usize,
         "pat_fdopen" => stand_in_fdopen as usize,
         "pat_stream_number" => stand_in_stream_number as usize,
         _ => 0,

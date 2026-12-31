@@ -1568,6 +1568,10 @@ fn main_of(imports: &str, body: &str) -> String {
     format!("\"\"\"One.\"\"\"\n\n{}\n\ndef main():\n    \"\"\"Run.\"\"\"\n{}", imports, body)
 }
 
+/// The files of runtime/vendor/zlib in the library of a program that draws a
+/// figure, and in no other.
+const ZLIB: &[&str] = &["adler32", "compress", "crc32", "deflate", "trees", "zutil"];
+
 /// The functions that programs leave undefined for each section of
 /// sections.txt, by their linker names; `files` reads with `stdin`'s, tasks
 /// have the clock, stacks, and `write` for what they print, `pipes` starts
@@ -1638,6 +1642,9 @@ fn the_edios_library_needs_the_sections_it_uses() {
         for s in ["pool", "executor", "green"] {
             assert_eq!(holds(s), tasks, "{} for {:?}", s, used);
         }
+        for s in ZLIB {
+            assert!(!holds(s), "{} for {:?}", s, used);
+        }
     }
 }
 
@@ -1681,6 +1688,9 @@ fn what_edios_lacks_is_refused_by_its_name() {
         ("from std.process import env_var", "print(env_var(\"HOME\"))", "std.process (`env_var`)"),
         ("from std.process import read_fd", "print(read_fd(0, 10))", "std.process (`read_fd`)"),
         ("from std.net import listen", "print(listen(\"a\", 3).is_ok())", "std.net (`listen`)"),
+        ("from std.gzip import gz_open", "print(gz_open(\"x\", \"r\").is_ok())", "std.gzip (`gz_open`)"),
+        ("from std.gzip import gzip", "print(gzip([uint8(1)]))", "std.gzip (`gzip`)"),
+        ("from std.gzip import gunzip", "print(gunzip([uint8(1)]).is_ok())", "std.gzip (`gunzip`)"),
     ] {
         let e = refused("aarch64-edios", imports, line);
         let e = e.rsplit("/").next().unwrap();
@@ -1767,6 +1777,7 @@ fn built_for_the_host(dir: &Path, src: &str, more: &[&str], flags: &[&str]) -> P
     }
     let c = root().join("runtime/c");
     let mut sources: Vec<PathBuf> = ["core.c", "math.c", "erfinv.c", "context.c", "generator.c", "pool.c", "executor.c", "green.c"].iter().map(|f| c.join(f)).collect();
+    sources.extend(ZLIB.iter().map(|f| root().join(format!("runtime/vendor/zlib/{}.c", f))));
     sources.extend(more.iter().map(|f| root().join("tests/data").join(f)));
     sources.extend(std::fs::read_dir(c.join("freestanding")).unwrap().map(|e| e.unwrap().path()).filter(|p| p.extension().is_some_and(|x| x == "c")));
     let mut dirs = vec![root().join("runtime/vendor/core-math/src")];
@@ -2460,6 +2471,112 @@ fn a_name_of_edios_holds_no_nul() {
     let o = Command::new(env!("CARGO_BIN_EXE_pat")).args(["run", "--interp"]).arg(dir.0.join("p.pat")).current_dir(&here).output().unwrap();
     assert_eq!(got.0, String::from_utf8_lossy(&o.stdout), "{}", String::from_utf8_lossy(&o.stderr));
     assert!(got.0.contains("file name contained an unexpected NUL byte"));
+}
+
+/// A figure's files (tests/data/freestanding_figure.pat) have the bytes that
+/// the host's have, svg, png and pdf, whatever a write moves; one that cannot
+/// be made or written whole is the same error as there (no such directory, a
+/// directory of that name, a file that grows past a limit), and so is a full
+/// disk; no memory for zlib is the end of the program. The library holds
+/// zlib, whose names a linker finds in it, and asks for no function besides
+/// those of files and tasks. The address sanitizer finds nothing.
+#[test]
+fn a_figure_of_edios_has_the_files_of_the_hosts() {
+    let dir = Dir::new("edios_figure");
+    let here = dir.0.join("here");
+    let file = root().join("tests/data/freestanding_figure.pat");
+    let (edios, host) = std::thread::scope(|s| {
+        let host = s.spawn(|| on_the_host(&dir.0, &file));
+        let flags = sanitized(&dir.0).unwrap_or_default();
+        (built_for_the_host(&dir.0, &std::fs::read_to_string(&file).unwrap(), &[], flags), host.join().unwrap())
+    });
+
+    let bytes = std::fs::read(dir.0.join("p.a")).unwrap();
+    let (members, _) = read_archive(&bytes);
+    let (mut defined, mut undefined) = (BTreeSet::new(), BTreeSet::new());
+    for (name, o) in &members {
+        let (d, u) = read_object(name, o, object::Architecture::Aarch64);
+        defined.extend(d);
+        undefined.extend(u);
+    }
+    for s in ZLIB {
+        assert!(members.iter().any(|(m, _)| *m == format!("{}.o", s)), "no {}", s);
+    }
+    let given = sections();
+    let mut want = listed("program.txt");
+    want.extend(["args", "files", "tasks"].iter().flat_map(|s| given[*s].clone()));
+    assert_eq!(undefined.difference(&defined).cloned().collect::<BTreeSet<_>>(), want);
+
+    // the answer, and each file that is there after it
+    let names = ["a.svg", "a.png", "a.pdf", "no/a.svg", "no/a.png", "no/a.pdf", "d.svg", "d.png", "d.pdf"];
+    let draw = |bin: &Path, names: &[&str], limit: &str, settings: &[(&str, &str)]| {
+        let _ = std::fs::remove_dir_all(&here);
+        for d in ["d.svg", "d.png", "d.pdf"] {
+            std::fs::create_dir_all(here.join(d)).unwrap();
+        }
+        let mut c = Command::new("sh");
+        c.args(["-c", &format!("trap '' XFSZ; ulimit -f {}; exec \"$0\" \"$@\"", limit)]).arg(bin).args(names).current_dir(&here);
+        let said = answer(c.env("ASAN_OPTIONS", "detect_leaks=0").envs(settings.iter().copied()), b"");
+        (said, ["a.svg", "a.png", "a.pdf"].map(|f| std::fs::read(here.join(f)).unwrap_or_default()))
+    };
+    let same = |got: &((String, String, Option<i32>), [Vec<u8>; 3]), want: &((String, String, Option<i32>), [Vec<u8>; 3]), what: &str| {
+        assert_eq!(got.0, want.0, "{}", what);
+        for (i, f) in ["svg", "png", "pdf"].iter().enumerate() {
+            assert!(got.1[i] == want.1[i], "{}: the {} has other bytes, {} and {}", what, f, got.1[i].len(), want.1[i].len());
+        }
+    };
+    let whole = draw(&host, &names, "unlimited", &[]);
+    let no = "No such file or directory (os error 2)";
+    let is = "Is a directory (os error 21)";
+    let said = format!("written\nwritten\nwritten\nopen no/a.svg: {no}\nstd.plot: cannot open no/a.png for writing\nstd.plot: cannot open no/a.pdf for writing\nopen d.svg: {is}\nstd.plot: cannot open d.png for writing\nstd.plot: cannot open d.pdf for writing\n");
+    assert_eq!(whole.0, (said, String::new(), Some(0)));
+    assert!(whole.1[0].starts_with(b"<svg") && whole.1[1].starts_with(b"\x89PNG") && whole.1[2].starts_with(b"%PDF") && whole.1.iter().all(|f| f.len() > 4096));
+    for most in ["1000000", "77"] {
+        same(&draw(&edios, &names, "unlimited", &[("WRITE_MOST", most)]), &whole, &format!("{} a write", most));
+    }
+
+    // (blocks of 512 bytes: each file is longer)
+    let cut = "File too large (os error 27)";
+    let said = format!("write: {cut}\nstd.plot: cannot write a.png\nstd.plot: cannot write a.pdf\n");
+    for (bin, what) in [(&host, "the host"), (&edios, "edios")] {
+        assert_eq!(draw(bin, &names[..3], "4", &[]).0, (said.clone(), String::new(), Some(0)), "{} past the limit", what);
+    }
+    for (at, (name, says)) in names.iter().zip(["write: No space left on device (os error 28)", "std.plot: cannot write a.png", "std.plot: cannot write a.pdf"]).enumerate() {
+        let got = draw(&edios, &[name], "unlimited", &[("DISK", "4500")]);
+        assert_eq!((got.0, got.1[at].len()), ((format!("{}\n", says), String::new(), Some(0)), 4500), "{} on a full disk", name);
+    }
+
+    // the least memory a picture is drawn with; with less, down to where
+    // zlib's own is refused, the program ends, or the file has no page
+    let with = |memory: usize| draw(&edios, &["a.png"], "unlimited", &[("MEMORY", &memory.to_string())]);
+    let (mut few, mut enough) = (0, 1 << 26);
+    while enough - few > 1000 {
+        let half = (few + enough) / 2;
+        if with(half).0 .0 == "written\n" { enough = half } else { few = half }
+    }
+    assert!(with(enough).1[1] == whole.1[1]);
+    for less in [1000, 20_000, 60_000, 120_000, 180_000, 240_000, 300_000, 360_000] {
+        let (out, err, code) = with(enough - less).0;
+        let ends = code == Some(1) && out.is_empty() && err.contains("out of memory");
+        assert!(ends || (code == Some(0) && less < 5000 && out == "std.plot: cannot open a.png for writing\n"), "{} less: {:?} {} {}", less, code, out, err);
+    }
+}
+
+/// zlib's names are a program's own where it draws no figure: one it
+/// exports, one of the C it is linked with.
+#[test]
+fn zlibs_names_are_a_programs_own() {
+    let dir = Dir::new("zlib_names");
+    let (file, lib) = (dir.0.join("z.pat"), dir.0.join("z.a"));
+    let own = "extern \"C\":\n    fn compress2(n: int) -> int\n\nexport def crc32(n: int) -> int:\n    \"\"\"Mine.\n\n    n: a.\n    returns: b.\n    \"\"\"\n    return n + 1\n";
+    std::fs::write(&file, main_of(own, "unsafe:\n    print(compress2(crc32(1)))\nprint(write_file(\"f\", \"x\"))")).unwrap();
+    patc("aarch64-edios", &file, &lib, &[]).unwrap();
+    let bytes = std::fs::read(&lib).unwrap();
+    let (members, index) = read_archive(&bytes);
+    assert!(!members.iter().any(|(m, _)| ZLIB.iter().any(|z| *m == format!("{}.o", z))));
+    assert!(index.contains(&("crc32".to_string(), "prog.o".to_string())));
+    let (_, undefined) = read_object("prog.o", members.iter().find(|(m, _)| m == "prog.o").unwrap().1, object::Architecture::Aarch64);
+    assert!(undefined.contains("compress2"));
 }
 
 /// The platform module: each function has its signature, all are there,
