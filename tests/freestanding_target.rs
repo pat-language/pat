@@ -1636,6 +1636,8 @@ fn the_edios_library_needs_the_sections_it_uses() {
     programs.push((USES.iter().map(|(n, _, _)| *n).collect(), main_of(&all_imports, &all_lines)));
     programs.push((vec![], PROGRAM.to_string()));
     programs.push((vec!["pipes", "tasks"], main_of("from std.process import run_process", "print(run_process([\"a\"], input = \"x\").is_ok())")));
+    // (it may write what it gets to a file)
+    programs.push((vec!["files", "net"], main_that_throws("from std.http import http_get", "print(block_on(http_get(\"http://a\")))")));
     for (used, src) in programs {
         let (file, lib) = (dir.0.join("s.pat"), dir.0.join("s.a"));
         std::fs::write(&file, &src).unwrap();
@@ -1661,6 +1663,7 @@ fn the_edios_library_needs_the_sections_it_uses() {
         }
         assert_eq!(holds("pages"), used.contains(&"files") || used.contains(&"pipes"), "{:?}", used);
         assert_eq!(holds("communicate"), src.contains("run_process"), "{:?}", used);
+        assert_eq!(holds("http"), src.contains("std.http"), "{:?}", used);
         for s in ["generator", "context", "setjmp"] {
             assert_eq!(holds(s), used.contains(&"stacks") || tasks, "{} for {:?}", s, used);
         }
@@ -1727,8 +1730,7 @@ fn what_edios_lacks_is_refused_by_its_name() {
     for (imports, line, what) in [
         ("from std.net import connect_unix", "block_on(connect_unix(\"a\"))", "`connect_unix`"),
         ("from std.net import tls_connect", "block_on(tls_connect(\"a\", 1))", "std.net (`tls_connect`)"),
-        ("from std.http import http_get", "print(block_on(http_get(\"a\")))", "`http_get`"),
-        ("from std.http import http_request", "print(block_on(http_request(\"GET\", \"a\")).status)", "`http_request`"),
+        ("from std.net import connect, tls_upgrade", "block_on(tls_upgrade(block_on(connect(\"a\", 1)), \"a\"))", "std.net (`tls_upgrade`)"),
     ] {
         std::fs::write(&file, main_that_throws(imports, line)).unwrap();
         let e = patc("aarch64-edios", &file, &lib, &[]).unwrap_err();
@@ -1737,8 +1739,16 @@ fn what_edios_lacks_is_refused_by_its_name() {
     let uid = CONNECTS.replace("return await c.read(10)", "return str(c.peer_uid().unwrap())");
     let e = refused("aarch64-edios", &uid, "print(block_on(asks()))");
     assert!(e.contains("r.pat:14:") && e.contains("error: the aarch64-edios target does not support std.net"), "{}", e);
-    let e = patc("aarch64-edios", &root().join("examples/async_tasks.pat"), &lib, &[]).unwrap_err();
-    assert!(e.lines().count() == 1 && e.ends_with("error: the aarch64-edios target does not support `http_get`"), "{}", e);
+    // std.http is there, and with it std.net's TLS stays refused
+    patc("aarch64-edios", &root().join("examples/async_tasks.pat"), &lib, &[]).unwrap();
+    std::fs::remove_file(&lib).unwrap();
+    std::fs::write(&file, main_that_throws("from std.http import http_get\nfrom std.net import tls_connect", "print(block_on(http_get(\"https://a\")))\nblock_on(tls_connect(\"a\", 1))")).unwrap();
+    let e = patc("aarch64-edios", &file, &lib, &[]).unwrap_err();
+    assert!(e.contains("r.pat:12:") && e.lines().count() == 1 && e.ends_with("std.net (`tls_connect`)"), "{}", e);
+    // called, then handed on as a value
+    std::fs::write(&file, main_that_throws("from std.net import tls_connect", "block_on(tls_connect(\"a\", 1))\nvar f = tls_connect")).unwrap();
+    let e = patc("aarch64-edios", &file, &lib, &[]).unwrap_err();
+    assert!(e.lines().count() == 2 && e.lines().all(|l| l.ends_with("std.net (`tls_connect`)")), "{}", e);
     // tasks, async and std.sync are the systems'
     let work = "from std.sync import Arc\n\ndef work(n: int) -> int:\n    \"\"\"Work.\n\n    n: a.\n    returns: b.\n    \"\"\"\n    return n\n\nasync def later(n: int) -> int:\n    \"\"\"Work.\n\n    n: a.\n    returns: b.\n    \"\"\"\n    return n\n";
     for (line, what) in [
@@ -1757,6 +1767,9 @@ fn what_edios_lacks_is_refused_by_its_name() {
             let e = refused(target, imports, body);
             assert!(e.contains(": it has no operating system"), "{}: {}", body, e);
         }
+        std::fs::write(&file, main_that_throws("from std.http import http_get", "print(block_on(http_get(\"a\")))")).unwrap();
+        let e = patc(target, &file, &lib, &[]).unwrap_err();
+        assert!(e.lines().count() == 1 && e.contains("r.pat:10:") && e.ends_with(": it has no operating system"), "{}", e);
     }
 }
 
@@ -3005,8 +3018,9 @@ fn the_sockets_names_are_a_programs_own() {
     let (file, lib) = (dir.0.join("n.pat"), dir.0.join("n.a"));
     let own: String = ["accept", "send", "recv"].iter().map(|n| format!("export def {}(n: int) -> int:\n    \"\"\"Mine.\n\n    n: a.\n    returns: b.\n    \"\"\"\n    return n + 1\n\n", n)).collect();
     let own = format!("extern \"C\":\n    fn close(n: int32) -> int32\n\n{}", own);
-    for (imports, body, net) in [(own.clone(), "", false), (format!("{}\n{}", CONNECTS, own), "print(block_on(asks()))\n", true)] {
-        std::fs::write(&file, main_of(&imports, &format!("{}unsafe:\n    print(accept(send(recv(1))), close(int32(3)))", body))).unwrap();
+    let get = format!("from std.http import http_get\n\n{}", own);
+    for (imports, body, net) in [(own.clone(), "", false), (format!("{}\n{}", CONNECTS, own), "print(block_on(asks()))\n", true), (get, "print(block_on(http_get(\"http://a\")))\n", true)] {
+        std::fs::write(&file, main_that_throws(&imports, &format!("{}unsafe:\n    print(accept(send(recv(1))), close(int32(3)))", body))).unwrap();
         patc("aarch64-edios", &file, &lib, &[]).unwrap();
         let bytes = std::fs::read(&lib).unwrap();
         let (members, index) = read_archive(&bytes);
@@ -3016,7 +3030,100 @@ fn the_sockets_names_are_a_programs_own() {
         }
         let (_, undefined) = read_object("prog.o", members.iter().find(|(m, _)| m == "prog.o").unwrap().1, object::Architecture::Aarch64);
         assert!(undefined.contains("close"));
-        assert_eq!(["pat_net_close", "pat_net_accept", "pat_net_send", "pat_net_recv"].iter().all(|n| undefined.contains(*n)), net);
+        assert_eq!(undefined.contains("pat_net_close"), net);
+        assert_eq!(["pat_net_accept", "pat_net_send", "pat_net_recv"].iter().all(|n| undefined.contains(*n)), body.contains("asks"));
         assert_eq!(undefined.iter().any(|n| n.starts_with("pat_net_") || n.starts_with("pat_sock_")), net);
+    }
+}
+
+/// std.http gives what it gives on the host, in the interpreter and compiled
+/// (tests/data/freestanding_http.pat, a client and its server): the methods,
+/// the ways a body ends, redirects, errors, limits of time, downloads to a
+/// file, forty requests side by side, tasks; however few bytes a call moves.
+/// Each number is closed once. The address sanitizer finds nothing.
+#[test]
+fn the_http_client_of_edios_answers_as_the_hosts() {
+    let dir = Dir::new("edios_http");
+    let file = root().join("tests/data/freestanding_http.pat");
+    let src = std::fs::read_to_string(&file).unwrap();
+    let edios = for_the_host(&dir.0, &src);
+    let here = dir.0.join("here");
+    let runs = |bin: &Path, args: &[&str], settings: &[(&str, &str)]| {
+        let _ = std::fs::remove_dir_all(&here);
+        std::fs::create_dir_all(&here).unwrap();
+        answer(Command::new("perl").args(["-e", "alarm 100; exec @ARGV"]).arg(bin).args(args).current_dir(&here).env("PAT_THREADS", "8").env("CLOCK", "real").env("ASAN_OPTIONS", "detect_leaks=0").envs(settings.iter().copied()), b"")
+    };
+    let want = runs(&on_the_host(&dir.0, &dir.0.join("p.pat")), &[], &[]);
+    assert_eq!((want.1.as_str(), want.2), ("", Some(0)), "{}", want.0);
+    for part in ["get: héllo!\n", "/chunked 200 100000 true\n", "again: 201 Some(POST) kept\n", "late: read: timed out\n", "nobody reads: write: timed out\n", "/long 200 0 true\n", "[40, 10, 10, 10, 10]\n", "[15, 15] [10, 10, 10]\n"] {
+        assert!(want.0.contains(part), "{}: {}", part, want.0);
+    }
+    for args in [&["run", file.to_str().unwrap()][..], &["run", "--interp", file.to_str().unwrap()]] {
+        assert_eq!(runs(Path::new(env!("CARGO_BIN_EXE_pat")), args, &[]), want, "{:?}", args);
+    }
+    let every: &[&[(&str, &str)]] = &[
+        &[],
+        &[("READ_MOST", "100"), ("WRITE_MOST", "77")],
+        &[("CONNECT_LOOKS", "20"), ("READ_MOST", "4095")],
+        &[("ACCEPT_FAILS_AT", "3")],
+        &[("READ_FAILS_AT", "9"), ("READ_FAILS", "11")],
+        &[("READ_FAILS_AT", "9"), ("READ_FAILS", "4")],
+        &[("READY_FAILS_AT", "9"), ("READY_FAILS", "4")],
+    ];
+    for settings in every {
+        assert_eq!(runs(&edios, &[], settings), want, "{:?}", settings);
+    }
+    let (out, trace, code) = runs(&edios, &[], &[("TRACE", "1")]);
+    assert_eq!((out, code), (want.0.clone(), Some(0)));
+    let files = calls_of(&trace, "open").iter().filter(|n| **n >= 0).count();
+    let given: usize = ["connect", "listen", "accept"].iter().map(|c| calls_of(&trace, c).iter().filter(|n| **n >= 0).count()).sum();
+    assert_eq!(calls_of(&trace, "close").iter().filter(|n| **n == 0).count(), given + files);
+    assert!(given > 200 && files > 5, "{} {}", given, files);
+    let checked = Dir::new("edios_http_asan");
+    let Some(flags) = sanitized(&checked.0) else { return };
+    let edios = built_for_the_host(&checked.0, &src, &[], flags);
+    for settings in [every[0], every[1]] {
+        let (out, err, code) = runs(&edios, &[], settings);
+        assert!((&out, code) == (&want.0, Some(0)) && !err.contains("ERROR"), "{:?}, with the sanitizer: {}{}", settings, out, err);
+    }
+}
+
+/// An https:// URL is an IoError that says why, before anything is connected,
+/// the program's own and a redirect's; and an error of the system is that of
+/// the request, a connection that is not made in time among them.
+#[test]
+fn what_an_http_client_of_edios_cannot_do_is_told() {
+    let dir = Dir::new("edios_http_errors");
+    let parts = "from std.fs import exists\nfrom std.http import http_get, http_request\nfrom std.net import listen\n\n\
+        async def sends_on(l: Listener) -> str throws IoError:\n    \"\"\"Answer one request with a redirect.\n\n    l: a listener.\n    returns: nothing.\n    throws IoError: a socket failed.\n    \"\"\"\n    \
+        c = await l.accept()\n    await c.read(1000)\n    await c.write(\"HTTP/1.1 302 Found\\r\\nLocation: HTTPS://localhost/b\\r\\n\\r\\n\")\n    return \"\"\n\n\
+        async def says(url: str, most: int = 5, wait: float = 5.0) -> str throws IoError:\n    \"\"\"Ask.\n\n    url: whom.\n    most: how many redirects.\n    wait: how long.\n    returns: the error.\n    throws IoError: never.\n    \"\"\"\n    \
+        try:\n        r = await http_request(\"GET\", url, to_file = \"out\", max_redirects = most, timeout = wait)\n        return f\"{r}\"\n    except IoError as e:\n        return e.message()\n\n\
+        async def both(l: Listener, most: int) -> str throws IoError:\n    \"\"\"The client beside the server.\n\n    l: a listener.\n    most: how many redirects.\n    returns: what the client says.\n    throws IoError: a socket failed.\n    \"\"\"\n    \
+        return \"\".join(await gather([says(f\"http://127.0.0.1:{l.port()}/\", most), sends_on(l)]))\n";
+    let body = "for url in [\"https://example.org/a\", \"https://127.0.0.1:1\", \"https://no..name:8443/\", \"https://a:b\"]:\n    print(block_on(says(url)))\ntry:\n    block_on(http_get(\"https://example.org\"))\nexcept IoError as e:\n    print(e)\nprint(exists(\"out\"))\nl = listen(\"127.0.0.1\", 0)?\nprint(block_on(both(l, 5)), exists(\"out\"))\nprint(block_on(both(l, 0)))";
+    let bin = for_the_host(&dir.0, &main_that_throws(parts, body));
+    let here = dir.0.join("here");
+    std::fs::create_dir_all(&here).unwrap();
+    let run = |settings: &[(&str, &str)]| answer(Command::new("perl").args(["-e", "alarm 60; exec @ARGV"]).arg(&bin).current_dir(&here).env("CLOCK", "real").env("TRACE", "1").envs(settings.iter().copied()), b"");
+    let (out, trace, code) = run(&[]);
+    let want = "tls example.org:443: this target has no TLS\ntls 127.0.0.1:1: this target has no TLS\ntls no..name:8443: this target has no TLS\nhttp: bad port in URL: https://a:b\nIoError(\"tls example.org:443: this target has no TLS\")\nfalse\ntls localhost:443: this target has no TLS false\nHttpResponse(302 Found)\n";
+    assert_eq!((out.as_str(), code), (want, Some(0)), "{}", trace);
+    // the two requests to its own listener, and no other
+    assert_eq!(calls_of(&trace, "connect").len(), 2, "{}", trace);
+
+    let body = "l = listen(\"127.0.0.1\", 0)?\nprint(block_on(says(f\"http://127.0.0.1:{l.port()}/\", wait = 0.05)).replace(str(l.port()), \"PORT\"))";
+    let bin = for_the_host(&dir.0, &main_that_throws(parts, body));
+    let run = |settings: &[(&str, &str)]| answer(Command::new("perl").args(["-e", "alarm 60; exec @ARGV"]).arg(&bin).current_dir(&here).env("CLOCK", "real").env("TRACE", "1").envs(settings.iter().copied()), b"");
+    for (settings, text) in [
+        (&[][..], "read: timed out"),
+        (&[("CONNECT_LOOKS", "1000000")], "connect 127.0.0.1:PORT: Connection timed out (os error 110)"),
+        (&[("MAKING_FAILS", "113")], "connect 127.0.0.1:PORT: No route to host (os error 113)"),
+        (&[("CONNECT_FAILS", "24"), ("CONNECT_FAILS_AT", "1")], "connect 127.0.0.1:PORT: Too many open files (os error 24)"),
+        (&[("WRITE_FAILS", "104"), ("WRITE_FAILS_AT", "1")], "write: Connection reset by peer (os error 104)"),
+    ] {
+        let (out, trace, code) = run(settings);
+        assert_eq!((out, code), (format!("{}\n", text), Some(0)), "{:?}: {}", settings, trace);
+        numbers_are_closed(&trace);
     }
 }
