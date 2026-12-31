@@ -311,6 +311,14 @@ def __tls_handshake(h: int, deadline: float) -> str:
             return "handshake timed out"
     return ""
 
+def __tls_there() -> bool:
+    """Whether the system has TLS. A target that has none answers false
+    (src/codegen/freestanding.rs), and `__c_pat_tls_last_error` says why.
+
+    returns: true.
+    """
+    return true
+
 def __tls_open(
     host: str,
     port: int,
@@ -327,12 +335,16 @@ def __tls_open(
     deadline: a perf_counter() time to give up at (negative: none).
     returns: the connection.
     throws IoError: the connection or its handshake failed, or the host
-        holds a NUL (it is refused, not looked up).
+        holds a NUL (it is refused, not looked up), or there is no TLS
+        (nothing is connected).
     """
     if __name_holds_nul(host):
         raise __nul_host_error(f"connect {host}:{port}")
     if tls and __name_holds_nul(ca_file):
         raise __nul_error(f"tls {host}:{port}: cannot read the CA file", ca_file)
+    if tls and not __tls_there():
+        unsafe:
+            raise IoError(f"tls {host}:{port}: {__tls_text(__c_pat_tls_last_error())}")
     var fd = 0
     unsafe:
         fd = __c_pat_sock_connect_for(host, port, __tls_left(deadline))

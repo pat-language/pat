@@ -20,11 +20,14 @@ int64_t pat_sys_close(int64_t file);
 #define E_IO 5
 #define E_AGAIN 11
 #define E_INVALID 22
+#define E_TIMED_OUT 110
 
 /* what pat_sock_wait gives once the time has come (net.pat's __net_error) */
 #define TIMED_OUT (-1)
 
 static int64_t g_error; /* the errno of the last call that failed */
+
+int64_t pat_net_error(void) { return g_error; }
 
 /* a call's result, -1 for an error */
 static int64_t told(int64_t result) {
@@ -50,6 +53,17 @@ static int is_there(int64_t kind, int64_t number) {
     return there != 0;
 }
 
+/* Wait until a number can be read (`write` 0) or written (1), for `seconds` at
+ * most (negative: no limit): 0 when it can, 1 when the time has come. */
+int64_t pat_sock_wait_for(int64_t number, int64_t write, double seconds) {
+    double deadline = seconds < 0 ? -1 : pat_mono_now() + seconds;
+    while (!is_there(write ? GT_WRITE : GT_READ, number)) {
+        if (deadline >= 0 && pat_mono_now() >= deadline) return 1;
+        aio_wait_number(number, write != 0, deadline);
+    }
+    return 0;
+}
+
 /* ----- a connection made, a listener ----- */
 
 /* The number of a connection to host:port, made, or of a listener there; or
@@ -62,6 +76,18 @@ int64_t pat_sock_open(const char *host, int64_t port, int64_t listener) {
     if (number < 0) return number;
     aio_wait_number(number, 1, -1);
     int64_t r = pat_sys_addresses(number, ends);
+    if (r >= 0) return number;
+    pat_sys_close(number);
+    return r;
+}
+
+/* The same for a connection that has `seconds` to be made (negative: no
+ * limit), the search for its host among them. */
+int64_t pat_sock_connect_for(const char *host, int64_t port, double seconds) {
+    if (port < 0 || port > 65535) return -E_INVALID;
+    int64_t number = pat_sys_connect(host, (int64_t)strlen(host), port), ends[4];
+    if (number < 0) return number;
+    int64_t r = pat_sock_wait_for(number, 1, seconds) ? -E_TIMED_OUT : pat_sys_addresses(number, ends);
     if (r >= 0) return number;
     pat_sys_close(number);
     return r;

@@ -299,7 +299,7 @@ fn sources() -> Vec<PathBuf> {
 
 /// The sources of the target's sections, and those they stand on or that
 /// stand on them: streams.c and pages.c, which several share, `run_process`,
-/// the generators, whose stacks are a section, and tasks.
+/// std.http, the generators, whose stacks are a section, and tasks.
 fn section_sources(target: &Freestanding) -> Vec<PathBuf> {
     let dir = super::pat_home().join("runtime/c");
     let mut v: Vec<PathBuf> = target.sections.iter().map(|s| dir.join(format!("freestanding/{}.c", s))).collect();
@@ -311,6 +311,9 @@ fn section_sources(target: &Freestanding) -> Vec<PathBuf> {
     }
     if target.sections.contains(&"pipes") && target.sections.contains(&"tasks") {
         v.push(dir.join("freestanding/communicate.c"));
+    }
+    if target.sections.contains(&"net") {
+        v.push(dir.join("freestanding/http.c"));
     }
     if target.sections.contains(&"stacks") {
         v.extend(["generator.c", "context.c", "freestanding/setjmp.c"].map(|f| dir.join(f)));
@@ -330,17 +333,30 @@ fn zlib_sources() -> Vec<PathBuf> {
     ["adler32.c", "compress.c", "crc32.c", "deflate.c", "trees.c", "zutil.c"].iter().map(|f| dir.join(f)).collect()
 }
 
-/// The C library's functions that std.net calls. The section `net` has them
-/// as `pat_net_close`, `pat_net_send`...: the plain names, which a program
-/// may give functions of its own, are not the runtime's.
+/// The C library's functions that std.net and std.http call. The section
+/// `net` has them as `pat_net_close`, `pat_net_send`...: the plain names,
+/// which a program may give functions of its own, are not the runtime's.
 const NET: &[&str] = &["accept", "close", "getsockname", "recv", "send", "strerror"];
 
-/// std.net's calls of those, by the section's names.
+/// The library files that call them.
+const NET_FILES: &[&str] = &["runtime/std/net.pat", "runtime/std/tls.pat", "runtime/std/http.pat"];
+
+/// std.net's TLS, by the functions a program calls it by. The section `net`
+/// has no TLS: std.http, which opens its connections by the same file
+/// (runtime/std/tls.pat), is told so when it comes to an https:// URL.
+const TLS: &[&str] = &["tls_connect", "tls_upgrade", "tls_listen"];
+
+/// std.net's and std.http's calls of NET's functions, by the section's names,
+/// and tls.pat's question whether there is TLS, which http.c answers.
 fn name_net(m: &mut lir::Module, own_externs: &HashSet<&str>) {
     let (mut taken, mut left) = (HashSet::new(), HashSet::new());
+    let there = m.funcs.iter().find(|f| f.name == "__tls_there").map(|f| f.sig.clone());
     for f in &mut m.funcs {
-        let net = library_index_of_file(f.place.file).is_some_and(|i| RUNTIME_LIBRARY[i].0 == "runtime/std/net.pat");
+        let net = library_index_of_file(f.place.file).is_some_and(|i| NET_FILES.contains(&RUNTIME_LIBRARY[i].0));
         let mut name = |n: &mut String| {
+            if n == "__tls_there" {
+                *n = "pat_tls_there".to_string();
+            }
             let Some(at) = NET.iter().position(|x| x == n) else { return };
             if net {
                 taken.insert(at);
@@ -355,6 +371,9 @@ fn name_net(m: &mut lir::Module, own_externs: &HashSet<&str>) {
             }
         }
         f.sites.iter_mut().for_each(|(n, _)| name(n));
+    }
+    if let Some(sig) = there {
+        m.declare("pat_tls_there", sig);
     }
     for (at, name) in NET.iter().enumerate() {
         let Some(i) = m.externs.iter().position(|(n, _)| n == name) else { continue };
@@ -645,7 +664,7 @@ fn check(m: &lir::Module, roots: &[&str], there: &HashSet<String>, target: &Free
         funcs.get(name)?.sites.iter().filter(|(c, _)| !ours(c)).find_map(|(c, _)| lacks(c, funcs, bad, ours, seen))
     }
     let bad = |name: &str| match funcs.get(name) {
-        Some(f) => library(f).is_some_and(|p| refused_modules(target).contains(&p)),
+        Some(f) => library(f).is_some_and(|p| refused_modules(target).contains(&p) || (p == "runtime/std/tls.pat" && TLS.contains(&name.trim_end_matches("$pat")))),
         None => !there.contains(name),
     };
     // every function reached from the entry points
@@ -771,6 +790,7 @@ fn feature(symbol: &str, module: Option<Option<String>>, called: Option<String>,
         (Some(m), Some(c)) => format!("{} (`{}`)", m, c),
         (Some(m), None) => m,
         (None, Some(c)) => format!("`{}`", c),
+        (None, None) if TLS.contains(&symbol.trim_end_matches("$pat")) => format!("std.net (`{}`)", symbol.trim_end_matches("$pat")),
         (None, None) if target.platform => "the values the runtime makes (strings, lists, objects)".to_string(),
         (None, None) => format!("the runtime function `{}`", symbol),
     }

@@ -9,10 +9,9 @@ Written in pat over the C functions of runtime/c/tls.c, the same module
 in the interpreter and the compiled modes."""
 
 extern "C":
-    fn __c_pat_fopen(path: str, mode: str) -> ptr[uint8]
-    fn __c_fwrite(buf: ptr[uint8], size: int, n: int, f: ptr[uint8]) -> int
-    fn __c_pat_fclose(f: ptr[uint8]) -> int32
-    fn __c_pat_errno() -> int
+    fn __c_pat_fs_fopen(path: str, n: int, mode: str) -> int
+    fn __c_pat_stream_write(f: ptr[uint8], bytes: ptr[uint8], n: int) -> int
+    fn __c_pat_stream_close(f: ptr[uint8]) -> int
 
 class HttpResponse:
     """A response (`http_request`).
@@ -431,8 +430,9 @@ class __HttpIn:
         """
         unsafe:
             if not f.is_null():
-                if __c_fwrite(self.buf.offset(self.start), 1, k, f) != k:
-                    raise __tls_os_error("http: write", __c_pat_errno())
+                var e = __c_pat_stream_write(f, self.buf.offset(self.start), k)
+                if e != 0:
+                    raise __tls_os_error("http: write", e)
             else:
                 for i in range(k):
                     out.append(self.buf[self.start + i])
@@ -577,20 +577,22 @@ def __http_exchange(
         if __name_holds_nul(to_file):
             raise __nul_error("http:", to_file)
         unsafe:
-            f = __c_pat_fopen(to_file, "wb")
-            if f.is_null():
-                raise __tls_os_error(f"http: {to_file}", __c_pat_errno())
+            var opened = __c_pat_fs_fopen(to_file, to_file.byte_len(), "wb")
+            if opened < 0:
+                raise __tls_os_error(f"http: {to_file}", -opened)
+            f = ptr_at(opened)
     try:
         __http_body(inp, method, status, fields, out, f)
     except IoError as e:
         if not f.is_null():
             unsafe:
-                __c_pat_fclose(f)
+                __c_pat_stream_close(f)
         raise e
     if not f.is_null():
         unsafe:
-            if int(__c_pat_fclose(f)) != 0:
-                raise __tls_os_error(f"http: {to_file}", __c_pat_errno())
+            var e = __c_pat_stream_close(f)
+            if e != 0:
+                raise __tls_os_error(f"http: {to_file}", e if e > 0 else -e)
     return HttpResponse(status, reason, move fields, move out, url)
 
 def __http_moved(status: int) -> bool:

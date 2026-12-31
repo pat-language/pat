@@ -119,7 +119,7 @@ back(file: int, n: int) -> int
 pipe(ends: ptr[int]) -> int
 
 # connect, listen, a Listener, a Conn. (`read`, `write`, `close` and what
-# `tasks` does are asked for too.)
+# `tasks` does are asked for too.) With `files`, http_request and http_get.
 [net]
 # Starts a connection to a host, its name or its address, and gives its number
 # at once, below 2^31, for `read`, `write`, `close` and `ready` as those that
