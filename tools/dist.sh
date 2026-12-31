@@ -25,6 +25,12 @@
 # were built against or a newer one; build on the oldest system the
 # archive is meant for (tools/dist_docker.sh builds in a Debian 11
 # container, glibc 2.31).
+#
+# Windows (x86_64-pc-windows-gnu), under a POSIX shell with the build's own
+# tools (`sh tools/dist.sh` with those of w64devkit): the archive is a .zip,
+# the binaries are .exe, the C compiler of tools/llvm_mingw.sh goes to
+# lib/llvm-mingw, and lib/pat/lib is left out (std.gpu and std.parquet are
+# not supported there yet).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 root=$(pwd)
@@ -40,6 +46,10 @@ case "$triple" in
     dylib=dylib ;;
   *) dylib=so ;;
 esac
+windows=
+exe=
+shims="gpu parquet"
+case "$triple" in *windows*) windows=1; exe=.exe; shims= ;; esac
 
 echo "dist: building $name"
 # the binaries name no path of this machine: no source tree to fall
@@ -52,27 +62,33 @@ export RUSTFLAGS="--remap-path-prefix=$HOME=~ --remap-path-prefix=$root=pat --re
 # tree's target/release, and a stale build of the tree's never ships
 build=$out/build
 cargo build --release --bins --target-dir "$build/pat"
-for shim in gpu parquet; do
+for shim in $shims; do
   (cd "runtime/$shim-shim" && cargo build --release --target-dir "$build/$shim-shim")
 done
 
 stage=$(mktemp -d "$out/stage.XXXXXX")
 trap 'rm -rf "$stage"' EXIT
 d=$stage/$name
-mkdir -p "$d/bin" "$d/lib/pat/runtime" "$d/lib/pat/lib"
+mkdir -p "$d/bin" "$d/lib/pat/runtime"
 for b in pat patc patfmt pat-lsp; do
-  cp "$build/pat/release/$b" "$d/bin/$b"
+  cp "$build/pat/release/$b$exe" "$d/bin/$b$exe"
   # debug information and local symbols out; the runtime's exported
   # symbols stay (pat's JIT resolves its calls through them)
   case "$triple" in
     *apple-darwin) strip -x "$d/bin/$b" ;;
-    *) strip --strip-debug "$d/bin/$b" ;;
+    *) strip --strip-debug "$d/bin/$b$exe" ;;
   esac
 done
 # the support files (the runtime's sources; no build products)
 tar cf - --exclude target --exclude '*.o' runtime/c runtime/vendor runtime/core runtime/std runtime/web \
   | tar xf - -C "$d/lib/pat"
-for shim in gpu parquet; do
+if [ -n "$windows" ]; then
+  # (the tree's, where it is this version's)
+  tools/llvm_mingw.sh --kept
+  cp -R target/llvm-mingw "$d/lib/llvm-mingw"
+fi
+for shim in $shims; do
+  mkdir -p "$d/lib/pat/lib"
   for ext in a "$dylib"; do
     f=$build/$shim-shim/release/libpat_${shim}_shim.$ext
     [ -f "$f" ] || { echo "dist: missing $f" >&2; exit 1; }
@@ -81,6 +97,7 @@ for shim in gpu parquet; do
 done
 # the shims' debug information is not needed to link or load them
 case "$triple" in
+  *windows*) ;;
   *apple-darwin)
     # (the archives keep theirs: strip -S on a Rust staticlib makes its
     # codegen units' shared symbols collide at the program's link)
@@ -95,5 +112,13 @@ cp README.md LICENSE-MIT LICENSE-APACHE THIRD_PARTY.md "$d/"
 commit=${PAT_BUILD_COMMIT:-$(git rev-parse HEAD 2>/dev/null || echo unknown)}
 printf 'pat %s (%s) for %s\n' "$version" "$commit" "$triple" > "$d/VERSION"
 
-tar czf "$out/$name.tar.gz" -C "$stage" "$name"
-echo "dist: $out/$name.tar.gz ($(du -h "$out/$name.tar.gz" | cut -f1))"
+archive=$out/$name.tar.gz
+if [ -n "$windows" ]; then
+  # (Windows's own tar writes a .zip)
+  archive=$out/$name.zip
+  rm -f "$archive"
+  "$SYSTEMROOT/System32/tar.exe" -a -c -f "$archive" -C "$stage" "$name"
+else
+  tar czf "$archive" -C "$stage" "$name"
+fi
+echo "dist: $archive ($(du -h "$archive" | cut -f1))"

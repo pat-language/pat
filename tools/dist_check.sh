@@ -3,7 +3,7 @@
 # directory, every mode works from there, with the source tree out of
 # reach.
 #
-#   tools/dist_check.sh <archive.tar.gz> [--hide DIR] [--gpu]
+#   tools/dist_check.sh <archive> [--hide DIR] [--gpu]
 #
 # --hide DIR  renames DIR (the source tree the archive was built from)
 #             for the duration of the checks and back at the end, so a
@@ -18,6 +18,11 @@
 # std.gpu, patfmt and pat-lsp. The build cache is a fresh directory
 # (XDG_CACHE_HOME): the C runtime compiles from the archive's sources.
 # Prints DIST CHECK PASSED or DIST CHECK FAILED.
+#
+# On Windows, under a POSIX shell (`sh tools/dist_check.sh <archive.zip>`)
+# with its tools on the PATH and no C compiler: the archive's own has to
+# serve. The archive goes to a directory whose name has a space and an
+# accent. std.gpu and std.parquet are refused there by their name.
 # (not -e: a build or a run that fails is recorded, and the rest still runs)
 set -u
 here=$(cd "$(dirname "$0")/.." && pwd)
@@ -31,14 +36,23 @@ while [ $# -gt 0 ]; do
     *) archive=$1; shift ;;
   esac
 done
-[ -f "$archive" ] || { echo "usage: tools/dist_check.sh <archive.tar.gz> [--hide DIR] [--gpu]" >&2; exit 2; }
+[ -f "$archive" ] || { echo "usage: tools/dist_check.sh <archive> [--hide DIR] [--gpu]" >&2; exit 2; }
 archive=$(cd "$(dirname "$archive")" && pwd)/$(basename "$archive")
 
-T=$(mktemp -d "${TMPDIR:-/tmp}/pat-dist-check.XXXXXX") || exit 2
+windows=
+exe=
+case "$archive" in *windows*.zip) windows=1; exe=.exe ;; esac
+if [ -n "$windows" ]; then
+  T="$(cygpath -m "$TEMP" 2> /dev/null || echo "$TEMP" | tr '\\\\' /)/pat dist é $$"
+  mkdir -p "$T" || exit 2
+else
+  T=$(mktemp -d "${TMPDIR:-/tmp}/pat-dist-check.XXXXXX") || exit 2
+fi
 mkdir -p "$T/install" "$T/work" "$T/cache" || exit 2
-tar xzf "$archive" -C "$T/install" || { echo "cannot extract $archive"; exit 2; }
+if [ -n "$windows" ]; then unzip -q "$archive" -d "$T/install"; else tar xzf "$archive" -C "$T/install"; fi || { echo "cannot extract $archive"; exit 2; }
 top=$(ls "$T/install")
 BIN=$T/install/$top/bin
+(cd "$T/install" && find . | sort) > "$T/files.before"
 # the examples, copied before the tree is hidden
 for f in fizzbuzz generators stdlib dataframe kitchen_sink; do
   cp "$here/examples/$f.pat" "$T/work/" || exit 2
@@ -55,7 +69,16 @@ if [ -n "$hide" ]; then
   trap restore EXIT INT TERM
 fi
 
-export PATH="$BIN:$PATH" XDG_CACHE_HOME="$T/cache"
+if [ -n "$windows" ]; then
+  for c in cc gcc clang ar ld; do
+    if command -v $c > /dev/null; then echo "$(command -v $c) is on the PATH: take it off"; exit 2; fi
+  done
+  PATH="$BIN;$PATH"
+  unset CC
+else
+  PATH="$BIN:$PATH"
+fi
+export PATH XDG_CACHE_HOME="$T/cache"
 unset PAT_HOME PAT_RUNTIME PAT_CFLAGS
 cd "$T/work" || exit 2
 fail=0
@@ -71,14 +94,14 @@ for n in fizzbuzz generators stdlib dataframe kitchen_sink; do
   fi
   pat run "$n.pat" > "$n.jit" 2>&1 < /dev/null
   same "$n.interp" "$n.jit" && ok "$n: pat run" || bad "$n: pat run" "(differs from --interp)"
-  if patc "$n.pat" -o "$n.dev" > "$n.dev.err" 2>&1; then
-    ./"$n.dev" > "$n.dev.out" 2>&1 < /dev/null
+  if patc "$n.pat" -o "$n.dev$exe" > "$n.dev.err" 2>&1; then
+    ./"$n.dev$exe" > "$n.dev.out" 2>&1 < /dev/null
     same "$n.interp" "$n.dev.out" && ok "$n: patc" || bad "$n: patc" "(output differs)"
   else
     bad "$n: patc" "$(head -3 "$n.dev.err")"
   fi
-  if patc "$n.pat" -o "$n.rel" --release > "$n.rel.err" 2>&1; then
-    ./"$n.rel" > "$n.rel.out" 2>&1 < /dev/null
+  if patc "$n.pat" -o "$n.rel$exe" --release > "$n.rel.err" 2>&1; then
+    ./"$n.rel$exe" > "$n.rel.out" 2>&1 < /dev/null
     same "$n.interp" "$n.rel.out" && ok "$n: patc --release" || bad "$n: patc --release" "(output differs)"
   else
     bad "$n: patc --release" "$(head -3 "$n.rel.err")"
@@ -130,7 +153,7 @@ done
 
 # a project: pat new, pat build, pat build --release
 if pat new demo > /dev/null 2>&1 && (cd demo && pat build > ../build.out 2>&1 && pat build --release >> ../build.out 2>&1); then
-  a=$(demo/target/debug/demo 2>&1); b=$(demo/target/release/demo 2>&1); c=$(cd demo && pat run 2>&1)
+  a=$("demo/target/debug/demo$exe" 2>&1); b=$("demo/target/release/demo$exe" 2>&1); c=$(cd demo && pat run 2>&1)
   [ -n "$a" ] && [ "$a" = "$b" ] && [ "$a" = "$c" ] && ok "pat new + pat build (dev, release)" || bad "pat new + pat build" "('$a' '$b' '$c')"
 else
   bad "pat new + pat build" "$(tail -3 build.out 2>/dev/null)"
@@ -157,6 +180,7 @@ def main() throws IoError, ValueError:
     remove("sales.csv")?
     remove("sales.parquet")?
 EOF
+if [ -z "$windows" ]; then
 want=$(printf '[order: int, amount: float]\n2 true')
 got=$(pat run pq.pat 2>&1); [ "$got" = "$want" ] && ok "std.parquet: pat run" || bad "std.parquet: pat run" "$got"
 for r in "" --release; do
@@ -183,6 +207,12 @@ else
     fi
   done
 fi
+else
+for m in parquet gpu; do
+  [ $m = parquet ] && f=pq || f=gpu
+  if patc $f.pat -o $f > $f.err 2>&1 || ! grep -q "std.$m is not supported on Windows yet" $f.err; then bad "std.$m: refused" "$(head -3 $f.err)"; else ok "std.$m: refused"; fi
+done
+fi
 
 # patfmt
 printf 'def main():\n    print(  1+2 )\n' > fmt.pat
@@ -193,7 +223,7 @@ patfmt --check fmt.pat > /dev/null 2>&1 && grep -q "print(1 + 2)" fmt.pat && ok 
 # definition of a standard-library function (the archive's copy of its
 # source), shutdown
 msg() { printf 'Content-Length: %d\r\n\r\n%s' "${#1}" "$1"; }
-uri="file://$T/work/lsp.pat"
+uri="file://${windows:+/}$(echo "$T" | sed 's/ /%20/g')/work/lsp.pat"
 printf 'from std.stats import mean\n\ndef main():\n    print(mean([1.0, 2.0]))\n    var y: int = "s"\n' > lsp.pat
 text='from std.stats import mean\n\ndef main():\n    print(mean([1.0, 2.0]))\n    var y: int = \"s\"\n'
 {
@@ -217,8 +247,13 @@ if [ -n "$hide" ]; then
   [ -z "$leaks" ] && ok "no build-tree path in the binaries" || bad "no build-tree path in the binaries" "$leaks"
 fi
 
-# nothing written beside the installation (the cache took the objects)
-if [ -n "$(find "$T/install" -name "*.o" -o -name rt-cache 2>/dev/null)" ]; then bad "installation left unwritten"; else ok "installation left unwritten"; fi
+# nothing written in the installation (the cache took the objects)
+(cd "$T/install" && find . | sort) > "$T/files.after"
+if same "$T/files.before" "$T/files.after"; then
+  ok "installation left unwritten"
+else
+  bad "installation left unwritten" "$(diff "$T/files.before" "$T/files.after" | head -5)"
+fi
 
 cd / && rm -rf "$T"
 if [ $fail = 0 ]; then echo "DIST CHECK PASSED"; else echo "DIST CHECK FAILED"; fi
