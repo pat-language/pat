@@ -9,7 +9,7 @@
 | `executor.c` | futures, the event loop they run on, `Event` | `pool.c`, `context.c`, the system's `poll` and clock |
 | `green.c`, `green.h` | green threads: pthread's names where one thread runs everything, and the one place where the program waits | `context.c`, `poll` or the `ready` of a platform module |
 | `platform.c`, `platform.h` | files, sockets, processes, the clocks, the entry point; the threads' functions by their names | the operating system |
-| `win.c`, `win.h`, `win_jump.h`, `win_refused.c`, `win_math.c`, `tre` | Windows's part of the platform (below) | Win32, MinGW-w64's C library and winpthreads |
+| `win.c`, `win_net.c`, `win_proc.c`, `win_certs.c`, `win.h`, `win_own.h`, `win_jump.h`, `win_refused.c`, `win_math.c`, `tre` | Windows's part of the platform (below) | Win32, Winsock, MinGW-w64's C library and winpthreads |
 | `gz_deflate.c`, `gz_inflate.c` | std.gzip in memory | `core.c`, zlib |
 | `dataframe.c` | std.dataframe's kernels | threads and files |
 | `math.c`, `erfinv.c`, `runtime/vendor/core-math` | correctly rounded float functions | the C library's math |
@@ -69,9 +69,18 @@ functions (`open`, `stat`, `opendir`, `fwrite`...) by macros, over those of
 `win.c`, so `platform.c` reads the same on every system. Names are UTF-8,
 files are bytes, and `errno` is a word of `win.c`'s that holds Windows's
 error numbers. `PAT_POSIX` guards the sections of `platform.c` that Windows
-and WASI have not; `win_refused.c` has a function for each of their names,
-which panics with the feature it serves. A new section for Windows takes its
-names out of `win_refused.c`.
+and WASI have not. Windows has its own: `win_proc.c` std.process's (child
+processes and descriptors), `win_net.c` the sockets, and `win_certs.c` the
+roots that `tls.c` trusts. `win_refused.c` has a function for each name that
+is left, which panics with the feature it serves.
+
+A descriptor is a number of the C library's, or a socket: its handle plus
+2**30 (`PAT_WIN_SOCKET`), which tells the two apart without a table. `poll`
+(`pat_win_poll`) makes one wait of both, and of the time: one request to
+Winsock's driver for all the sockets (`IOCTL_AFD_POLL`, as libuv, Rust's mio
+and wepoll make it; Microsoft does not document it), a thread of the system's
+pool for each pipe, in a read of no byte or a flush that ends when the pipe
+has data or room, and a high-resolution timer.
 
 A thread's TEB says which stack it runs on, and the system grows that one a
 guard page at a time. `pat_coro_switch` saves and restores its three fields
@@ -81,7 +90,7 @@ code in memory has no unwind tables), finds the limit of the stack it goes
 back to. So an overflow is a stack overflow on every stack.
 
 The C functions whose Windows version differs have another name there
-(`src/codegen/win_names.rs`): `write` is `_write`, `labs` the one of 64 bits.
+(`src/codegen/win_names.rs`): `write` is `pat_win_write`, `labs` the one of 64 bits.
 An executable has no symbols to look up on Windows, so for the code that the
 JIT compiles `build.rs` writes a table of the runtime's names and of those
 (`pat_win_symbol`); a native build renames them in the program's LIR

@@ -1770,9 +1770,11 @@ testing and building programs:
   without an extension gets `.exe` (`-o hello` writes `hello.exe`).
   `--lib` writes a static library (`-o libx.a`) or a DLL (`-o x.dll`), and
   the C files of a package's `[native]` library are built and linked;
-- the language and the std modules, those below aside. `std.re` is TRE, the
-  engine of musl (runtime/vendor/tre), over UTF-8 text; `matmul` is pat's
-  own loops.
+- the language and the std modules, those below aside: child processes,
+  pipes, TCP and Unix domain sockets, TLS and `std.http`, blocking and async.
+  spec/stdlib.md says what differs, in "On Windows" under `std.net` and
+  `std.process`. `std.re` is TRE, the engine of musl (runtime/vendor/tre),
+  over UTF-8 text; `matmul` is pat's own loops.
 
 `pat test` compiles each test in a process of its own: Windows has no
 `fork` to share a file's compile.
@@ -1783,12 +1785,18 @@ Windows yet`:
 - `--pymodule`, and the Rust crate of a package's `[native]` library;
 - an import of `std.pty`, `std.python`, and in a compiled program `std.gpu`
   and `std.parquet`;
-- where a program uses them, a panic: `std.process`'s child processes and
-  descriptors, TLS and `std.http` (whose `http` runs over the same code), a
-  file's descriptor (`fileno`), and in a compiled program TCP sockets, which
-  the interpreter has;
+- where a program uses it, a panic: `getuid`;
 - in their `Result`, an `IoError`: a file's permission bits (`file_mode`,
-  `chmod`) and Unix domain sockets.
+  `chmod`).
+
+The event loop waits on sockets, pipes and the time in one system call
+(`WaitForMultipleObjects`): every socket by one request to Winsock's driver,
+the request that `WSAPoll` and `select` make and libuv and Rust's mio make
+directly; a pipe by a thread of the system's pool; the time by a
+high-resolution timer. An idle program uses no processor time. Measured on
+a virtual PC with Windows 11, a byte sent and sent back takes 0.42 to 0.45 ms
+with 1, 100 or 1,000 open connections (by `WSAPoll`: 0.44, 0.44 and 1.1 ms),
+and a wait of 1 ms takes 1.6 to 3.3 ms (by `WSAPoll`'s own clock, 15 ms).
 
 An error of the system has Windows's number and text (`The system cannot
 find the file specified. (os error 2)`). Ctrl-C ends a program, and in the
@@ -1816,7 +1824,7 @@ its checksum checked, trimmed to what pat calls). It serves whatever the
 
 A compiled program has the C runtime of the other systems, with zlib and
 TRE in it: a C program that links a static library of `patc --lib` gives
-`-pthread -lbcrypt` in the place of `-lm -lz`. `fma`, `round` and the conversions of
+`-pthread -lbcrypt -lws2_32 -lcrypt32` in the place of `-lm -lz`. `fma`, `round` and the conversions of
 floats give the same bits and the same text as on Linux and macOS. The main
 thread's stack has 8 MB. A stack overflow ends the program with `the program
 has overflowed its stack`.

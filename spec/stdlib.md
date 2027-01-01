@@ -1718,6 +1718,32 @@ functions, which `pat` links.
 Each name of this section is also importable from std.net (`from
 std.net import tls_connect`).
 
+### On Windows
+
+- `listen`'s port belongs to its program alone: a second `listen` at it,
+  from any program, is `IoError("listen h:p: ... (os error 10048)")`. A
+  `connect` to this machine at a port without a listener is refused at once,
+  as on the other systems (Windows alone asks again for two seconds).
+- Unix domain sockets are Windows's own (Windows 10 version 1803 and later):
+  `listen_unix(path)` and `connect_unix(path)` as above, a path of at most
+  107 bytes. `connect_unix` says the same of a path without a file and of a
+  file that nobody listens at, `connection refused` (os error 10061). A
+  socket's file has no permission bits and its peer no user id:
+  `listen_unix` with a `mode` and `peer_uid()` are an `IoError` (`The
+  request is not supported. (os error 50)`), and nothing listens then. Put
+  the socket in a directory that only its user can open: the user's own
+  (`%LOCALAPPDATA%`, `%TEMP%`) is one.
+- The system's CAs are Windows's trusted roots, and those that the user or
+  the administrator added. Windows has on the disk those that were asked
+  for once, and fetches another of those Microsoft trusts from Windows
+  Update the first time a server needs it, within the handshake:
+  a computer that cannot reach Windows Update refuses such a server (`The
+  certificate is not correctly signed by the trusted CA`) until its root is
+  there, or in `ca_file`. What Windows is asked is which root a certificate
+  chain ends at; mbedTLS verifies the chain, the dates and the name, with
+  the same messages. `SSL_CERT_FILE` takes the place of Windows's roots, as
+  elsewhere.
+
 ## std.http — HTTP client
 
 Every mode but wasm: an HTTP/1.1 client written in pat
@@ -2038,6 +2064,59 @@ runtime's C functions).
 - A program that starts a process ignores SIGPIPE: a write to a child
   that ended is an `IoError`. The child has the signal's default (Python's
   `restore_signals`): in `yes | head -1`, `yes` ends without a word.
+
+### On Windows
+
+The functions are the same; the system's own rules show in these places.
+
+- **The program.** A name without `/`, `\` or a drive is looked for in
+  `PATH`'s directories and nowhere else: a file of the current directory,
+  which Windows's own search starts with, is `.\name`. A name without an
+  extension is tried with `.com`, `.exe`, `.bat` and `.cmd`, in this order.
+  What `cmd.exe` does itself (`dir`, `echo`) is no program:
+  `["cmd", "/c", "dir"]`.
+- **The arguments.** A Windows program gets one text and takes it apart. It
+  is written by the rules of the C runtime, which C, C++, Rust, Python and
+  pat programs follow: each argument reaches them as it was given. A program
+  with rules of its own (`cmd.exe`, `msiexec`) reads the text its own way.
+- **Batch files.** `cmd.exe` reads the arguments of a `.bat` or `.cmd` file
+  before the file does. They are quoted so that `&`, `|`, `<`, `>`, `^`, `!`
+  and parentheses are plain characters there. Nothing makes a `"`, a `%` or
+  the end of a line safe: an argument that holds one is refused before
+  anything starts, `IoError("start x.bat: One or more arguments are not
+  correct. (os error 160)")`. So no argument runs a command, where the file
+  has it as `%1`, `%*` or `"%~1"`. A file that takes the quotes off and puts
+  the bare argument in a command (`echo %~1`) runs what is after a `&` in it:
+  write `"%~1"` there. An argument that ends with `\` has it twice in the
+  file, as the program that the file hands it to expects.
+- **Ending a process.** Windows has no signals. `kill()`, `interrupt()`,
+  `interrupt_process` and `signal_process` with HUP (1), INT (2), QUIT (3),
+  ABRT (6), KILL (9) or TERM (15) end the process at once, which it cannot
+  delay or see; its status is 128 + the number, as elsewhere (137 for
+  `kill()`, 130 for `interrupt()`). `signal_process` with 0 asks whether the
+  process exists; another number, and a negative pid (a group), are an
+  `IoError` (os error 50). What the child started goes on, as elsewhere;
+  `run_process` with a `timeout` ends both, by a job object that holds the
+  child and all it starts from its first instruction (a Ctrl-C of the console
+  reaches them).
+- **The exit status** has 32 bits: a program that Windows stopped for a
+  fault has its code (`3221225477`, 0xC0000005, for an access violation).
+- **What a child inherits** is its three streams and `pass_fds`, by a list
+  given at its start, also when several tasks start children at once. The
+  descriptors of `pass_fds` have the same numbers in a child whose C runtime
+  takes them (pat programs, and C programs by `_open`'s numbers); a socket,
+  whose number is above 2**30, in a pat program.
+- **Raw descriptors.** `poll_fds` waits on sockets, pipes and a console. A
+  file is always ready. `set_blocking` is for pipes and sockets; on a file
+  it changes nothing. `perm` of `open_fd` has no meaning. `open_fd` opens no
+  directory.
+- `setsid()` is an `IoError` (os error 50): a program that outlives the
+  console is started without one. `getuid()` panics, as a user has no number.
+- An error has Windows's text: a missing program is `The system cannot find
+  the file specified. (os error 2)`, a write to a child that ended `The pipe
+  is being closed. (os error 232)`. A Unix domain socket takes one more write
+  after the other end closed; the next one is an error (os error 10054).
+- `env_var`, `set_env` and `env` take a variable's name in any case.
 
 ## std.pty — a program on a pseudo-terminal
 
