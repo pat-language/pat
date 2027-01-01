@@ -112,12 +112,13 @@ pub(crate) fn symbol_in(handle: usize, name: &str) -> Option<usize> {
 }
 
 /// A C function's address: of the libraries loaded for the program, then
-/// of the C library (WINDOWS_LONG's by their other names). 0: none.
+/// of the C library (WINDOWS_LONG's by their other names), then of what is
+/// linked into `pat` (the UCRT's DLL has no `printf`). 0: none.
 pub(crate) fn symbol(name: &str) -> usize {
     static C: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
     let loaded = LOADED.lock().unwrap_or_else(|e| e.into_inner()).iter().find_map(|&h| symbol_in(h, name));
     let of_64_bits = crate::codegen::WINDOWS_LONG.iter().find(|(n, _)| *n == name).map_or(name, |(_, at)| at);
-    loaded.or_else(|| symbol_in(*C.get_or_init(|| library(C_LIBRARY)), of_64_bits)).unwrap_or(0)
+    loaded.or_else(|| symbol_in(*C.get_or_init(|| library(C_LIBRARY)), of_64_bits)).unwrap_or_else(|| of_runtime(name))
 }
 
 /// Where the C runtime linked into `pat` has a function (build.rs,

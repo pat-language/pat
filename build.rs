@@ -87,8 +87,9 @@ fn main() {
     if windows {
         // `pat`'s C runtime takes zlib, TRE and the math from this library
         // too, and the C library's: after it on the link line (gcc_eh has the
-        // thread-local variables of a gcc without Windows's own)
-        let of_c = ["-lpthread", "-lbcrypt", "-lws2_32", "-lcrypt32", "-lmingwex", "-lmingw32", "-lgcc_eh", "-lgcc", "-lmsvcrt", "-lkernel32"];
+        // thread-local variables of a gcc without Windows's own). The threads'
+        // is linked in: its DLL is in the compiler's directory alone
+        let of_c = ["-l:libpthread.a", "-lbcrypt", "-lws2_32", "-lcrypt32", "-lmingwex", "-lmingw32", "-lgcc_eh", "-lgcc", "-lmsvcrt", "-lkernel32"];
         for lib in [&["-Wl,--start-group", cm_lib.to_string_lossy().as_ref()], &of_c[..], &["-Wl,--end-group"]].concat() {
             println!("cargo:rustc-link-arg-bin=pat={}", lib);
         }
@@ -162,6 +163,11 @@ const WINDOWS_SAME_NAMES: &[&str] = &[
     "rintf", "round", "roundf", "sin", "sinh", "sqrt", "tan", "tanh", "tgamma", "trunc", "truncf",
 ];
 
+/// The C library's functions that the UCRT has in its headers and import
+/// library alone, not by name in its DLL: src/interp/win.rs (`symbol`) takes
+/// them from here for a program that declares one.
+const WINDOWS_FORMATS: &[&str] = &["fprintf", "fscanf", "printf", "scanf", "snprintf", "sprintf", "sscanf", "vfprintf", "vprintf", "vsnprintf", "vsprintf"];
+
 /// Whether the C compiler's programs have Windows's old C library,
 /// msvcrt.dll, and not the UCRT: a MinGW-w64 gcc is made for one of them.
 /// src/interp/win.rs takes the functions of the C library from the same.
@@ -190,7 +196,7 @@ fn windows_symbols(objs: &[PathBuf]) -> String {
         }
     }
     names.extend(WINDOWS_NAMES.iter().chain(&[("fma", "pat_win_fma"), ("fmaf", "pat_win_fmaf")]).map(|(n, at)| (n.to_string(), at.to_string())));
-    names.extend(WINDOWS_SAME_NAMES.iter().map(|n| (n.to_string(), n.to_string())));
+    names.extend(WINDOWS_SAME_NAMES.iter().chain(WINDOWS_FORMATS).map(|n| (n.to_string(), n.to_string())));
     let mut src = String::from("#include <stddef.h>\n#include <string.h>\n");
     for at in names.values().collect::<std::collections::BTreeSet<_>>() {
         src.push_str(&format!("extern char at_{}[] __asm__(\"{}\");\n", at, at));
