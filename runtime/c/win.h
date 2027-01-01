@@ -43,18 +43,18 @@ int *pat_win_errno(void);
 #define EIO 31         /* ERROR_GEN_FAILURE */
 #define EINVAL 87      /* ERROR_INVALID_PARAMETER */
 #define EEXIST 183     /* ERROR_ALREADY_EXISTS */
+#define EAGAIN 10035   /* WSAEWOULDBLOCK: a pipe's too, which has no other */
 /* what Windows has no place for, and never gives */
 #define EINTR 4097
-#define EAGAIN 4098
 /* a file's permission bits, which Windows has not: pat_fs_error's text */
 #define PAT_E_MODE 4099
-/* a Unix domain socket, not supported yet: strerror says it */
-#define PAT_E_UNIX_SOCKET 4100
 
 const char *pat_win_strerror(int e);
 #define strerror pat_win_strerror
 
 /* ----- descriptors and files ----- */
+/* a socket's descriptor is its handle's number from here up (win_own.h) */
+#define PAT_WIN_SOCKET 0x40000000
 #undef S_ISREG
 #undef S_ISDIR
 #define S_ISREG(m) ((m) == 1)
@@ -77,6 +77,7 @@ struct stat { /* st_mode: the kind alone, S_ISREG's number */
 int pat_win_open(const char *path, int flags);
 int pat_win_close(int fd);
 int64_t pat_win_read(int fd, void *to, size_t n);
+int64_t pat_win_write(int fd, const void *from, size_t n);
 int64_t pat_win_pread(int fd, void *to, size_t n, int64_t at);
 int64_t pat_win_seek(int fd, int64_t by, int from);
 int pat_win_fstat(int fd, struct stat *st);
@@ -171,6 +172,7 @@ int64_t pat_win_utc_offset(int64_t t);
 void pat_win_end_with_parent(void);
 #define pause() pat_win_sleep(3600)
 
+/* ----- sockets and `poll` (win_net.c) ----- */
 struct pollfd {
     int fd;
     short events, revents;
@@ -178,8 +180,18 @@ struct pollfd {
 typedef unsigned long nfds_t;
 #define POLLIN 1
 #define POLLOUT 4
-/* (no descriptor is waited for here yet: the time only) */
+#define POLLERR 8
+#define POLLHUP 16
+#define POLLNVAL 32
+/* a socket, a pipe, a console or a file */
 int pat_win_poll(struct pollfd *fds, nfds_t n, int ms);
 #define poll pat_win_poll
+
+int pat_win_accept(int fd, void *address, void *length);
+int64_t pat_win_recv(int fd, void *to, int64_t n, int flags);
+int64_t pat_win_send(int fd, const void *from, int64_t n, int flags);
+int pat_win_getsockname(int fd, void *address, void *length);
+/* what is sent goes at once, however small (TCP_NODELAY) */
+void pat_win_no_delay(int fd);
 
 #endif /* PAT_RUNTIME_WIN_H */

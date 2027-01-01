@@ -37,8 +37,9 @@
 #endif /* !_WIN32 */
 #include "internal.h"
 
-/* Sockets, child processes, pseudo-terminals and libpython: WASI has none
- * of them, and Windows none yet (win.c says so where one is used). */
+/* Sockets, child processes, pseudo-terminals and libpython as POSIX has
+ * them: WASI has none of them, and Windows its own (win_net.c, win_proc.c;
+ * win_refused.c says which it has not yet). */
 #if !defined(__wasi__) && !defined(_WIN32)
 #define PAT_POSIX
 #endif

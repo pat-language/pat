@@ -648,8 +648,7 @@ pub fn mbedtls_flags(root: &Path) -> Vec<String> {
 /// a partial one). An archive: the linker takes only the objects the
 /// program reaches. None for a program that does not use TLS.
 fn compile_tls(mir: &crate::mir::MirModule, _out: &Path) -> Result<Option<PathBuf>, String> {
-    // (on Windows runtime/c/win_refused.c has its functions)
-    if !mir_uses_tls(mir) || target_is_windows() {
+    if !mir_uses_tls(mir) {
         return Ok(None);
     }
     tls_archive().map(Some)
@@ -675,10 +674,16 @@ fn tls_archive() -> Result<PathBuf, String> {
     let compiler: Vec<String> = std::iter::once(cmd.get_program()).chain(cmd.get_args()).map(|a| a.to_string_lossy().to_string()).collect();
     let mut flags: Vec<String> = vec!["-O2".to_string(), "-fPIC".to_string(), "-pthread".to_string()];
     flags.extend(mbedtls_flags(&root));
+    if target_is_windows() {
+        // (win.h reads zlib's header)
+        flags.extend(["-D__USE_MINGW_ANSI_STDIO=1", "-ffunction-sections", "-fdata-sections"].map(String::from));
+        flags.push(format!("-I{}", root.join("runtime/vendor/zlib").display()));
+    }
     let mut h = std::collections::hash_map::DefaultHasher::new();
     h.write(MBEDTLS_VERSION.as_bytes());
-    for p in [&glue, &root.join("runtime/c/pat_tls_config.h")] {
-        h.write(&std::fs::read(p).map_err(|e| format!("cannot read {}: {}", p.display(), e))?);
+    for p in ["tls.c", "pat_tls_config.h", "win.h"] {
+        let p = root.join("runtime/c").join(p);
+        h.write(&std::fs::read(&p).map_err(|e| format!("cannot read {}: {}", p.display(), e))?);
     }
     for a in compiler.iter().chain(flags.iter()) {
         h.write(a.as_bytes());
@@ -3389,7 +3394,7 @@ pub(crate) fn runtime_sources() -> Vec<PathBuf> {
     let mut v = vec![dir.join("core.c"), dir.join("dataframe.c"), dir.join("platform.c"), dir.join("pool.c"), dir.join("executor.c"), dir.join("green.c"), dir.join("context.c"), dir.join("generator.c"), dir.join("gz_deflate.c"), dir.join("gz_inflate.c"), dir.join("math.c"), dir.join("erfinv.c")];
     v.extend(core_math_sources());
     if target_is_windows() {
-        v.extend(["win.c", "win_refused.c", "win_math.c", "tre/chars.c"].iter().map(|f| dir.join(f)));
+        v.extend(["win.c", "win_net.c", "win_proc.c", "win_certs.c", "win_refused.c", "win_math.c", "tre/chars.c"].iter().map(|f| dir.join(f)));
         let vendor = pat_home().join("runtime/vendor");
         for d in ["tre/src", "zlib"] {
             v.extend(c_sources(&vendor.join(d)));
@@ -3712,9 +3717,9 @@ fn link_objects(progs: &[PathBuf], runtime_os: &[PathBuf], out: &Path, opts: &Bu
     }
     args.extend(opts.link_args.iter().cloned());
     // libm (the runtime's math; part of libc on macOS), zlib (std.gzip);
-    // Windows's random bytes
+    // Windows's random bytes, sockets and certificates
     if windows {
-        args.extend(["-Wl,-Bstatic", "-lbcrypt"].map(String::from));
+        args.extend(["-Wl,-Bstatic", "-lbcrypt", "-lws2_32", "-lcrypt32"].map(String::from));
     } else {
         args.extend(["-lm", "-lz"].map(String::from));
     }
@@ -11457,10 +11462,6 @@ def main():
         let sleeps = "woke 0\nwoke 1\nwoke 2\nwoke 3\nwoke 4\nwoke 5\nwoke 6\nwoke 7\nwoke 8\nwoke 9\n[0, 1, 2, 3, 4, 5, 6, 7, 8, 9]\nwoke 3\nwoke 2\nwoke 1\n[1, 2, 3]\n";
         let http = "hello /a\nerror: IoError(\"HTTP 404\")\n[2, 0]\nIoError(\"http_get: the URL must start with http:// or https://\") | refused\n";
         for (name, src, expected) in [("aiosleep", AIO_SLEEP_SRC, sleeps), ("aiohttp", AIO_HTTP_SRC, http)] {
-            // (sockets are not supported on Windows yet)
-            if cfg!(windows) && name == "aiohttp" {
-                continue;
-            }
             let start = std::time::Instant::now();
             // the interpreter's std.http runs over the C functions `pat`
             // links (runtime/std/http.pat): tests/pat_cli.rs runs it there
@@ -11755,7 +11756,7 @@ def main():
         let status = std::process::Command::new(host_cc())
             // a static library leaves the runtime's libraries to this link
             .args(["-pthread", &c_src.to_string_lossy(), &lib.to_string_lossy()])
-            .args(if cfg!(windows) { &["-lbcrypt"][..] } else { &["-lm", "-lz"] })
+            .args(if cfg!(windows) { &["-lbcrypt", "-lws2_32", "-lcrypt32"][..] } else { &["-lm", "-lz"] })
             .args(["-o", &exe.to_string_lossy()])
             .status()
             .expect("cannot run cc");

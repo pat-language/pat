@@ -800,12 +800,12 @@ def unset_env(name: str):
 def __fd_again(e: int) -> bool:
     """Whether an errno means "not now": nothing to read yet, no room to
     write yet, or a signal arrived (EAGAIN: 35 on macOS and the BSDs, 11
-    on Linux; EINTR: 4 on both).
+    on Linux, 10035 on Windows; EINTR: 4 on all but Windows).
 
     e: the errno.
     returns: whether it does.
     """
-    return e == 35 or e == 11 or e == 4
+    return e == 35 or e == 11 or e == 4 or e == 10035
 
 def poll_fds(
     read: list[int],

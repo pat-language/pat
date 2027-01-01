@@ -1,42 +1,25 @@
 /* pat runtime on Windows x86-64: the functions of win.h and win_jump.h over
  * Windows's own, and the stacks of contexts. Its decisions are the
  * interpreter's (src/interp/win.rs): the same names, the same errors. */
-#define WIN32_LEAN_AND_MEAN
-#define _WIN32_WINNT 0x0A00
-#include <windows.h>
+#include "win_own.h"
 #include <winioctl.h>
 #include <tlhelp32.h>
 #include <bcrypt.h>
 #ifndef PAT_JIT
 #include <corecrt_startup.h>
 #endif
-#include "win.h"
 #include "context.h"
-
-/* the C library's own functions, below */
-#undef errno
-#undef strerror
-#undef fwrite
-#undef fflush
-#undef fclose
-#undef fdopen
-#undef fprintf
-#undef getenv
-#undef close
-#undef read
-#undef _exit
 
 /* ----- errors ----- */
 
 static __thread int t_errno;
 int *pat_win_errno(void) { return &t_errno; }
 
-/* the error of Windows's last call, kept: -1 */
-static int failed(void) {
-    t_errno = (int)GetLastError();
-    if (!t_errno) t_errno = EIO;
+int failed_with(DWORD e) {
+    t_errno = e ? (int)e : EIO;
     return -1;
 }
+int failed(void) { return failed_with(GetLastError()); }
 
 /* the error of the C library's last call: Windows's number under it
  * (_doserrno, 0 before the call) or, where it has none, the one for what
@@ -56,7 +39,6 @@ static void c_call(void) {
 
 const char *pat_win_strerror(int e) {
     static __thread char text[1024];
-    if (e == PAT_E_UNIX_SOCKET) return "a Unix domain socket is not supported on Windows yet";
     wchar_t w[512];
     DWORD n = FormatMessageW(FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS, NULL, (DWORD)e, 0x0800, w, 512, NULL);
     while (n > 0 && (w[n - 1] == ' ' || w[n - 1] == '\r' || w[n - 1] == '\n' || w[n - 1] == '\t')) n--;
@@ -68,7 +50,7 @@ const char *pat_win_strerror(int e) {
 
 /* ----- names ----- */
 
-static wchar_t *wide_of(const char *s) {
+wchar_t *wide_of(const char *s) {
     int n = MultiByteToWideChar(CP_UTF8, 0, s, -1, NULL, 0);
     wchar_t *w = (wchar_t *)malloc((size_t)(n + 1) * sizeof(wchar_t));
     if (!w) pat_panic_msg("out of memory");
@@ -76,7 +58,7 @@ static wchar_t *wide_of(const char *s) {
     return w;
 }
 
-static char *utf8_of(const wchar_t *w) {
+char *utf8_of(const wchar_t *w) {
     int n = WideCharToMultiByte(CP_UTF8, 0, w, -1, NULL, 0, NULL, NULL);
     char *s = (char *)malloc((size_t)n + 1);
     if (!s) pat_panic_msg("out of memory");
@@ -84,9 +66,9 @@ static char *utf8_of(const wchar_t *w) {
     return s;
 }
 
-/* a path for Windows's calls (malloc'd): one near their 260 characters is
- * made absolute, under `\\?\`, which has room for 32767 */
-static wchar_t *path_of(const char *path) {
+/* one near Windows's 260 characters is made absolute, under `\\?\`, which
+ * has room for 32767 */
+wchar_t *path_of(const char *path) {
     wchar_t *w = wide_of(path);
     size_t n = wcslen(w);
     if (n < 240 || wcsncmp(w, L"\\\\?\\", 4) == 0) return w;
@@ -187,13 +169,6 @@ int pat_win_open(const char *path, int flags) {
     return fd;
 }
 
-int pat_win_close(int fd) {
-    c_call();
-    if (_close(fd) == 0) return 0;
-    c_failed();
-    return -1;
-}
-
 /* what a console gave and a read has not taken yet, UTF-8 */
 static pthread_mutex_t g_typed_mu = PTHREAD_MUTEX_INITIALIZER;
 static char g_typed[4 * 1024];
@@ -236,8 +211,25 @@ static int64_t handle_read(HANDLE h, void *to, size_t n, OVERLAPPED *at) {
     return failed();
 }
 
-static HANDLE handle_of(int fd) {
-    HANDLE h = fd < 0 ? INVALID_HANDLE_VALUE : (HANDLE)_get_osfhandle(fd);
+#ifdef _UCRT
+/* (the UCRT ends the program for a descriptor that is not open) */
+_CRTIMP _invalid_parameter_handler __cdecl _set_thread_local_invalid_parameter_handler(_invalid_parameter_handler on);
+static void no_report(const wchar_t *what, const wchar_t *function, const wchar_t *file, unsigned line, uintptr_t unused) {
+    (void)what, (void)function, (void)file, (void)line, (void)unused;
+}
+#define UNREPORTED(call)                                                                                 \
+    _invalid_parameter_handler was = _set_thread_local_invalid_parameter_handler(no_report);             \
+    call;                                                                                                \
+    _set_thread_local_invalid_parameter_handler(was)
+#else
+#define UNREPORTED(call) call
+#endif
+
+HANDLE handle_of(int fd) {
+    HANDLE h = INVALID_HANDLE_VALUE;
+    if (fd >= 0) {
+        UNREPORTED(h = (HANDLE)_get_osfhandle(fd));
+    }
     /* (-2: a standard stream the program was started without) */
     if (h == INVALID_HANDLE_VALUE || h == (HANDLE)(intptr_t)-2 || !h) {
         t_errno = EBADF;
@@ -246,10 +238,27 @@ static HANDLE handle_of(int fd) {
     return h;
 }
 
+int pat_win_close(int fd) {
+    if (is_socket(fd)) return pat_win_close_socket(fd);
+    c_call();
+    int r = -1;
+    if (fd >= 0) {
+        UNREPORTED(r = _close(fd));
+    }
+    if (r == 0) return 0;
+    c_failed();
+    return -1;
+}
+
 int64_t pat_win_read(int fd, void *to, size_t n) {
+    if (is_socket(fd)) return pat_win_recv(fd, to, (int64_t)n, 0);
     HANDLE h = handle_of(fd);
     if (!h) return -1;
-    DWORD mode;
+    DWORD mode, there = 0;
+    if (pat_win_waits_not(fd) && PeekNamedPipe(h, NULL, 0, NULL, &there, NULL) && !there) {
+        t_errno = EAGAIN;
+        return -1;
+    }
     if (n > 0 && GetConsoleMode(h, &mode)) return console_read(h, (char *)to, n);
     return handle_read(h, to, n, NULL);
 }
@@ -536,6 +545,13 @@ void pat_win_drop(FILE *f) {
  * the halves of a character apart) */
 static int g_console_out;
 
+/* a stream's write that failed. (One that a full pipe which does not wait
+ * took nothing of is a full disk's for the C library.) */
+static void stream_failed(FILE *f) {
+    c_failed();
+    if (t_errno == ERROR_DISK_FULL && f && GetFileType(handle_of(_fileno(f))) == FILE_TYPE_PIPE) t_errno = EAGAIN;
+}
+
 size_t pat_win_fwrite(const void *p, size_t size, size_t n, FILE *f) {
     c_call();
     if (f == stderr) {
@@ -553,8 +569,9 @@ size_t pat_win_fwrite(const void *p, size_t size, size_t n, FILE *f) {
         }
         return n;
     }
-    size_t w = fwrite(p, size, n, f);
-    if (w != n) c_failed();
+    size_t w;
+    UNREPORTED(w = fwrite(p, size, n, f));
+    if (w != n) stream_failed(f);
     else if (g_console_out && f == stdout && memchr(p, '\n', size * n) && fflush(f)) {
         c_failed();
         return 0;
@@ -564,14 +581,16 @@ size_t pat_win_fwrite(const void *p, size_t size, size_t n, FILE *f) {
 
 int pat_win_fflush(FILE *f) {
     c_call();
-    int r = fflush(f);
-    if (r) c_failed();
+    int r;
+    UNREPORTED(r = fflush(f));
+    if (r) stream_failed(f);
     return r;
 }
 
 int pat_win_fclose(FILE *f) {
     c_call();
-    int r = fclose(f);
+    int r;
+    UNREPORTED(r = fclose(f));
     if (r) c_failed();
     return r;
 }
@@ -785,17 +804,6 @@ void pat_win_sleep(double seconds) {
     if (t && SetWaitableTimer(t, &until, 0, NULL, NULL, FALSE)) WaitForSingleObject(t, INFINITE);
     else Sleep(seconds > 4e6 ? INFINITE : (DWORD)(seconds * 1000.0) + 1);
     if (t) CloseHandle(t);
-}
-
-int pat_win_poll(struct pollfd *fds, nfds_t n, int ms) {
-    (void)fds;
-    if (n) {
-        t_errno = EINVAL;
-        return -1;
-    }
-    if (ms < 0) Sleep(INFINITE);
-    pat_win_sleep(ms / 1000.0);
-    return 0;
 }
 
 /* the local time zone's offset at t, by the rules Windows has for the zone

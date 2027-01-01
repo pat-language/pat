@@ -740,9 +740,10 @@ fn listen_unix_mode(path: &str, mode: i64) -> std::io::Result<UnixListener> {
     result
 }
 
+/// (a socket's file has no permission bits on Windows: ERROR_NOT_SUPPORTED)
 #[cfg(windows)]
-fn listen_unix_mode(path: &str, _mode: i64) -> std::io::Result<UnixListener> {
-    UnixListener::bind(path)
+fn listen_unix_mode(_path: &str, _mode: i64) -> std::io::Result<UnixListener> {
+    Err(std::io::Error::from_raw_os_error(50))
 }
 
 /// `__sock_wait_for(fd, write, seconds) -> int` (std.net's TLS,
@@ -763,17 +764,15 @@ pub(crate) fn bi_sock_wait_for(interp: &mut Interp, args: Vec<Value>) -> InterpR
 /// `__net_take_fd(c) -> int` (std.net's `tls_upgrade`): the
 /// connection's descriptor, which the Conn no longer holds (it is
 /// closed for the program); -1 for a closed one.
-#[cfg(windows)]
-pub(crate) fn bi_net_take_fd(_interp: &mut Interp, _args: Vec<Value>) -> InterpResult<Value> {
-    Err(win::unsupported("std.net's TLS"))
-}
-
-/// `__net_take_fd(c) -> int` (std.net's `tls_upgrade`): the
-/// connection's descriptor, which the Conn no longer holds (it is
-/// closed for the program); -1 for a closed one.
-#[cfg(unix)]
 pub(crate) fn bi_net_take_fd(_interp: &mut Interp, args: Vec<Value>) -> InterpResult<Value> {
-    use std::os::fd::IntoRawFd;
+    #[cfg(unix)]
+    fn number(c: impl std::os::fd::IntoRawFd) -> i64 {
+        c.into_raw_fd() as i64
+    }
+    #[cfg(windows)]
+    fn number(c: impl std::os::windows::io::IntoRawSocket) -> i64 {
+        win::SOCKETS + c.into_raw_socket() as i64
+    }
     match one_arg(args, "__net_take_fd")? {
         Value::Native(n) => {
             let NativeVal::Socket(s, _) = n.as_ref() else {
@@ -781,8 +780,8 @@ pub(crate) fn bi_net_take_fd(_interp: &mut Interp, args: Vec<Value>) -> InterpRe
             };
             let old = std::mem::replace(&mut *s.borrow_mut(), Sock::Closed(false));
             Ok(Value::Int(match old {
-                Sock::Conn(c) => c.into_raw_fd() as i64,
-                Sock::UnixConn(c) => c.into_raw_fd() as i64,
+                Sock::Conn(c) => number(c),
+                Sock::UnixConn(c) => number(c),
                 other => {
                     *s.borrow_mut() = other;
                     -1
@@ -968,8 +967,9 @@ fn peer_uid(c: &UnixStream) -> std::io::Result<u32> {
 
 /// The user id of a Unix domain socket's peer.
 #[cfg(windows)]
-fn peer_uid(c: &UnixStream) -> std::io::Result<u32> {
-    match *c {}
+fn peer_uid(_c: &UnixStream) -> std::io::Result<u32> {
+    // ERROR_NOT_SUPPORTED: it has none
+    Err(std::io::Error::from_raw_os_error(50))
 }
 
 /// The user id of a Unix domain socket's peer.

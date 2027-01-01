@@ -238,12 +238,14 @@ pub(crate) fn resolve(f: &ExternFn) -> InterpResult<Value> {
         )));
     }
     let symbol = crate::codegen::extern_symbol(&f.name);
-    // the stand-ins first on Windows: some are for C functions its library
-    // has, over names in another encoding
+    // on Windows the C runtime's functions, which `pat` holds, and the
+    // stand-ins for them elsewhere: some are for functions that Windows's C
+    // library has, over names in another encoding
     #[cfg(windows)]
     let addr = match f.name.contains("__c_") {
-        true => Some(win::stand_in(symbol)).filter(|&a| a != 0).unwrap_or_else(|| win::symbol(symbol)),
-        false => win::symbol(symbol),
+        true if win::is_refused(symbol) => 0,
+        true => [win::of_runtime(symbol), win::stand_in(symbol)].into_iter().find(|&a| a != 0).unwrap_or_else(|| win::symbol(symbol)),
+        false => win::symbol_of_program(symbol),
     };
     #[cfg(unix)]
     let addr = match symbol_address(symbol) {

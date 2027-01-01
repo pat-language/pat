@@ -357,12 +357,21 @@ pub enum FileReader {
 
 /// A descriptor's bytes as pat_stream_read (runtime/c/platform.c) gives
 /// them: a failed read is an error, and a pty's master ends when its other
-/// side is closed (EIO on Linux).
-pub struct Source(std::mem::ManuallyDrop<std::fs::File>);
+/// side is closed (EIO on Linux). On Windows the file is a handle, and its
+/// descriptor, the C library's (-1 when it has no more of them), owns it.
+pub struct Source(std::mem::ManuallyDrop<std::fs::File>, #[cfg(windows)] i32);
 
 impl Source {
+    #[cfg(unix)]
     fn new(f: std::fs::File) -> Source {
         Source(std::mem::ManuallyDrop::new(f))
+    }
+
+    #[cfg(windows)]
+    fn new(f: std::fs::File) -> Source {
+        use std::os::windows::io::AsRawHandle;
+        let fd = win::descriptor_over(f.as_raw_handle());
+        Source(std::mem::ManuallyDrop::new(f), fd)
     }
 
     /// Close the descriptor; the error is the system's (EBADF for one that
@@ -379,6 +388,9 @@ impl Source {
         #[link(name = "kernel32")]
         extern "system" {
             fn CloseHandle(h: *mut std::ffi::c_void) -> std::ffi::c_int;
+        }
+        if self.1 >= 0 {
+            return win::close_descriptor(self.1);
         }
         if unsafe { CloseHandle(self.0.as_raw_handle()) } != 0 { Ok(()) } else { Err(std::io::Error::last_os_error()) }
     }
@@ -399,8 +411,26 @@ impl Drop for Source {
     }
 }
 
+impl std::io::Write for Source {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        #[cfg(windows)]
+        if let Some(r) = win::write_number(self.1, buf) {
+            return r;
+        }
+        self.0.write(buf)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
 impl std::io::Read for Source {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        #[cfg(windows)]
+        if let Some(r) = win::read_number(self.1, buf) {
+            return r;
+        }
         match self.0.read(buf) {
             Err(e) if e.raw_os_error() == Some(5) && is_pty_master(&self.0) => Ok(0),
             r => r,
@@ -528,7 +558,7 @@ impl FileReader {
     pub fn write_all(&mut self, b: &[u8]) -> std::io::Result<()> {
         use std::io::Write;
         match self {
-            FileReader::Disk(r) => r.from.get_mut().0.write_all(b),
+            FileReader::Disk(r) => r.from.get_mut().write_all(b),
             FileReader::Stdin => Err(std::io::Error::new(std::io::ErrorKind::Other, "standard input is not writable")),
             FileReader::NoPipe(_) => Err(std::io::Error::new(std::io::ErrorKind::Other, "no pipe")),
         }
@@ -545,13 +575,22 @@ impl FileReader {
     /// Move the descriptor back over the bytes read ahead, which are
     /// dropped: the next reader, whichever program it is, has them. A pipe
     /// or a terminal keeps them here. 0, or the errno.
-    #[cfg(unix)]
     pub fn go_back(&mut self) -> i64 {
         use std::io::{BufRead, Seek};
-        use std::os::unix::fs::FileTypeExt;
-        let fd = std::mem::ManuallyDrop::new(unsafe { <std::fs::File as std::os::fd::FromRawFd>::from_raw_fd(self.descriptor()) });
+        #[cfg(unix)]
+        let (fd, seeks) = {
+            use std::os::unix::fs::FileTypeExt;
+            let fd = std::mem::ManuallyDrop::new(unsafe { <std::fs::File as std::os::fd::FromRawFd>::from_raw_fd(self.descriptor()) });
+            let seeks = fd.metadata().map(|m| m.is_file() || m.file_type().is_block_device());
+            (fd, seeks)
+        };
+        #[cfg(windows)]
+        let (fd, seeks) = {
+            let handle = self.handle();
+            (std::mem::ManuallyDrop::new(unsafe { <std::fs::File as std::os::windows::io::FromRawHandle>::from_raw_handle(handle) }), win::handle_seeks(handle))
+        };
         let back = |n: usize| if n == 0 { Ok(0) } else { (&*fd).seek(std::io::SeekFrom::Current(-(n as i64))) };
-        let moved = match (fd.metadata().map(|m| m.is_file() || m.file_type().is_block_device()), self) {
+        let moved = match (seeks, self) {
             (Err(e), _) => Err(e),
             (Ok(false), _) | (_, FileReader::NoPipe(_)) => Ok(0),
             (_, FileReader::Disk(r)) => {
@@ -585,6 +624,33 @@ impl FileReader {
             FileReader::Disk(r) => r.from.get_ref().0.as_raw_fd(),
             _ => 0,
         }
+    }
+
+    /// The handle under the file.
+    #[cfg(windows)]
+    pub fn handle(&self) -> std::os::windows::io::RawHandle {
+        use std::os::windows::io::AsRawHandle;
+        match self {
+            FileReader::Disk(r) => r.from.get_ref().0.as_raw_handle(),
+            _ => std::io::stdin().as_raw_handle(),
+        }
+    }
+
+    /// The descriptor (0 for standard input), the C library's over the
+    /// file's handle; -1 when it has no more of them.
+    #[cfg(windows)]
+    pub fn descriptor(&self) -> i32 {
+        match self {
+            FileReader::Disk(r) => r.from.get_ref().1,
+            _ => 0,
+        }
+    }
+
+    /// The file under a descriptor of the C library, which it owns.
+    #[cfg(windows)]
+    pub fn of_descriptor(fd: i32) -> FileReader {
+        let from = Source(std::mem::ManuallyDrop::new(win::file_under(fd)), fd);
+        FileReader::Disk(DiskReader { from: std::io::BufReader::new(from), held: Held { bytes: Vec::new(), end: false } })
     }
 }
 

@@ -18,7 +18,8 @@ configuration checks) come made in the release.
 Configuration: mbedTLS's defaults, then runtime/c/pat_tls_config.h,
 read through `MBEDTLS_USER_CONFIG_FILE` and
 `TF_PSA_CRYPTO_USER_CONFIG_FILE`: thread-safe crypto (pthreads), no DTLS,
-no debug output.
+no debug output, and on Windows the trusted roots asked for as a chain needs
+them (`MBEDTLS_X509_TRUSTED_CERTIFICATE_CALLBACK`).
 
 Compiled with runtime/c/tls.c (std.net's TLS) into one archive that a
 program using std.net's TLS or std.http links (src/codegen/mod.rs,

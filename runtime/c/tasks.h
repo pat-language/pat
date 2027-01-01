@@ -151,7 +151,7 @@ double pat_mono_now(void);
  * meanwhile, or the thread where there is none */
 void aio_wait_fd2(int fd, int events, int fd2);
 void aio_wait_fd(int fd, int events);
-#ifdef PAT_POSIX
+#ifndef __wasi__
 /* the same for `seconds` at most: 1 when it is ready, 0 when the time ran
  * out */
 int aio_wait_fd_for(int fd, int events, double seconds);

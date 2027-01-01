@@ -7,6 +7,7 @@
  *   open connections at once.
  * - TLS 1.2 and 1.3 over TCP: no DTLS.
  * - No debug output (every TLS function would carry its calls).
+ * - On Windows, the trusted roots are asked for as a chain needs them.
  *
  * No include guard: each configuration file reads it in turn, and each
  * line holds whatever the other read first. */
@@ -22,3 +23,7 @@
 #undef MBEDTLS_SSL_COOKIE_C
 #undef MBEDTLS_DEBUG_C
 
+#ifdef _WIN32
+#undef MBEDTLS_X509_TRUSTED_CERTIFICATE_CALLBACK
+#define MBEDTLS_X509_TRUSTED_CERTIFICATE_CALLBACK
+#endif

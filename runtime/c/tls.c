@@ -23,22 +23,27 @@
  * system's CA bundle (SSL_CERT_FILE, else the first of the usual paths
  * that exists), plus the PEM file a program names, and the server's
  * name against the certificate's (mbedtls_ssl_set_hostname, which also
- * sends it as SNI). The configuration of each (bundle, extra file) is
+ * sends it as SNI). On Windows the system's roots are asked for one by
+ * one (win_certs.c). The configuration of each (bundle, extra file) is
  * made once and shared by the connections (read-only once made). */
 
+#ifndef _WIN32
 #include <errno.h>
+#endif
 #include <pthread.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/socket.h>
 #include <sys/types.h>
+#ifndef _WIN32
+#include <sys/socket.h>
 #include <unistd.h>
 #include <fcntl.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
 #include <arpa/inet.h>
+#endif
 
 #include <mbedtls/error.h>
 #include <mbedtls/net_sockets.h>
@@ -46,6 +51,14 @@
 #include <mbedtls/ssl.h>
 #include <mbedtls/x509_crt.h>
 #include <psa/crypto.h>
+
+#ifdef _WIN32
+#include <mbedtls/platform.h>
+#include <mbedtls/platform_util.h>
+#include "win.h" /* (after mbedTLS's, whose names it would change) */
+#define send pat_win_send
+#define recv pat_win_recv
+#endif
 
 typedef struct ServerCfg {
     mbedtls_ssl_config conf;
@@ -107,6 +120,65 @@ static void file_error(const char *path, int code, char *buf, size_t size) {
     pat_fclose(f);
     error_text(code, buf, size);
 }
+
+#ifdef _WIN32
+static void wipe(unsigned char *p, size_t n) {
+    mbedtls_platform_zeroize(p, n);
+    mbedtls_free(p);
+}
+
+/* a file's bytes, which mbedTLS would open by a name that is not UTF-8:
+ * mbedtls_pk_load_file's part, a PEM file's ended by a NUL it counts */
+static int load_file(const char *path, unsigned char **buf, size_t *n) {
+    FILE *f = pat_fopen(path, "rb");
+    if (!f) return MBEDTLS_ERR_X509_FILE_IO_ERROR;
+    setvbuf(f, NULL, _IONBF, 0); /* (a key stays in no other place) */
+    size_t room = 1 << 16;
+    *n = 0;
+    *buf = (unsigned char *)mbedtls_calloc(1, room);
+    while (*buf) {
+        size_t got = fread(*buf + *n, 1, room - 1 - *n, f);
+        *n += got;
+        if (*n < room - 1) break;
+        unsigned char *more = (unsigned char *)mbedtls_calloc(1, room *= 2);
+        if (more) memcpy(more, *buf, *n);
+        wipe(*buf, *n);
+        *buf = more;
+    }
+    int failed = *buf && ferror(f);
+    pat_fclose(f);
+    if (!*buf) return MBEDTLS_ERR_X509_ALLOC_FAILED;
+    if (failed) {
+        wipe(*buf, *n);
+        return MBEDTLS_ERR_X509_FILE_IO_ERROR;
+    }
+    if (strstr((char *)*buf, "-----BEGIN ")) ++*n;
+    return 0;
+}
+
+static int parse_certificates(mbedtls_x509_crt *chain, const char *path) {
+    unsigned char *buf;
+    size_t n;
+    int r = load_file(path, &buf, &n);
+    if (r != 0) return r;
+    r = mbedtls_x509_crt_parse(chain, buf, n);
+    wipe(buf, n);
+    return r;
+}
+
+static int parse_key(mbedtls_pk_context *key, const char *path) {
+    unsigned char *buf;
+    size_t n;
+    int r = load_file(path, &buf, &n);
+    if (r != 0) return r;
+    r = mbedtls_pk_parse_key(key, buf, n, NULL, 0);
+    wipe(buf, n);
+    return r;
+}
+#else
+static int parse_certificates(mbedtls_x509_crt *chain, const char *path) { return mbedtls_x509_crt_parse_file(chain, path); }
+static int parse_key(mbedtls_pk_context *key, const char *path) { return mbedtls_pk_parse_keyfile(key, path, NULL); }
+#endif
 
 /* ----- the socket under a connection ----- */
 static int bio_send(void *ctx, const unsigned char *buf, size_t len) {
@@ -170,8 +242,8 @@ typedef struct ClientCfg {
 static pthread_mutex_t g_cfg_mu = PTHREAD_MUTEX_INITIALIZER;
 static ClientCfg *g_client_cfgs = NULL;
 
-/* the system's CA bundle: SSL_CERT_FILE, else (macOS) the system's
- * trust store, else the first that exists of Debian's and Ubuntu's,
+/* the system's CA bundle: SSL_CERT_FILE, else (macOS, Windows) the
+ * system's trust store, else the first that exists of Debian's and Ubuntu's,
  * RHEL's and AlmaLinux's, then the one FreeBSD, OpenBSD and macOS keep
  * at /etc/ssl/cert.pem, FreeBSD's port, and openSUSE's (on FreeBSD,
  * then the ports' OpenSSL's, OPNsense's); NULL when none does. macOS's
@@ -182,9 +254,9 @@ static const char KEYCHAIN[] = "<the system trust store>";
 static const char *system_bundle(void) {
     const char *env = getenv("SSL_CERT_FILE");
     if (env && *env) return env;
-#ifdef __APPLE__
+#if defined(__APPLE__) || defined(_WIN32)
     return KEYCHAIN;
-#endif
+#else
     static const char *const paths[] = {
         "/etc/ssl/certs/ca-certificates.crt",
         "/etc/pki/tls/certs/ca-bundle.crt",
@@ -200,6 +272,7 @@ static const char *system_bundle(void) {
     for (size_t i = 0; i < sizeof paths / sizeof paths[0]; i++)
         if (access(paths[i], R_OK) == 0) return paths[i];
     return NULL;
+#endif
 }
 
 #ifdef __APPLE__
@@ -224,12 +297,64 @@ static int add_keychain(mbedtls_x509_crt *chain) {
 }
 #endif
 
+#ifdef _WIN32
+/* Windows's own trust (win_certs.c), asked about each certificate of a
+ * server's chain from its own up. */
+uint8_t *pat_win_root(const uint8_t *const *der, const size_t *sizes, int n, size_t *count);
+
+/* mbedTLS's callback: the trusted certificates that may have issued
+ * `child`, of the program's CA file (`with`), else Windows's root above it. */
+static int trusted_above(void *with, const mbedtls_x509_crt *child, mbedtls_x509_crt **out) {
+    mbedtls_x509_crt *list = (mbedtls_x509_crt *)mbedtls_calloc(1, sizeof *list);
+    *out = NULL;
+    if (!list) return MBEDTLS_ERR_X509_ALLOC_FAILED;
+    mbedtls_x509_crt_init(list);
+    for (const mbedtls_x509_crt *c = (const mbedtls_x509_crt *)with; c && c->raw.len; c = c->next)
+        if (c->subject_raw.len == child->issuer_raw.len && memcmp(c->subject_raw.p, child->issuer_raw.p, c->subject_raw.len) == 0) mbedtls_x509_crt_parse_der(list, c->raw.p, c->raw.len);
+    if (!list->raw.len) {
+        enum { MOST = 16 };
+        const uint8_t *der[MOST];
+        size_t sizes[MOST], count;
+        int n = 0;
+        for (const mbedtls_x509_crt *c = child; c && n < MOST; c = c->next, n++) der[n] = c->raw.p, sizes[n] = c->raw.len;
+        uint8_t *root = pat_win_root(der, sizes, n, &count);
+        if (root) mbedtls_x509_crt_parse_der(list, root, count);
+        free(root);
+    }
+    if (list->raw.len) {
+        *out = list;
+    } else {
+        mbedtls_x509_crt_free(list);
+        mbedtls_free(list);
+    }
+    return 0;
+}
+
+/* A server's own certificate that is trusted as it is, self-signed: mbedTLS
+ * looks for it in a list only, and this is asked after it. */
+static int trusted_itself(void *with, mbedtls_x509_crt *crt, int depth, uint32_t *flags) {
+    if (depth != 0 || !(*flags & MBEDTLS_X509_BADCERT_NOT_TRUSTED)) return 0;
+    if (crt->subject_raw.len != crt->issuer_raw.len || memcmp(crt->subject_raw.p, crt->issuer_raw.p, crt->subject_raw.len) != 0) return 0;
+    int trusted = 0;
+    for (const mbedtls_x509_crt *c = (const mbedtls_x509_crt *)with; c && c->raw.len && !trusted; c = c->next) trusted = c->raw.len == crt->raw.len && memcmp(c->raw.p, crt->raw.p, c->raw.len) == 0;
+    if (!trusted) {
+        const uint8_t *der = crt->raw.p;
+        size_t count, size = crt->raw.len;
+        uint8_t *root = pat_win_root(&der, &size, 1, &count);
+        trusted = root && count == size && memcmp(root, der, size) == 0;
+        free(root);
+    }
+    if (trusted) *flags &= ~(uint32_t)MBEDTLS_X509_BADCERT_NOT_TRUSTED;
+    return 0;
+}
+#endif
+
 /* add a PEM file's certificates to a chain: 0, or -1 with the message
  * set (a file of which some certificates parse is taken: a bundle may
  * hold one mbedTLS does not read) */
 static int add_ca_file(mbedtls_x509_crt *chain, const char *path) {
     int before = chain->raw.len != 0;
-    int r = mbedtls_x509_crt_parse_file(chain, path);
+    int r = parse_certificates(chain, path);
     if (r < 0 || (r > 0 && !before && chain->raw.len == 0)) {
         char m[300];
         file_error(path, r < 0 ? r : MBEDTLS_ERR_X509_INVALID_FORMAT, m, sizeof m);
@@ -288,6 +413,12 @@ static mbedtls_ssl_config *client_config(const char *extra) {
     }
     mbedtls_ssl_conf_authmode(&c->conf, MBEDTLS_SSL_VERIFY_REQUIRED);
     mbedtls_ssl_conf_ca_chain(&c->conf, &c->chain, NULL);
+#ifdef _WIN32
+    if (bundle && strcmp(bundle, KEYCHAIN) == 0) {
+        mbedtls_ssl_conf_ca_cb(&c->conf, trusted_above, &c->chain);
+        mbedtls_ssl_conf_verify(&c->conf, trusted_itself, &c->chain);
+    }
+#endif
     c->bundle = strdup(b);
     c->extra = strdup(extra);
     c->next = g_client_cfgs;
@@ -307,8 +438,12 @@ static PatTls *tls_new(int64_t fd) {
     /* no Nagle: TLS writes a handshake flight, and std.http a request's
      * head then its body, as small writes; with Nagle each waits for the
      * peer's delayed ACK (40 ms on Linux) */
+#ifdef _WIN32
+    pat_win_no_delay(t->fd);
+#else
     int one = 1;
     setsockopt(t->fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
+#endif
     mbedtls_ssl_init(&t->ssl);
     return t;
 }
@@ -357,11 +492,11 @@ int64_t pat_tls_server_config(const char *cert_file, const char *key_file) {
     mbedtls_x509_crt_init(&s->crt);
     mbedtls_pk_init(&s->key);
     char m[300];
-    int r = mbedtls_x509_crt_parse_file(&s->crt, cert_file);
+    int r = parse_certificates(&s->crt, cert_file);
     if (r != 0) {
         file_error(cert_file, r < 0 ? r : MBEDTLS_ERR_X509_INVALID_FORMAT, m, sizeof m);
         snprintf(t_last_error, sizeof t_last_error, "cannot read the certificate %s: %s", cert_file, m);
-    } else if ((r = mbedtls_pk_parse_keyfile(&s->key, key_file, NULL)) != 0) {
+    } else if ((r = parse_key(&s->key, key_file)) != 0) {
         file_error(key_file, r, m, sizeof m);
         snprintf(t_last_error, sizeof t_last_error, "cannot read the key %s: %s", key_file, m);
     } else if ((r = mbedtls_pk_check_pair(&s->crt.pk, &s->key)) != 0) {
@@ -479,6 +614,7 @@ int64_t pat_tls_write(int64_t h, const uint8_t *buf, int64_t n) {
     }
 }
 
+#ifndef _WIN32 /* (win_net.c has Windows's) */
 /* a listening socket's next connection, made non-blocking: its
  * descriptor; -1 when none is waiting; -(1000 + errno) when accept
  * failed */
@@ -506,6 +642,7 @@ int64_t pat_sock_port(int64_t fd) {
     if (a.ss_family == AF_INET6) return ntohs(((struct sockaddr_in6 *)&a)->sin6_port);
     return 0;
 }
+#endif
 
 /* the descriptor under a connection */
 int64_t pat_tls_fd(int64_t h) { return ((PatTls *)(intptr_t)h)->fd; }

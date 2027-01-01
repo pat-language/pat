@@ -24,7 +24,7 @@ pub const WINDOWS_NAMES: &[(&str, &str)] = &[
     ("setenv", "pat_win_setenv"),
     ("strerror", "pat_win_strerror"),
     ("unsetenv", "pat_win_unsetenv"),
-    ("write", "_write"),
+    ("write", "pat_win_write"),
 ];
 
 /// The libraries (`--link`, pat.toml's `link`) whose functions the runtime

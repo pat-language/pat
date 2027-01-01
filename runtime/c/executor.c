@@ -501,7 +501,7 @@ void aio_wait_fd2(int fd, int events, int fd2) {
 
 void aio_wait_fd(int fd, int events) { aio_wait_fd2(fd, events, -1); }
 
-#ifdef PAT_POSIX
+#ifndef __wasi__
 /* wait until a socket is ready or `seconds` have passed (no limit when
  * negative): 1 when it is ready, 0 when the time ran out. In an
  * executor, the coroutine waits on both (paired waiters: the first to

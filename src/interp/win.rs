@@ -1,8 +1,9 @@
 //! What the interpreter takes from the system on Windows: the lookup of C
 //! functions (`dlsym`'s part), and stand-ins in Rust for the functions of
-//! the C runtime that the std modules it runs call: the interpreter does
-//! without the C runtime, which only `pat` holds, for the JIT. A function
-//! of it that has no stand-in is `unsupported`, an error where it is called.
+//! the C runtime that the std modules it runs call. `pat` holds the C
+//! runtime, and the interpreter there calls it; another program of this
+//! crate has the stand-ins, and a function without one is `unsupported`, an
+//! error where it is called.
 
 use super::*;
 use std::cell::{Cell, RefCell};
@@ -127,10 +128,29 @@ pub fn use_runtime(find: fn(&CStr) -> usize) {
     let _ = RUNTIME.set(find);
 }
 
+/// A function's address in the C runtime; 0 for another name, and where the
+/// program has no C runtime.
+pub(crate) fn of_runtime(name: &str) -> usize {
+    RUNTIME.get().and_then(|find| CString::new(name).ok().map(|n| find(&n))).unwrap_or(0)
+}
+
+/// Whether the C runtime has a function only to refuse it
+/// (runtime/c/win_refused.c).
+pub(crate) fn is_refused(symbol: &str) -> bool {
+    symbol == "pat_getuid" || symbol.starts_with("pat_pty_")
+}
+
+/// A C function's address for a declaration of the program's own: the
+/// runtime's for the names that compiled code finds there, else `symbol`'s.
+pub(crate) fn symbol_of_program(name: &str) -> usize {
+    let own = if crate::codegen::WINDOWS_NAMES.iter().any(|(n, _)| *n == name) { of_runtime(name) } else { 0 };
+    if own != 0 { own } else { symbol(name) }
+}
+
 /// A C function's address for the JIT's code: the runtime's, else
-/// `symbol`'s. The interpreter does without the runtime.
+/// `symbol`'s.
 pub(crate) fn symbol_of_runtime(name: &str) -> usize {
-    let own = RUNTIME.get().and_then(|find| CString::new(name).ok().map(|n| find(&n))).unwrap_or(0);
+    let own = of_runtime(name);
     if own != 0 {
         return own;
     }
@@ -269,10 +289,9 @@ extern "C" fn strerror(e: c_int) -> *const c_char {
 /// A descriptor of the C library over an open file, read and written as
 /// bytes; -1, the error kept.
 pub(crate) fn descriptor(f: std::io::Result<std::fs::File>) -> c_int {
-    const O_BINARY: c_int = 0x8000;
     match f {
         Ok(f) => {
-            let fd = unsafe { _open_osfhandle(f.as_raw_handle() as isize, O_BINARY) };
+            let fd = descriptor_over(f.as_raw_handle());
             if fd >= 0 {
                 // the descriptor owns the handle
                 let _ = f.into_raw_handle();
@@ -767,68 +786,260 @@ pub(crate) fn stand_in(symbol: &str) -> usize {
     f as usize
 }
 
+// ----- files and their descriptors -----
+
+#[link(name = "kernel32")]
+extern "system" {
+    fn GetFileType(h: RawHandle) -> u32;
+    fn SetHandleInformation(h: RawHandle, mask: u32, flags: u32) -> c_int;
+}
+
+#[link(name = "ntdll")]
+extern "system" {
+    fn NtQueryObject(h: RawHandle, what: c_int, out: *mut c_void, size: u32, used: *mut u32) -> i32;
+}
+
+extern "C" {
+    fn _dup(fd: c_int) -> c_int;
+    fn _dup2(from: c_int, to: c_int) -> c_int;
+}
+
+const O_BINARY: c_int = 0x8000;
+
+/// A descriptor of the C library over a handle that it owns from then on;
+/// -1 when there are no more.
+pub(crate) fn descriptor_over(h: RawHandle) -> c_int {
+    unsafe { _open_osfhandle(h as isize, O_BINARY) }
+}
+
+/// Close a descriptor of the C library, and the handle under it.
+pub(crate) fn close_descriptor(fd: c_int) -> std::io::Result<()> {
+    const EBADF: i32 = 6; // ERROR_INVALID_HANDLE
+    if unsafe { _close(fd) } == 0 { Ok(()) } else { Err(std::io::Error::from_raw_os_error(EBADF)) }
+}
+
+/// A read of a descriptor by the C runtime, which knows one whose reads
+/// answer at once (`set_blocking`); None without a descriptor or a runtime.
+pub(crate) fn read_number(fd: c_int, to: &mut [u8]) -> Option<std::io::Result<usize>> {
+    let at = if fd < 0 { 0 } else { of_runtime("pat_win_read") };
+    (at != 0).then(|| {
+        // SAFETY: the runtime's function (runtime/c/win.h), given a buffer
+        let f: extern "C" fn(c_int, *mut u8, usize) -> i64 = unsafe { std::mem::transmute(at) };
+        moved(f(fd, to.as_mut_ptr(), to.len()))
+    })
+}
+
+/// The same for a write.
+pub(crate) fn write_number(fd: c_int, from: &[u8]) -> Option<std::io::Result<usize>> {
+    let at = if fd < 0 { 0 } else { of_runtime("pat_win_write") };
+    (at != 0).then(|| {
+        // SAFETY: as above
+        let f: extern "C" fn(c_int, *const u8, usize) -> i64 = unsafe { std::mem::transmute(at) };
+        moved(f(fd, from.as_ptr(), from.len()))
+    })
+}
+
+/// The count that such a function gives, or its error.
+fn moved(n: i64) -> std::io::Result<usize> {
+    usize::try_from(n).map_err(|_| {
+        // SAFETY: the runtime's function, which gives its error's place
+        let error: extern "C" fn() -> *const c_int = unsafe { std::mem::transmute(of_runtime("pat_win_errno")) };
+        std::io::Error::from_raw_os_error(unsafe { *error() })
+    })
+}
+
+/// The file under a descriptor, which stays the handle's owner.
+pub(crate) fn file_under(fd: c_int) -> std::fs::File {
+    unsafe { std::fs::File::from_raw_handle(_get_osfhandle(fd) as RawHandle) }
+}
+
+/// The descriptor of a C stream, under the same number, and the stream
+/// closed; -1 when it cannot be had.
+pub(crate) fn out_of_stream(f: *mut c_void) -> c_int {
+    unsafe {
+        let own = _fileno(f);
+        let kept = _dup(own);
+        fclose(f);
+        if kept < 0 {
+            return -1;
+        }
+        let done = _dup2(kept, own);
+        _close(kept);
+        if done != 0 {
+            return -1;
+        }
+        // (the C library's copies could go to a child)
+        SetHandleInformation(_get_osfhandle(own) as RawHandle, 1, 0);
+        own
+    }
+}
+
+/// Whether a file's position can be moved: a disk's, neither a pipe nor a
+/// console.
+pub(crate) fn handle_seeks(h: RawHandle) -> std::io::Result<bool> {
+    const DISK: u32 = 1;
+    Ok(unsafe { GetFileType(h) } == DISK)
+}
+
+/// How a handle is open: 0 to read, 1 to write, 2 both; -1 for none.
+pub(crate) fn handle_open_to(h: RawHandle) -> i32 {
+    const READ_DATA: u32 = 1;
+    const WRITE_OR_APPEND: u32 = 2 | 4;
+    // PUBLIC_OBJECT_BASIC_INFORMATION: its second word is the access
+    let mut basic = [0u32; 14];
+    let size = std::mem::size_of_val(&basic) as u32;
+    if unsafe { NtQueryObject(h, 0, basic.as_mut_ptr() as *mut c_void, size, std::ptr::null_mut()) } != 0 {
+        return -1;
+    }
+    match (basic[1] & READ_DATA != 0, basic[1] & WRITE_OR_APPEND != 0) {
+        (true, true) => 2,
+        (_, writes) => writes as i32,
+    }
+}
+
 // ----- Unix domain sockets -----
 
-/// std.net's Unix domain sockets: values of these types are never made,
-/// every way to one is an error.
+/// A socket's descriptor is its handle's number from here up
+/// (runtime/c/win.h, PAT_WIN_SOCKET).
+pub(crate) const SOCKETS: i64 = 0x4000_0000;
+
+/// std.net's Unix domain sockets, which Rust's library has not on Windows:
+/// Winsock's AF_UNIX, made and accepted here; a connection reads and writes
+/// as a TCP one does.
 pub mod unix_net {
-    use super::unsupported_io;
+    use std::ffi::c_int;
     use std::io::{Error, Read, Result, Write};
-    use std::path::Path;
+    use std::net::{TcpListener, TcpStream};
+    use std::os::windows::io::{AsRawSocket, FromRawSocket, IntoRawSocket, RawSocket};
+    use std::path::{Path, PathBuf};
 
-    pub enum UnixStream {}
-    pub enum UnixListener {}
-    pub enum SocketAddr {}
+    const AF_UNIX: u16 = 1;
+    const SOCK_STREAM: c_int = 1;
+    /// WSA_FLAG_OVERLAPPED and WSA_FLAG_NO_HANDLE_INHERIT
+    const FLAGS: u32 = 1 | 0x80;
+    const NONE: RawSocket = RawSocket::MAX;
 
-    fn unsupported() -> Error {
-        unsupported_io("a Unix domain socket")
+    /// sockaddr_un
+    #[repr(C)]
+    struct Name {
+        family: u16,
+        path: [u8; 108],
+    }
+
+    #[link(name = "ws2_32")]
+    extern "system" {
+        fn WSAStartup(version: u16, data: *mut [u64; 64]) -> c_int;
+        fn WSAGetLastError() -> c_int;
+        fn WSASocketW(family: c_int, kind: c_int, protocol: c_int, info: *const u8, group: u32, flags: u32) -> RawSocket;
+        fn connect(s: RawSocket, to: *const Name, n: c_int) -> c_int;
+        fn bind(s: RawSocket, to: *const Name, n: c_int) -> c_int;
+        fn listen(s: RawSocket, backlog: c_int) -> c_int;
+        fn accept(s: RawSocket, from: *mut Name, n: *mut c_int) -> RawSocket;
+        fn getsockname(s: RawSocket, out: *mut Name, n: *mut c_int) -> c_int;
+        fn getpeername(s: RawSocket, out: *mut Name, n: *mut c_int) -> c_int;
+    }
+
+    const SIZE: c_int = std::mem::size_of::<Name>() as c_int;
+
+    fn last() -> Error {
+        Error::from_raw_os_error(unsafe { WSAGetLastError() })
+    }
+
+    /// A new socket, and the name of `path`.
+    fn named(path: &str) -> Result<(RawSocket, Name)> {
+        static START: std::sync::Once = std::sync::Once::new();
+        START.call_once(|| {
+            unsafe { WSAStartup(0x0202, &mut [0; 64]) };
+        });
+        let mut name = Name { family: AF_UNIX, path: [0; 108] };
+        if path.len() >= name.path.len() {
+            return Err(Error::from_raw_os_error(206)); // ERROR_FILENAME_EXCED_RANGE
+        }
+        name.path[..path.len()].copy_from_slice(path.as_bytes());
+        match unsafe { WSASocketW(AF_UNIX as c_int, SOCK_STREAM, 0, std::ptr::null(), 0, FLAGS) } {
+            NONE => Err(last()),
+            s => Ok((s, name)),
+        }
+    }
+
+    pub struct UnixStream(TcpStream);
+    pub struct UnixListener(TcpListener);
+    pub struct SocketAddr(PathBuf);
+
+    impl SocketAddr {
+        fn of(s: RawSocket, ask: unsafe extern "system" fn(RawSocket, *mut Name, *mut c_int) -> c_int) -> Result<SocketAddr> {
+            let (mut name, mut n) = (Name { family: 0, path: [0; 108] }, SIZE);
+            if unsafe { ask(s, &mut name, &mut n) } != 0 {
+                return Err(last());
+            }
+            let end = name.path.iter().position(|&b| b == 0).unwrap_or(name.path.len());
+            Ok(SocketAddr(PathBuf::from(String::from_utf8_lossy(&name.path[..end]).into_owned())))
+        }
+
+        pub fn as_pathname(&self) -> Option<&Path> {
+            (!self.0.as_os_str().is_empty()).then_some(&self.0)
+        }
     }
 
     impl UnixStream {
-        pub fn connect(_path: &str) -> Result<UnixStream> {
-            Err(unsupported())
+        pub fn connect(path: &str) -> Result<UnixStream> {
+            let (s, name) = named(path)?;
+            // SAFETY: a socket of our own, which the stream closes
+            let stream = UnixStream(unsafe { TcpStream::from_raw_socket(s) });
+            if unsafe { connect(s, &name, SIZE) } == 0 { Ok(stream) } else { Err(last()) }
         }
-        pub fn set_nonblocking(&self, _on: bool) -> Result<()> {
-            match *self {}
+        pub fn set_nonblocking(&self, on: bool) -> Result<()> {
+            self.0.set_nonblocking(on)
         }
         pub fn peer_addr(&self) -> Result<SocketAddr> {
-            match *self {}
+            SocketAddr::of(self.0.as_raw_socket(), getpeername)
         }
         pub fn local_addr(&self) -> Result<SocketAddr> {
-            match *self {}
+            SocketAddr::of(self.0.as_raw_socket(), getsockname)
+        }
+    }
+
+    impl IntoRawSocket for UnixStream {
+        fn into_raw_socket(self) -> RawSocket {
+            self.0.into_raw_socket()
         }
     }
 
     impl UnixListener {
-        pub fn bind(_path: &str) -> Result<UnixListener> {
-            Err(unsupported())
+        pub fn bind(path: &str) -> Result<UnixListener> {
+            let (s, name) = named(path)?;
+            // SAFETY: as above
+            let listener = UnixListener(unsafe { TcpListener::from_raw_socket(s) });
+            if unsafe { bind(s, &name, SIZE) == 0 && listen(s, 128) == 0 } { Ok(listener) } else { Err(last()) }
         }
-        pub fn set_nonblocking(&self, _on: bool) -> Result<()> {
-            match *self {}
+        pub fn set_nonblocking(&self, on: bool) -> Result<()> {
+            self.0.set_nonblocking(on)
         }
         pub fn accept(&self) -> Result<(UnixStream, SocketAddr)> {
-            match *self {}
-        }
-    }
-
-    impl SocketAddr {
-        pub fn as_pathname(&self) -> Option<&Path> {
-            match *self {}
+            match unsafe { accept(self.0.as_raw_socket(), std::ptr::null_mut(), std::ptr::null_mut()) } {
+                NONE => Err(last()),
+                // SAFETY: as above
+                s => {
+                    let c = UnixStream(unsafe { TcpStream::from_raw_socket(s) });
+                    let from = c.peer_addr()?;
+                    Ok((c, from))
+                }
+            }
         }
     }
 
     impl Read for UnixStream {
-        fn read(&mut self, _to: &mut [u8]) -> Result<usize> {
-            match *self {}
+        fn read(&mut self, to: &mut [u8]) -> Result<usize> {
+            self.0.read(to)
         }
     }
 
     impl Write for UnixStream {
-        fn write(&mut self, _from: &[u8]) -> Result<usize> {
-            match *self {}
+        fn write(&mut self, from: &[u8]) -> Result<usize> {
+            self.0.write(from)
         }
         fn flush(&mut self) -> Result<()> {
-            match *self {}
+            Ok(())
         }
     }
 }

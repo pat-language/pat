@@ -83,7 +83,7 @@ fn main() {
     if windows {
         // `pat`'s C runtime takes zlib, TRE and the math from this library
         // too, and the C library's: after it on the link line
-        let of_c = ["-lpthread", "-lbcrypt", "-lmingwex", "-lmingw32", "-lgcc", "-lmsvcrt", "-lkernel32"];
+        let of_c = ["-lpthread", "-lbcrypt", "-lws2_32", "-lcrypt32", "-lmingwex", "-lmingw32", "-lgcc", "-lmsvcrt", "-lkernel32"];
         for lib in [&["-Wl,--start-group", cm_lib.to_string_lossy().as_ref()], &of_c[..], &["-Wl,--end-group"]].concat() {
             println!("cargo:rustc-link-arg-bin=pat={}", lib);
         }
@@ -192,8 +192,9 @@ fn windows_symbols(objs: &[PathBuf]) -> String {
 fn jit_runtime(out: &std::path::Path, windows: bool) {
     let mut srcs: Vec<PathBuf> = ["core.c", "dataframe.c", "platform.c", "pool.c", "executor.c", "green.c", "context.c", "generator.c", "gz_deflate.c", "gz_inflate.c"].iter().map(|f| PathBuf::from("runtime/c").join(f)).collect();
     if windows {
-        srcs.extend(["runtime/c/win.c", "runtime/c/win_refused.c"].map(PathBuf::from));
+        srcs.extend(["runtime/c/win.c", "runtime/c/win_net.c", "runtime/c/win_proc.c", "runtime/c/win_certs.c", "runtime/c/win_refused.c"].map(PathBuf::from));
         println!("cargo:rerun-if-changed=runtime/c/win.h");
+        println!("cargo:rerun-if-changed=runtime/c/win_own.h");
         println!("cargo:rerun-if-changed=runtime/c/win_jump.h");
     }
     for s in &srcs {
@@ -235,16 +236,17 @@ fn jit_runtime(out: &std::path::Path, windows: bool) {
     // interpreter's FFI resolve its functions. The flags and the source
     // list are codegen's (src/codegen/mod.rs, MBEDTLS_SRC_DIRS,
     // mbedtls_flags), which compiles the same into a program's archive.
-    // Windows has none yet (runtime/c/win_refused.c), and a table of the
-    // runtime's names.
+    // Windows has a table of the runtime's names besides (of mbedTLS's
+    // objects, the last, tls.c's).
+    let tls = tls_objects(out, windows);
+    let named = objs.len();
+    objs.extend(tls);
     if windows {
         let (src, obj) = (out.join("pat_win_symbols.c"), out.join("pat_win_symbols.o"));
-        std::fs::write(&src, windows_symbols(&objs)).expect("the runtime's symbols");
+        std::fs::write(&src, windows_symbols(&[&objs[..named], &objs[objs.len() - 1..]].concat())).expect("the runtime's symbols");
         let status = Command::new("cc").args(["-O2", "-fno-builtin", "-c"]).arg(&src).arg("-o").arg(&obj).status().expect("cannot run cc");
         assert!(status.success(), "compiling the runtime's symbols failed");
         objs.push(obj);
-    } else {
-        objs.extend(tls_objects(out));
     }
     let _ = std::fs::remove_file(&lib);
     let mut ar = Command::new("ar");
@@ -302,7 +304,7 @@ fn jit_runtime(out: &std::path::Path, windows: bool) {
 /// mbedTLS's sources (the directories src/codegen/mod.rs's
 /// MBEDTLS_SRC_DIRS names) and runtime/c/tls.c compiled for `pat`, in
 /// parallel: their objects.
-fn tls_objects(out: &std::path::Path) -> Vec<PathBuf> {
+fn tls_objects(out: &std::path::Path, windows: bool) -> Vec<PathBuf> {
     const SRC_DIRS: &[&str] = &["library", "tf-psa-crypto/core", "tf-psa-crypto/drivers/builtin/src", "tf-psa-crypto/dispatch", "tf-psa-crypto/extras", "tf-psa-crypto/platform", "tf-psa-crypto/utilities"];
     const INCLUDE_DIRS: &[&str] = &[
         "include",
@@ -332,6 +334,9 @@ fn tls_objects(out: &std::path::Path) -> Vec<PathBuf> {
     flags.push("-Iruntime/c".into());
     flags.push("-DMBEDTLS_USER_CONFIG_FILE=\"pat_tls_config.h\"".into());
     flags.push("-DTF_PSA_CRYPTO_USER_CONFIG_FILE=\"pat_tls_config.h\"".into());
+    if windows {
+        flags.extend(WINDOWS_FLAGS.iter().map(|f| f.to_string()));
+    }
     let mut objs = Vec::new();
     let mut jobs = Vec::new();
     for (i, src) in srcs.iter().enumerate() {

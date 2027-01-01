@@ -735,12 +735,25 @@ pub(crate) fn bi_file_none(_interp: &mut Interp, args: Vec<Value>) -> InterpResu
 
 /// `__file_number(f, writes)` (std.process), as runtime/std/fs.pat's: the
 /// descriptor of a file that a child reads or writes, or why it cannot.
-#[cfg(unix)]
 pub(crate) fn bi_file_number(_interp: &mut Interp, args: Vec<Value>) -> InterpResult<Value> {
-    extern "C" {
-        fn fcntl(fd: std::ffi::c_int, cmd: std::ffi::c_int, ...) -> std::ffi::c_int;
+    // how a file is open: 0 to read, 1 to write, 2 both; negative for a
+    // descriptor that is not open
+    #[cfg(unix)]
+    fn open_to(file: &FileReader) -> i32 {
+        extern "C" {
+            fn fcntl(fd: std::ffi::c_int, cmd: std::ffi::c_int, ...) -> std::ffi::c_int;
+        }
+        const F_GETFL: std::ffi::c_int = 3;
+        // the two bits of O_ACCMODE
+        match unsafe { fcntl(file.descriptor(), F_GETFL) } {
+            how if how < 0 => how,
+            how => how & 3,
+        }
     }
-    const F_GETFL: std::ffi::c_int = 3;
+    #[cfg(windows)]
+    fn open_to(file: &FileReader) -> i32 {
+        win::handle_open_to(file.handle())
+    }
     let (Some(Value::Native(f)), Some(Value::Bool(writes))) = (args.first(), args.get(1)) else {
         return Err(type_error("__file_number() takes a File and a bool".to_string()));
     };
@@ -750,20 +763,15 @@ pub(crate) fn bi_file_number(_interp: &mut Interp, args: Vec<Value>) -> InterpRe
         Some(FileReader::NoPipe(4)) => -1,
         Some(FileReader::NoPipe(5)) => -2,
         Some(FileReader::NoPipe(_)) => -5,
-        Some(file) => {
-            let fd = file.descriptor();
-            // the two bits of O_ACCMODE: 0 to read, 1 to write, 2 both
-            match unsafe { fcntl(fd, F_GETFL) } {
-                how if how < 0 => -2,
-                how if how & 3 == 2 || how & 3 == *writes as i32 => fd as i64,
-                _ => -3,
-            }
-        }
+        Some(file) => match open_to(file) {
+            how if how < 0 => -2,
+            how if how == 2 || how == *writes as i32 => file.descriptor() as i64,
+            _ => -3,
+        },
     }))
 }
 
 /// `__file_back(f)` (std.process), as runtime/std/fs.pat's.
-#[cfg(unix)]
 pub(crate) fn bi_file_back(_interp: &mut Interp, args: Vec<Value>) -> InterpResult<Value> {
     let Some(Value::Native(f)) = args.first() else {
         return Err(type_error("__file_back() takes a File".to_string()));
@@ -823,16 +831,20 @@ pub(crate) fn bi_file_of(_interp: &mut Interp, args: Vec<Value>) -> InterpResult
     Ok(Value::Native(Rc::new(NativeVal::File(RefCell::new(Some(FileReader::disk(file)))))))
 }
 
-/// The files std.process gives to a child or takes from one.
+/// `__file_of(stream)` (std.process), as above: the C library's numbers.
 #[cfg(windows)]
-pub(crate) fn bi_file_number(_interp: &mut Interp, _args: Vec<Value>) -> InterpResult<Value> {
-    Err(win::unsupported("a child process"))
+pub(crate) fn bi_file_of(_interp: &mut Interp, args: Vec<Value>) -> InterpResult<Value> {
+    let Some(Value::Ptr(p)) = args.first() else {
+        return Err(type_error("__file_of() takes a stream".to_string()));
+    };
+    if p.addr() == 0 {
+        return Err(Signal::Panic(exception("RuntimeError", "__file_of: no stream")));
+    }
+    match win::out_of_stream(p.addr() as *mut std::ffi::c_void) {
+        fd if fd < 0 => Err(Signal::Panic(exception("RuntimeError", "__file_of: dup failed"))),
+        fd => Ok(Value::Native(Rc::new(NativeVal::File(RefCell::new(Some(FileReader::of_descriptor(fd))))))),
+    }
 }
-
-#[cfg(windows)]
-pub(crate) use bi_file_number as bi_file_back;
-#[cfg(windows)]
-pub(crate) use bi_file_number as bi_file_of;
 
 /// `perf_counter() -> float` (std.time): seconds of a monotonic clock,
 /// from an unspecified start — only differences mean something
@@ -2731,13 +2743,6 @@ fn err_val(e: Value) -> Value {
 }
 
 /// `f.fileno()` — the descriptor under the file (0 for `stdin()`)
-#[cfg(windows)]
-pub(crate) fn m_file_fileno(_i: &mut Interp, _recv: Value, _args: Vec<Value>) -> InterpResult<Value> {
-    Err(win::unsupported("a file's descriptor (`fileno`)"))
-}
-
-/// `f.fileno()` — the descriptor under the file (0 for `stdin()`)
-#[cfg(unix)]
 pub(crate) fn m_file_fileno(_i: &mut Interp, recv: Value, _args: Vec<Value>) -> InterpResult<Value> {
     with_file(&recv, |f| Ok(Value::Int(f.descriptor() as i64)))
 }
