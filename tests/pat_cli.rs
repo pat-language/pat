@@ -15256,12 +15256,12 @@ fn conn_receivers_in_every_mode() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// A text beyond ASCII with a NUL inside (tests/data/str/nul.pat): its
+/// A text beyond ASCII with a NUL inside (tests/data/str/nul_byte.pat): its
 /// characters after the NUL, by `list`, `set`, an index in a runtime box
 /// and `char`, are the text's in every mode.
 #[test]
 fn a_nul_inside_a_text_in_every_mode() {
-    let src = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/str/nul.pat")).unwrap();
+    let src = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/str/nul_byte.pat")).unwrap();
     runs_in_every_mode("text_nul", &src, "4 0 z y\n[y, z, é] [z] yy\n0 233\n");
 }
 

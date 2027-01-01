@@ -12,7 +12,7 @@ pads them):
 - dims33.npy: 33 extents of 1
 - descr_utf8.npy: a descr of non-ASCII bytes
 - descr_long.npy: a descr of 40 characters
-- nul.npy: a NUL byte in the header before the descr
+- nul_byte.npy: a NUL byte in the header before the descr
 - short_header.npy: a header length past the end of the file
 - trunc.npy: 4 float64 values claimed, one there
 
@@ -43,7 +43,7 @@ files = {
     "dims33.npy": npy(f8("(" + ", ".join(["1"] * 33) + ")"), b"\0" * 8),
     "descr_utf8.npy": npy("{'descr': '\u00e9\u00e98', 'fortran_order': False, 'shape': (1,), }", b"\0" * 8),
     "descr_long.npy": npy("{'descr': '" + "<" * 40 + "', 'fortran_order': False, 'shape': (1,), }", b"\0" * 8),
-    "nul.npy": npy("{\0'descr': '<f8', 'fortran_order': False, 'shape': (1,), }", b"\0" * 8),
+    "nul_byte.npy": npy("{\0'descr': '<f8', 'fortran_order': False, 'shape': (1,), }", b"\0" * 8),
     "short_header.npy": b"\x93NUMPY\x01\x00" + struct.pack("<H", 4000) + b"{'descr'",
     "trunc.npy": npy(f8("(4,)"), b"\0" * 8),
 }

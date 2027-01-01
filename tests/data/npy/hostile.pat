@@ -34,7 +34,7 @@ def main():
         "dims33.npy",
         "descr_utf8.npy",
         "descr_long.npy",
-        "nul.npy",
+        "nul_byte.npy",
         "short_header.npy",
         "trunc.npy",
     ]:

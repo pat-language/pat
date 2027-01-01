@@ -398,3 +398,35 @@ fn the_commands_of_a_project() {
         assert_eq!(Command::new(exe).output().unwrap().stdout, want, "{:?}", args);
     }
 }
+
+/// Every file of the repository has a name that Windows takes, where `git
+/// clone` stops at the first one that it does not: no device's name
+/// (`nul.npy` is the device `nul`), no character that is kept there, no two
+/// names that differ by their case alone.
+#[test]
+fn the_files_have_names_that_windows_takes() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let (mut left, mut seen) = (vec![root.to_path_buf()], 0);
+    while let Some(dir) = left.pop() {
+        let mut names = std::collections::HashSet::new();
+        for entry in std::fs::read_dir(&dir).unwrap() {
+            let entry = entry.unwrap();
+            let name = entry.file_name().into_string().unwrap();
+            if name == "target" || name == "node_modules" || name.starts_with('.') && name != ".github" {
+                continue;
+            }
+            seen += 1;
+            let path = entry.path();
+            let stem = name.split('.').next().unwrap().trim_end().to_lowercase();
+            let numbered = |d: &str| stem.strip_prefix(d).is_some_and(|n| n.len() == 1 && n.as_bytes()[0].is_ascii_digit());
+            let device = ["con", "prn", "aux", "nul"].contains(&stem.as_str()) || numbered("com") || numbered("lpt");
+            let kept = name.chars().any(|c| c < ' ' || "<>:\"|?*\\".contains(c)) || name.ends_with([' ', '.']);
+            assert!(!device && !kept, "{}", path.display());
+            assert!(names.insert(name.to_lowercase()), "{}: another name by its case alone", path.display());
+            if entry.file_type().unwrap().is_dir() {
+                left.push(path);
+            }
+        }
+    }
+    assert!(seen > 500, "{}", seen);
+}
