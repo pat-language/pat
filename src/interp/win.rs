@@ -86,8 +86,9 @@ fn wide(s: &str) -> Vec<u16> {
 }
 
 /// The C library this program is linked with: its functions share its
-/// allocator and its streams.
-const C_LIBRARY: &str = if cfg!(all(target_env = "gnu", not(target_abi = "llvm"))) { "msvcrt.dll" } else { "ucrtbase.dll" };
+/// allocator and its streams (the C compiler that built pat says which of
+/// Windows's two it is: build.rs).
+const C_LIBRARY: &str = if cfg!(pat_msvcrt) { "msvcrt.dll" } else { "ucrtbase.dll" };
 
 fn library(name: &str) -> usize {
     unsafe { LoadLibraryW(wide(name).as_ptr()) as usize }

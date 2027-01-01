@@ -24,6 +24,10 @@ fn main() {
         let msvc = std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc");
         println!("cargo:rustc-link-arg-bins={}", if msvc { "/STACK:8388608" } else { "-Wl,--stack,8388608" });
     }
+    println!("cargo:rustc-check-cfg=cfg(pat_msvcrt)");
+    if windows && links_msvcrt(&out) {
+        println!("cargo:rustc-cfg=pat_msvcrt");
+    }
     jit_runtime(&out, windows);
     // std.math's correctly rounded functions (CORE-MATH's, every .c file
     // under runtime/vendor/core-math/src) and runtime/c/math.c (a float32
@@ -157,6 +161,17 @@ const WINDOWS_SAME_NAMES: &[&str] = &[
     "erfc", "exp", "exp2", "expm1", "fabs", "floor", "floorf", "fmax", "fmin", "fmod", "hypot", "lgamma", "log", "log10", "log1p", "log2", "nearbyint", "nearbyintf", "pow", "remainder", "rint",
     "rintf", "round", "roundf", "sin", "sinh", "sqrt", "tan", "tanh", "tgamma", "trunc", "truncf",
 ];
+
+/// Whether the C compiler's programs have Windows's old C library,
+/// msvcrt.dll, and not the UCRT: a MinGW-w64 gcc is made for one of them.
+/// src/interp/win.rs takes the functions of the C library from the same.
+fn links_msvcrt(out: &std::path::Path) -> bool {
+    let src = out.join("pat_c_library.c");
+    std::fs::write(&src, "#include <stdlib.h>\n#ifdef _UCRT\npat_has_the_ucrt\n#endif\n").expect("the C library's question");
+    let said = Command::new("cc").args(["-E", "-P"]).arg(&src).output().expect("cannot run cc");
+    assert!(said.status.success(), "the C library's question failed: {}", String::from_utf8_lossy(&said.stderr));
+    !String::from_utf8_lossy(&said.stdout).contains("pat_has_the_ucrt")
+}
 
 /// The C source of `pat_win_symbol`, which gives a name's address: every
 /// function and variable of the runtime's objects (Windows keeps no
