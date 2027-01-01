@@ -1,0 +1,106 @@
+GOOD server.example.org rsa-256
+GOOD server.example.org rsa-384
+GOOD server.example.org rsa-512
+GOOD server.example.org pss-256
+GOOD server.example.org pss-384
+GOOD server.example.org pss-512
+NOT_ACCEPTED server.example.org pss-salt
+NOT_ACCEPTED server.example.org pss-mask
+GOOD server.example.org by-sha1-root
+GOOD server.example.org p256-256
+GOOD server.example.org p256-512
+GOOD server.example.org p384-384
+GOOD server.example.org p384-256
+GOOD server.example.org ed25519
+NOT_ACCEPTED server.example.org sha1
+NOT_ACCEPTED server.example.org sha224
+NOT_ACCEPTED server.example.org key-p521
+NOT_ACCEPTED server.example.org key-k256
+NOT_ACCEPTED server.example.org key-weak
+GOOD one.example.org names
+GOOD ONE.Example.Org names
+GOOD mixed.example.org names
+GOOD a.wild.example.org names
+GOOD A.WILD.example.org names
+GOOD 192.0.2.1 names
+ANOTHER_NAME wild.example.org names
+ANOTHER_NAME a.b.wild.example.org names
+ANOTHER_NAME two.example.org names
+ANOTHER_NAME example.org names
+ANOTHER_NAME ne.example.org names
+ANOTHER_NAME aone.example.org names
+ANOTHER_NAME one.example.org.net names
+ANOTHER_NAME 192.0.2.2 names
+ANOTHER_NAME 192.0.2.9 names
+ANOTHER_NAME localhost stars
+ANOTHER_NAME example.org stars
+ANOTHER_NAME wa.part.example.org stars
+ANOTHER_NAME a.b.example.org stars
+ANOTHER_NAME a.dot.example.org stars
+ANOTHER_NAME a.b.two.example.org stars
+ANOTHER_NAME server.example.org other-names
+ANOTHER_NAME server.example.org common-name
+PAST server.example.org past
+NOT_YET server.example.org future
+PAST server.example.org by-past
+NOT_YET server.example.org by-future
+GOOD server.example.org under-middle middle
+GOOD server.example.org under-second second middle
+GOOD server.example.org under-second middle second
+GOOD server.example.org under-second middle stranger rsa-256 second root-p256 second
+UNKNOWN_AUTHORITY server.example.org under-middle
+UNKNOWN_AUTHORITY server.example.org under-second second
+UNKNOWN_AUTHORITY server.example.org under-second middle
+PAST server.example.org under-middle-past middle-past
+NOT_YET server.example.org under-middle-future middle-future
+NOT_AUTHORITY server.example.org under-middle-no-ca middle-no-ca
+NOT_AUTHORITY server.example.org under-middle-silent middle-silent
+NOT_AUTHORITY server.example.org under-middle-no-sign middle-no-sign
+NOT_AUTHORITY server.example.org under-server p256-256
+NOT_ACCEPTED server.example.org under-middle-weak middle-weak
+NOT_ACCEPTED server.example.org under-middle-sha1 middle-sha1
+UNKNOWN_EXTENSION server.example.org under-middle-critical middle-critical
+UNKNOWN_AUTHORITY server.example.org unknown
+UNKNOWN_AUTHORITY server.example.org unknown stranger
+FALSE_SIGNATURE server.example.org by-impostor
+FALSE_SIGNATURE server.example.org by-impostor impostor
+GOOD server.example.org under-short short-0
+NOT_AUTHORITY server.example.org under-below-short below-short short-0
+GOOD server.example.org under-same-short same-short short-0
+GOOD server.example.org under-short-1 below-short-1 short-1
+GOOD server.example.org by-short-root
+NOT_AUTHORITY server.example.org under-short-root under-root-short
+GOOD server.example.org path-8 long-1 long-2 long-3 long-4 long-5 long-6
+TOO_COSTLY server.example.org path-9 long-1 long-2 long-3 long-4 long-5 long-6 long-7
+UNKNOWN_AUTHORITY server.example.org under-crossed crossed-stranger
+PAST server.example.org under-crossed crossed-root-past
+PAST server.example.org under-crossed crossed-stranger crossed-root-past
+GOOD server.example.org under-crossed crossed-stranger crossed-root-past crossed-root-p384
+GOOD server.example.org under-crossed crossed-root-p384 crossed-stranger crossed-root-past
+GOOD server.example.org under-crossed crossed-other crossed-root-p384
+FALSE_SIGNATURE server.example.org under-crossed crossed-other
+UNKNOWN_AUTHORITY server.example.org under-ring ring-a ring-b ring-a-again
+NOT_FOR_SERVERS server.example.org for-clients
+GOOD server.example.org for-both
+GOOD server.example.org for-any
+NOT_FOR_SERVERS server.example.org no-signature
+GOOD server.example.org signature
+UNKNOWN_EXTENSION server.example.org critical
+GOOD server.example.org not-critical
+NOT_FOR_SERVERS server.example.org under-middle-clients middle-clients
+GOOD server.example.org under-middle-servers middle-servers
+GOOD server.example.org inside
+OUTSIDE server.example.net outside
+OUTSIDE server.badexample.org outside-end
+OUTSIDE server.example.org outside-also
+OUTSIDE a.bad.example.org excluded
+OUTSIDE a.example.org excluded-star
+GOOD 10.1.2.3 inside-address
+OUTSIDE 11.1.2.3 outside-address
+OUTSIDE server.example.net outside-below under-names
+GOOD a.deep.example.org inside-middle middle-names
+OUTSIDE server.example.org outside-middle middle-names
+GOOD server.example.org not-mail middle-mail
+OUTSIDE server.example.org mail middle-mail
+OUTSIDE server.example.org pairs middle-pairs
+GOOD server.example.org pairs-soft middle-pairs-soft

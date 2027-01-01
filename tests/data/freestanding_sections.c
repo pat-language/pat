@@ -342,6 +342,13 @@ static int is_over(int64_t file) {
     return 1;
 }
 
+/* /etc/ssl/cert.pem is AUTHORITIES, and without it nowhere: never the host's */
+static const char *certs(const char *name) {
+    if (strcmp(name, "/etc/ssl/cert.pem") != 0) return name;
+    const char *set = getenv("AUTHORITIES");
+    return set ? set : "no/such/file";
+}
+
 static int64_t sys_open(int64_t name, int64_t n, int64_t mode) {
     static const int flags[] = {O_RDONLY, O_WRONLY | O_CREAT | O_TRUNC, O_WRONLY | O_CREAT | O_APPEND};
     int64_t at = a_number();
@@ -357,10 +364,10 @@ static int64_t sys_open(int64_t name, int64_t n, int64_t mode) {
         else pipe->writers++;
     } else if (mode == 3) {
         dir = opendir(t);
-    } else if (stat(t, &s) == 0 && S_ISDIR(s.st_mode)) {
+    } else if (stat(certs(t), &s) == 0 && S_ISDIR(s.st_mode)) {
         errno = EISDIR;
     } else {
-        fd = open(t, flags[mode], 0644);
+        fd = open(certs(t), flags[mode], 0644);
     }
     free(t);
     if (fd < 0 && !dir && !pipe) return error_of_host();
@@ -393,7 +400,7 @@ static int64_t sys_close(int64_t file) {
 static int64_t sys_about(int64_t name, int64_t n, int64_t *out) {
     struct stat s;
     char *t = text(name, n);
-    int r = stat(t, &s);
+    int r = stat(certs(t), &s);
     free(t);
     if (r < 0) return error_of_host();
     out[0] = S_ISREG(s.st_mode) ? 1 : S_ISDIR(s.st_mode) ? 2 : 3;
