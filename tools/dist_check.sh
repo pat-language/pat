@@ -159,6 +159,44 @@ else
   bad "pat new + pat build" "$(tail -3 build.out 2>/dev/null)"
 fi
 
+# child processes, pipes, and TLS up to the connection, with no network
+cat > net.pat <<'EOF'
+"""A child process, and an https URL that nobody serves."""
+
+from std.http import http_request
+from std.process import run_process
+
+async def ask() -> bool:
+    """Whether the connection is refused.
+
+    returns: it.
+    """
+    try:
+        await http_request("GET", "https://127.0.0.1:1/")
+        return false
+    except IoError as e:
+        return e.message().starts_with("connect 127.0.0.1:1: ")
+
+def main() throws IoError:
+    """Both.
+
+    throws IoError: the child does not start.
+    """
+    var r = run_process(["pat", "run", "--interp", "fizzbuzz.pat"])?
+    print(r.status, r.out == read_file("fizzbuzz.interp")?, block_on(ask()))
+EOF
+want="0 true true"
+for m in "" --interp; do
+  got=$(pat run $m net.pat 2>&1); [ "$got" = "$want" ] && ok "std.process, std.http: pat run $m" || bad "std.process, std.http: pat run $m" "$got"
+done
+for r in "" --release; do
+  if patc net.pat -o "net$exe" $r > net.err 2>&1; then
+    got=$("./net$exe" 2>&1); [ "$got" = "$want" ] && ok "std.process, std.http: patc $r" || bad "std.process, std.http: patc $r" "$got"
+  else
+    bad "std.process, std.http: patc $r" "$(head -3 net.err)"
+  fi
+done
+
 # std.parquet: the shim loaded by pat run, linked by patc
 cat > pq.pat <<'EOF'
 """std.parquet: a frame written to parquet and read back."""

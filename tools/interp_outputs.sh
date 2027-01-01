@@ -29,10 +29,9 @@ out=$(cd "$out" && pwd)
 cd "$(dirname "$0")/../examples" || exit 2
 PAT=${PAT:-../target/release/pat}
 patc=$(dirname "$PAT")/patc
-# the examples of what Windows has not yet: TLS (which std.http runs over)
-# and std.python
+# the example of what Windows has not yet: std.python
 refused=
-case "$(uname -s)" in MINGW*|MSYS*|Windows*) refused=" async_tasks python ";; esac
+case "$(uname -s)" in MINGW*|MSYS*|Windows*) refused=" python ";; esac
 
 # an output without what may differ: a benchmark's measured time, and the
 # system's own words for a missing file
