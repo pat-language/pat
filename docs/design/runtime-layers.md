@@ -132,6 +132,12 @@ they are used, so the archive holds the sections its program uses. A new
 section is an entry of the target's `sections`, its lines in `sections.txt`,
 and its file.
 
+The section `date` (`date.c`) is `pat_time_ns` and `pat_local_utc_offset`, which
+is 0. The section `random` (`random.c`) is the C library's `getentropy` that
+`runtime/std/crypto.pat` calls, as `pat_random_getentropy`: `name_apart`
+(`src/codegen/freestanding.rs`) gives the call that name in the LIR, and the
+plain one stays the program's.
+
 The section `stacks` (`stacks.c`: `pat_stack_map`, `pat_stack_unmap`) comes
 with `generator.c`, `context.c` and `setjmp.c`, whose `setjmp` and `longjmp`
 are in assembly. A panic under a boundary goes back to it through

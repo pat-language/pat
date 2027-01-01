@@ -1139,6 +1139,8 @@ defines the second:
 | stdin | `stdin()`, `read_line()` | `read` |
 | files | `open` and the `File`'s methods but `fileno()`, `read_file`, `write_file`, `exists`, `remove`; of std.fs `read_bytes`, `write_bytes`, `read_head`, `list_dir`, `is_dir`, `is_file`, `file_size`, `mtime`, `stat`, `mkdir`, `makedirs`, `rename`; `gz_open` and the `GzFile`'s methods | `open`, `read`, `write`, `close`, `about`, `mkdir`, `remove`, `rename` |
 | clock | `perf_counter()` | `clock` |
+| date | `time_ns()`, `local_utc_offset(t)`, and with them all of std.datetime | `date` |
+| random | `random_bytes(n)` of std.crypto and what draws from it (`ed25519_keypair`, the salt of `argon2id_hash`), `os_seed()` of std.random | `random` |
 | stacks | generators (`yield`) | `stack`, `unstack` |
 | tasks | `spawn`, `join()`, `par_map`, `async def`, `await`, `block_on`, `gather`, `sleep`, std.sync, std.future | `ready`, `clock`, `stack`, `unstack`, `write` |
 | process | `start_process(argv, pipes = false)`, with `stdin`, `stdout` and `stderr` or not, the `Process`'s `wait()`, `poll()` and `pid` | `start`, `wait`, `poll`, `back` |
@@ -1163,6 +1165,8 @@ def mkdir(name: ptr[uint8], n: int) -> int
 def remove(name: ptr[uint8], n: int) -> int
 def rename(name: ptr[uint8], n: int, to: ptr[uint8], m: int) -> int
 def clock() -> int
+def date() -> int
+def random(to: ptr[uint8], n: int) -> int
 def stack(bytes: int) -> int
 def unstack(address: int) -> int
 def ready(things: ptr[int], n: int, until: int) -> int
@@ -1246,6 +1250,13 @@ What each function does:
   since 1970. It gives 0, as do `mkdir`, `remove` (a file or an empty
   directory) and `rename`, which takes the place of a file that is there.
 - `clock` gives nanoseconds since some start; it never goes back.
+- `date` gives nanoseconds since 1970, in UTC. It has no error: a machine
+  without a clock gives its best guess, 0 at worst, never a negative number.
+  It may go back, when the clock is set; `clock` is what measures durations.
+- `random` writes `n` random bytes at `to`, `n` from 1 to 256. It gives 0 when
+  all of them are there, else an error, and the program panics
+  (`RuntimeError: getentropy failed`). The library calls it again for more
+  bytes.
 - `stack` gives the lowest address of a stack of `bytes` bytes, whose pages
   come when they are touched, zeroed or not. It is above a range that is
   never mapped, so that an overflow is a fault. The library takes the
@@ -1321,6 +1332,18 @@ What each function does:
   `ready` has said that it would not wait. `close` is right at any time, on a
   connection that is being made too, and returns at once: the system sends
   what is left.
+
+### Dates and random bytes
+
+- **Local time is UTC**: the system has no time zones, and
+  `local_utc_offset(t)` is 0, as on wasm. `datetime_now()` and `date_today()`
+  are UTC's; an offset given to `datetime_now(offset)` or `astimezone(offset)`
+  counts as everywhere.
+- **What needs neither the date nor random bytes** asks for neither: dates
+  made, parsed and computed, hashes, signatures, a generator with a seed of the
+  program's. Local time (`timestamp()` of a value without an offset) is of the
+  section date.
+- `getentropy` may be the name of a program's own function.
 
 ### Files
 
@@ -1589,7 +1612,7 @@ What the system does not have is refused at its place, as above; the
 message names it:
 
 ```
-prog.pat:8:11: error: the aarch64-edios target does not support std.time (`time_ns`)
+prog.pat:8:11: error: the aarch64-edios target does not support std.process (`getpid`)
 ```
 
 `tests/freestanding_target.rs` compares each section's functions with what

@@ -626,10 +626,10 @@ v0.1.0 and v0.3.0:
     width.
   - *`--target aarch64-edios`*: the same core with sections of std over a
     platform module written in pat (`--platform`): arguments, standard
-    input, files, std.fs, a clock, generators, tasks, async, std.sync,
-    std.net's TCP, std.http for `http://`, and processes with
-    `start_process(..., pipes = false)`, files given as a child's streams,
-    `wait()` and `poll()`, std.plot's files and std.gzip
+    input, files, std.fs, a clock, the date, random bytes, generators,
+    tasks, async, std.sync, std.net's TCP, std.http for `http://`, and
+    processes with `start_process(..., pipes = false)`, files given as a
+    child's streams, `wait()` and `poll()`, std.plot's files and std.gzip
     (spec/tooling.md).
   - *Effects*: `@no_alloc` and `@no_panic` on a function are checked
     through everything it reaches, overflow and bounds included; the error

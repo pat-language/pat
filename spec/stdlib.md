@@ -316,7 +316,8 @@ sqrt` is allowed and redundant); a program's own definition of the name
   wall clock (Python's `time.time_ns`).
 - `local_utc_offset(t: int) -> int` — the local time zone's UTC offset
   in seconds east at the POSIX time `t` (the C library's `localtime_r`;
-  0 on the wasm target). std.datetime's local times use it.
+  0 on the wasm target and `aarch64-edios`). std.datetime's local times use
+  it.
 
 ## std.io
 
@@ -2923,8 +2924,8 @@ DateTime, TimeDelta, ...` (or named directly, as every stdlib name).
   value is local time), `datetime_fromtimestamp(ts, offset = None)`
   (rounded to the microsecond, a tie to even; `None` gives naive local
   time), `datetime_now(offset = None)`, `date_today()`. Local time is the
-  C library's (`local_utc_offset`, std.time); the wasm target has no
-  time zones and runs in UTC.
+  C library's (`local_utc_offset`, std.time); the wasm target and
+  `aarch64-edios` have no time zones and run in UTC.
 - Not in it: named time zones (`zoneinfo`) and daylight-saving folds
   (`fold`), `strftime` / `strptime`, offsets with fractions of a second
   (parsing one raises `ValueError`), `date / time / datetime` minimum
@@ -3052,7 +3053,8 @@ interpreter and every compiled mode, wasm included.
 - `hexlify(data) -> str` (lowercase), `unhexlify(s) -> list[uint8]`
   (either case; `ValueError` for an odd length or a non-digit).
 - `random_bytes(n) -> list[uint8]` — from the operating system (C's
-  `getentropy`; WASI's random source on wasm): salts, keys, tokens.
+  `getentropy`; WASI's random source on wasm, the platform module's `random`
+  on `aarch64-edios`): salts, keys, tokens.
 
 ## std.random — seedable generators, Rust's rand draws
 
