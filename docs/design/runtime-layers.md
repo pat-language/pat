@@ -10,6 +10,7 @@
 | `green.c`, `green.h` | green threads: pthread's names where one thread runs everything, and the one place where the program waits | `context.c`, `poll` or the `ready` of a platform module |
 | `platform.c`, `platform.h` | files, sockets, processes, the clocks, the entry point; the threads' functions by their names | the operating system |
 | `win.c`, `win.h`, `win_jump.h`, `win_refused.c`, `win_math.c`, `tre` | Windows's part of the platform (below) | Win32, MinGW-w64's C library and winpthreads |
+| `gz_deflate.c`, `gz_inflate.c` | std.gzip in memory | `core.c`, zlib |
 | `dataframe.c` | std.dataframe's kernels | threads and files |
 | `math.c`, `erfinv.c`, `runtime/vendor/core-math` | correctly rounded float functions | the C library's math |
 | `tls.c`, `runtime/vendor/mbedtls` | std.net's TLS | sockets |
@@ -178,13 +179,27 @@ and `tls_listen` by their names (`TLS`), since std.http leads to the same
 functions.
 
 zlib (`runtime/vendor/zlib`: `ZLIB`, `zlib_sources` in
-`src/codegen/freestanding.rs`) is no section: it asks nothing of the system
-besides `malloc` and `free`. A target with files compiles it, unmodified, for
-a program whose library code calls one of its functions, `compress2` or
-`crc32`, which std.plot does; in any other program its names are free.
-`freestanding/fcntl.h` and `freestanding/sys/types.h` are the two headers it
-includes and uses nothing of. std.plot and std.http write their files with
-`pat_fs_fopen` and `pat_stream_write`, as std.fs does.
+`src/codegen/freestanding.rs`) is no section. A target with files compiles it,
+unmodified, for a program whose library code calls one of its functions, which
+std.plot and std.gzip do, and the archive takes the objects that the program
+needs. It is compiled with its own `Z_PREFIX`, which puts `z_` before its
+names, and `name_apart` gives the library's calls those names in the LIR, as
+`name_net` does for a socket's: the plain names stay the program's.
+
+- `gzip()` and `gunzip()` are `gz_deflate.c` and `gz_inflate.c`, on every
+  system; two files, so that a program that calls one holds half of zlib.
+- `gz_open` is zlib's `gzlib.c`, `gzread.c` and `gzwrite.c`. The functions they
+  call the system by (`open`, `read`, `write`, `close`, `lseek`) are macros of
+  `freestanding/fcntl.h`, for those of `freestanding/gzfile.c`, over the
+  section `files`. zlib keeps a file as a C `int`, so `gzfile.c` gives it a
+  descriptor of its own for each number of the system. The C library's
+  functions that `gz.pat` calls itself (`GZ`: `dup`, `lseek`, `pat_fopen`...)
+  are `gzfile.c`'s too, as `pat_gz_dup`...: there `lseek` always fails, which
+  has `gz.pat` read every file as it reads a pipe.
+
+`freestanding/sys/types.h` is a header that zlib includes and uses nothing of.
+std.plot and std.http write their files with `pat_fs_fopen` and
+`pat_stream_write`, as std.fs does.
 
 The system's side is a pat module (spec/tooling.md, "The platform module").
 `src/codegen/platform.rs` checks its functions against `sections.txt`,

@@ -1233,7 +1233,7 @@ the search resumes one character further, so the methods never loop.
 ## std.gzip
 
 Compressed files through zlib (the target's `-lz`; on the wasm target,
-zlib 1.3.1 vendored in runtime/vendor/zlib).
+Windows and `aarch64-edios`, zlib 1.3.1 vendored in runtime/vendor/zlib).
 
 - `gz_open(path: str, mode: str) -> Result[GzFile, IoError]` — `"r"`
   reads gzip, BGZF (the concatenated gzip blocks of htslib: `.vcf.gz`,

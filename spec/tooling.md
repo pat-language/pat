@@ -1137,7 +1137,7 @@ defines the second:
 |---|---|---|
 | args | `argv()` | `args` |
 | stdin | `stdin()`, `read_line()` | `read` |
-| files | `open` and the `File`'s methods but `fileno()`, `read_file`, `write_file`, `exists`, `remove`; of std.fs `read_bytes`, `write_bytes`, `read_head`, `list_dir`, `is_dir`, `is_file`, `file_size`, `mtime`, `stat`, `mkdir`, `makedirs`, `rename` | `open`, `read`, `write`, `close`, `about`, `mkdir`, `remove`, `rename` |
+| files | `open` and the `File`'s methods but `fileno()`, `read_file`, `write_file`, `exists`, `remove`; of std.fs `read_bytes`, `write_bytes`, `read_head`, `list_dir`, `is_dir`, `is_file`, `file_size`, `mtime`, `stat`, `mkdir`, `makedirs`, `rename`; `gz_open` and the `GzFile`'s methods | `open`, `read`, `write`, `close`, `about`, `mkdir`, `remove`, `rename` |
 | clock | `perf_counter()` | `clock` |
 | stacks | generators (`yield`) | `stack`, `unstack` |
 | tasks | `spawn`, `join()`, `par_map`, `async def`, `await`, `block_on`, `gather`, `sleep`, std.sync, std.future | `ready`, `clock`, `stack`, `unstack`, `write` |
@@ -1345,11 +1345,37 @@ They answer as on the other systems, their errors' texts included.
 ### Figures
 
 `Figure.savefig` of std.plot writes an svg, a png or a pdf, the bytes of the
-other systems, with the same errors. zlib, which compresses the last two
-(`runtime/vendor/zlib`), is in the library of a program that calls
-`savefig`, about 70 KB, and in no other; it takes its memory from the
-program's `malloc`. `savefig` uses the section files, and drawing the
-section tasks, as `svg()` does. std.gzip is refused.
+other systems, with the same errors. zlib compresses the last two ("Gzip"
+below). `savefig` uses the section files, and drawing the section tasks, as
+`svg()` does.
+
+### Gzip
+
+std.gzip is that of the other systems (spec/stdlib.md, "std.gzip"), from the
+same source (`runtime/std/gz.pat`, `runtime/std/gzmem.pat`): the bytes, the
+results, the errors' texts.
+
+- **`gzip()` and `gunzip()`** work in memory and use no section.
+- **`gz_open`** uses the section files: `"r"` for gzip, BGZF or plain text,
+  `"w"`, `"bgzf"`. A file is read from its first byte to its last, 4096 bytes
+  a call at most, so what the system gives for a name may be a pipe. The name
+  goes to `open` as it is: `gz_open("/dev/stdin", "r")` reads standard input
+  on a system that has a file of that name, and is `cannot open /dev/stdin` on
+  another.
+- **What is written** with `"w"` goes to the system as zlib gives it, 4096
+  bytes a call at most; with `"bgzf"` it goes through a page, as a `File`'s
+  ("Files" above). `close()`, or the end of a `with`, writes the end of the
+  file and says the errors that no `write` said.
+- **In a task**, a read or a write that has to wait leaves the others run.
+- **zlib** (`runtime/vendor/zlib`) is in the library of a program that calls
+  std.gzip or `savefig`, the parts it uses alone: about 40 KB of code and
+  tables for `gzip()` or for `gunzip()`, 110 KB for `gz_open`, which reads and
+  writes, 70 KB for `savefig`. It takes its memory from the program's `malloc`:
+  about 270 KB to compress, 40 KB to decompress, besides a file's buffers.
+  Its functions have names of their own there (`z_inflate`), so `inflate`,
+  `crc32` or `gzread` may be a program's.
+- std.bgzf (`bgzf_open`, `tabix_open`), which reads at any place of a file, is
+  refused.
 
 ### Generators
 
