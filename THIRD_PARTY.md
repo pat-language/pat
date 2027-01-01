@@ -19,6 +19,11 @@ asks for it.
 Each directory's `VENDORED.md` names the exact version and any local
 patch.
 
+`runtime/std/tls13_aes.pat` is written in pat after two parts of BearSSL
+(<https://bearssl.org/>), its `aes_ct64` and `ghash_ctmul64`, Copyright (c)
+2016 Thomas Pornin, MIT (`runtime/std/LICENSE-BearSSL.txt`). It is in the
+programs of `aarch64-edios` that use TLS or std.http.
+
 ## The C compiler of the Windows archive
 
 The Windows release archive has in `lib/llvm-mingw` a part of llvm-mingw
@@ -51,6 +56,10 @@ Authors, under the SIL Open Font License 1.1
 | `tests/data/ed25519/rfc8032.pat` | RFC 8032's Ed25519 test vectors (section 7.1) | IETF Trust; code components under the Revised BSD License |
 | `tests/data/p256/wycheproof_der.pat`, `tests/data/p256/wycheproof_p1363.pat` | Wycheproof's ECDSA P-256 SHA-256 cases (`testvectors_v1/ecdsa_secp256r1_sha256_test.json` and `ecdsa_secp256r1_sha256_p1363_test.json`, <https://github.com/C2SP/wycheproof> at commit `cb2308fa39a7451e03405ef4796d62dc9924d82d`), converted to pat lists | Apache-2.0 (`LICENSE-APACHE`) |
 | `tests/data/tls/` | a test CA and certificates made for pat's TLS tests with OpenSSL (valid until 2126; their private keys are test data, not secrets) | as pat |
+| `tests/data/tls13/testdata/` `chacha_wycheproof.txt`, `aes_wycheproof.txt`, `x25519_wycheproof.txt`, `signatures_pkcs1.txt`, `signatures_pss.txt`, `signatures_ecdsa.txt`, `signatures_ed25519.txt` | a part of Wycheproof's cases (`testvectors_v1`, <https://github.com/C2SP/wycheproof>), converted; each file's first line says which | Apache-2.0 (`LICENSE-APACHE`) |
+| `tests/data/tls13/testdata/certificates_limbo.txt` | 85 cases of x509-limbo (`limbo.json`, <https://github.com/C2SP/x509-limbo>), converted | Apache-2.0 (`LICENSE-APACHE`) |
+| `tests/data/tls13/testdata/` `chacha_rfc8439.txt`, `rfc8448.txt`, `signatures_rfc8448.txt`, `aes_gcm_cases.txt`, `signatures_sha384_nist.txt` | the vectors of RFC 8439 and RFC 8448; test cases 1 to 4 of the GCM specification; NIST CAVP's SHA-384 messages | RFCs: IETF Trust, code components under the Revised BSD License; CAVP: a work of the US government, public domain |
+| `tests/data/tls13/`, the other files | made for these tests with OpenSSL, mbedTLS, Python and `shasum` (their private keys are test data, not secrets) | as pat |
 | `tests/data/p256/vectors.pat` | RFC 6979's ECDSA P-256 vectors (appendix A.2.5, SHA-256), and NIST CAVP's FIPS 186-4 ECDSA SigVer cases for P-256 with SHA-256 (`186-4ecdsatestvectors.zip`, `SigVer.rsp`) | RFC: IETF Trust, code components under the Revised BSD License; CAVP: a work of the US government, public domain |
 
 ## Benchmarks
