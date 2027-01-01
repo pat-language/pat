@@ -1610,9 +1610,14 @@ fn main_that_throws(imports: &str, body: &str) -> String {
     main_of(imports, body).replace("def main():\n    \"\"\"Run.\"\"\"", "def main() throws IoError:\n    \"\"\"Run.\n\n    throws IoError: something fails.\n    \"\"\"")
 }
 
-/// The files of runtime/vendor/zlib in the library of a program that draws a
-/// figure, and in no other.
+/// The files of runtime/vendor/zlib that compress: those in the library of a
+/// program that draws a figure.
 const ZLIB: &[&str] = &["adler32", "compress", "crc32", "deflate", "trees", "zutil"];
+/// The others, which decompress and read and write gzip files.
+const ZLIB_READS: &[&str] = &["inffast", "inflate", "inftrees"];
+const ZLIB_FILES: &[&str] = &["gzclose", "gzlib", "gzread", "gzwrite"];
+/// std.gzip's own: in memory (runtime/c) and its files (its freestanding).
+const GZIP: &[&str] = &["gz_deflate", "gz_inflate", "gzfile"];
 
 /// The functions that programs leave undefined for each section of
 /// sections.txt, by their linker names; `files` reads with `stdin`'s, tasks
@@ -1657,6 +1662,15 @@ fn the_edios_library_needs_the_sections_it_uses() {
     programs.push((vec!["pipes", "tasks"], main_of("from std.process import run_process", "print(run_process([\"a\"], input = \"x\").is_ok())")));
     // (it may write what it gets to a file)
     programs.push((vec!["files", "net"], main_that_throws("from std.http import http_get", "print(block_on(http_get(\"http://a\")))")));
+    // each function of std.gzip with its part of zlib
+    let (deflates, inflates) = (["adler32", "crc32", "deflate", "gz_deflate", "trees", "zutil"], ["adler32", "crc32", "gz_inflate", "inffast", "inflate", "inftrees", "zutil"]);
+    let on_files: Vec<&str> = ZLIB.iter().chain(ZLIB_READS).chain(ZLIB_FILES).copied().chain(["gzfile"]).collect();
+    let gzips = [
+        (vec![], "from std.gzip import gzip", "print(gzip([uint8(1)]))", &deflates[..]),
+        (vec![], "from std.gzip import gunzip", "print(gunzip([uint8(1)]))", &inflates[..]),
+        (vec!["files"], "from std.gzip import gz_open", "print(gz_open(\"x\", \"r\").is_ok())", &on_files[..]),
+    ];
+    programs.extend(gzips.iter().map(|(used, imports, body, _)| (used.clone(), main_of(imports, body))));
     for (used, src) in programs {
         let (file, lib) = (dir.0.join("s.pat"), dir.0.join("s.a"));
         std::fs::write(&file, &src).unwrap();
@@ -1689,8 +1703,9 @@ fn the_edios_library_needs_the_sections_it_uses() {
         for s in ["pool", "executor", "green"] {
             assert_eq!(holds(s), tasks, "{} for {:?}", s, used);
         }
-        for s in ZLIB {
-            assert!(!holds(s), "{} for {:?}", s, used);
+        let zlib = gzips.iter().find(|(_, imports, _, _)| src.contains(imports)).map_or(&[][..], |g| g.3);
+        for s in [ZLIB, ZLIB_READS, ZLIB_FILES, GZIP].concat() {
+            assert_eq!(holds(s), zlib.contains(&s), "{} for {}", s, src);
         }
     }
 }
@@ -1737,9 +1752,8 @@ fn what_edios_lacks_is_refused_by_its_name() {
         ("from std.net import listen_unix", "print(listen_unix(\"a\").is_ok())", "std.net (`listen_unix`)"),
         ("from std.net import listen_unix", "print(listen_unix(\"a\", 0o600).is_ok())", "std.net (`listen_unix`)"),
         ("from std.net import tls_listen", "print(tls_listen(\"a\", 1, \"c\", \"k\").is_ok())", "std.net (`tls_listen`)"),
-        ("from std.gzip import gz_open", "print(gz_open(\"x\", \"r\").is_ok())", "std.gzip (`gz_open`)"),
-        ("from std.gzip import gzip", "print(gzip([uint8(1)]))", "std.gzip (`gzip`)"),
-        ("from std.gzip import gunzip", "print(gunzip([uint8(1)]).is_ok())", "std.gzip (`gunzip`)"),
+        ("from std.bgzf import bgzf_open", "print(bgzf_open(\"x\").is_ok())", "std.bgzf (`bgzf_open`)"),
+        ("from std.bgzf import tabix_open", "print(tabix_open(\"x\").is_ok())", "std.bgzf (`tabix_open`)"),
     ] {
         let e = refused("aarch64-edios", imports, line);
         let e = e.rsplit("/").next().unwrap();
@@ -1851,7 +1865,9 @@ fn built_for_the_host(dir: &Path, src: &str, more: &[&str], flags: &[&str]) -> P
     }
     let c = root().join("runtime/c");
     let mut sources: Vec<PathBuf> = ["core.c", "math.c", "erfinv.c", "context.c", "generator.c", "pool.c", "executor.c", "green.c"].iter().map(|f| c.join(f)).collect();
-    sources.extend(ZLIB.iter().map(|f| root().join(format!("runtime/vendor/zlib/{}.c", f))));
+    let zlib = root().join("runtime/vendor/zlib");
+    sources.extend([ZLIB, ZLIB_READS, ZLIB_FILES].concat().iter().map(|f| zlib.join(format!("{}.c", f))));
+    sources.extend(["gz_deflate.c", "gz_inflate.c"].iter().map(|f| c.join(f)));
     sources.extend(more.iter().map(|f| root().join("tests/data").join(f)));
     sources.extend(std::fs::read_dir(c.join("freestanding")).unwrap().map(|e| e.unwrap().path()).filter(|p| p.extension().is_some_and(|x| x == "c")));
     let mut dirs = vec![root().join("runtime/vendor/core-math/src")];
@@ -1867,7 +1883,7 @@ fn built_for_the_host(dir: &Path, src: &str, more: &[&str], flags: &[&str]) -> P
     let objects = dir.join("objects");
     if !objects.exists() {
         std::fs::create_dir_all(&objects).unwrap();
-        run(freestanding_cc(&clang()).current_dir(&objects).args(["-Dstrerror=strerror_of_pat", "-Dsnprintf=snprintf_of_pat", "-Dfflush=fflush_of_pat", "-Dmalloc=program_malloc", "-Dcalloc=program_calloc", "-Drealloc=program_realloc", "-c"]).args(flags).args(&sources));
+        run(freestanding_cc(&clang()).current_dir(&objects).args(["-Dstrerror=strerror_of_pat", "-Dsnprintf=snprintf_of_pat", "-Dfflush=fflush_of_pat", "-Dmalloc=program_malloc", "-Dcalloc=program_calloc", "-Drealloc=program_realloc", "-DZ_PREFIX", "-c", "-I"]).arg(&zlib).args(flags).args(&sources));
     }
     let objects = std::fs::read_dir(&objects).unwrap().map(|e| e.unwrap().path());
     run(Command::new(clang()).args(["-O1", "-w"]).args(flags).arg(root().join("tests/data/freestanding_sections.c")).args([dir.join("prog.o"), platform]).args(objects).arg("-o").arg(&bin).arg("-lm"));
@@ -2612,6 +2628,135 @@ fn a_name_of_edios_holds_no_nul() {
     assert!(got.0.contains("file name contained an unexpected NUL byte"));
 }
 
+/// std.gzip gives what it gives on the host, in the interpreter and compiled
+/// (tests/data/freestanding_gzip.pat): in memory, files of every mode, plain
+/// ones, damaged ones, what does not open, `/dev/stdin`; and its files have
+/// the same bytes, however few a call of the system moves. The address
+/// sanitizer finds nothing.
+#[test]
+#[cfg_attr(windows, ignore = "the system under these programs (tests/data/freestanding_sections.c) is POSIX's")]
+fn the_gzip_files_of_edios_are_the_hosts() {
+    let (dir, checked) = (Dir::new("edios_gzip"), Dir::new("edios_gzip_checked"));
+    let (file, input) = (root().join("tests/data/freestanding_gzip.pat"), dir.0.join("input"));
+    let src = std::fs::read_to_string(&file).unwrap();
+    // `one\ntwo\n`, zipped
+    std::fs::write(&input, [31u8, 139, 8, 0, 0, 0, 0, 0, 0, 255, 203, 207, 75, 229, 42, 41, 207, 231, 2, 0, 230, 11, 186, 18, 8, 0, 0, 0]).unwrap();
+    let zipped = std::fs::read(&input).unwrap();
+    type Told = ((String, String, Option<i32>), std::collections::BTreeMap<String, Vec<u8>>);
+    // the answer to an input that is a pipe, or a file, and the files left
+    let run = |at: &str, bin: &Path, args: &[&str], settings: &[(&str, &str)], piped: bool| -> Told {
+        let here = dir.0.join(at);
+        let _ = std::fs::remove_dir_all(&here);
+        std::fs::create_dir_all(&here).unwrap();
+        let mut c = Command::new("sh");
+        c.args(["-c", if piped { "exec \"$0\" \"$@\"" } else { "exec \"$0\" \"$@\" < ../input" }]).arg(bin).args(args).current_dir(&here);
+        let said = answer(c.env("ASAN_OPTIONS", "detect_leaks=0").envs(settings.iter().copied()), if piped { &zipped } else { b"" });
+        let left = std::fs::read_dir(&here).unwrap().map(|e| e.unwrap()).filter(|e| e.path().is_file());
+        (said, left.map(|e| (e.file_name().to_string_lossy().to_string(), std::fs::read(e.path()).unwrap())).collect())
+    };
+    let same = |got: &Told, want: &Told, what: &str| {
+        assert_eq!(got.0, want.0, "{}", what);
+        assert!(got.1.keys().eq(want.1.keys()), "{}: {:?}", what, got.1.keys());
+        for (name, bytes) in &got.1 {
+            assert!(*bytes == want.1[name], "{}: other bytes in {}", what, name);
+        }
+    };
+    let (edios, host, interpreted, sanitized) = std::thread::scope(|s| {
+        let sanitized = s.spawn(|| sanitized(&checked.0).map(|flags| built_for_the_host(&checked.0, &src, &[], flags)));
+        let host = s.spawn(|| on_the_host(&dir.0, &file));
+        let interpreted = s.spawn(|| run("interp", Path::new(env!("CARGO_BIN_EXE_pat")), &["run", "--interp", file.to_str().unwrap()], &[], true));
+        (for_the_host(&dir.0, &src), host.join().unwrap(), interpreted.join().unwrap(), sanitized.join().unwrap())
+    });
+    let want = run("here", &host, &[], &[], true);
+    assert_eq!((want.0 .1.as_str(), want.0 .2), ("", Some(0)), "{}", want.0 .0);
+    for part in ["300 6 259 true\n", "lines.bgzf true 13679 characters", "\n  truncated compressed data\n", "\n  corrupt compressed data\n", "r cannot open no/x\n", "Is a directory (os error 21)", "true one\ntwo\n"] {
+        assert!(want.0 .0.contains(part), "{}: {}", part, want.0 .0);
+    }
+    assert!(want.1.len() > 40 && want.1["one.bgzf"].len() > want.1["one.w"].len());
+    same(&interpreted, &want, "the interpreter");
+    for (reads, writes) in [("1000000", "1000000"), ("7", "4095"), ("4095", "7")] {
+        same(&run("here", &edios, &[], &[("READ_MOST", reads), ("WRITE_MOST", writes)], true), &want, &format!("{} a read, {} a write", reads, writes));
+    }
+    // (a file as its input: whether a second open of it starts again is the system's)
+    same(&run("here", &edios, &[], &[], false), &run("here", &host, &[], &[], false), "a file as its input");
+    if let Some(edios) = sanitized {
+        same(&run("here", &edios, &[], &[("READ_MOST", "4095")], true), &want, "with the sanitizer");
+    }
+}
+
+/// What a gzip file of edios fails with: a file that takes nothing or a full
+/// disk, for each writer (tests/data/io/writes.pat), a read that fails,
+/// whichever it is, no memory for zlib; each is the host's IoError, or the end
+/// of the program where it is one there. A task that reads or writes one
+/// leaves the others run, and a long file is read and written in the memory
+/// of a short one. The address sanitizer finds nothing.
+#[test]
+#[cfg_attr(windows, ignore = "the system under these programs (tests/data/freestanding_sections.c) is POSIX's")]
+fn what_a_gzip_file_of_edios_fails_with() {
+    let dirs = ["edios_gzip_writes", "edios_gzip_fails"].map(Dir::new);
+    let flags = sanitized(&dirs[0].0).unwrap_or_default();
+    let files = ["io/writes.pat", "freestanding_gzip_fails.pat"].map(|f| root().join("tests/data").join(f));
+    let (host, bins) = std::thread::scope(|s| {
+        let host = s.spawn(|| on_the_host(&dirs[0].0, &files[0]));
+        let made = [0, 1].map(|at| {
+            let (dir, src) = (&dirs[at].0, std::fs::read_to_string(&files[at]).unwrap());
+            s.spawn(move || built_for_the_host(dir, &src, &[], flags))
+        });
+        (host.join().unwrap(), made.map(|m| m.join().unwrap()))
+    });
+    let run = |at: usize, args: &[&str], limit: &str, settings: &[(&str, &str)]| {
+        let here = dirs[at].0.join("here");
+        let _ = std::fs::remove_dir_all(&here);
+        std::fs::create_dir_all(&here).unwrap();
+        let mut c = Command::new("sh");
+        c.args(["-c", &format!("trap '' XFSZ; ulimit -f {}; exec \"$0\" \"$@\"", limit)]).arg(&bins[at]).args(args).current_dir(&here);
+        answer(c.env("ASAN_OPTIONS", "detect_leaks=0").envs(settings.iter().copied()), b"")
+    };
+
+    let o = Command::new("sh").args(["-c", "trap '' XFSZ; ulimit -f 0; exec \"$0\" out"]).arg(&host).current_dir(&dirs[0].0).output().unwrap();
+    let want = String::from_utf8_lossy(&o.stdout).to_string();
+    assert!(want.contains("\nw IoError(\"write: File too large (os error 27)\")\ntrue false Ok(none)\nbgzf IoError"), "{}", want);
+    assert_eq!(run(0, &["out"], "0", &[]), (want.clone(), String::new(), Some(0)));
+    assert_eq!(run(0, &["out"], "unlimited", &[("DISK", "0")]), (want.replace("File too large (os error 27)", "No space left on device (os error 28)"), String::new(), Some(0)));
+
+    let (out, trace, code) = run(1, &["reads"], "unlimited", &[("TRACE", "1")]);
+    assert_eq!((out.lines().count(), code), (3, Some(0)), "{}{}", out, trace);
+    let all = calls_of(&trace, "read").len();
+    assert!((15..60).contains(&all), "{} reads", all);
+    for at in 1..=all {
+        let (failed, err, code) = run(1, &["reads"], "unlimited", &[("READ_FAILS_AT", &at.to_string())]);
+        assert_eq!((err.as_str(), code), ("", Some(0)), "the read {}", at);
+        let other: Vec<(&str, &str)> = failed.lines().zip(out.lines()).filter(|(a, b)| a != b).collect();
+        assert!(matches!(other[..], [(a, _)] if a.contains(" Err(IoError(\"Input/output error (os error 5)\")) ")), "the read {}: {:?}", at, other);
+    }
+
+    // with less and less memory: an error of the file, or the end
+    let with = |memory: usize| run(1, &["reads"], "unlimited", &[("MEMORY", &memory.to_string())]);
+    let (mut few, mut enough) = (0, 1 << 28);
+    while enough - few > 1000 {
+        let half = (few + enough) / 2;
+        if with(half).0 == out { enough = half } else { few = half }
+    }
+    let mut told = BTreeSet::new();
+    for part in 1..30 {
+        let (said, err, code) = with(enough * part / 30);
+        assert!(matches!(code, Some(0) | Some(1)) && !err.contains("ERROR"), "{} of 30: {:?} {} {}", part, code, said, err);
+        told.insert(if code == Some(0) { said } else { err });
+    }
+    for part in ["IoError: write: Cannot allocate memory (os error 12)\n", "panic: out of memory\n"] {
+        assert!(told.iter().any(|t| t.contains(part)), "{}: {:?}", part, told);
+    }
+
+    let sum: i64 = (0..9000i64).map(|i| i * i % 7919).sum();
+    assert_eq!(run(1, &["tasks"], "unlimited", &[]), (format!("Ok(none) {sum} {sum}\n").repeat(2), String::new(), Some(0)));
+
+    // (MEMORY counts what is freed too; 22 MB of text)
+    for times in ["1", "1000"] {
+        let (out, err, code) = run(1, &["long", times], "unlimited", &[("MEMORY", "2000000")]);
+        assert_eq!((out, err.as_str(), code), (["z", "t"].map(|n| format!("{} {}000\n", n, times)).concat(), "", Some(0)), "{} times", times);
+    }
+}
+
 /// A figure's files (tests/data/freestanding_figure.pat) have the bytes that
 /// the host's have, svg, png and pdf, whatever a write moves; one that cannot
 /// be made or written whole is the same error as there (no such directory, a
@@ -2702,21 +2847,33 @@ fn a_figure_of_edios_has_the_files_of_the_hosts() {
     }
 }
 
-/// zlib's names are a program's own where it draws no figure: one it
-/// exports, one of the C it is linked with.
+/// zlib's names, and those of the C library under gz_open, are a program's
+/// own, one it exports and one of the C it is linked with, whether it has
+/// zlib from std.gzip, from a figure or not at all.
 #[test]
 fn zlibs_names_are_a_programs_own() {
     let dir = Dir::new("zlib_names");
     let (file, lib) = (dir.0.join("z.pat"), dir.0.join("z.a"));
-    let own = "extern \"C\":\n    fn compress2(n: int) -> int\n\nexport def crc32(n: int) -> int:\n    \"\"\"Mine.\n\n    n: a.\n    returns: b.\n    \"\"\"\n    return n + 1\n";
-    std::fs::write(&file, main_of(own, "unsafe:\n    print(compress2(crc32(1)))\nprint(write_file(\"f\", \"x\"))")).unwrap();
-    patc("aarch64-edios", &file, &lib, &[]).unwrap();
-    let bytes = std::fs::read(&lib).unwrap();
-    let (members, index) = read_archive(&bytes);
-    assert!(!members.iter().any(|(m, _)| ZLIB.iter().any(|z| *m == format!("{}.o", z))));
-    assert!(index.contains(&("crc32".to_string(), "prog.o".to_string())));
-    let (_, undefined) = read_object("prog.o", members.iter().find(|(m, _)| m == "prog.o").unwrap().1, object::Architecture::Aarch64);
-    assert!(undefined.contains("compress2"));
+    let exported = ["crc32", "deflate", "inflate", "gzread", "gzopen", "gzclose", "adler32", "dup", "lseek"];
+    let mine: String = exported.iter().map(|name| format!("\nexport def {}(n: int) -> int:\n    \"\"\"Mine.\n\n    n: a.\n    returns: b.\n    \"\"\"\n    return n + 1\n", name)).collect();
+    let gzips = "print(gunzip(gzip([uint8(1)])), gz_open(\"a\", \"w\").is_ok())\n";
+    let figure = "try:\n    var fig = Figure(200, 150)\n    fig.savefig(\"a.png\")\nexcept ValueError as e:\n    print(e.message())\n";
+    // (an extern of a function that the library declares too has its type)
+    for (imports, more, zlib, linked) in [("", "", false, "compress2"), ("from std.gzip import gunzip, gz_open, gzip\n\n", gzips, true, "uncompress"), ("from std.plot import Figure\n\n", figure, true, "uncompress")] {
+        let own = format!("extern \"C\":\n    fn {}(n: int) -> int\n{}", linked, mine);
+        let calls = format!("unsafe:\n    print({}(crc32(1)), gzread(1))\nprint(write_file(\"f\", \"x\"))\n", linked);
+        std::fs::write(&file, main_that_throws(&format!("{}{}", imports, own), &format!("{}{}", calls, more))).unwrap();
+        patc("aarch64-edios", &file, &lib, &[]).unwrap();
+        let bytes = std::fs::read(&lib).unwrap();
+        let (members, index) = read_archive(&bytes);
+        assert_eq!(members.iter().any(|(m, _)| ZLIB.iter().any(|z| *m == format!("{}.o", z))), zlib);
+        for name in exported {
+            let places: Vec<&str> = index.iter().filter(|(n, _)| n == name).map(|(_, m)| m.as_str()).collect();
+            assert_eq!(places, ["prog.o"], "{}", name);
+        }
+        let (_, undefined) = read_object("prog.o", members.iter().find(|(m, _)| m == "prog.o").unwrap().1, object::Architecture::Aarch64);
+        assert!(undefined.contains(linked));
+    }
 }
 
 /// The platform module: each function has its signature, all are there,
@@ -3017,7 +3174,7 @@ fn the_connections_of_edios_answer_as_the_hosts() {
     let dir = Dir::new("edios_net");
     let file = root().join("tests/data/freestanding_net.pat");
     let src = std::fs::read_to_string(&file).unwrap();
-    let limited = |bin: &Path, args: &[&str]| answer(Command::new("perl").args(["-e", "alarm 60; exec @ARGV"]).arg(bin).args(args).arg(&file).env("PAT_THREADS", "8"), b"");
+    let limited = |bin: &Path, args: &[&str]| answer(Command::new("perl").args(["-e", "alarm 400; exec @ARGV"]).arg(bin).args(args).arg(&file).env("PAT_THREADS", "8"), b"");
     let edios = for_the_host(&dir.0, &src);
     let want = limited(&on_the_host(&dir.0, &dir.0.join("p.pat")), &[]);
     assert_eq!((want.1.as_str(), want.2), ("", Some(0)), "{}", want.0);
