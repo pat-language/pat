@@ -65,8 +65,8 @@ _Noreturn void pat_panic_end(char *text) {
 /* The system under tests/data/freestanding_platform.pat: one function, its
  * calls by number. An error is the host's errno under Linux's number,
  * negated. */
-enum { ARGS, READ, OPEN, WRITE, CLOSE, ABOUT, MKDIR, REMOVE, RENAME, CLOCK, START, WAIT, BACK, POLL, STACK, UNSTACK, READY, PIPE, CONNECT, LISTEN, ACCEPT, ADDRESSES };
-static const char *const NAMES[] = {"args", "read", "open", "write", "close", "about", "mkdir", "remove", "rename", "clock", "start", "wait", "back", "poll", "stack", "unstack", "ready", "pipe", "connect", "listen", "accept", "addresses"};
+enum { ARGS, READ, OPEN, WRITE, CLOSE, ABOUT, MKDIR, REMOVE, RENAME, CLOCK, START, WAIT, BACK, POLL, STACK, UNSTACK, READY, PIPE, CONNECT, LISTEN, ACCEPT, ADDRESSES, DATE, RANDOM };
+static const char *const NAMES[] = {"args", "read", "open", "write", "close", "about", "mkdir", "remove", "rename", "clock", "start", "wait", "back", "poll", "stack", "unstack", "ready", "pipe", "connect", "listen", "accept", "addresses", "date", "random"};
 #define OWN (-4096)
 #define OWN_OUTPUT (-4095)
 #define OWN_ERRORS (-4094)
@@ -559,6 +559,26 @@ static int64_t sys_clock(void) {
     return (int64_t)t.tv_sec * 1000000000 + t.tv_nsec;
 }
 
+/* The date: DATE, or the host's */
+static int64_t sys_date(void) {
+    const char *set = getenv("DATE");
+    if (set) return atoll(set);
+    struct timespec t;
+    clock_gettime(CLOCK_REALTIME, &t);
+    return (int64_t)t.tv_sec * 1000000000 + t.tv_nsec;
+}
+
+/* Random bytes that a test can know: 0, 1, 2... over the whole run.
+ * RANDOM_FAILS: the errno of the call RANDOM_FAILS_AT, which writes some */
+static int64_t sys_random(uint8_t *to, int64_t n) {
+    static long calls;
+    static uint8_t next;
+    if (n < 1 || n > 256) wrong("random: how many bytes");
+    if (++calls == setting("RANDOM_FAILS_AT", 0)) return to[0] = 99, -setting("RANDOM_FAILS", EIO);
+    while (n-- > 0) *to++ = next++;
+    return 0;
+}
+
 /* Is it there? A child runs for as many looks as g_running says. */
 static int is_there(const int64_t *thing, int *outside) {
     int64_t kind = thing[0], which = thing[1];
@@ -635,6 +655,8 @@ static int64_t answer(int64_t call, int64_t a, int64_t b, int64_t c, int64_t d, 
     case LISTEN: return sys_listen(a, b, c);
     case ACCEPT: return sys_accept(a);
     case ADDRESSES: return sys_addresses(a, (int64_t *)(intptr_t)b);
+    case DATE: return sys_date();
+    case RANDOM: return sys_random((uint8_t *)(intptr_t)a, b);
     default: _exit(93);
     }
 }

@@ -28,6 +28,8 @@ CONNECT = 18
 LISTEN = 19
 ACCEPT = 20
 ADDRESSES = 21
+DATE = 22
+RANDOM = 23
 
 def ask(call: int, a: int = 0, b: int = 0, c: int = 0, d: int = 0, e: int = 0) -> int:
     """Ask the system.
@@ -154,6 +156,24 @@ def clock() -> int:
     """
     unsafe:
         return ask(CLOCK)
+
+def date() -> int:
+    """The date.
+
+    returns: nanoseconds since 1970.
+    """
+    unsafe:
+        return ask(DATE)
+
+def random(to: ptr[uint8], n: int) -> int:
+    """Random bytes.
+
+    to: where they go.
+    n: how many.
+    returns: 0, or an error.
+    """
+    unsafe:
+        return ask(RANDOM, to.addr(), n)
 
 def start(texts: ptr[uint8], n: int, input: int = OWN, output: int = OWN, errors: int = OWN) -> int:
     """Start a program.

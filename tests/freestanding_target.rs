@@ -287,6 +287,7 @@ fn what_needs_an_operating_system_is_refused_at_its_place() {
         ("tasks", helper, "var t = spawn work(3)\nprint(t.join())", &[(1, "tasks and async (`spawn`"), (2, "tasks and async (`spawn`")]),
         ("async", coroutine, "print(block_on(work(3)))", &[(1, "tasks and async (`spawn`")]),
         ("clock", "from std.time import perf_counter", "print(1)\nprint(perf_counter())", &[(2, "clocks (std.time)")]),
+        ("date", "from std.time import time_ns", "print(time_ns())", &[(1, "clocks (std.time)")]),
         ("sleep", "from std.time import sleep", "sleep(0.1)", &[(1, "tasks and async")]),
         ("channel", "from std.task import Channel", "var c: Channel[int] = Channel(3)\nc.send(1)", &[(1, "std.sync (`Channel`)"), (2, "std.sync (`c.send`)")]),
         ("arc", "from std.sync import Arc", "var a = Arc([1, 2])", &[(1, "std.sync (`Arc`)")]),
@@ -1575,6 +1576,8 @@ const USES: &[(&str, &str, &str)] = &[
     ("stdin", "", "print(read_line())\nfor line in stdin():\n    print(line)\nflush()"),
     ("files", "", "print(read_file(\"x\"))"),
     ("clock", "from std.time import perf_counter", "print(perf_counter() >= 0.0)"),
+    ("date", "from std.time import time_ns, local_utc_offset", "print(time_ns(), local_utc_offset(0))"),
+    ("random", "from std.crypto import random_bytes", "print(random_bytes(3))"),
     ("stacks", "def numbers(n: int) -> Iterator[int]:\n    \"\"\"Numbers.\n\n    n: how many.\n    returns: them.\n    \"\"\"\n    for i in range(n):\n        yield i\n", "var g = numbers(3)\nprint(g.next())"),
     ("process", "from std.process import start_process", "match start_process([\"a\", \"b\"], pipes = false):\n    case Ok(q):\n        var p = move q\n        print(p.pid, p.poll(), p.wait())\n    case Err(e):\n        print(e)"),
     ("pipes", "from std.process import start_process, pipe, fdopen, close_fd", "var r, w = pipe().unwrap()\nprint(close_fd(w), fdopen(r).unwrap().read())\nvar p = start_process([\"a\", \"b\"]).unwrap()\nprint(p.send(\"x\"), p.stdout.read(), p.poll(), p.wait())"),
@@ -1662,6 +1665,11 @@ fn the_edios_library_needs_the_sections_it_uses() {
     programs.push((vec!["pipes", "tasks"], main_of("from std.process import run_process", "print(run_process([\"a\"], input = \"x\").is_ok())")));
     // (it may write what it gets to a file)
     programs.push((vec!["files", "net"], main_that_throws("from std.http import http_get", "print(block_on(http_get(\"http://a\")))")));
+    // what of std.datetime, std.crypto and std.random asks for nothing, and
+    // what does
+    programs.push((vec![], main_of("from std.datetime import Date\nfrom std.crypto import sha256_hex\nfrom std.random import chacha8", "print(Date(2024, 2, 29).isoformat(), sha256_hex([]), chacha8(1).next_u32())")));
+    programs.push((vec!["date"], main_of("from std.datetime import datetime_now", "print(datetime_now())")));
+    programs.push((vec!["random"], main_of("from std.random import os_seed", "print(os_seed())")));
     // each function of std.gzip with its part of zlib
     let (deflates, inflates) = (["adler32", "crc32", "deflate", "gz_deflate", "trees", "zutil"], ["adler32", "crc32", "gz_inflate", "inffast", "inflate", "inftrees", "zutil"]);
     let on_files: Vec<&str> = ZLIB.iter().chain(ZLIB_READS).chain(ZLIB_FILES).copied().chain(["gzfile"]).collect();
@@ -1721,8 +1729,7 @@ fn what_edios_lacks_is_refused_by_its_name() {
         patc(target, &file, &lib, &[]).expect_err(line)
     };
     for (imports, line, what) in [
-        ("from std.time import time_ns", "print(time_ns())", "std.time (`time_ns`)"),
-        ("import std.time as t", "print(t.time_ns())", "std.time (`time_ns`)"),
+        ("import std.process as p", "print(p.getpid())", "std.process (`p.getpid`)"),
         ("", "print(stdin().fileno())", "std.fs"),
         ("", "print(open(\"x\").unwrap().fileno())", "std.fs"),
         ("from std.fs import chmod", "print(chmod(\"x\", 0o600))", "std.fs (`chmod`)"),
@@ -2168,6 +2175,7 @@ fn a_program_of_edios_links_without_a_function_it_does_not_reach() {
     let (generator, inlined) = (main_of(numbers.1, numbers.2), main_of(numbers.1, "for i in numbers(3):\n    print(i)"));
     let (poll, stacks, ready): (&[&str], &[&str], &[&str]) = (&["pat_sys_poll"], &["pat_sys_stack", "pat_sys_unstack"], &["pat_sys_ready"]);
     let pipe: &[&str] = &["pat_sys_pipe"];
+    let (date, random, newer): (&[&str], &[&str], &[&str]) = (&["pat_sys_date"], &["pat_sys_random"], &["pat_sys_date", "pat_sys_random"]);
     let std_process = |body: &str| main_of("from std.process import start_process, run_process, fdopen, pipe", body);
     let shares = "var f = open(\"f\", \"w\").unwrap()\nprint(start_process([\"a\"], pipes = false, stdout = f).unwrap().wait())";
     let alone = main_of("from std.sync import Arc, Mutex, RwLock, Channel, Atomic", "var m = Arc(Mutex(1))\nm.lock().set(2)\nprint(m.lock().get(), RwLock(3).read().get(), Atomic(4))\nvar c = Channel(1)\nc.send(5)\nprint(c.recv(), c)");
@@ -2176,6 +2184,13 @@ fn a_program_of_edios_links_without_a_function_it_does_not_reach() {
         (poll, process("p.wait()"), true, true),
         (poll, process("p.poll()"), true, false),
         (poll, process("p.wait()"), false, false),
+        // a platform module older than the sections `date` and `random`
+        (newer, process("p.wait()"), false, true),
+        (date, main_of("from std.crypto import random_bytes", "print(random_bytes(3))"), false, true),
+        (date, main_of("from std.time import local_utc_offset", "print(local_utc_offset(0))"), true, true),
+        (date, main_of("from std.datetime import datetime_now", "print(datetime_now())"), true, false),
+        (random, main_of("from std.datetime import datetime_now", "print(datetime_now())"), false, true),
+        (random, main_of("from std.random import os_seed", "print(os_seed())"), true, false),
         // no generator is made: nothing of theirs is in the library
         (stacks, process("p.poll()"), false, true),
         (stacks, inlined, false, true),
@@ -2876,6 +2891,61 @@ fn zlibs_names_are_a_programs_own() {
     }
 }
 
+/// The date, UTC everywhere, and random bytes: std.datetime's and
+/// std.crypto's examples print what Python computes; the system is asked for 1
+/// to 256 bytes a call (it ends the program else), which are all there in
+/// their order; an error of its is a panic.
+#[test]
+#[cfg_attr(windows, ignore = "the system under these programs (tests/data/freestanding_sections.c) is POSIX's")]
+fn the_date_and_the_random_bytes_of_edios_are_its_systems() {
+    let dir = Dir::new("edios_date");
+    for name in ["datetime", "crypto"] {
+        let text = |file: String| std::fs::read_to_string(root().join(file)).unwrap();
+        let bin = for_the_host(&dir.0, &text(format!("examples/{}.pat", name)));
+        let want = text(format!("tests/{}_expected.txt", name));
+        assert_eq!(answer(&mut Command::new(&bin), b""), (want, String::new(), Some(0)), "{}", name);
+    }
+
+    let bin = for_the_host(&dir.0, &main_of("from std.time import time_ns, local_utc_offset\nfrom std.datetime import datetime_now, date_today", "print(time_ns(), local_utc_offset(1700000000))\nprint(datetime_now(), datetime_now(Some(3600)), date_today())"));
+    for (date, want) in [
+        ("0", "0 0\n1970-01-01 00:00:00 1970-01-01 01:00:00+01:00 1970-01-01\n"),
+        ("1709247599123456789", "1709247599123456789 0\n2024-02-29 22:59:59.123456 2024-02-29 23:59:59.123456+01:00 2024-02-29\n"),
+    ] {
+        assert_eq!(answer(Command::new(&bin).env("DATE", date).env("TZ", "Asia/Tokyo"), b""), (want.to_string(), String::new(), Some(0)));
+    }
+    let now = || std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+    let before = now();
+    let (out, _, _) = answer(&mut Command::new(&bin), b"");
+    let told: u128 = out.split(' ').next().unwrap().parse().unwrap();
+    assert!(before <= told && told <= now(), "{}", out);
+
+    // (the bytes of freestanding_sections.c are 0, 1, 2...)
+    let body = "var at = 0\nfor n in [0, 1, 256, 257, 1000]:\n    var bytes = random_bytes(n)\n    var right = len(bytes) == n\n    for i in range(len(bytes)):\n        right = right and int(bytes[i]) == (at + i) % 256\n    at += n\n    print(n, right)\nprint(os_seed() == 0xf1f0efeeedecebea)";
+    let bin = for_the_host(&dir.0, &main_of("from std.crypto import random_bytes\nfrom std.random import os_seed", body));
+    let lines = ["0 true\n", "1 true\n", "256 true\n", "257 true\n", "1000 true\n", "true\n"];
+    let (out, trace, code) = answer(Command::new(&bin).env("TRACE", "1"), b"");
+    assert_eq!((out, code), (lines.concat(), Some(0)), "{}", trace);
+    // none, 1, 1, 2, 4, then the seed's
+    assert_eq!(calls_of(&trace, "random"), [0; 9]);
+    for (at, errno, printed) in [("1", "5", 1), ("4", "11", 3), ("9", "777", 5)] {
+        let got = answer(Command::new(&bin).env("RANDOM_FAILS_AT", at).env("RANDOM_FAILS", errno), b"");
+        assert_eq!(got, (lines[..printed].concat(), "panic: RuntimeError: getentropy failed\n".to_string(), Some(1)), "the call {}", at);
+    }
+}
+
+/// `getentropy` is a program's own name, beside random_bytes too.
+#[test]
+fn the_name_getentropy_is_a_programs_own() {
+    let dir = Dir::new("random_names");
+    let (file, lib) = (dir.0.join("r.pat"), dir.0.join("r.a"));
+    std::fs::write(&file, main_of("from std.crypto import random_bytes\n\nexport def getentropy(n: int) -> int:\n    \"\"\"Mine.\n\n    n: a.\n    returns: b.\n    \"\"\"\n    return n + 1", "print(random_bytes(getentropy(1)))")).unwrap();
+    patc("aarch64-edios", &file, &lib, &[]).unwrap();
+    let bytes = std::fs::read(&lib).unwrap();
+    let (_, index) = read_archive(&bytes);
+    let places: Vec<&str> = index.iter().filter(|(n, _)| n == "getentropy").map(|(_, m)| m.as_str()).collect();
+    assert_eq!(places, ["prog.o"]);
+}
+
 /// The platform module: each function has its signature, all are there,
 /// nothing at the top level runs, and its object defines their linker
 /// names alone.
@@ -2898,17 +2968,19 @@ fn a_platform_module_gives_the_functions_of_its_system() {
     std::fs::remove_file(&obj).unwrap();
 
     let line = |text: &str| good.lines().position(|l| l.starts_with(text)).unwrap() + 1;
-    let without = good.replace("def clock(", "def clocks(").replace("def poll(", "def polls(").replace("def back(", "def backs(");
+    let without = good.replace("def clock(", "def clocks(").replace("def poll(", "def polls(").replace("def back(", "def backs(").replace("def date(", "def dates(").replace("def random(", "def randoms(");
     let e = refused(&without);
     assert!(e.contains("m.pat: error: the platform module lacks:"), "{}", e);
     std::fs::write(&file, &without).unwrap();
     let o = Command::new(env!("CARGO_BIN_EXE_patc")).args(["--target", "aarch64-edios", PLATFORM_FLAG]).arg(&file).arg("-o").arg(&obj).output().unwrap();
     let all = String::from_utf8_lossy(&o.stderr).to_string();
-    assert!(all.contains("\n    def clock() -> int\n    def poll(child: int) -> int\n    def back(file: int, n: int) -> int"), "{}", all);
+    assert!(all.contains("\n    def clock() -> int\n    def date() -> int\n    def random(to: ptr[uint8], n: int) -> int\n    def poll(child: int) -> int\n    def back(file: int, n: int) -> int"), "{}", all);
     for (from, to, says) in [
         ("def mkdir(name: ptr[uint8], n: int)", "def mkdir(name: ptr[uint8], n: int32)", "the platform module's `mkdir` is `def mkdir(name: ptr[uint8], n: int) -> int`"),
         ("def mkdir(name: ptr[uint8], n: int)", "def mkdir(name: str, n: int)", "the platform module's `mkdir` is `def mkdir(name: ptr[uint8], n: int) -> int`"),
         ("def wait(child: int) -> int", "def wait(child: int, more: int = 0) -> int", "the platform module's `wait` is `def wait(child: int) -> int`"),
+        ("def date() -> int", "def date(zone: int) -> int", "the platform module's `date` is `def date() -> int`"),
+        ("def random(to: ptr[uint8], n: int)", "def random(to: ptr[int], n: int)", "the platform module's `random` is `def random(to: ptr[uint8], n: int) -> int`"),
         ("def close(file: int)", "export def close(file: int)", "`close` is a function of the platform module: write `def`, patc gives it its linker name"),
     ] {
         let e = refused(&good.replace(from, to));
