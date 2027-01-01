@@ -89,7 +89,7 @@ pub const FREESTANDING: [Freestanding; 3] = [
         flags: AARCH64_FLAGS,
         attrs: "nounwind",
         dir: "aarch64-edios",
-        sections: &["args", "stdin", "files", "clock", "stacks", "process", "pipes", "tasks", "net"],
+        sections: &["args", "stdin", "files", "clock", "date", "random", "stacks", "process", "pipes", "tasks", "net"],
         platform: false,
     },
 ];
@@ -348,6 +348,12 @@ fn zlib_sources() -> Vec<PathBuf> {
     zlib.iter().map(|f| runtime.join("vendor/zlib").join(f)).chain(ours.iter().map(|f| runtime.join("c").join(f))).collect()
 }
 
+/// The library file of `random_bytes`, and the C library's function it calls,
+/// which the section `random` has as `pat_random_getentropy`: the plain name
+/// is the program's.
+const RANDOM_FILE: &str = "runtime/std/crypto.pat";
+const RANDOM: &[&str] = &["getentropy"];
+
 /// The C library's functions that std.net and std.http call. The section
 /// `net` has them as `pat_net_close`, `pat_net_send`...: the plain names,
 /// which a program may give functions of its own, are not the runtime's.
@@ -550,6 +556,9 @@ fn build_in(mir: &crate::mir::MirModule, out: &Path, target: &Freestanding, arch
     let mut lm = lowered?;
     if target.sections.contains(&"net") {
         name_net(&mut lm, &own_externs);
+    }
+    if target.sections.contains(&"random") {
+        name_apart(&mut lm, &own_externs, &|file| file == RANDOM_FILE, RANDOM, |n| format!("pat_random_{}", n));
     }
     // zlib, for a program that the stdlib takes there
     if target.sections.contains(&"files") {
@@ -791,18 +800,8 @@ fn called_text(span: Span) -> Option<String> {
 /// What a program uses, from the function that is not there: a part of
 /// the language or of the runtime by the runtime function's name, else
 /// the std module it came through and the name the program calls.
-/// On a target whose system has a part of std.time, the function of
-/// std.time by its name.
 fn feature(symbol: &str, module: Option<Option<String>>, called: Option<String>, target: &Freestanding) -> String {
     let s = symbol.strip_prefix("pat_").unwrap_or(symbol);
-    // a system that has some of a module: the function it lacks, by name
-    if let Some(f) = ["time_ns", "local_utc_offset"].into_iter().find(|f| !target.sections.is_empty() && s.starts_with(f)) {
-        return match (module.flatten(), called) {
-            (Some(m), Some(c)) => format!("{} (`{}`)", m, c),
-            (Some(m), None) => m,
-            (None, _) => format!("std.time (`{}`)", f),
-        };
-    }
     let starts = |ps: &[&str]| ps.iter().any(|p| s.starts_with(p));
     let of_language = if starts(&["gen_"]) {
         Some("generators (`yield`)")

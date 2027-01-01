@@ -61,6 +61,20 @@ rename(name: ptr[uint8], n: int, to: ptr[uint8], m: int) -> int
 # Nanoseconds since some start, which never go back.
 clock() -> int
 
+# time_ns(), local_utc_offset(t), which is 0, and std.datetime
+[date]
+# Nanoseconds since 1970, in UTC. It has no error: a machine without a clock
+# gives its best guess, 0 at worst, never a negative number. It may go back,
+# when the clock is set: `clock` is what measures durations.
+date() -> int
+
+# random_bytes(n) and what draws from it: ed25519_keypair, the salt of
+# argon2id_hash, os_seed
+[random]
+# Writes n random bytes, n from 1 to 256. Gives 0 when all of them are there,
+# else an error, which is a panic of the program. It is called again for more.
+random(to: ptr[uint8], n: int) -> int
+
 # generators: `yield`
 [stacks]
 # A stack of `bytes` bytes, whose pages come when they are touched, zeroed
