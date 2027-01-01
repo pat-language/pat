@@ -18,7 +18,8 @@
 # the UCRT go. The DLL forms of winpthreads and libunwind go too, so that
 # a program links the static ones, and runs alone on another machine.
 #
-# Runs under any POSIX shell with curl and unzip (busybox's on Windows).
+# Runs under any POSIX shell with curl, and unzip (busybox's on Windows) or
+# the tar of Windows, which reads a .zip too (Git for Windows has no unzip).
 set -eu
 version=20261215
 name=llvm-mingw-$version-ucrt-x86_64
@@ -47,7 +48,7 @@ got=${got%% *}
 [ "$got" = "$sha256" ] || { echo "llvm_mingw: the archive's SHA-256 is $got, not $sha256" >&2; exit 1; }
 
 mkdir "$tmp/all"
-unzip -q "$archive" -d "$tmp/all"
+if command -v unzip > /dev/null; then unzip -q "$archive" -d "$tmp/all"; else "$SYSTEMROOT/System32/tar.exe" -xf "$archive" -C "$tmp/all"; fi
 from=$tmp/all/$name
 to=$tmp/llvm-mingw
 clang=$(ls "$from/lib/clang") # its version, 23
