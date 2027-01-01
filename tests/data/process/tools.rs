@@ -283,10 +283,26 @@ fn raw_output() -> impl Write {
     Out(std::mem::ManuallyDrop::new(unsafe { std::fs::File::from_raw_handle(std::io::stdout().as_raw_handle()) }))
 }
 
+/// A command that git starts by the shell it finds in PATH: the system's own
+/// runs it, the next one there.
+fn of_git(args: &[String]) -> i32 {
+    let here = std::env::current_exe().unwrap().parent().unwrap().to_path_buf();
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let rest: Vec<_> = std::env::split_paths(&path).filter(|d| *d != here).collect();
+    let Some(sh) = rest.iter().map(|d| d.join("sh.exe")).find(|p| p.is_file()) else {
+        eprintln!("sh: no other shell in PATH");
+        return 127;
+    };
+    let status = std::process::Command::new(sh).args(args).env("PATH", std::env::join_paths(&rest).unwrap()).status();
+    status.ok().and_then(|s| s.code()).unwrap_or(1)
+}
+
 fn main() {
     let mut words: Vec<String> = std::env::args().collect();
     words[0] = std::env::current_exe().unwrap().file_stem().unwrap().to_string_lossy().into_owned();
-    let status = if words[0] == "sh" {
+    let status = if words[0] == "sh" && words.get(2).is_some_and(|s| s.starts_with("git-")) {
+        of_git(&words[1..])
+    } else if words[0] == "sh" {
         // (`sh -c SCRIPT $0 $1...`)
         let given = if words.len() > 3 { words[3..].to_vec() } else { vec!["sh".to_string()] };
         Shell { given, read: Default::default() }.run(&words[2])
