@@ -4,6 +4,9 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+mod portable;
+use portable::{here, shell, tools};
+
 fn pat(dir: &PathBuf, args: &[&str]) -> (bool, String, String) {
     let out = Command::new(env!("CARGO_BIN_EXE_pat")).args(args).current_dir(dir).output().expect("cannot run pat");
     (
@@ -31,7 +34,7 @@ fn shared_library(name: &str) -> String {
 
 /// The libraries that a C program linking a static library of pat's gives
 /// (spec/ownership.md, "extern").
-const RUNTIME_LIBS: &[&str] = if cfg!(windows) { &["-pthread", "-lbcrypt"] } else { &["-pthread", "-lm", "-lz"] };
+const RUNTIME_LIBS: &[&str] = if cfg!(windows) { &["-pthread", "-lbcrypt", "-lws2_32", "-lcrypt32"] } else { &["-pthread", "-lm", "-lz"] };
 
 /// A program's standard output, its lines ended as pat's (a C program on
 /// Windows writes `\r\n`).
@@ -3526,8 +3529,8 @@ def main() throws IoError:
 /// a child in an exchange of lines, a program that does not exist, an
 /// environment variable.
 #[test]
-#[cfg_attr(windows, ignore = "child processes: not supported on Windows yet")]
 fn std_process_runs_children() {
+    tools();
     let dir = std::env::temp_dir().join(format!("pat_process_{}", std::process::id()));
     let _ = std::fs::create_dir_all(&dir);
     let src = "\"\"\"Children.\"\"\"\n\nfrom std.process import start_process, run_process, env_var\n\ndef main() throws IoError:\n    \"\"\"Run.\n\n    throws IoError: a child failed.\n    \"\"\"\n    var r = run_process([\"sh\", \"-c\", \"read x; echo got:$x; echo oops >&2; exit 3\"], \"hello\\n\")?\n    print(r.status, r.out.trim(), r.err.trim())\n    var p = start_process([\"cat\"])?\n    p.send(\"one\\n\")?\n    print(p.stdout.read_line()?)\n    p.send(\"two\\n\")?\n    print(p.stdout.read_line()?)\n    print(p.wait())\n    print(env_var(\"PAT_TEST_VAR\"), env_var(\"PAT_NO_SUCH_VAR\"))\n    match start_process([\"pat-no-such-program\"]):\n        case Ok(_):\n            print(\"started\")\n        case Err(e):\n            print(e.message())\n";
@@ -3539,7 +3542,7 @@ fn std_process_runs_children() {
         let out = Command::new(env!("CARGO_BIN_EXE_pat")).args(mode).arg(&file).env("PAT_TEST_VAR", "yes").output().unwrap();
         assert_eq!(
             String::from_utf8_lossy(&out.stdout),
-            "3 got:hello oops\none\ntwo\n0\nSome(yes) None\nstart pat-no-such-program: No such file or directory (os error 2)\n",
+            here("3 got:hello oops\none\ntwo\n0\nSome(yes) None\nstart pat-no-such-program: No such file or directory (os error 2)\n"),
             "{:?}: {}",
             mode,
             String::from_utf8_lossy(&out.stderr)
@@ -7403,7 +7406,6 @@ def main() throws IoError:
 /// (a fault, as a closed file's read) — the same in the interpreter, the
 /// JIT and both compiled backends.
 #[test]
-#[cfg_attr(windows, ignore = "sockets: not supported on Windows yet")]
 fn closed_socket_is_a_fault_in_every_mode() {
     let dir = std::env::temp_dir().join(format!("pat_cli_sockets_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -8071,13 +8073,14 @@ ValueError("Expecting value: line 2 column 3 (char 3)")
 /// same in every mode (an existing path refused, a missing one an
 /// IoError worded as TCP's).
 #[test]
-#[cfg_attr(windows, ignore = "Unix domain sockets: not supported on Windows yet")]
 fn unix_sockets_and_bytes_in_every_mode() {
     let dir = std::env::temp_dir().join(format!("pat_cli_unix_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("t.pat"), UNIX_SOCKETS).unwrap();
     let want = "0 true\n[[0, 255, 104, 200], [0, 255, 104, 200, 0, 255, 104, 200, 33]]\nIoError(\"connect s.sock: No such file or directory (os error 2)\")\n";
+    // (Windows says of no file what it says of one that nobody listens at)
+    let want = if cfg!(windows) { want.replace("No such file or directory (os error 2)", "No connection could be made because the target machine actively refused it. (os error 10061)") } else { want.to_string() };
     for args in [&["run", "t.pat"][..], &["run", "--interp", "t.pat"][..]] {
         let st = Command::new(env!("CARGO_BIN_EXE_pat")).args(args).current_dir(&dir).output().unwrap();
         assert_eq!(String::from_utf8_lossy(&st.stdout), want, "{:?}: {}", args, String::from_utf8_lossy(&st.stderr));
@@ -8449,7 +8452,7 @@ def main() throws IoError:
 /// has no peer uid (an IoError that says so); the same in every mode.
 /// The wasm target refuses both at compile time.
 #[test]
-#[cfg_attr(windows, ignore = "child processes: not supported on Windows yet")]
+#[cfg_attr(windows, ignore = "a user has no number on Windows")]
 fn peer_uid_and_getuid_in_every_mode() {
     let dir = std::env::temp_dir().join(format!("pat_cli_peer_uid_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -8533,7 +8536,7 @@ def main() throws IoError:
 /// an existing path is refused as by `listen_unix(path)`, the process's
 /// umask is left alone, `listen_unix(path)` is unchanged; every mode.
 #[test]
-#[cfg_attr(windows, ignore = "Unix domain sockets: not supported on Windows yet")]
+#[cfg_attr(windows, ignore = "a socket's file has no permission bits on Windows")]
 fn listen_unix_with_a_mode_in_every_mode() {
     let dir = std::env::temp_dir().join(format!("pat_cli_unix_mode_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -8614,12 +8617,13 @@ def main() throws IoError:
 /// polling; the same in every mode. An Event is not Send: spawned work
 /// that would set it from another thread is a compile error.
 #[test]
-#[cfg_attr(windows, ignore = "Unix domain sockets: not supported on Windows yet")]
 fn event_wakes_a_long_poll_in_every_mode() {
     let dir = std::env::temp_dir().join(format!("pat_cli_event_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("t.pat"), EVENT_LONG_POLL).unwrap();
+    // (a socket's file has no permission bits on Windows)
+    let src = if cfg!(windows) { EVENT_LONG_POLL.replace(", 0o600", "") } else { EVENT_LONG_POLL.to_string() };
+    std::fs::write(dir.join("t.pat"), src).unwrap();
     let want = "[served, woken, posted]\ntrue\n";
     for (mode, mut c) in every_mode_commands(&dir, "t.pat") {
         let st = c.output().unwrap();
@@ -8763,8 +8767,8 @@ def main():
 /// repr); a JSON integer beyond the int range reads as a float — the
 /// same in every mode. std.process (compiled modes): `env` and `poll`.
 #[test]
-#[cfg_attr(windows, ignore = "child processes: not supported on Windows yet")]
 fn own_runtime_names_trim_float_repr_process_env_poll_in_every_mode() {
+    tools();
     let dir = std::env::temp_dir().join(format!("pat_cli_gaps_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
@@ -8886,7 +8890,7 @@ const GAPS_PROCESS_OUT: &str = "2 a:b c\nNone\nSome(5) 5 5\n0 Some(0)\nSome(x y)
 /// when `head` has read enough, by every way to start it. The program
 /// ignores its own: a write to a child that ended does not end it.
 #[test]
-#[cfg_attr(windows, ignore = "child processes: not supported on Windows yet")]
+#[cfg_attr(windows, ignore = "a signal of POSIX's")]
 fn children_start_with_sigpipe_at_its_default() {
     let src = r#""""Children whose reader ends first."""
 
@@ -8943,14 +8947,19 @@ async def main() throws IoError:
 /// does, after what it printed, and reads what it has not read; `send` and
 /// each operation of the `Process`'s files but `close` panic.
 #[test]
-#[cfg_attr(windows, ignore = "child processes: not supported on Windows yet")]
 fn a_child_without_pipes_shares_the_streams_in_every_mode() {
+    tools();
     let dir = std::env::temp_dir().join(format!("pat_cli_shared_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/process");
-    std::fs::copy(data.join("shared.pat"), dir.join("t.pat")).unwrap();
-    let want = std::fs::read_to_string(data.join("shared.txt")).unwrap();
+    let (mut src, mut want) = (std::fs::read_to_string(data.join("shared.pat")).unwrap(), std::fs::read_to_string(data.join("shared.txt")).unwrap());
+    if cfg!(windows) {
+        // (no signals there, and a word of its own for a directory)
+        src = src.replace("yes | head -1; kill -l $(sh -c 'kill -PIPE $$; echo alive'; echo $?)", "echo y; echo PIPE");
+        want = here(&want.replace("start true: No such file or directory (os error 2)", "start true: The directory name is invalid. (os error 267)"));
+    }
+    std::fs::write(dir.join("t.pat"), src).unwrap();
     let panics = "RuntimeError: the process has no pipes (it was started with pipes = false)";
     for (mode, mut c) in every_mode_commands(&dir, "t.pat") {
         // a reader takes the bytes there are: the first line alone, then
@@ -9049,8 +9058,8 @@ fn tasks_that_wait_for_stdin_leave_the_others_running() {
 /// alone or an environment and a time limit too; and a program on a
 /// pseudo-terminal, in the modes that have std.pty.
 #[test]
-#[cfg_attr(windows, ignore = "child processes: not supported on Windows yet")]
 fn a_child_reads_what_was_written_before_it_in_every_mode() {
+    tools();
     let dir = std::env::temp_dir().join(format!("pat_cli_kept_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
@@ -9059,6 +9068,11 @@ fn a_child_reads_what_was_written_before_it_in_every_mode() {
     for (mode, mut c) in every_mode_commands(&dir, "t.pat") {
         let o = c.output().unwrap();
         assert_eq!(String::from_utf8_lossy(&o.stdout), want, "{}: {}", mode, String::from_utf8_lossy(&o.stderr));
+    }
+    if cfg!(windows) {
+        // (no std.pty yet)
+        let _ = std::fs::remove_dir_all(&dir);
+        return;
     }
     let pty = "\"\"\"A terminal's program.\"\"\"\n\nfrom std.future import block_on\nfrom std.pty import start_pty\n\ndef main() throws IoError:\n    \"\"\"Run.\n\n    throws IoError: no.\n    \"\"\"\n    var f = open(\"pty.txt\", \"w\")?\n    f.write(\"kept\")?\n    var p = start_pty([\"cat\", \"pty.txt\"])?\n    print(block_on(p.read(100)))\n    print(p.wait())\n    f.close()?\n";
     std::fs::write(dir.join("p.pat"), pty).unwrap();
@@ -9071,8 +9085,8 @@ fn a_child_reads_what_was_written_before_it_in_every_mode() {
 /// stream of a child and the program the other, a file goes on where it was,
 /// read or written, standard input too, and the File left can only be closed.
 #[test]
-#[cfg_attr(windows, ignore = "child processes: not supported on Windows yet")]
 fn a_file_is_taken_out_in_every_mode() {
+    tools();
     let dir = std::env::temp_dir().join(format!("pat_cli_take_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
@@ -9132,8 +9146,8 @@ fn a_files_bytes_in_every_mode() {
 /// streams both ways, the two ends of `pipe()`, and standard input whose
 /// bytes come slowly: a call waits until it has them all.
 #[test]
-#[cfg_attr(windows, ignore = "child processes: not supported on Windows yet")]
 fn a_pipes_bytes_in_every_mode() {
+    tools();
     use std::io::Write;
     use std::process::Stdio;
     let dir = std::env::temp_dir().join(format!("pat_cli_pipe_bytes_{}", std::process::id()));
@@ -9249,8 +9263,8 @@ def main() throws IoError:
 /// descriptor is left open. The same with files under the numbers 0 to 2
 /// (low_files.pat).
 #[test]
-#[cfg_attr(windows, ignore = "child processes: not supported on Windows yet")]
 fn a_child_is_given_files_in_every_mode() {
+    tools();
     let dir = std::env::temp_dir().join(format!("pat_cli_child_files_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
@@ -9259,7 +9273,7 @@ fn a_child_is_given_files_in_every_mode() {
     for (name, panics) in [("files", "RuntimeError: the process has no pipe here (start_process was given a file)"), ("low_files", "")] {
         let file = format!("{}.pat", name);
         std::fs::copy(data.join(&file), dir.join(&file)).unwrap();
-        let want = std::fs::read_to_string(data.join(format!("{}.txt", name))).unwrap();
+        let want = here(&std::fs::read_to_string(data.join(format!("{}.txt", name))).unwrap());
         for (mode, mut c) in every_mode_commands(&dir, &file) {
             let o = c.stdin(std::fs::File::open(dir.join("input")).unwrap()).output().unwrap();
             let err = String::from_utf8_lossy(&o.stderr);
@@ -9293,8 +9307,8 @@ fn a_childs_file_keeps_its_own_error() {
 /// they hold; a NUL in one, a name that is empty or has an `=`, is an
 /// IoError, by std.process in every mode and by std.pty.
 #[test]
-#[cfg_attr(windows, ignore = "child processes: not supported on Windows yet")]
 fn a_childs_arguments_hold_any_byte_in_every_mode() {
+    tools();
     let src = r#""""Arguments of any bytes."""
 
 from std.process import run_process, start_process
@@ -9328,8 +9342,11 @@ def main() throws IoError:
     let refused = "[start_process: the program's name holds a NUL]\n[start_process: argument 2 holds a NUL]\n[start_process: cwd holds a NUL]\n\
         [start_process: bad name for a variable of env: ``]\n[start_process: bad name for a variable of env: `A=B`]\n\
         [start_process: a variable's name in env holds a NUL]\n[start_process: the value of `A` in env holds a NUL]\n";
-    let want = format!("true []\ntrue ok Err(IoError(\"start : No such file or directory (os error 2)\"))\n{}", refused);
+    let want = here(&format!("true []\ntrue ok Err(IoError(\"start : No such file or directory (os error 2)\"))\n{}", refused));
     runs_in_every_mode("child_args", src, &want);
+    if cfg!(windows) {
+        return; // (no std.pty yet)
+    }
     // the interpreter has no std.pty
     let dir = std::env::temp_dir().join(format!("pat_cli_pty_args_{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
@@ -9783,7 +9800,6 @@ def main() throws ValueError:
 /// turn before an executor pauses on its sockets (it hung there), so
 /// both modes answer.
 #[test]
-#[cfg_attr(windows, ignore = "sockets: not supported on Windows yet")]
 fn a_task_serves_while_main_connects_in_every_mode() {
     let dir = std::env::temp_dir().join(format!("pat_cli_serve_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -11817,8 +11833,8 @@ fn toml_cases_in_every_mode() {
 /// and what it started, and `wait_timeout` gives None while a child
 /// runs. The same output in every mode.
 #[test]
-#[cfg_attr(windows, ignore = "child processes: not supported on Windows yet")]
 fn fs_errors_readlink_glob_gzip_timeout_in_every_mode() {
+    tools();
     let want = "read g/none: No such file or directory (os error 2)\n\
 read g/a: Is a directory (os error 21)\n\
 open g/a: Is a directory (os error 21)\n\
@@ -11852,6 +11868,12 @@ run sh: timed out after 0.5 s\n\
 true\n\
 0 200000 300000\n\
 None Some(137)\n";
+    if cfg!(windows) {
+        // (the files' errors and the links of this program are POSIX's)
+        let src = FS_GLOB_GZIP.replace("    files()\n    gz()\n", "    gz()\n");
+        let of_files = want.find("1f8b0800").unwrap();
+        return runs_in_every_mode("fs_glob_gzip", &src, &want[of_files..]);
+    }
     runs_in_every_mode("fs_glob_gzip", FS_GLOB_GZIP, want);
 }
 
@@ -11969,13 +11991,14 @@ def main() throws IoError:
 /// IoErrors. Each mode runs its own parent and child; the wasm target
 /// refuses std.process.
 #[test]
-#[cfg_attr(windows, ignore = "child processes: not supported on Windows yet")]
 fn pass_fds_hands_a_pipe_to_a_child_in_every_mode() {
+    tools();
     let dir = std::env::temp_dir().join(format!("pat_cli_pass_fds_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("parent.pat"), PASS_FDS_PARENT).unwrap();
-    std::fs::write(dir.join("child.pat"), PASS_FDS_CHILD).unwrap();
+    let own = |src: &str| if cfg!(windows) { here(src).replace("(os error 9)", "(os error 6)") } else { src.to_string() };
+    std::fs::write(dir.join("parent.pat"), own(PASS_FDS_PARENT)).unwrap();
+    std::fs::write(dir.join("child.pat"), own(PASS_FDS_CHILD)).unwrap();
     let want = "read from the descriptor given: ticket-42\nother open descriptors: []\nstatus 0\nfileno: true true 0\nclosed twice: true\nstart true: pass_fds holds 1, a standard stream\n";
     let pat_bin = env!("CARGO_BIN_EXE_pat");
     let mut runs: Vec<(String, Vec<String>)> = Vec::new();
@@ -12085,13 +12108,22 @@ def main() throws IoError:
 /// `exe_path` against `realpath(argv()[0])`. The same output in the four
 /// modes; the wasm target refuses std.process.
 #[test]
-#[cfg_attr(windows, ignore = "child processes: not supported on Windows yet")]
 fn raw_descriptors_in_every_mode() {
+    tools();
     let dir = std::env::temp_dir().join(format!("pat_cli_raw_fds_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("fds.pat"), RAW_FDS).unwrap();
-    let want = RAW_FDS_OUT;
+    let (mut src, mut want) = (RAW_FDS.to_string(), RAW_FDS_OUT.to_string());
+    if cfg!(windows) {
+        for (posix, own) in [("(os error 32)", "(os error 10054)"), ("(os error 3)", "(os error 87)"), ("(os error 17)", "(os error 80)"), ("Address already in use", "(os error 10048)"), ("(os error 2)", "(os error 10061)")] {
+            assert!(src.contains(posix), "{}", posix);
+            src = src.replace(posix, own);
+        }
+        // (a socket takes one write more after the other end's close)
+        src = src.replace("    match write_fd(b, \"lost\"):", "    write_fd(b, \"lost\")?\n    match write_fd(b, \"lost\"):");
+        want = want.replace("setsid: leads its session true", "setsid failed: setsid: The request is not supported. (os error 50)").replace("Operation not permitted (os error 1)", "The request is not supported. (os error 50)");
+    }
+    std::fs::write(dir.join("fds.pat"), src).unwrap();
     let pat_bin = env!("CARGO_BIN_EXE_pat");
     let mut runs: Vec<(String, Vec<String>)> = Vec::new();
     for mode in [&["run"][..], &["run", "--interp"][..]] {
@@ -12105,7 +12137,7 @@ fn raw_descriptors_in_every_mode() {
     for (suffix, flags) in [("dev", &[][..]), ("rel", &["--release"][..])] {
         let st = Command::new(env!("CARGO_BIN_EXE_patc")).args(["fds.pat", "-o", &format!("fds_{}", suffix)]).args(flags).current_dir(&dir).output().unwrap();
         assert!(st.status.success(), "{}: {}", suffix, String::from_utf8_lossy(&st.stderr));
-        let exe = dir.join(format!("fds_{}", suffix)).display().to_string();
+        let exe = dir.join(format!("fds_{}", suffix)).with_extension(std::env::consts::EXE_EXTENSION).display().to_string();
         runs.push((format!("patc {:?}", flags), vec![exe.clone(), exe]));
     }
     for (mode, argv) in runs {
@@ -13273,6 +13305,410 @@ fn a_receiver_only_drop_without_own_is_an_error_in_every_mode() {
     }
 }
 
+/// A child has each argument as it was given (spaces, quotes, backslashes
+/// before a quote and at the end, empty ones, a tab, a line's end, letters
+/// beyond ASCII), the program itself found at a path with a space; in every
+/// mode, this program being its own child. On Windows, where the arguments
+/// are one text that each program takes apart, a program of another
+/// language has them too.
+#[test]
+fn a_childs_arguments_are_as_given_in_every_mode() {
+    tools();
+    let dir = std::env::temp_dir().join(format!("pat cli arguments_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let src = r#""""Arguments, from a parent to a child."""
+
+from std.process import run_process
+
+
+def main() throws IoError:
+    """Say the arguments, or start the command given to say them.
+
+    throws IoError: the child does not start.
+    """
+    var given = argv()
+    if given[0] == "say":
+        for a in given[1:]:
+            print([a])
+        return
+    var odd = [
+        "plain", "", "two words", " ", "\"", "a\"b", "\"quoted\"", "back\\slash", "end\\", "two words\\", "\\\\", "a\\\"b", "a\\\\\"b c\\\\",
+        "\\\\host\\share dir\\", "tab\there", "line\nend", "'single'", "é ü", "日本", "🙂", "*", "%PATH%", "^&|<>()!", "-x", "/c", "a=b;c,d", "",
+    ]
+    var cmd = given[1:]
+    cmd.append("say")
+    cmd.extend(odd.clone())
+    var want = "".join([f"{[a]}\n" for a in odd])
+    var got = run_process(cmd)?
+    print(got.out == want, got.status, [got.err])
+    if given[0] == "other":
+        var all = ["args"]
+        all.extend(odd.clone())
+        print(run_process(all)?.out.trim_end())
+"#;
+    std::fs::write(dir.join("t.pat"), src).unwrap();
+    for (mode, mut c) in every_mode_commands(&dir, "t.pat") {
+        let own: Vec<std::ffi::OsString> = std::iter::once(c.get_program().to_owned()).chain(c.get_args().map(|a| a.to_owned())).collect();
+        let o = c.arg(if cfg!(windows) { "other" } else { "own" }).args(own).output().unwrap();
+        let out = String::from_utf8_lossy(&o.stdout);
+        let (first, rest) = out.split_once('\n').unwrap_or_default();
+        assert_eq!(first, "true 0 []", "{}: {}", mode, String::from_utf8_lossy(&o.stderr));
+        if cfg!(windows) {
+            let want = [
+                "plain", "", "two words", " ", "\"", "a\"b", "\"quoted\"", "back\\slash", "end\\", "two words\\", "\\\\", "a\\\"b", "a\\\\\"b c\\\\", "\\\\host\\share dir\\", "tab\there", "line\nend", "'single'",
+                "é ü", "日本", "🙂", "*", "%PATH%", "^&|<>()!", "-x", "/c", "a=b;c,d", "",
+            ];
+            assert_eq!(rest, want.map(|a| format!("{:?}\n", a)).concat(), "{}", mode);
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// An argument of a `.bat` or `.cmd` file never runs a command, as the file
+/// has it (`%1`, `%*`, `"%~1"`, given on by `call`); one that holds a `"`, a `%` or a line's end, which nothing makes
+/// safe, is refused, whatever the case of the file's extension, and so with
+/// a dot or a space after it. The file is found in PATH without its
+/// extension.
+#[cfg(windows)]
+#[test]
+fn a_batch_files_arguments_run_nothing_in_every_mode() {
+    let dir = std::env::temp_dir().join(format!("pat cli batch_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("in path")).unwrap();
+    let batch = "@echo off\r\necho [%1]\r\necho [%*]\r\necho \"%~1\"\r\ncall :part %1\r\nexit /b 7\r\n:part\r\necho [%1]\r\n";
+    std::fs::write(dir.join("in path/batch tool.bat"), batch).unwrap();
+    std::fs::write(dir.join("in path/Other.CMD"), batch).unwrap();
+    let src = r#""""Arguments of a batch file."""
+
+from std.process import run_process
+
+
+def main():
+    """Each argument, given to each file."""
+    var safe = ["plain", "two words", "", "&echo RAN", "x&echo RAN", "a|echo RAN", "^&echo RAN", "a>made.txt", "<none", "(a)", "!PATH!", "end\\", "a b\\", "a;b,c=d", "&calc.exe", "x^", "@echo"]
+    for name in ["batch tool", "other", ".\\in path\\batch tool.bat", "in path/Other.cmd"]:
+        for a in safe:
+            match run_process([name, a, "last"]):
+                case Ok(r):
+                    var lines = r.out.replace("\r", "").split("\n")
+                    var said = [l.replace("\"", "") for l in lines if l != ""]
+                    # (a `\\` at the end is there twice, for the program that
+                    # the file gives it to; `call` doubles a `^`)
+                    var b = a + "\\" if a.ends_with("\\") else a
+                    if r.status != 7 or said != [f"[{b}]", f"[{b} last]", b, f"[{b.replace("^", "^^")}]"]:
+                        print(name, [a], r.status, [r.out], [r.err])
+                case Err(e):
+                    print(name, [a], e.message())
+        for a in ["\"", "\"&echo RAN", "%PATH%", "%", "a\nb", "a\rb", "\" & echo RAN & \""]:
+            match run_process([name, a]):
+                case Ok(r):
+                    print("started", name, [a], [r.out])
+                case Err(e):
+                    if "(os error 160)" not in e.message():
+                        print(e.message())
+    for name in ["in path\\batch tool.bat.", "in path\\batch tool.bat ", "in path\\batch tool.BAT. ."]:
+        match run_process([name, "\"&echo RAN"]):
+            case Ok(r):
+                print("started", [name], [r.out])
+            case Err(_):
+                pass
+    print("done", exists("made.txt"))
+"#;
+    std::fs::write(dir.join("t.pat"), src).unwrap();
+    let path = std::env::join_paths(std::iter::once(dir.join("in path")).chain(std::env::split_paths(&std::env::var_os("PATH").unwrap()))).unwrap();
+    for (mode, mut c) in every_mode_commands(&dir, "t.pat") {
+        let o = c.env("PATH", &path).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&o.stdout), "done false\n", "{}: {}", mode, String::from_utf8_lossy(&o.stderr));
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A program is looked for in PATH's directories alone: one of that name in
+/// the current directory does not start; a name with a separator is a path,
+/// from the child's own directory.
+#[test]
+fn a_program_is_not_taken_from_the_current_directory() {
+    tools();
+    let dir = std::env::temp_dir().join(format!("pat_cli_program_path_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("sub")).unwrap();
+    let real = std::env::split_paths(&std::env::var_os("PATH").unwrap()).map(|d| d.join("echo").with_extension(std::env::consts::EXE_EXTENSION)).find(|p| p.is_file()).unwrap();
+    for to in ["pat-here", "sub/pat-here"] {
+        std::fs::copy(&real, dir.join(to).with_extension(std::env::consts::EXE_EXTENSION)).unwrap();
+    }
+    let src = r#""""Where a program is found."""
+
+from std.process import run_process
+
+def says(name: str, cwd: str):
+    """Start it.
+
+    name: the program.
+    cwd: the child's directory.
+    """
+    match run_process([name], cwd = cwd):
+        case Ok(_):
+            print("started")
+        case Err(e):
+            print("(os error 2)" in e.message())
+
+def main():
+    """Each name."""
+    says("pat-here", "")
+    says("pat-here", "sub")
+    says("./pat-here", "")
+    says("./pat-here", "sub")
+    says("sub/pat-here", "")
+    says("sub/pat-here", "sub")
+"#;
+    std::fs::write(dir.join("t.pat"), src).unwrap();
+    for (mode, mut c) in every_mode_commands(&dir, "t.pat") {
+        let o = c.output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&o.stdout), "true\ntrue\nstarted\nstarted\nstarted\ntrue\n", "{}: {}", mode, String::from_utf8_lossy(&o.stderr));
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A child has the handles of its three streams and no other of this
+/// process's, files, pipes and sockets, when several tasks start children at
+/// once too: each child counts the files, directories and pipes it has.
+#[cfg(windows)]
+#[test]
+fn a_child_has_its_own_handles_alone_in_every_mode() {
+    tools();
+    let src = r#""""Handles."""
+
+from std.process import pipe, run_process, socketpair, start_process
+
+def count() -> str:
+    """Start children, one after the other.
+
+    returns: what they say, each answer once.
+    """
+    var all: set[str] = set()
+    for i in range(12):
+        all.add(run_process(["handles"]).unwrap().out.trim())
+    return str(sorted(list(all)))
+
+def main() throws IoError:
+    """Count alone, then with files and pipes open, then together.
+
+    throws IoError: a pipe cannot be made.
+    """
+    var before = count()
+    var held = [open("held", "w")?, open("held", "a")?]
+    var ends = [pipe()?, pipe()?, socketpair()?]
+    var waits = start_process(["cat"])?
+    print(before, count() == before)
+    var tasks = [spawn count() for i in range(8)]
+    print(all([t.join() == before for t in tasks]))
+    waits.stdin.close()?
+    print(waits.wait())
+"#;
+    for (mode, ok, out, err) in in_every_mode("handles", src) {
+        assert!(ok, "{}: {}", mode, err);
+        if mode != "check" {
+            // (the one is its current directory)
+            assert_eq!(out, "[1] true\ntrue\n0\n", "{}: {}", mode, err);
+        }
+    }
+}
+
+/// `listen_unix(path, mode)` and `Conn.peer_uid()` on Windows, whose sockets
+/// have neither permission bits nor a peer's number: an error that says it.
+#[cfg(windows)]
+#[test]
+fn what_windows_has_not_of_unix_sockets_in_every_mode() {
+    let src = r#""""Refused."""
+
+from std.net import connect_unix, listen_unix
+
+async def peer(l: Listener) -> str throws IoError:
+    """Ask who is there.
+
+    l: the listener.
+    returns: the answer.
+    throws IoError: a socket failed.
+    """
+    var c = await connect_unix("s")
+    var s = await l.accept()
+    return f"{s.peer_uid()} {c.peer_uid()}"
+
+def main() throws IoError:
+    """Ask.
+
+    throws IoError: a socket failed.
+    """
+    print(listen_unix("m", 0o600).is_err(), exists("m"))
+    match listen_unix("m", 0o600):
+        case Ok(_):
+            print("listens")
+        case Err(e):
+            print(e.message())
+    var l = listen_unix("s")?
+    print(block_on(peer(l)))
+"#;
+    let no = "The request is not supported. (os error 50)";
+    let want = format!("true false\nlisten m: {no}\nErr(IoError(\"peer_uid: {no}\")) Err(IoError(\"peer_uid: {no}\"))\n");
+    let dir = std::env::temp_dir().join(format!("pat_cli_unix_refused_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("t.pat"), src).unwrap();
+    for (mode, mut c) in every_mode_commands(&dir, "t.pat") {
+        let _ = std::fs::remove_file(dir.join("s"));
+        let o = c.output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&o.stdout), want, "{}: {}", mode, String::from_utf8_lossy(&o.stderr));
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A server that nothing happens to uses no processor time: it waits for a
+/// connection, for a child's output and for a time at once, compiled.
+#[cfg(windows)]
+#[test]
+fn an_idle_server_uses_no_processor_time() {
+    use std::io::{BufRead, BufReader};
+    use std::os::windows::io::AsRawHandle;
+    use std::process::Stdio;
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetProcessTimes(h: std::os::windows::io::RawHandle, made: *mut u64, ended: *mut u64, system: *mut u64, user: *mut u64) -> i32;
+    }
+    tools();
+    let dir = std::env::temp_dir().join(format!("pat_cli_idle_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let src = r#""""An idle server."""
+
+from std.future import gather, sleep
+from std.net import listen
+from std.process import poll_fds, start_process
+
+async def serve(l: Listener) -> none throws IoError:
+    """Wait for a connection.
+
+    l: the listener.
+    throws IoError: the accept failed.
+    """
+    await l.accept()
+
+async def wait() -> none throws IoError:
+    """Wait for a time.
+
+    throws IoError: never.
+    """
+    await sleep(600.0)
+
+def reads() -> int:
+    """Wait for a child's output.
+
+    returns: how many streams are ready.
+    """
+    var p = start_process(["sleep", "600"]).unwrap()
+    return len(poll_fds([p.stdout.fileno()], [], 600.0).unwrap()[0])
+
+def main() throws IoError:
+    """Start, and wait.
+
+    throws IoError: the port cannot be had.
+    """
+    var l = listen("127.0.0.1", 0)?
+    var t = spawn reads()
+    print("ready")
+    flush()
+    block_on(gather([serve(l), wait()]))
+    print(t.join())
+"#;
+    std::fs::write(dir.join("t.pat"), src).unwrap();
+    let st = Command::new(env!("CARGO_BIN_EXE_patc")).args(["t.pat", "-o", "t"]).current_dir(&dir).output().unwrap();
+    assert!(st.status.success(), "{}", String::from_utf8_lossy(&st.stderr));
+    let mut p = Command::new(dir.join("t")).current_dir(&dir).stdout(Stdio::piped()).spawn().unwrap();
+    let mut line = String::new();
+    let mut from = BufReader::new(p.stdout.take().unwrap());
+    from.read_line(&mut line).unwrap();
+    // (hundreds of nanoseconds)
+    let used = || {
+        let mut t = [0u64; 4];
+        let at = t.as_mut_ptr();
+        assert!(unsafe { GetProcessTimes(p.as_raw_handle(), at, at.add(1), at.add(2), at.add(3)) } != 0);
+        t[2] + t[3]
+    };
+    std::thread::sleep(std::time::Duration::from_millis(1500));
+    let before = used();
+    std::thread::sleep(std::time::Duration::from_secs(5));
+    let spent = used() - before;
+    let alive = p.try_wait().unwrap().is_none();
+    // (its child, which has the pipe of no one, ends by itself: its name is
+    // this test's alone)
+    let _ = Command::new("taskkill").args(["/f", "/t", "/pid", &p.id().to_string()]).output();
+    p.wait().unwrap();
+    assert!(line == "ready\n" && alive, "{}", line);
+    assert_eq!(spent, 0, "{} ms of processor time in 5 s", spent as f64 / 1e4);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A server's certificate that is out of date is refused, its issuer
+/// trusted; and one whose issuer nobody trusts, with the system's own
+/// certificates alone (tests/data/tls: expired.pem ended in 2021).
+#[test]
+fn a_bad_certificate_is_refused_in_every_mode() {
+    let dir = std::env::temp_dir().join(format!("pat_cli_bad_certificate_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/tls");
+    for f in ["ca.pem", "server.pem", "server.key", "expired_ca.pem", "expired.pem", "expired.key"] {
+        std::fs::copy(data.join(f), dir.join(f)).unwrap();
+    }
+    let src = r#""""Bad certificates."""
+
+from std.net import tls_connect, tls_listen
+
+async def serve(l: TlsListener) -> str:
+    """Accept one, whose handshake fails.
+
+    l: the listener.
+    returns: nothing.
+    """
+    try:
+        var c = await l.accept()
+        await c.read(1)
+    except IoError:
+        pass
+    return ""
+
+async def ask(port: int, ca: str) -> str:
+    """Connect.
+
+    port: the server's.
+    ca: the CA file.
+    returns: what comes of it.
+    """
+    try:
+        var c = await tls_connect("localhost", port, ca_file = ca)
+        return "trusted"
+    except IoError as e:
+        return e.message().replace(str(port), "PORT")
+
+def main() throws IoError:
+    """Each server, each CA.
+
+    throws IoError: a server cannot listen.
+    """
+    for name, ca in [("server", "ca.pem"), ("expired", "expired_ca.pem"), ("server", "expired_ca.pem"), ("server", ""), ("expired", "")]:
+        var l = tls_listen("127.0.0.1", 0, f"{name}.pem", f"{name}.key")?
+        print(block_on(gather([serve(l), ask(l.port(), ca)]))[1])
+"#;
+    std::fs::write(dir.join("t.pat"), src).unwrap();
+    let (bad, expired, unknown) = ("tls localhost:PORT: certificate verify failed:", "The certificate validity has expired", "The certificate is not correctly signed by the trusted CA");
+    let want = format!("trusted\n{bad} {expired}\n{bad} {unknown}\n{bad} {unknown}\n{bad} {expired};{unknown}\n");
+    for (mode, mut c) in every_mode_commands(&dir, "t.pat") {
+        let o = c.env_remove("SSL_CERT_FILE").output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&o.stdout), want, "{}: {}", mode, String::from_utf8_lossy(&o.stderr));
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// std.http and std.net's TLS against servers in the same program
 /// (tests/data/tls/https.pat: TLS servers by `tls_listen`, a plain one
 /// by `listen`), the same in every mode: Content-Length, chunked and
@@ -13281,7 +13717,6 @@ fn a_receiver_only_drop_without_own_is_an_error_in_every_mode() {
 /// timeout, plain http_get, SSL_CERT_FILE, read_bytes. The test CA and
 /// certificates (tests/data/tls) were made once, valid until 2126.
 #[test]
-#[cfg_attr(windows, ignore = "TLS: not supported on Windows yet")]
 fn https_and_tls_in_every_mode() {
     let dir = std::env::temp_dir().join(format!("pat_cli_https_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -13321,7 +13756,6 @@ true
 /// port of the first URL, and are gone for good once a redirect leaves
 /// them; the others go everywhere.
 #[test]
-#[cfg_attr(windows, ignore = "sockets: not supported on Windows yet")]
 fn a_redirect_keeps_the_secrets_at_their_place() {
     let dir = std::env::temp_dir().join(format!("pat_cli_redirect_headers_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -13342,7 +13776,6 @@ fn a_redirect_keeps_the_secrets_at_their_place() {
 /// A real https URL through the system's CA bundle (skipped when the
 /// network is not there: the connection fails before TLS).
 #[test]
-#[cfg_attr(windows, ignore = "TLS: not supported on Windows yet")]
 fn https_get_of_a_public_site() {
     let dir = std::env::temp_dir().join(format!("pat_cli_https_public_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -14112,7 +14545,6 @@ fn tls_upgrade_starttls_in_every_mode() {
 /// served meanwhile (fixed bug: accept ran the handshake, and the silent
 /// client held every later accept). Every mode std.net's TLS supports.
 #[test]
-#[cfg_attr(windows, ignore = "TLS: not supported on Windows yet")]
 fn tls_accept_silent_client_in_every_mode() {
     let dir = std::env::temp_dir().join(format!("pat_cli_silent_accept_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -14133,7 +14565,6 @@ fn tls_accept_silent_client_in_every_mode() {
 /// of a TLS one (tests/data/tls/addrs.pat): each side's peer is the
 /// other's local address. Every mode std.net's TLS supports.
 #[test]
-#[cfg_attr(windows, ignore = "sockets: not supported on Windows yet")]
 fn socket_addresses_in_every_mode() {
     let dir = std::env::temp_dir().join(format!("pat_cli_addrs_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -14477,7 +14908,7 @@ fn data_program_in_every_mode(sub: &str, name: &str, err: Option<&str>) {
     std::fs::create_dir_all(&dir).unwrap();
     let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data").join(sub);
     std::fs::copy(data.join(format!("{}.pat", name)), dir.join("t.pat")).unwrap();
-    let want = std::fs::read_to_string(data.join(format!("{}.txt", name))).unwrap();
+    let want = here(&std::fs::read_to_string(data.join(format!("{}.txt", name))).unwrap());
     for (mode, mut c) in every_mode_commands(&dir, "t.pat") {
         let out = c.output().unwrap();
         let stderr = String::from_utf8_lossy(&out.stderr);
@@ -14505,7 +14936,6 @@ fn huge_ranges_in_every_mode() {
 /// what has arrived, in every mode (the interpreter took the port
 /// modulo 65536 and aborted on the read's allocation).
 #[test]
-#[cfg_attr(windows, ignore = "sockets: not supported on Windows yet")]
 fn net_port_and_read_bounds_in_every_mode() {
     data_program_in_every_mode("net", "bounds", None);
 }
@@ -14762,7 +15192,6 @@ fn mutating_receivers_refused_in_every_mode() {
 /// for the reads that follow. Every mode std.net's TLS supports, run side
 /// by side (one case waits 10 s: a slow machine's handshake fits).
 #[test]
-#[cfg_attr(windows, ignore = "sockets: not supported on Windows yet")]
 fn conn_timeouts_in_every_mode() {
     let dir = std::env::temp_dir().join(format!("pat_cli_conn_timeout_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -14797,7 +15226,6 @@ fn conn_timeouts_in_every_mode() {
 /// (the interpreter refused `c.write(...)` on one), and its
 /// `set_timeout` is refused in every mode, as a mutating method.
 #[test]
-#[cfg_attr(windows, ignore = "sockets: not supported on Windows yet")]
 fn conn_receivers_in_every_mode() {
     let dir = std::env::temp_dir().join(format!("pat_cli_conn_receivers_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -15393,7 +15821,7 @@ fn a_modules_local_is_apart_from_its_importers_var() {
 /// A command run through a shell that ignores SIGPIPE, as a service's
 /// parent may; its output is what `script` does with it.
 fn through_shell(c: &Command, script: &str) -> std::process::Output {
-    let mut sh = Command::new("sh");
+    let mut sh = Command::new(shell());
     sh.args(["-c", &format!("trap '' PIPE; {}", script), "sh"]).arg(c.get_program()).args(c.get_args());
     if let Some(d) = c.get_current_dir() {
         sh.current_dir(d);

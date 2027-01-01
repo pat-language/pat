@@ -254,28 +254,9 @@ fn a_notebook_kernel() {
 #[test]
 fn what_windows_has_not_yet_is_named() {
     let dir = Dir::new("refused");
-    // the feature in a compiled program, and in the interpreter where its
-    // functions have another name for it
-    for (case, compiled, interpreted) in [
-        ("run_process", "a child process", "this function of std.process"),
-        ("start_process", "a child process", ""),
-        ("pipe", "this function of std.process", ""),
-        ("getuid", "this function of std.process", ""),
-        ("http", "a socket", "std.net's TLS (and std.http, which runs over it)"),
-        ("tls", "a socket", "std.net's TLS (and std.http, which runs over it)"),
-        ("tls_listen", "std.net's TLS (and std.http, which runs over it)", ""),
-        ("fileno", "a file's descriptor (`fileno`)", ""),
-    ] {
-        for (mode, what) in EVERY.into_iter().zip([compiled, if interpreted.is_empty() { compiled } else { interpreted }, compiled, compiled]) {
-            let want = ("before\n".to_string(), format!("panic: RuntimeError: {} is not supported on Windows yet\n", what), Some(1));
-            assert_eq!(ran(&dir.0, mode, "windows_refused.pat", &[case]), want, "{:?} {}", mode, case);
-        }
-    }
     for mode in EVERY {
-        let (out, err, code) = ran(&dir.0, mode, "windows_refused.pat", &["unix"]);
-        assert!(err.starts_with("error: IoError: connect s.sock: a Unix domain socket is not supported on Windows yet") && out == "before\n" && code == Some(1), "{:?} {} {}", mode, out, err);
-        let (out, err, code) = ran(&dir.0, mode, "windows_refused.pat", &["listen_unix"]);
-        assert!(out.contains("a Unix domain socket is not supported on Windows yet") && err.is_empty() && code == Some(0), "{:?} {} {}", mode, out, err);
+        let want = ("before\n".to_string(), "panic: RuntimeError: this function of std.process is not supported on Windows yet\n".to_string(), Some(1));
+        assert_eq!(ran(&dir.0, mode, "windows_refused.pat", &["getuid"]), want, "{:?}", mode);
         let (out, err, code) = ran(&dir.0, mode, "windows_refused.pat", &["file_mode"]);
         assert_eq!(out.matches(": reading or setting a file's permission bits is not supported on Windows yet").count(), 2, "{:?} {} {}", mode, out, err);
         assert_eq!(code, Some(0));
@@ -342,14 +323,16 @@ fn a_dll_is_linked() {
 fn a_program_asks_for_windows_dlls_only() {
     use cranelift_object::object::{self, Object};
     let dir = Dir::new("imports");
-    std::fs::copy(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/system/system.pat"), dir.0.join("system.pat")).unwrap();
-    for flags in [&[][..], &["--release"]] {
-        let bytes = std::fs::read(built(&dir.0, "system.pat", flags)).unwrap();
+    for (from, name) in [("system", "system.pat"), ("tls", "silent_accept.pat")] {
+        std::fs::copy(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data").join(from).join(name), dir.0.join(name)).unwrap();
+    }
+    for (name, flags) in [("system.pat", &[][..]), ("system.pat", &["--release"]), ("silent_accept.pat", &[]), ("silent_accept.pat", &["--release"])] {
+        let bytes = std::fs::read(built(&dir.0, name, flags)).unwrap();
         let file = object::File::parse(&*bytes).unwrap();
         let dlls: std::collections::BTreeSet<String> = file.imports().unwrap().map(|i| String::from_utf8_lossy(i.unwrap().library()).to_lowercase()).collect();
         assert!(dlls.contains("kernel32.dll"), "{:?}", dlls);
-        let own: Vec<&String> = dlls.iter().filter(|d| !d.starts_with("api-ms-win-crt-") && !["kernel32.dll", "bcrypt.dll"].contains(&d.as_str())).collect();
-        assert!(own.is_empty(), "{:?} {:?}", flags, own);
+        let own: Vec<&String> = dlls.iter().filter(|d| !d.starts_with("api-ms-win-crt-") && !["kernel32.dll", "bcrypt.dll", "ws2_32.dll", "crypt32.dll"].contains(&d.as_str())).collect();
+        assert!(own.is_empty(), "{} {:?} {:?}", name, flags, own);
     }
 }
 

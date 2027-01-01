@@ -8,6 +8,9 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+mod portable;
+use portable::{here, tools};
+
 /// "Resource temporarily unavailable", as the system numbers it.
 const AGAIN: i32 = if cfg!(target_os = "macos") { 35 } else { 11 };
 
@@ -99,17 +102,24 @@ fn wasm(dir: &Dir) -> Option<(String, String)> {
 /// at every call; what was read before the failure stays for the next call,
 /// a line cut by it included; a loop panics with the reason.
 #[test]
-#[cfg_attr(windows, ignore = "std.process's pipes and descriptors: not supported on Windows yet")]
 fn a_read_of_a_file_that_fails() {
-    let dir = Dir::new("reads", &data("reads.pat"));
-    let want = "Err(IoError(\"Is a directory (os error 21)\"))\n".repeat(5)
-        + "Err(IoError(\"Bad file descriptor (os error 9)\"))\nOk(none)\nOk(kept\n)\n\
+    // (Windows opens no directory as a file, and says otherwise that a file
+    // is not open for reading)
+    let (src, of_directory, unreadable) = if cfg!(windows) {
+        (data("reads.pat").replace("    of_directory(\".\")\n", ""), 0, "Is a directory (os error 21)")
+    } else {
+        (data("reads.pat"), 5, "Bad file descriptor (os error 9)")
+    };
+    let dir = Dir::new("reads", &src);
+    let want = "Err(IoError(\"Is a directory (os error 21)\"))\n".repeat(of_directory)
+        + "Err(IoError(\"UNREADABLE\"))\nOk(none)\nOk(kept\n)\n\
            Ok(one)\nAGAIN\nAGAIN\nOk(two)\nAGAIN\nOk(three)\nAGAIN\nOk([four, five]) Ok()\n\
            DIR DIR DIR Err(IoError(\"open .: Is a directory (os error 21)\"))\na\nb\n";
     let want = want
         .replace("AGAIN", &format!("Err(IoError(\"Resource temporarily unavailable (os error {})\"))", AGAIN))
-        .replace("DIR", "Err(IoError(\"read .: Is a directory (os error 21)\"))");
-    check(&dir, (&want, &format!("panic: RuntimeError: Resource temporarily unavailable (os error {})\n", AGAIN), false), |_| ());
+        .replace("DIR", "Err(IoError(\"read .: Is a directory (os error 21)\"))")
+        .replace("UNREADABLE", unreadable);
+    check(&dir, (&here(&want), &here(&format!("panic: RuntimeError: Resource temporarily unavailable (os error {})\n", AGAIN)), false), |_| ());
 }
 
 /// `File.read_bytes` and `File.write_bytes` that fail (tests/data/io/
@@ -117,18 +127,23 @@ fn a_read_of_a_file_that_fails() {
 /// it stays for the next call, whichever it is, more than the buffer holds
 /// too; a closed file and a taken one panic.
 #[test]
-#[cfg_attr(windows, ignore = "std.process's pipes and descriptors: not supported on Windows yet")]
 fn bytes_of_a_file_that_fail() {
-    let dir = Dir::new("bytes", &data("bytes_fail.pat"));
-    let refused = "DIR DIR DIR\nBAD Ok(none) BAD Ok(none)\ntrue Ok([107, 101, 112, 116])\n"
+    let (mut src, mut first) = (data("bytes_fail.pat"), "DIR DIR DIR\n");
+    if cfg!(windows) {
+        // (it opens no directory as a file)
+        src = src.replace("    var d = fdopen(open_fd(\".\")?)?\n    print(d.read_bytes(3), d.read_bytes(1 << 62), d.read_bytes(0))\n", "");
+        first = "";
+    }
+    let dir = Dir::new("bytes", &src);
+    let refused = (first.to_string() + "BAD Ok(none) BAD Ok(none)\ntrue Ok([107, 101, 112, 116])\n")
         .replace("DIR", "Err(IoError(\"Is a directory (os error 21)\"))")
-        .replace("BAD", "Err(IoError(\"Bad file descriptor (os error 9)\"))");
+        .replace("BAD", &format!("Err(IoError(\"{}\"))", if cfg!(windows) { "Access is denied. (os error 5)" } else { "Bad file descriptor (os error 9)" }));
     let piped = "AGAIN Ok(one) AGAIN\nOk([116, 119, 111]) AGAIN\nAGAIN\nAGAIN\n119999 48 56 AGAIN Some(9end) AGAIN\nOk([111, 102, 32, 105, 116, 33]) Ok([]) Ok([])\n"
         .replace("AGAIN", &format!("Err(IoError(\"Resource temporarily unavailable (os error {})\"))", AGAIN));
     let (closed, taken) = ("panic: RuntimeError: file is closed\n", "panic: RuntimeError: the file was taken (`take`)\n");
     for (case, out, err) in [
-        ("refused", refused.as_str(), ""),
-        ("piped", piped.as_str(), ""),
+        ("refused", here(&refused).as_str(), ""),
+        ("piped", here(&piped).as_str(), ""),
         ("closed read", "", closed),
         ("closed write", "", closed),
         ("taken read", "[97]\n[10]\n", taken),
@@ -144,14 +159,21 @@ fn bytes_of_a_file_that_fail() {
 /// read_head, a File, read_csv, gz_open, bgzf_open, line_reader,
 /// csv_reader), and a child's output.
 #[test]
-#[cfg_attr(windows, ignore = "std.process's pipes and descriptors: not supported on Windows yet")]
 fn each_reader_says_a_failed_read() {
-    let dir = Dir::new("paths", &data("paths.pat"));
-    let (why, child) = if cfg!(target_os = "macos") { (format!("Resource temporarily unavailable (os error {})", AGAIN), AGAIN) } else { ("Input/output error (os error 5)".to_string(), AGAIN) };
+    tools();
+    // (on Windows, a file that this process has locked)
+    let src = if cfg!(windows) { data("paths.pat").replace("    if exists(\"/proc/self/mem\"):", "    if true:\n        return \"no-entry\"\n    if exists(\"/proc/self/mem\"):") } else { data("paths.pat") };
+    let dir = Dir::new("paths", &src);
+    let locked = std::fs::File::create(dir.0.join("no-entry")).unwrap();
+    locked.set_len(100).unwrap();
+    locked.lock().unwrap();
+    let (why, child) = if cfg!(windows) {
+        ("The process cannot access the file because another process has locked a portion of the file. (os error 33)".to_string(), AGAIN)
+    } else if cfg!(target_os = "macos") { (format!("Resource temporarily unavailable (os error {})", AGAIN), AGAIN) } else { ("Input/output error (os error 5)".to_string(), AGAIN) };
     let path = format!("Err(IoError(\"read PATH: {}\"))\n", why);
     let file = format!("Err(IoError(\"{}\"))\n", why);
     let want = path.repeat(3) + &file + &path + &file.repeat(3) + &format!("true\ncannot read PATH\nErr(IoError(\"Resource temporarily unavailable (os error {})\"))\n0 Ok()\n", child);
-    check(&dir, (&want, &format!("panic: RuntimeError: {}\n", why), false), |_| ());
+    check(&dir, (&here(&want), &format!("panic: RuntimeError: {}\n", why), false), |_| ());
 }
 
 /// Standard input that is a directory: `read_line()`, `stdin()`'s methods,
@@ -257,10 +279,10 @@ fn a_write_to_a_full_disk() {
 /// `Process.send` to a child that ended. (The interpreter writes at once:
 /// the error is the write's own.)
 #[test]
-#[cfg_attr(windows, ignore = "std.process's pipes and descriptors: not supported on Windows yet")]
 fn a_flush_that_failed_is_said_once() {
+    tools();
     let dir = Dir::new("pipe", &data("broken_pipe.pat"));
-    let (no, ok) = ("Err(IoError(\"write: Broken pipe (os error 32)\"))", "Ok(none)");
+    let (no, ok) = (here("Err(IoError(\"write: Broken pipe (os error 32)\"))"), "Ok(none)");
     let end = format!("{no}\n{ok}\n{ok} {ok}\nOk(fine\nmore\n)\n{no}\n{no}\n0\n");
     for (mode, mut c) in modes(&dir) {
         let o = c.output().unwrap();
@@ -280,10 +302,9 @@ fn a_flush_that_failed_is_said_once() {
 /// around a `try`; a value of a type parameter or of a class with a `close`
 /// method, only dropped.
 #[test]
-#[cfg_attr(windows, ignore = "std.process's pipes and descriptors: not supported on Windows yet")]
 fn a_with_closes_its_files() {
-    let dir = Dir::new("with", &data("with_files.pat"));
-    let why = "IoError(\"close: Bad file descriptor (os error 9)\")";
+    let dir = Dir::new("with", &data("with_files.pat").replace("/dev/null", if cfg!(windows) { "NUL" } else { "/dev/null" }));
+    let why = here("IoError(\"close: Bad file descriptor (os error 9)\")");
     let want = format!(
         "in normal\n{why}\ncomputed value\n{why}\ndrop n0\nbreak {why}\ndrop n0\ncontinue {why}\n\
          value ValueError(\"the block's\")\nseveral\n{why}\ntrue\nErr({why})\nOk(none)\nafter by hand\n\
@@ -377,7 +398,6 @@ fn a_name_that_holds_a_nul() {
 
 /// The same of the paths of sockets, descriptors and certificates.
 #[test]
-#[cfg_attr(windows, ignore = "sockets: not supported on Windows yet")]
 fn a_socket_or_a_certificate_whose_name_holds_a_nul() {
     let dir = Dir::new("nul_places", &data("nul_places.pat"));
     let mut want = String::new();
@@ -412,7 +432,6 @@ fn a_frame_or_a_figure_whose_name_holds_a_nul() {
 /// closes the connection), `listen` and `tls_listen`; `http_request` says
 /// it of the whole URL. `env_var` of such a name is None.
 #[test]
-#[cfg_attr(windows, ignore = "sockets: not supported on Windows yet")]
 fn a_host_that_holds_a_nul() {
     let dir = Dir::new("nul_hosts", &data("nul_hosts.pat"));
     let mut want = String::new();
@@ -436,7 +455,6 @@ fn a_host_that_holds_a_nul() {
 /// IoErrors before anything is connected. The server prints what it reads:
 /// a tab, `%20`, bytes above 127, a query are sent as they are.
 #[test]
-#[cfg_attr(windows, ignore = "sockets: not supported on Windows yet")]
 fn a_request_has_its_own_lines_alone() {
     let dir = Dir::new("http_lines", &data("http_lines.pat"));
     check(&dir, (&data("http_lines.txt"), "", true), |_| ());
@@ -448,7 +466,6 @@ fn a_request_has_its_own_lines_alone() {
 /// are IoErrors before anything is connected. The body's own length goes
 /// out once, and a redirect that drops the body drops it.
 #[test]
-#[cfg_attr(windows, ignore = "sockets: not supported on Windows yet")]
 fn a_request_says_its_length_once() {
     let dir = Dir::new("http_length", &data("http_length.pat"));
     check(&dir, (&data("http_length.txt"), "", true), |_| ());
