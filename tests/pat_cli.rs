@@ -9175,6 +9175,73 @@ fn a_pipes_bytes_in_every_mode() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A terminal says its end once, at a Ctrl-D: after `read_bytes(n)` gave the
+/// bytes before it, the next read, whichever it is, gives the end without
+/// asking again, and the one after that reads on. So does a file that grows.
+/// In every mode.
+#[cfg(unix)]
+#[test]
+fn a_terminals_end_is_given_once_in_every_mode() {
+    use std::io::{Read, Write};
+    use std::os::fd::FromRawFd;
+    use std::os::unix::fs::OpenOptionsExt;
+    use std::process::Stdio;
+    extern "C" {
+        fn posix_openpt(flags: i32) -> i32;
+        fn grantpt(fd: i32) -> i32;
+        fn unlockpt(fd: i32) -> i32;
+        fn ptsname(fd: i32) -> *const std::ffi::c_char;
+    }
+    const NOCTTY: i32 = if cfg!(target_os = "linux") { 0o400 } else { 0x20000 };
+    let dir = std::env::temp_dir().join(format!("pat_cli_terminal_end_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let src = r#""""A terminal's end, and a growing file's."""
+
+def main() throws IoError:
+    """Read.
+
+    throws IoError: a read failed.
+    """
+    for n in [100, 65536]:
+        print(len(stdin().read_bytes(n)?), len(stdin().read_bytes(n)?))
+    print(len(stdin().read_bytes(100)?), [stdin().read_line()?])
+    print(len(stdin().read_bytes(70000)?), [stdin().read()?])
+    for n in [100, 65536]:
+        write_file("f", "ab")?
+        var f = open("f")?
+        var g = open("f", "a")?
+        var first = len(f.read_bytes(n)?)
+        g.write("cde")?
+        g.close()?
+        print(first, len(f.read_bytes(n)?), len(f.read_bytes(n)?), len(f.read_bytes(n)?))
+"#;
+    std::fs::write(dir.join("t.pat"), src).unwrap();
+    for (mode, mut c) in every_mode_commands(&dir, "t.pat") {
+        let (mut keys, screen) = unsafe {
+            let m = posix_openpt(2 | NOCTTY);
+            assert!(m >= 0 && grantpt(m) == 0 && unlockpt(m) == 0, "{}", std::io::Error::last_os_error());
+            let name = std::ffi::CStr::from_ptr(ptsname(m)).to_str().unwrap().to_string();
+            (std::fs::File::from_raw_fd(m), std::fs::OpenOptions::new().read(true).write(true).custom_flags(NOCTTY).open(name).unwrap())
+        };
+        keys.write_all("one two\n\x04".repeat(4).as_bytes()).unwrap();
+        let mut p = c.stdin(screen.try_clone().unwrap()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+        // (a program that asks the terminal once more waits for ever)
+        let start = std::time::Instant::now();
+        while p.try_wait().unwrap().is_none() {
+            if start.elapsed().as_secs() > 60 {
+                p.kill().unwrap();
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let (mut out, mut err) = (String::new(), String::new());
+        p.stdout.take().unwrap().read_to_string(&mut out).unwrap();
+        p.stderr.take().unwrap().read_to_string(&mut err).unwrap();
+        assert_eq!(out, "8 0\n8 0\n8 []\n8 []\n2 0 3 0\n2 0 3 0\n", "{}: {}", mode, err);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// `start_process` with files as stdin, stdout and stderr, in every mode
 /// (tests/data/process/files.pat): what this process and its children write
 /// to one file keeps its order, a child reads on where this process stopped,

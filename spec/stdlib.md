@@ -796,8 +796,11 @@ of std.net's certificates.
     the rest. The list grows as the bytes come: `f.read_bytes(1 << 40)`
     is the rest of the file. It reads on from where `read_line`, `next`,
     `lines` and `read` stopped, and they from where it did: a header's
-    lines, then bytes, then lines again. A file of any size is copied in
-    constant memory:
+    lines, then bytes, then lines again. When it meets the end after some
+    bytes, the next read, whichever it is, gives the end without asking
+    the system, once: a Ctrl-D at a terminal ends the loop below, and a
+    file that has grown is read on after its `[]`. A file of any size is
+    copied in constant memory:
 
     ```
     while true:

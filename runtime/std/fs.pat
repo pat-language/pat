@@ -74,8 +74,10 @@ class File:
     of the bytes in it, the file descriptor, where the last line read
     starts, 1 for standard input's (`stdin()`: the reader
     `read_line` reads too, kept for the program's life) and 2 to 5 for
-    a File without a stream (`__file_none`), and the errno of a read or
-    a flush that failed, until it is reported.
+    a File without a stream (`__file_none`), the errno of a read or a
+    flush that failed, until it is reported, and 1 when `read_bytes` met
+    the end after some bytes, until the next read gives it (the buffer
+    is empty then): a terminal says its end once.
 
     __d: the address of the words.
     """
@@ -369,7 +371,7 @@ def __file_none(why: int) -> File:
     returns: the File.
     """
     unsafe:
-        var d: ptr[int] = alloc(9)
+        var d: ptr[int] = alloc(10)
         d[7] = why
         return File(d.addr())
 
@@ -450,7 +452,7 @@ def __read_words(fd: int) -> ptr[int]:
     returns: the words (the stream word is left 0).
     """
     unsafe:
-        var d: ptr[int] = alloc(9)
+        var d: ptr[int] = alloc(10)
         var room = __c_pat_stream_room()
         var buf: ptr[uint8] = alloc(room)
         d[1] = buf.addr()
@@ -464,10 +466,13 @@ def __fill(d: ptr[int]) -> int:
 
     d: the reader's words.
     returns: the bytes read, 0 at the end of the file or on an error,
-        whose errno is then the last word.
+        whose errno is then d[8].
     """
     unsafe:
         if d[8] != 0:
+            return 0
+        if d[9] != 0:
+            d[9] = 0
             return 0
         var buf: ptr[uint8] = ptr_at(d[1])
         if d[3] > 0:
@@ -494,11 +499,15 @@ def __next_bytes(d: ptr[int], n: int) -> list[uint8]:
 
     d: the reader's words.
     n: how many, 1 at least.
-    returns: the bytes, fewer than `n` at the end of the file; [] when a
-        read failed (d[8] is its errno): what was read before it is in the
+    returns: the bytes, fewer than `n` at the end of the file, which the
+        next read then gives without asking the system; [] when a read
+        failed (d[8] is its errno): what was read before it is in the
         buffer, for a later read.
     """
     unsafe:
+        if d[9] != 0:
+            d[9] = 0
+            return []
         var room = d[2]
         while n < room and d[4] - d[3] < n and __fill(d) > 0:
             pass
@@ -511,6 +520,8 @@ def __next_bytes(d: ptr[int], n: int) -> list[uint8]:
             got = n
         d[3] = d[3] + got
         if n < room:
+            if got > 0 and got < n:
+                d[9] = 1
             return start.to_bytes(got)
         var out: list[uint8] = __list_new()
         # (1 MiB at first over a buffer of 64 KiB)
@@ -536,6 +547,8 @@ def __next_bytes(d: ptr[int], n: int) -> list[uint8]:
                 d[4] = got
                 return []
             if more == 0:
+                if got > 0:
+                    d[9] = 1
                 break
             got += more
             l[1] = got

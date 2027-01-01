@@ -424,49 +424,61 @@ fn is_pty_master(_f: &std::fs::File) -> bool {
     false
 }
 
-/// An open file: its buffer, and the bytes a failed read had already taken
-/// from it, which the next read gives first.
+/// An open file: its buffer, and what the next read gives first.
 pub struct DiskReader {
     from: std::io::BufReader<Source>,
-    held: Vec<u8>,
+    held: Held,
+}
+
+/// What a read gives before it asks the system: the bytes a failed read had
+/// already taken, or the end that `read_bytes` met after some bytes, once (a
+/// terminal says its end once).
+struct Held {
+    bytes: Vec<u8>,
+    end: bool,
 }
 
 /// What `DiskReader::held` is, for standard input.
-static STDIN_HELD: std::sync::Mutex<Vec<u8>> = std::sync::Mutex::new(Vec::new());
+static STDIN_HELD: std::sync::Mutex<Held> = std::sync::Mutex::new(Held { bytes: Vec::new(), end: false });
 
 /// Add `held` and what `read` gives to `buf`; when it fails, what it gave
 /// stays in `held`.
-fn read_held(held: &mut Vec<u8>, buf: &mut Vec<u8>, read: impl FnOnce(&mut Vec<u8>) -> std::io::Result<usize>) -> std::io::Result<usize> {
-    read(held)?;
-    let n = held.len();
-    buf.append(held);
+fn read_held(held: &mut Held, buf: &mut Vec<u8>, read: impl FnOnce(&mut Vec<u8>) -> std::io::Result<usize>) -> std::io::Result<usize> {
+    if std::mem::take(&mut held.end) {
+        return Ok(0);
+    }
+    read(&mut held.bytes)?;
+    let n = held.bytes.len();
+    buf.append(&mut held.bytes);
     Ok(n)
 }
 
 /// `read_held` up to a delimiter, which `held` may have already (it was
 /// taken for the end).
-fn read_held_until(held: &mut Vec<u8>, buf: &mut Vec<u8>, delim: u8, read: impl FnOnce(&mut Vec<u8>) -> std::io::Result<usize>) -> std::io::Result<usize> {
-    if let Some(at) = held.iter().position(|b| *b == delim) {
-        buf.extend(held.drain(..=at));
+fn read_held_until(held: &mut Held, buf: &mut Vec<u8>, delim: u8, read: impl FnOnce(&mut Vec<u8>) -> std::io::Result<usize>) -> std::io::Result<usize> {
+    if let Some(at) = held.bytes.iter().position(|b| *b == delim) {
+        buf.extend(held.bytes.drain(..=at));
         return Ok(at + 1);
     }
     read_held(held, buf, read)
 }
 
 /// `read_held` of `n` bytes at most, which `held` may have already.
-fn read_held_most(held: &mut Vec<u8>, buf: &mut Vec<u8>, n: u64, from: &mut impl std::io::Read) -> std::io::Result<usize> {
+fn read_held_most(held: &mut Held, buf: &mut Vec<u8>, n: u64, from: &mut impl std::io::Read) -> std::io::Result<usize> {
     use std::io::Read;
-    let has = held.len() as u64;
+    let has = held.bytes.len() as u64;
     if has >= n {
-        buf.extend(held.drain(..n as usize));
+        buf.extend(held.bytes.drain(..n as usize));
         return Ok(n as usize);
     }
-    read_held(held, buf, |to| from.take(n - has).read_to_end(to))
+    let got = read_held(held, buf, |to| from.take(n - has).read_to_end(to))?;
+    held.end = got > 0 && (got as u64) < n;
+    Ok(got)
 }
 
 /// A read of standard input, given its `held`. Rust gives a descriptor 0 that is not
 /// open for reading as empty: a read of no byte tells it from the end.
-fn read_stdin(read: impl FnOnce(&mut std::io::StdinLock, &mut Vec<u8>) -> std::io::Result<usize>) -> std::io::Result<usize> {
+fn read_stdin(read: impl FnOnce(&mut std::io::StdinLock, &mut Held) -> std::io::Result<usize>) -> std::io::Result<usize> {
     #[cfg(unix)]
     extern "C" {
         #[link_name = "read"]
@@ -483,7 +495,7 @@ fn read_stdin(read: impl FnOnce(&mut std::io::StdinLock, &mut Vec<u8>) -> std::i
 
 impl FileReader {
     pub fn disk(f: std::fs::File) -> FileReader {
-        FileReader::Disk(DiskReader { from: std::io::BufReader::new(Source::new(f)), held: Vec::new() })
+        FileReader::Disk(DiskReader { from: std::io::BufReader::new(Source::new(f)), held: Held { bytes: Vec::new(), end: false } })
     }
 
     pub fn read_until(&mut self, delim: u8, buf: &mut Vec<u8>) -> std::io::Result<usize> {
@@ -544,8 +556,8 @@ impl FileReader {
             (Ok(false), _) | (_, FileReader::NoPipe(_)) => Ok(0),
             (_, FileReader::Disk(r)) => {
                 let n = r.from.buffer().len();
-                back(r.held.len() + n).inspect(|_| {
-                    r.held.clear();
+                back(r.held.bytes.len() + n).inspect(|_| {
+                    r.held.bytes.clear();
                     r.from.consume(n);
                 })
             }
@@ -555,8 +567,8 @@ impl FileReader {
                 // (the bytes read ahead; some more when there are none)
                 let ahead = from.fill_buf().map(<[u8]>::len);
                 ahead.and_then(|n| {
-                    back(held.len() + n).inspect(|_| {
-                        held.clear();
+                    back(held.bytes.len() + n).inspect(|_| {
+                        held.bytes.clear();
                         from.consume(n);
                     })
                 })
