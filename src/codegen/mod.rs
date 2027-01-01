@@ -695,8 +695,21 @@ fn tls_archive() -> Result<PathBuf, String> {
     std::fs::create_dir_all(&work).map_err(|e| format!("cannot create {}: {}", work.display(), e))?;
     let result = (|| {
         let mut objs = Vec::new();
-        let mut jobs = Vec::new();
+        // as many at once as there are cores
+        let cap = std::thread::available_parallelism().map_or(4, |n| n.get());
+        let mut jobs = std::collections::VecDeque::new();
+        let mut failed = None;
+        let mut wait = |(src, child): (PathBuf, std::process::Child)| -> Result<(), String> {
+            let o = child.wait_with_output().map_err(|e| format!("cc: {}", e))?;
+            if !o.status.success() && failed.is_none() {
+                failed = Some(format!("compiling {} (std.net's TLS) failed:\n{}", src.display(), String::from_utf8_lossy(&o.stderr)));
+            }
+            Ok(())
+        };
         for (i, src) in srcs.iter().enumerate() {
+            if jobs.len() >= cap {
+                jobs.pop_front().map_or(Ok(()), &mut wait)?;
+            }
             let obj = work.join(format!("{}-{}.o", i, src.file_stem().unwrap_or_default().to_string_lossy()));
             let child = cc_command()
                 .args(&flags)
@@ -707,16 +720,10 @@ fn tls_archive() -> Result<PathBuf, String> {
                 .stderr(std::process::Stdio::piped())
                 .spawn()
                 .map_err(|e| format!("cannot run the C compiler for mbedTLS: {}", e))?;
-            jobs.push((src.clone(), child));
+            jobs.push_back((src.clone(), child));
             objs.push(obj);
         }
-        let mut failed = None;
-        for (src, child) in jobs {
-            let o = child.wait_with_output().map_err(|e| format!("cc: {}", e))?;
-            if !o.status.success() && failed.is_none() {
-                failed = Some(format!("compiling {} (std.net's TLS) failed:\n{}", src.display(), String::from_utf8_lossy(&o.stderr)));
-            }
-        }
+        jobs.into_iter().try_for_each(&mut wait)?;
         if let Some(e) = failed {
             return Err(e);
         }
