@@ -324,13 +324,28 @@ fn section_sources(target: &Freestanding) -> Vec<PathBuf> {
     v
 }
 
-/// The C library functions the stdlib calls that zlib gives.
-const ZLIB: &[&str] = &["compress2", "crc32"];
+/// zlib's functions that the stdlib calls. The target has them as
+/// `z_compress2`, `z_gzread`... (zlib's own Z_PREFIX): the plain names are the
+/// program's.
+const ZLIB: &[&str] = &["compress2", "compressBound", "crc32", "gzbuffer", "gzerror", "gzopen", "gzread"];
 
-/// zlib's sources (runtime/vendor/zlib) that those stand on.
+/// The library file of `gz_open`, and what it calls that gzfile.c has, as
+/// `pat_gz_dup`, `pat_gz_fopen`, `pat_gz_write`...: the C library's functions,
+/// platform.c's over them, and zlib's that leave an errno behind.
+const GZ_FILE: &str = "runtime/std/gz.pat";
+const GZ: &[&str] = &["dup", "gzclose", "gzdopen", "gzwrite", "lseek", "pat_errno", "pat_fclose", "pat_fopen", "pat_stream_number", "setvbuf"];
+
+fn gz_name(name: &str) -> String {
+    format!("pat_gz_{}", name.strip_prefix("pat_").or(name.strip_prefix("gz")).unwrap_or(name))
+}
+
+/// The sources that need zlib: its own (runtime/vendor/zlib), std.gzip in
+/// memory, and its files.
 fn zlib_sources() -> Vec<PathBuf> {
-    let dir = super::pat_home().join("runtime/vendor/zlib");
-    ["adler32.c", "compress.c", "crc32.c", "deflate.c", "trees.c", "zutil.c"].iter().map(|f| dir.join(f)).collect()
+    let runtime = super::pat_home().join("runtime");
+    let zlib = ["adler32.c", "compress.c", "crc32.c", "deflate.c", "gzclose.c", "gzlib.c", "gzread.c", "gzwrite.c", "inffast.c", "inflate.c", "inftrees.c", "trees.c", "zutil.c"];
+    let ours = ["gz_deflate.c", "gz_inflate.c", "freestanding/gzfile.c"];
+    zlib.iter().map(|f| runtime.join("vendor/zlib").join(f)).chain(ours.iter().map(|f| runtime.join("c").join(f))).collect()
 }
 
 /// The C library's functions that std.net and std.http call. The section
@@ -349,42 +364,58 @@ const TLS: &[&str] = &["tls_connect", "tls_upgrade", "tls_listen"];
 /// std.net's and std.http's calls of NET's functions, by the section's names,
 /// and tls.pat's question whether there is TLS, which http.c answers.
 fn name_net(m: &mut lir::Module, own_externs: &HashSet<&str>) {
-    let (mut taken, mut left) = (HashSet::new(), HashSet::new());
-    let there = m.funcs.iter().find(|f| f.name == "__tls_there").map(|f| f.sig.clone());
-    for f in &mut m.funcs {
-        let net = library_index_of_file(f.place.file).is_some_and(|i| NET_FILES.contains(&RUNTIME_LIBRARY[i].0));
-        let mut name = |n: &mut String| {
+    if let Some(sig) = m.funcs.iter().find(|f| f.name == "__tls_there").map(|f| f.sig.clone()) {
+        let name = |n: &mut String| {
             if n == "__tls_there" {
                 *n = "pat_tls_there".to_string();
             }
-            let Some(at) = NET.iter().position(|x| x == n) else { return };
-            if net {
+        };
+        for f in &mut m.funcs {
+            callees(f, name);
+        }
+        m.declare("pat_tls_there", sig);
+    }
+    name_apart(m, own_externs, &|file| NET_FILES.contains(&file), NET, |n| format!("pat_net_{}", n));
+}
+
+/// Each name of a function that `f` calls.
+fn callees(f: &mut lir::Func, mut each: impl FnMut(&mut String)) {
+    for i in f.blocks.iter_mut().flat_map(|b| &mut b.insts) {
+        if let lir::Inst::Call(lir::Callee::Direct(n), _) = &mut i.inst {
+            each(n);
+        }
+    }
+    f.sites.iter_mut().for_each(|(n, _)| each(n));
+}
+
+/// The calls that the library's `files` make of the C functions `names`, by
+/// the names `named` gives them: the plain ones are left to the program.
+/// Whether there are such calls.
+fn name_apart(m: &mut lir::Module, own_externs: &HashSet<&str>, files: &dyn Fn(&str) -> bool, names: &[&str], named: fn(&str) -> String) -> bool {
+    let (mut taken, mut left) = (HashSet::new(), HashSet::new());
+    for f in &mut m.funcs {
+        let apart = library_index_of_file(f.place.file).is_some_and(|i| files(RUNTIME_LIBRARY[i].0));
+        callees(f, |n| {
+            let Some(at) = names.iter().position(|x| x == n) else { return };
+            if apart {
                 taken.insert(at);
-                *n = format!("pat_net_{}", NET[at]);
+                *n = named(names[at]);
             } else {
                 left.insert(at);
             }
-        };
-        for i in f.blocks.iter_mut().flat_map(|b| &mut b.insts) {
-            if let lir::Inst::Call(lir::Callee::Direct(n), _) = &mut i.inst {
-                name(n);
-            }
-        }
-        f.sites.iter_mut().for_each(|(n, _)| name(n));
+        });
     }
-    if let Some(sig) = there {
-        m.declare("pat_tls_there", sig);
-    }
-    for (at, name) in NET.iter().enumerate() {
+    for (at, name) in names.iter().enumerate() {
         let Some(i) = m.externs.iter().position(|(n, _)| n == name) else { continue };
         let sig = m.externs[i].1.clone();
         if !left.contains(&at) && !own_externs.contains(name) {
             m.externs.remove(i);
         }
         if taken.contains(&at) {
-            m.declare(&format!("pat_net_{}", name), sig);
+            m.declare(&named(name), sig);
         }
     }
+    !taken.is_empty()
 }
 
 /// The objects of `sources` for the target: (the archive member's name, the
@@ -520,14 +551,19 @@ fn build_in(mir: &crate::mir::MirModule, out: &Path, target: &Freestanding, arch
     if target.sections.contains(&"net") {
         name_net(&mut lm, &own_externs);
     }
-    // zlib, for a program that the stdlib takes there; in any other, its
-    // names are the program's own
-    if target.sections.contains(&"files") && lm.externs.iter().any(|(f, _)| ZLIB.contains(&f.as_str()) && !own_externs.contains(f.as_str())) {
-        for (name, bytes) in objects(zlib_sources(), cc, &flags, dir)? {
-            let (defined, undefined) = symbols(&name, &bytes)?;
-            there.extend(defined.iter().cloned());
-            runtime_defines.extend(defined.iter().cloned());
-            unused.push((name, bytes, defined, undefined));
+    // zlib, for a program that the stdlib takes there
+    if target.sections.contains(&"files") {
+        let zlib = name_apart(&mut lm, &own_externs, &|_| true, ZLIB, |n| format!("z_{}", n));
+        name_apart(&mut lm, &own_externs, &|file| file == GZ_FILE, GZ, gz_name);
+        if zlib || lm.externs.iter().any(|(f, _)| f.starts_with("pat_gz_")) {
+            let mut flags = flags.clone();
+            flags.extend(["-DZ_PREFIX".to_string(), format!("-I{}", super::pat_home().join("runtime/vendor/zlib").display())]);
+            for (name, bytes) in objects(zlib_sources(), cc, &flags, dir)? {
+                let (defined, undefined) = symbols(&name, &bytes)?;
+                there.extend(defined.iter().cloned());
+                runtime_defines.extend(defined.iter().cloned());
+                unused.push((name, bytes, defined, undefined));
+            }
         }
     }
     let entries = ["pat_main", "pat_init", "pat_top"];

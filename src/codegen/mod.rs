@@ -3372,14 +3372,14 @@ fn host_triple() -> Option<String> {
 /// std.dataframe's kernels (dataframe.c), the platform layer
 /// (platform.c), tasks and channels (pool.c), the async executor
 /// (executor.c), green threads (green.c), contexts (context.c) and the generators on them
-/// (generator.c), sharing internal.h, std.math of a float32
+/// (generator.c), std.gzip in memory (gz_deflate.c, gz_inflate.c), sharing internal.h, std.math of a float32
 /// (math.c), std.math's inverse error functions and normal distribution
 /// (erfinv.c, on CORE-MATH's erfc.c), then std.math's correctly rounded
 /// functions (core_math_sources). On Windows, its own part (win.c) too, with
 /// the POSIX regex (TRE) and the zlib that the other systems have.
 pub(crate) fn runtime_sources() -> Vec<PathBuf> {
     let dir = pat_home().join("runtime/c");
-    let mut v = vec![dir.join("core.c"), dir.join("dataframe.c"), dir.join("platform.c"), dir.join("pool.c"), dir.join("executor.c"), dir.join("green.c"), dir.join("context.c"), dir.join("generator.c"), dir.join("math.c"), dir.join("erfinv.c")];
+    let mut v = vec![dir.join("core.c"), dir.join("dataframe.c"), dir.join("platform.c"), dir.join("pool.c"), dir.join("executor.c"), dir.join("green.c"), dir.join("context.c"), dir.join("generator.c"), dir.join("gz_deflate.c"), dir.join("gz_inflate.c"), dir.join("math.c"), dir.join("erfinv.c")];
     v.extend(core_math_sources());
     if target_is_windows() {
         v.extend(["win.c", "win_refused.c", "win_math.c", "tre/chars.c"].iter().map(|f| dir.join(f)));
