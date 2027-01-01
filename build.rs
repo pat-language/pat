@@ -82,8 +82,9 @@ fn main() {
     println!("cargo:rustc-link-lib=static=pat_math");
     if windows {
         // `pat`'s C runtime takes zlib, TRE and the math from this library
-        // too, and the C library's: after it on the link line
-        let of_c = ["-lpthread", "-lbcrypt", "-lws2_32", "-lcrypt32", "-lmingwex", "-lmingw32", "-lgcc", "-lmsvcrt", "-lkernel32"];
+        // too, and the C library's: after it on the link line (gcc_eh has the
+        // thread-local variables of a gcc without Windows's own)
+        let of_c = ["-lpthread", "-lbcrypt", "-lws2_32", "-lcrypt32", "-lmingwex", "-lmingw32", "-lgcc_eh", "-lgcc", "-lmsvcrt", "-lkernel32"];
         for lib in [&["-Wl,--start-group", cm_lib.to_string_lossy().as_ref()], &of_c[..], &["-Wl,--end-group"]].concat() {
             println!("cargo:rustc-link-arg-bin=pat={}", lib);
         }
