@@ -52,6 +52,54 @@ fn with_slashes(out: String) -> String {
 /// process on Windows: its status is 3).
 const KILLED: &str = if cfg!(windows) { "test_c ... FAILED" } else { "(terminated: signal: 6 (SIGABRT)" };
 
+/// Each tool says its version and the commit it was built from.
+#[test]
+fn the_tools_say_their_version() {
+    for (tool, bin) in [("pat", env!("CARGO_BIN_EXE_pat")), ("patc", env!("CARGO_BIN_EXE_patc")), ("patfmt", env!("CARGO_BIN_EXE_patfmt")), ("pat-lsp", env!("CARGO_BIN_EXE_pat-lsp"))] {
+        let o = Command::new(bin).arg("--version").output().unwrap();
+        let out = String::from_utf8(o.stdout).unwrap();
+        assert!(o.status.success() && o.stderr.is_empty(), "{}", tool);
+        let rest = out.trim_end().strip_prefix(&format!("{} {}", tool, env!("CARGO_PKG_VERSION"))).unwrap_or_else(|| panic!("{}", out));
+        let commit = rest.strip_prefix(" (").and_then(|r| r.strip_suffix(')'));
+        assert!(rest.is_empty() || commit.is_some_and(|c| c.len() == 7 && c.bytes().all(|b| b.is_ascii_hexdigit())), "{}", out);
+    }
+}
+
+/// A source file, pat.toml and pat.lock may start with a byte order mark,
+/// as Windows PowerShell writes one: the program runs the same in every
+/// mode, an error keeps its place, and the formatter keeps the mark.
+#[test]
+fn a_file_may_start_with_a_byte_order_mark() {
+    let dir = std::env::temp_dir().join(format!("pat_mark_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let (ok, _, err) = pat(&dir, &["new", "marked"]);
+    assert!(ok, "{}", err);
+    let dir = dir.join("marked");
+    let write = |name: &str, text: &str| std::fs::write(dir.join(name), format!("\u{feff}{}", text)).unwrap();
+    write("pat.toml", &std::fs::read_to_string(dir.join("pat.toml")).unwrap());
+    write("src/words.pat", "\"\"\"Words.\"\"\"\n\nWORD = \"h\u{e9}llo\"\n");
+    let main = "\"\"\"Marked.\"\"\"\n\nfrom words import WORD\n\ndef hello() -> str:\n    \"\"\"The word.\n\n    returns: it.\n    \"\"\"\n    return WORD\n\ndef main():\n    \"\"\"Run.\"\"\"\n    print(hello())\n";
+    write("src/main.pat", main);
+    for args in [&["run"][..], &["run", "--interp"], &["run", "src/main.pat"]] {
+        assert_eq!(pat(&dir, args), (true, "h\u{e9}llo\n".to_string(), String::new()), "{:?}", args);
+    }
+    let (ok, out, err) = pat(&dir, &["check"]);
+    assert!(ok, "{}{}", out, err);
+    let (ok, _, err) = pat(&dir, &["build"]);
+    assert!(ok, "{}", err);
+    let o = Command::new(dir.join("target/debug").join(format!("marked{}", std::env::consts::EXE_SUFFIX))).output().unwrap();
+    assert_eq!(lines_of(&o.stdout), "h\u{e9}llo\n");
+    write("src/main.pat", &main.replace("print(hello())", "print( hello() )"));
+    let (ok, out, err) = pat(&dir, &["fmt"]);
+    assert!(ok && out.contains("formatted 1 file(s)"), "{}{}", out, err);
+    assert_eq!(std::fs::read_to_string(dir.join("src/main.pat")).unwrap(), format!("\u{feff}{}", main));
+    write("wrong.pat", "x = $\n");
+    let (ok, _, err) = pat(&dir, &["run", "wrong.pat"]);
+    assert!(!ok && err.contains("wrong.pat:1:5: error: unexpected character '$'"), "{}", err);
+    let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+}
+
 #[test]
 fn project_commands() {
     let base = std::env::temp_dir().join(format!("pat_cli_{}", std::process::id()));

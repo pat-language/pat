@@ -38,7 +38,7 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-const USAGE: &str = "usage: pat run [--interp] <file.pat> [args] | pat run [--interp] [args] | pat new <name> | pat build [--release] [--web] | pat check | pat fmt | pat test [--interp] [files] | pat fetch | pat update [name] | pat audit [--json] [--deny caps] [--diff OLD_LOCK] | pat [repl] | pat kernel (--offline: no fetching)";
+const USAGE: &str = "usage: pat run [--interp] <file.pat> [args] | pat run [--interp] [args] | pat new <name> | pat build [--release] [--web] | pat check | pat fmt | pat test [--interp] [files] | pat fetch | pat update [name] | pat audit [--json] [--deny caps] [--diff OLD_LOCK] | pat [repl] | pat kernel | pat --version (--offline: no fetching)";
 
 /// What the C runtime linked into `pat` gives (build.rs).
 extern "C" {
@@ -183,6 +183,10 @@ fn main() -> ExitCode {
         Some("build") => cmd_build(&args[1..]),
         Some("check") => cmd_check(),
         Some("audit") => cmd_audit(&args[1..]),
+        Some("--version") => {
+            println!("{}", patc::version_line("pat"));
+            ExitCode::SUCCESS
+        }
         Some("fmt") => cmd_fmt(),
         Some("fetch") => cmd_fetch(),
         Some("update") => cmd_update(args.get(1)),
@@ -616,10 +620,10 @@ fn cmd_fmt() -> ExitCode {
                 continue;
             }
         };
-        let (text, crlf) = patc::fmt::read_line_ends(src.clone(), cfg!(windows));
+        let (text, form) = patc::fmt::read_form(&src, cfg!(windows));
         match patc::fmt::format_source(&text) {
             Ok(out) => {
-                let out = patc::fmt::with_line_ends(out, crlf);
+                let out = patc::fmt::with_form(out, form);
                 if out != src {
                     if let Err(e) = std::fs::write(&f, out) {
                         eprintln!("error: cannot write {}: {}", f.display(), e);

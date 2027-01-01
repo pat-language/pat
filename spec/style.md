@@ -22,6 +22,8 @@ left as written and reported as `file.md:line:col: message`, the line
 counted in the Markdown file — `patfmt --check` on a book is also a
 parse check of its examples.
 
+A file that starts with a byte order mark keeps it.
+
 ## Layout
 
 - Indentation: 4 spaces (tabs are a lexical error).

@@ -5,6 +5,25 @@
 /// project's `[pat] commit` pin can be compared against it.
 pub const BUILD_COMMIT: &str = env!("PAT_BUILD_COMMIT");
 
+/// What `--version` prints for `tool`: its name, pat's version and the
+/// commit it was built from, `pat 0.8.0 (1a2b3c4)`.
+pub fn version_line(tool: &str) -> String {
+    let version = env!("CARGO_PKG_VERSION");
+    match BUILD_COMMIT {
+        "unknown" => format!("{} {}", tool, version),
+        commit => format!("{} {} ({})", tool, version, &commit[..commit.len().min(7)]),
+    }
+}
+
+/// The byte order mark (U+FEFF) that some editors and Windows PowerShell
+/// write before a UTF-8 text. It is no part of the text.
+pub const MARK: char = '\u{feff}';
+
+/// A text without the byte order mark it may start with.
+pub fn without_mark(text: &str) -> &str {
+    text.strip_prefix(MARK).unwrap_or(text)
+}
+
 pub mod ast;
 pub mod audit;
 pub mod c_layout;

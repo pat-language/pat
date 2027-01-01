@@ -244,7 +244,8 @@ pub fn lex_with_comments_file(src: &str, file: usize) -> Result<(Vec<Token>, Vec
     let mut lx = Lexer {
         file,
         src,
-        pos: 0,
+        // the columns and the offsets stay those of the file
+        pos: src.len() - crate::without_mark(src).len(),
         line: 1,
         col: 1,
         tokens: Vec::new(),

@@ -343,6 +343,9 @@ pat [repl]              the REPL: each snippet compiled in memory and run
                         loop's back edge. PAT_TIME=1 prints each snippet's
                         phase times, PAT_TIME=funcs the functions compiled
 pat repl --interp       the REPL on the interpreter
+pat --version           pat's version and the commit it was built from, on
+                        one line: `pat 0.8.0 (1a2b3c4)`; patc, patfmt and
+                        pat-lsp have it too
 ```
 
 `pat run` checks the program, compiles it in memory with the
@@ -1807,7 +1810,9 @@ A path takes `\` or `/`; `std.fs`'s paths join with `/`, which Windows
 reads. `glob`'s pattern separates directories with `/`: there `\` is no
 separator. A text file is read and written byte for byte: a line that ends
 with `\r\n` keeps its `\r`. `patfmt` and `pat fmt` keep a file's line ends
-(`\r\n` when its first line has them). `--link name` looks for `name.dll`,
+(`\r\n` when its first line has them). A source file, `pat.toml` or
+`pat.lock` may start with a byte order mark, as Windows PowerShell and some
+editors write one. `--link name` looks for `name.dll`,
 then `libname.dll`; a build takes `libname.a` or `name.dll` too. `m` and `z` name what every
 program has there.
 

@@ -616,7 +616,7 @@ pub enum ManifestValue {
 fn parse_manifest(text: &str) -> Result<HashMap<String, HashMap<String, HashMap<String, ManifestValue>>>, String> {
     let mut out: HashMap<String, HashMap<String, HashMap<String, ManifestValue>>> = HashMap::new();
     let mut section = String::new();
-    let lines: Vec<&str> = text.lines().collect();
+    let lines: Vec<&str> = crate::without_mark(text).lines().collect();
     let mut k = 0;
     while k < lines.len() {
         let i = k;

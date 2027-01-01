@@ -24,6 +24,10 @@ fn main() -> ExitCode {
         match a.as_str() {
             "-w" | "--write" => write = true,
             "--check" => check = true,
+            "--version" => {
+                println!("{}", patc::version_line("patfmt"));
+                return ExitCode::SUCCESS;
+            }
             "-h" | "--help" => {
                 eprintln!("usage: patfmt [-w | --check] <file.pat | file.md>...");
                 return ExitCode::SUCCESS;
@@ -67,7 +71,7 @@ fn main() -> ExitCode {
                 }
             }
         };
-        let (text, crlf) = patc::fmt::read_line_ends(src.clone(), cfg!(windows));
+        let (text, form) = patc::fmt::read_form(&src, cfg!(windows));
         let out = if path.ends_with(".md") || path.ends_with(".markdown") {
             let (out, errors) = patc::fmt::format_markdown(&text);
             for e in &errors {
@@ -85,7 +89,7 @@ fn main() -> ExitCode {
                 }
             }
         };
-        let out = patc::fmt::with_line_ends(out, crlf);
+        let out = patc::fmt::with_form(out, form);
         if check {
             if out != src {
                 println!("{}", path);

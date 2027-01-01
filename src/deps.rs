@@ -345,7 +345,7 @@ impl Lock {
     pub fn parse(text: &str) -> Result<Lock, String> {
         let mut lock = Lock::default();
         let mut records: Vec<(String, usize, HashMap<String, String>)> = Vec::new();
-        for (i, line) in text.lines().enumerate() {
+        for (i, line) in crate::without_mark(text).lines().enumerate() {
             let line = line.trim();
             if line.is_empty() || line.starts_with('#') {
                 continue;
@@ -970,7 +970,7 @@ fn set_tag(text: &str, name: &str, tag: &str) -> Option<String> {
     let mut out = Vec::new();
     let mut done = false;
     for line in text.lines() {
-        let t = line.trim();
+        let t = crate::without_mark(line).trim();
         if let Some(s) = t.strip_prefix('[').and_then(|l| l.strip_suffix(']')) {
             section = s.trim().to_string();
         }
@@ -1189,5 +1189,7 @@ mod tests {
         assert!(out.contains("patty = { github = \"p/patty\", tag=\"v0.4.0\", dir = \"lib\" }"));
         assert!(out.contains("geo = { git = \"x/geo-tag\", tag = \"v1.0.0\" }"));
         assert!(set_tag(text, "nope", "v1.0.0").is_none());
+        let marked = "\u{feff}[dependencies]\npatty = { github = \"p/patty\", tag = \"v0.3.0\" }\n";
+        assert_eq!(set_tag(marked, "patty", "v0.4.0").unwrap(), marked.replace("v0.3.0", "v0.4.0"));
     }
 }

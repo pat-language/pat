@@ -34,6 +34,10 @@ const DEBOUNCE: Duration = Duration::from_millis(150);
 const MAX_FILE: usize = 2 << 20;
 
 fn main() {
+    if std::env::args().nth(1).is_some_and(|a| a == "--version") {
+        println!("{}", patc::version_line("pat-lsp"));
+        return;
+    }
     let (connection, io_threads) = Connection::stdio();
     let caps = ServerCapabilities {
         text_document_sync: Some(TextDocumentSyncCapability::Kind(TextDocumentSyncKind::INCREMENTAL)),

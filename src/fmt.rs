@@ -19,20 +19,30 @@ pub fn format_source(src: &str) -> Result<String, String> {
     format_with(src, true)
 }
 
-/// A text to format, its line ends read when `keep`: the text with `\n`
-/// alone, and whether its lines end with `\r\n` (as its first one does).
-/// The formatter writes `\n`; a file keeps its own line ends on Windows,
-/// where git and the editors write `\r\n` (`with_line_ends`).
-pub fn read_line_ends(src: String, keep: bool) -> (String, bool) {
-    if keep && src.split_inclusive('\n').next().is_some_and(|l| l.ends_with("\r\n")) {
-        return (src.replace("\r\n", "\n"), true);
-    }
-    (src, false)
+/// How a file is written around its text, which the formatter keeps.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Form {
+    /// The file starts with a byte order mark.
+    mark: bool,
+    /// Its lines end with `\r\n`.
+    crlf: bool,
 }
 
-/// A formatted text with the line ends `read_line_ends` found.
-pub fn with_line_ends(text: String, crlf: bool) -> String {
-    if crlf { text.replace('\n', "\r\n") } else { text }
+/// A file's text to format, without its byte order mark and, when
+/// `line_ends`, with `\n` alone at its lines' ends; and the form the file
+/// had (`with_form`). A file keeps its line ends on Windows, where git and
+/// the editors write `\r\n` (as its first line has them).
+pub fn read_form(src: &str, line_ends: bool) -> (String, Form) {
+    let text = crate::without_mark(src);
+    let crlf = line_ends && text.split_inclusive('\n').next().is_some_and(|l| l.ends_with("\r\n"));
+    let form = Form { mark: text.len() < src.len(), crlf };
+    (if crlf { text.replace("\r\n", "\n") } else { text.to_string() }, form)
+}
+
+/// A formatted text in the form `read_form` found.
+pub fn with_form(text: String, form: Form) -> String {
+    let text = if form.crlf { text.replace('\n', "\r\n") } else { text };
+    if form.mark { format!("{}{}", crate::MARK, text) } else { text }
 }
 
 /// Format a snippet (a ` ```pat ` block of a Markdown file): the same
@@ -1799,21 +1809,29 @@ mod tests {
     use super::*;
 
     /// A file with `\r\n` line ends formats as the same file with `\n`,
-    /// and keeps its line ends when asked to.
+    /// and keeps its line ends when asked to; its byte order mark always.
     #[test]
-    fn a_file_keeps_its_line_ends() {
+    fn a_file_keeps_its_form() {
         let src = "\"\"\"M.\n\nMore.\n\"\"\"\n\ndef  f( ):\n    \"\"\"F.\"\"\"\n    var s = \"\"\"a\nb\"\"\"\n    print(s)  # é\n";
         let formatted = format_source(src).unwrap();
         assert_ne!(formatted, src);
-        let (text, crlf) = read_line_ends(src.replace('\n', "\r\n"), true);
-        assert!(crlf && text == src);
-        assert_eq!(with_line_ends(format_source(&text).unwrap(), crlf), formatted.replace('\n', "\r\n"));
+        let (text, form) = read_form(&src.replace('\n', "\r\n"), true);
+        assert!(form.crlf && !form.mark && text == src);
+        assert_eq!(with_form(format_source(&text).unwrap(), form), formatted.replace('\n', "\r\n"));
+        for line_ends in [false, true] {
+            let (text, form) = read_form(&format!("\u{feff}{}", src), line_ends);
+            assert!(form.mark && !form.crlf && text == src);
+            assert_eq!(with_form(format_source(&text).unwrap(), form), format!("\u{feff}{}", formatted));
+        }
+        let (text, form) = read_form("\u{feff}a\r\nb\r\n", true);
+        assert_eq!((text.as_str(), form), ("a\nb\n", Form { mark: true, crlf: true }));
+        assert_eq!(with_form(text, form), "\u{feff}a\r\nb\r\n");
         for (given, keep) in [("a\nb\r\n", true), ("a", true), ("", true), ("a\r\n", false)] {
-            assert_eq!(read_line_ends(given.to_string(), keep), (given.to_string(), false));
+            assert_eq!(read_form(given, keep), (given.to_string(), Form::default()));
         }
         let md = "# T\n\n```pat\nx  = 1\n```\n";
-        let (text, crlf) = read_line_ends(md.replace('\n', "\r\n"), true);
-        assert_eq!(with_line_ends(format_markdown(&text).0, crlf), "# T\r\n\r\n```pat\r\nx = 1\r\n```\r\n");
+        let (text, form) = read_form(&md.replace('\n', "\r\n"), true);
+        assert_eq!(with_form(format_markdown(&text).0, form), "# T\r\n\r\n```pat\r\nx = 1\r\n```\r\n");
     }
 
     /// Every example is as the formatter writes it (and so formatting

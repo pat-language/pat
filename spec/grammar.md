@@ -5,7 +5,8 @@ Lexical structure and syntax in EBNF. Notation: `{...}` zero or more,
 
 ## Lexical structure
 
-- Source files are UTF-8 with the `.pat` extension.
+- Source files are UTF-8 with the `.pat` extension. A byte order mark
+  (U+FEFF) before the first character is skipped.
 - Comments start with `#` and run to end of line.
 - **Indentation is significant.** A block is introduced by `:` followed by an
   indented suite; the suite ends at the matching DEDENT. Indentation uses
