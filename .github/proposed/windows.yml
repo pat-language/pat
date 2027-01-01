@@ -1,15 +1,23 @@
-# PROPOSED, NOT ENABLED: GitHub runs the workflows of .github/workflows
-# only. Moving this file there enables it.
+# Windows (x86-64), as spec/tooling.md, "Windows", has it. A Linux job runs
+# every example in the interpreter, the reference. Three Windows jobs side by
+# side each build pat, with the C compiler that `patc` and `pat build` call,
+# and run a part:
 #
-# Windows (x86-64): pat-lsp, patfmt, the interpreter, the programs compiled
-# in memory (`pat run`, `pat test`, `pat repl`) and the native ones (`patc`,
-# `pat build`), as spec/tooling.md, "Windows", has them. A Linux job runs
-# every example in the interpreter, the reference; the Windows job builds
-# pat, runs its tests, and compares its examples' outputs, interpreted,
-# compiled in memory and built, with the reference.
+#   - library: the tests of the compiler, the interpreter, pat-lsp and patfmt,
+#     and every file of tests/ but pat_cli.rs;
+#   - programs: tests/pat_cli.rs, whose programs run interpreted, compiled in
+#     memory and built dev and --release: child processes, pipes, sockets, TLS
+#     and std.http among them;
+#   - examples: each example's output, in the same four ways, compared with the
+#     reference.
 #
-# A test of what Windows has not (POSIX tools, or a feature that is not
-# supported there yet) says so where it is.
+# Measured on a virtual PC with 4 processors and Windows's antivirus on: 7
+# minutes for the build, then 24 for the library, 41 for the programs, and
+# 30 for the examples.
+#
+# A test of what Windows has not, or of a feature that is not supported there
+# yet, is ignored with its reason, which `cargo test` prints. The POSIX tools
+# that the tests of child processes start are tests/data/process/tools.rs.
 name: Windows
 
 on:
@@ -46,9 +54,14 @@ jobs:
           path: outputs
 
   windows:
+    name: ${{ matrix.part }}
     needs: reference
     runs-on: windows-latest
-    timeout-minutes: 180
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [library, programs, examples]
     defaults:
       run:
         shell: bash
@@ -75,14 +88,23 @@ jobs:
       - name: The C compiler of the native builds
         run: tools/llvm_mingw.sh
 
-      - name: Test
-        run: cargo test --release --no-fail-fast
+      - name: Test the library
+        if: matrix.part == 'library'
+        run: |
+          files=$(ls tests/*.rs | sed 's,tests/,--test=,; s/\.rs$//' | grep -v '=pat_cli$')
+          cargo test --release --no-fail-fast --lib --bins $files
+
+      - name: Test the programs
+        if: matrix.part == 'programs'
+        run: cargo test --release --no-fail-fast --test pat_cli
 
       - uses: actions/download-artifact@v4
+        if: matrix.part == 'examples'
         with:
           name: interpreter-outputs
           path: reference
       - name: Every example, compared with Linux's interpreter
+        if: matrix.part == 'examples'
         run: |
           tools/interp_outputs.sh outputs reference
           tools/interp_outputs.sh --jit compiled reference
@@ -90,4 +112,5 @@ jobs:
           tools/interp_outputs.sh --release release reference
 
       - name: The VS Code extension's own checks
+        if: matrix.part == 'examples'
         run: node editors/vscode/test/toolpath.js
