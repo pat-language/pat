@@ -741,6 +741,7 @@ def main():
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "std.python: not supported on Windows yet")]
 fn mir_embed_python() {
     // std.python through the FFI shim: libpython loaded at run time;
     // skipped without python3 >= 3.12

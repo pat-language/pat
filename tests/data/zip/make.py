@@ -76,7 +76,7 @@ def line(i, rest):
 
 # what read.pat prints, each entry as Python reads it (the sum of its
 # bytes), the errors as std.zip words them
-with open("expected.txt", "w") as out:
+with open("expected.txt", "w", encoding="utf-8", newline="\n") as out:
     for f in ["plain.zip", "z64.zip", "cp437.zip", "badcrc.zip", "big.zip", "bigsize.zip"]:
         out.write(f"== {f}\n")
         for i in zipfile.ZipFile(f).infolist():

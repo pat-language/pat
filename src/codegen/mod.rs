@@ -12181,6 +12181,7 @@ def main():
     const PYTHON_OUT: &str = "43\n[0, 1, 4, 9]\napple, pear\n84\npython raised: division by zero\npython raised: No module named 'nosuchmodule'\n";
 
     #[test]
+    #[cfg_attr(windows, ignore = "std.python: not supported on Windows yet")]
     fn cranelift_embed_python() {
         if !python_available() {
             eprintln!("skipped: python3 >= 3.12 not available");
@@ -12193,6 +12194,7 @@ def main():
     }
 
     #[test]
+    #[cfg_attr(windows, ignore = "std.python: not supported on Windows yet")]
     fn release_embed_python() {
         if !python_available() {
             eprintln!("skipped: python3 >= 3.12 not available");

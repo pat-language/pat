@@ -5555,7 +5555,7 @@ fn plot_facets_annotations_ticks_and_pdf() {
             assert!(b[off..].starts_with(format!("{} 0 obj\n", k).as_bytes()), "{}: object {}", n, k);
         }
     }
-    if let Ok(o) = Command::new("pdftotext").args(["hostile.pdf", "-"]).current_dir(&dir).output() {
+    if let Ok(o) = Command::new("pdftotext").args(["-enc", "UTF-8", "hostile.pdf", "-"]).current_dir(&dir).output() {
         let t = String::from_utf8_lossy(&o.stdout).to_string();
         assert!(t.contains("(a) \\ \\( ) <&> 日本 😀 \u{fffd} end"), "{}", t);
     }
@@ -8346,7 +8346,7 @@ fn zip_reader_in_every_mode() {
     std::fs::copy(data.join("read.pat"), dir.join("read.pat")).unwrap();
     let made = Command::new("python3").arg("-I").arg(data.join("make.py")).current_dir(&dir).output().unwrap();
     assert!(made.status.success(), "{}", String::from_utf8_lossy(&made.stderr));
-    let want = std::fs::read_to_string(dir.join("expected.txt")).unwrap();
+    let want = here(&std::fs::read_to_string(dir.join("expected.txt")).unwrap());
     let mut runs = every_mode_commands(&dir, "read.pat");
     let wasm = Command::new("wasmtime").arg("--version").output().is_ok_and(|o| o.status.success())
         && Command::new(env!("CARGO_BIN_EXE_patc")).args(["read.pat", "-o", "read.wasm", "--target", "wasm"]).current_dir(&dir).output().unwrap().status.success();
@@ -9739,6 +9739,7 @@ fn a_python_module_export_named_like_std() {
 /// the embedded Python has numpy. The same output in every mode. Skipped
 /// without python3 >= 3.12.
 #[test]
+#[cfg_attr(windows, ignore = "std.python: not supported on Windows yet")]
 fn embedded_python_exchanges_arrays() {
     let ok = Command::new("python3")
         .args(["-c", "import sys; sys.exit(0 if sys.version_info >= (3, 12) else 1)"])
@@ -14657,6 +14658,8 @@ fn http_download_to_file_in_every_mode() {
     let mut port = String::new();
     std::io::BufReader::new(server.stdout.take().unwrap()).read_line(&mut port).unwrap();
     let want = "/big/3000000 200 0 3000000 0 [45, 46, 47]\n/chunked/3000000 200 0 3000000 0 [45, 46, 47]\n/redir 200 0 1000 0 [244, 245, 246]\n/redir 302 0 5 109 [118, 101, 100]\n/missing 404 0 2 110 []\nIoError(\"http: no/such/dir/out.bin: No such file or directory (os error 2)\")\nhttp: a\\0b: file name contained an unexpected NUL byte\nfalse\n";
+    // (Windows tells a missing directory from a missing file)
+    let want = if cfg!(windows) { want.replace("No such file or directory (os error 2)", "The system cannot find the path specified. (os error 3)") } else { want.to_string() };
     let mut failed = None;
     for (mode, mut c) in every_mode_commands(&dir, "download.pat") {
         let out = c.arg(port.trim()).output().unwrap();
