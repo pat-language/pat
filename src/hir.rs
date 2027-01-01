@@ -957,7 +957,7 @@ fn embed_call(name: &str, args: &[Expr], keywords: &[(String, Expr)], span: Span
 fn embed_root(caller_dir: Option<&std::path::Path>) -> Option<std::path::PathBuf> {
     let dir = match caller_dir {
         Some(d) if !d.as_os_str().is_empty() => crate::paths::canonical(d).ok()?,
-        _ => std::env::current_dir().ok()?,
+        _ => crate::paths::canonical(&std::env::current_dir().ok()?).ok()?,
     };
     if let Some(p) = dir.ancestors().find(|a| a.join("pat.toml").is_file()) {
         return Some(p.to_path_buf());
