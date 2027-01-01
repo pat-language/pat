@@ -1652,7 +1652,8 @@ The functions over native arrays (spec/types.md, *Native arrays*):
 Every mode but wasm. mbedTLS 4.1 (runtime/vendor/mbedtls), linked
 statically into a program that uses it, over the same non-blocking
 sockets and event loop as `connect`; the interpreter calls the same C
-functions, which `pat` links.
+functions, which `pat` links. `--target aarch64-edios` has a client of its
+own, described at the end of this section.
 
 - `tls_connect(host: str, port: int, ca_file: str = "") ->
   Future[TlsConn]` — a TLS 1.3 or 1.2 connection. The server's name
@@ -1718,6 +1719,72 @@ functions, which `pat` links.
 Each name of this section is also importable from std.net (`from
 std.net import tls_connect`).
 
+#### TLS on aarch64-edios
+
+**Experimental.** On this target alone, `tls_connect`, `tls_upgrade` and
+std.http's `https://` go through a TLS 1.3 client written in pat
+(runtime/std/tls13.pat and the nine tls13_*.pat), and `tls_listen` is a
+compile error. **No cryptographer has reviewed it.** The calls and their
+limits of time are those above; the differences are these.
+
+- **The authorities** are those of `/etc/ssl/cert.pem`, read once for the
+  program, plus those of `ca_file`, read at each connection that gives one.
+  Without `/etc/ssl/cert.pem`, a connection that gives no `ca_file` is an
+  IoError that names the file. The target has no environment variables, so no
+  `SSL_CERT_FILE`.
+- **`ca_file` holds authorities.** A server's own self-signed certificate that
+  is not marked as an authority (`basicConstraints = CA:TRUE`) is left out,
+  where mbedTLS accepts it: make a small authority, and have it sign the
+  server's certificate. A file with no authority that can be used is an
+  IoError.
+- **A refused certificate** says why in the client's words: `tls
+  example.org:443: certificate refused: the certificate is for another name`,
+  `...: the certificate is from an unknown authority`, `...: a certificate is
+  past its date`.
+- **A stream cut before close_notify** is an IoError (`read: the connection was
+  cut`), once what had come is read: it could be somebody else's end. A
+  protocol that knows where its data ends stops reading there, as std.http
+  does with a `Content-Length`.
+- **The host** is a DNS name or an IPv4 address.
+
+What it does not do:
+
+- **TLS 1.3 alone**: a server that stops at TLS 1.2 is refused (`the server
+  refused: it has no TLS 1.3 (70)`).
+- **The key exchange is X25519 alone.** A server without it is refused, and so
+  is one that asks for another by a HelloRetryRequest. P-256's, which RFC 8446
+  (9.1) asks of every implementation, is missing.
+- The ciphers are ChaCha20-Poly1305 and AES-128-GCM, with SHA-256. Servers'
+  keys are RSA (2048 bits at least), ECDSA on P-256 and P-384, and Ed25519.
+- No resumption, no client certificate (a server that asks for one gets an
+  empty list), no ALPN.
+- **Whether a certificate was withdrawn is not looked at**, nor the list of
+  public suffixes: a certificate for `*.co.uk` is accepted.
+
+What was checked:
+
+| What | Against |
+| --- | --- |
+| ChaCha20-Poly1305, AES-128-GCM, X25519 | the vectors of RFC 8439, RFC 7748 and GCM's specification, Wycheproof, Python's `cryptography` for every length to 300 bytes |
+| RSA, ECDSA, Ed25519 keys, SHA-384 | Wycheproof, NIST, `shasum`, Python's integers |
+| the key schedule | RFC 5869, and the keys of RFC 8448's handshake |
+| certificates | `openssl verify` on 106 chains, 9766 cases of x509-limbo, each byte of a chain changed |
+| the client | 7 sessions recorded with OpenSSL and mbedTLS, whole, cut and damaged; a server that breaks the rules in some 70 ways; servers of Python's `ssl`, on the host |
+
+tests/data/tls13 has a part of these. 49 faults put one at a time in the
+client are each noticed by them.
+
+- **Constant time**, for the two ciphers and X25519 alone: built for the
+  target and run in an emulator, they took the same instructions and the same
+  addresses for 7 sets of secrets, with texts of 1500 bytes at most, a wrong
+  tag included. That says nothing of real durations: a multiplication is
+  taken to last the same whatever its numbers. Not looked at: other
+  processors, the key schedule (std.crypto's SHA-256 and HMAC). Checking a
+  certificate takes a time that depends on its numbers, which are public.
+- **Secrets stay in memory**: ChaCha20's key and last block on the stack; the
+  client's secret, the shared secret, the traffic secrets, the keys and the
+  nonces in lists that are freed without being erased.
+
 ### On Windows
 
 - `listen`'s port belongs to its program alone: a second `listen` at it,
@@ -1747,8 +1814,9 @@ std.net import tls_connect`).
 ## std.http — HTTP client
 
 Every mode but wasm: an HTTP/1.1 client written in pat
-(runtime/std/http.pat) over std.net's connections, TLS for `https://`,
-plain TCP for `http://`. One request per connection (`Connection:
+(runtime/std/http.pat) over std.net's connections, TLS for `https://`
+(experimental on `aarch64-edios`: "TLS on aarch64-edios" above), plain TCP
+for `http://`. One request per connection (`Connection:
 close`).
 
 - `http_request(method: str, url: str, headers: dict[str, str] = {},

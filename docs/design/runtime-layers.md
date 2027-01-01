@@ -174,9 +174,9 @@ for `pipes = false`, else `pat_proc_open` and `pat_proc_start_piped`, which
 The section `net` (`net.c`) has what `runtime/std/net.pat` calls: the
 `pat_sock_*` functions of `platform.c` for TCP, and the C library's own
 (`accept`, `recv`, `send`, `close`, `getsockname`, `strerror`) as `pat_net_*`.
-`name_net` (`src/codegen/freestanding.rs`) gives the calls of `net.pat`,
-`tls.pat` and `http.pat` those names, in the LIR, so that the plain ones stay
-the program's. The functions answer as a socket that does not block: each
+`name_apart` gives the calls of `net.pat`, `tls.pat` and `http.pat` (`NET`,
+`NET_FILES`) those names, in the LIR, so that the plain ones stay the
+program's. The functions answer as a socket that does not block: each
 looks at what `ready` says, with no wait, before it moves bytes, and else
 fails with error 11. `net.pat` then calls `pat_sock_wait` or
 `pat_sock_wait_until`, which wait by `aio_wait_number` (`executor.c`), as a
@@ -186,12 +186,35 @@ connections alone have are in `net.c`, the others in `streams.c`.
 std.http opens its connections by `tls.pat`, whose `pat_tls_*` functions are
 those of `tls.c`, plain TCP included. `http.c` is them without mbedTLS, over
 `net.c`: a source that comes with the section `net` and asks nothing more of
-the system, a file of its own so that a program with TCP alone holds none of
-it. `tls.pat` asks `__tls_there()` before it connects for an `https://` URL;
-`name_net` makes that call one of `http.c`'s `pat_tls_there`, which answers
-no. The check of what a program reaches refuses `tls_connect`, `tls_upgrade`
-and `tls_listen` by their names (`TLS`), since std.http leads to the same
-functions.
+the system, a file of its own: a program with TCP alone holds none of it.
+
+What is sealed goes to a client written in pat (`tls13.pat`, over the nine
+`tls13_*.pat`, `TLS13_FILES` in `src/codegen/mod.rs`), for the targets whose
+`Freestanding::tls_client` names it: those with the section `net`. A program
+that has `tls.pat` has these files with it there, and nowhere else
+(`library_files_with`). `tls.pat` itself is the same source: while the library
+is linked, its calls of `pat_tls_client`, `pat_tls_read` and the others become
+calls of `__sealed_client`, `__sealed_read`... (`TlsClient::functions`), which
+have the same meaning. Two things are particular to them:
+
+- A handle above 0 is `http.c`'s, for plain TCP, and the functions hand it on
+  to `http.c`; one below 0 is the address of a `__Sealed`.
+- A write seals its bytes at once, whether or not the socket takes them. So
+  `tls.pat` ends each write with `__tls_settle`, which waits here until they
+  have left, and does nothing elsewhere.
+
+No other task runs while one of these functions holds a connection: what may
+give a turn (`pat_tls_turn`) comes at its end, and the bytes move through
+`pat_tls_get` and `pat_tls_put`, which never wait. What the connections share,
+the system's authorities, is at an address that `http.c` keeps: the checker
+refuses a module's variable that tasks can reach, and there is one thread.
+
+The client's files, and std.crypto's in a program that has the client, are
+compiled as a program's (`tls13_file`, `crypto_file`): the library's functions
+are always inlined into their callers, and the ciphers inlined into one another
+took LLVM minutes. The REPL session, which checks the whole library at once,
+leaves them out. The check of what a program reaches refuses `tls_listen` by
+its name (`TLS_SERVER`), since std.http leads to the functions under it.
 
 zlib (`runtime/vendor/zlib`: `ZLIB`, `zlib_sources` in
 `src/codegen/freestanding.rs`) is no section. A target with files compiles it,
@@ -199,7 +222,7 @@ unmodified, for a program whose library code calls one of its functions, which
 std.plot and std.gzip do, and the archive takes the objects that the program
 needs. It is compiled with its own `Z_PREFIX`, which puts `z_` before its
 names, and `name_apart` gives the library's calls those names in the LIR, as
-`name_net` does for a socket's: the plain names stay the program's.
+for a socket's: the plain names stay the program's.
 
 - `gzip()` and `gunzip()` are `gz_deflate.c` and `gz_inflate.c`, on every
   system; two files, so that a program that calls one holds half of zlib.

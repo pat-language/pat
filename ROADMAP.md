@@ -627,10 +627,12 @@ v0.1.0 and v0.3.0:
   - *`--target aarch64-edios`*: the same core with sections of std over a
     platform module written in pat (`--platform`): arguments, standard
     input, files, std.fs, a clock, the date, random bytes, generators,
-    tasks, async, std.sync, std.net's TCP, std.http for `http://`, and
-    processes with `start_process(..., pipes = false)`, files given as a
-    child's streams, `wait()` and `poll()`, std.plot's files and std.gzip
-    (spec/tooling.md).
+    tasks, async, std.sync, std.net's TCP, std.http, and processes with
+    `start_process(..., pipes = false)`, files given as a child's streams,
+    `wait()` and `poll()`, std.plot's files and std.gzip (spec/tooling.md).
+    `https://` URLs, `tls_connect` and `tls_upgrade` go through a TLS 1.3
+    client written in pat, **experimental**: nobody who knows the field has
+    reviewed it (spec/stdlib.md, "TLS on aarch64-edios").
   - *Effects*: `@no_alloc` and `@no_panic` on a function are checked
     through everything it reaches, overflow and bounds included; the error
     shows the way to what it refuses (spec/effects.md). `-> Never` is the

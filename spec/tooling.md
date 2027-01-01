@@ -1148,7 +1148,7 @@ defines the second:
 | tasks | `spawn`, `join()`, `par_map`, `async def`, `await`, `block_on`, `gather`, `sleep`, std.sync, std.future | `ready`, `clock`, `stack`, `unstack`, `write` |
 | process | `start_process(argv, pipes = false)`, with `stdin`, `stdout` and `stderr` or not, the `Process`'s `wait()`, `poll()` and `pid` | `start`, `wait`, `poll`, `back` |
 | net | `connect`, `listen`, the `Listener`, the `Conn` but for `peer_uid()` | `connect`, `listen`, `accept`, `addresses`, `read`, `close`, and those of `tasks` |
-| net and files | std.http, for `http://` URLs | those of both |
+| net, files, date and random | `tls_connect`, `tls_upgrade` and the `TlsConn`; std.http | those of the four |
 | pipes | `start_process(argv)`, with files for some of the streams or not, the `Process`'s `stdin`, `stdout`, `stderr` and `send()`, `pipe`, `fdopen`, `close_fd`; `run_process(argv, input)`, which uses the functions of `tasks` too | `pipe`, `read`, `write`, `close`, and those of `process` |
 
 ### The platform module
@@ -1504,19 +1504,51 @@ the other systems (spec/stdlib.md, "std.net"), from the same source
 - **A program without TCP** has nothing of it, and its own functions may have
   the names `accept`, `close`, `recv` and `send`; so may those of a program
   with TCP.
-- `connect_unix`, `listen_unix`, `Conn.peer_uid()` and std.net's TLS
-  (`tls_connect`, `tls_upgrade`, `tls_listen`) are refused.
+- `connect_unix`, `listen_unix`, `Conn.peer_uid()` and `tls_listen` are
+  refused.
+
+### TLS
+
+**Experimental: no cryptographer has reviewed this client.** `tls_connect`,
+`tls_upgrade` and `https://` URLs go through a TLS 1.3 client written in pat
+(`runtime/std/tls13.pat`), on this target alone; the others have mbedTLS. What
+was checked, what was not, and what it does not do are in spec/stdlib.md
+("TLS on aarch64-edios").
+
+- **The server's certificate is always checked**, its chain, its dates, its
+  name and its signature, as on the other systems. What is refused is an
+  IoError with the reason: `tls example.org:443: certificate refused: the
+  certificate is for another name`.
+- **The authorities** are those of `/etc/ssl/cert.pem`, certificates in PEM,
+  which the system provides. The program's first TLS connection reads it, and
+  the program keeps them. Without the file, `tls example.org:443: cannot read
+  the CA file /etc/ssl/cert.pem: No such file or directory (os error 2)`.
+- **`ca_file`** names authorities believed besides those; each connection that
+  gives one reads it. A program that gives one does without
+  `/etc/ssl/cert.pem` where there is no such file.
+- **The date** is that of `date`: a machine without a clock, which gives 0,
+  finds every certificate `not yet of its date`.
+- **The secrets** of a connection come from `random`, 96 bytes for each: they
+  are worth what the system's random bytes are.
+- **Limits of time** are those of TCP: `tls example.org:443: handshake timed
+  out`, `read: timed out`, `write: timed out`. The calculations of a handshake
+  or of a record (16 KB) are made in one go, and the other tasks run before
+  and after.
+- **Every program with std.http has the client**, since a URL is known when the
+  program runs and a server may redirect to `https://`: 500 to 600 KB of code
+  and constants in the linked program, as the clang goes, and the functions of
+  `date`, `random` and `files`. A program that uses `connect` alone has none of
+  it.
 
 ### HTTP
 
 `http_request` and `http_get` are those of the other systems (spec/stdlib.md,
-"std.http"), from the same source (`runtime/std/http.pat`), for `http://` URLs:
-the methods, the headers, redirects, the ways a body ends, `to_file`.
+"std.http"), from the same source (`runtime/std/http.pat`): the methods, the
+headers, redirects, the ways a body ends, `to_file`.
 
-- **An `https://` URL** compiles, and is an IoError when it is met, the
-  program's own or a redirect's: `tls example.org:443: this target has no TLS`.
-  Nothing is connected for it. `max_redirects = 0` gives the redirect as the
-  response.
+- **An `https://` URL**, the program's own or a redirect's, goes through the
+  TLS client above. A body that only the connection's end ends has to come with
+  TLS's own end: without it, `read: the connection was cut`.
 - **`timeout`** limits each wait, that of the connection too, the search for
   its host included: `connect example.org:80: Connection timed out (os error
   110)`. The connection's number is closed then.
