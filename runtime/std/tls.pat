@@ -3,7 +3,8 @@
 """std.net's TLS connections, in every mode but wasm: mbedTLS
 (runtime/vendor/mbedtls) over a non-blocking socket, through the C
 functions of runtime/c/tls.c. The interpreter runs this same module over
-the same functions, which `pat` itself links.
+the same functions, which `pat` itself links. On `--target aarch64-edios`
+the functions of runtime/std/tls13.pat take their place.
 
 Each operation calls mbedTLS, which does what it can without blocking
 and says what it waits for (to read or to write the socket); the
@@ -311,13 +312,16 @@ def __tls_handshake(h: int, deadline: float) -> str:
             return "handshake timed out"
     return ""
 
-def __tls_there() -> bool:
-    """Whether the system has TLS. A target that has none answers false
-    (src/codegen/freestanding.rs), and `__c_pat_tls_last_error` says why.
+def __tls_settle(c: TlsConn, deadline: float) -> str:
+    """Wait until the bytes that a connection took have left. mbedTLS takes
+    them once they have; another client may not (src/codegen/freestanding.rs,
+    TlsClient), and has its own function here.
 
-    returns: true.
+    c: the connection.
+    deadline: a perf_counter() time to give up at (negative: none).
+    returns: "" when they have, else the failure's message.
     """
-    return true
+    return ""
 
 def __tls_open(
     host: str,
@@ -335,16 +339,12 @@ def __tls_open(
     deadline: a perf_counter() time to give up at (negative: none).
     returns: the connection.
     throws IoError: the connection or its handshake failed, or the host
-        holds a NUL (it is refused, not looked up), or there is no TLS
-        (nothing is connected).
+        holds a NUL (it is refused, not looked up).
     """
     if __name_holds_nul(host):
         raise __nul_host_error(f"connect {host}:{port}")
     if tls and __name_holds_nul(ca_file):
         raise __nul_error(f"tls {host}:{port}: cannot read the CA file", ca_file)
-    if tls and not __tls_there():
-        unsafe:
-            raise IoError(f"tls {host}:{port}: {__tls_text(__c_pat_tls_last_error())}")
     var fd = 0
     unsafe:
         fd = __c_pat_sock_connect_for(host, port, __tls_left(deadline))
@@ -567,6 +567,9 @@ def __tls_write(c: TlsConn, buf: ptr[uint8], n: int, deadline: float) throws IoE
                 raise IoError(f"write: {__tls_text(__c_pat_tls_error(c.__h))}")
         elif not __tls_wait(c.__h, -r, deadline):
             raise IoError("write: timed out")
+    var e = __tls_settle(c, deadline)
+    if e != "":
+        raise IoError(f"write: {e}")
 
 async def __tls_read_str(c: TlsConn, n: int) -> str throws IoError:
     """`TlsConn.read(n)`.

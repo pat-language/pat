@@ -12,6 +12,7 @@ mod freestanding;
 mod platform;
 pub(crate) use freestanding::noreturn as freestanding_noreturn;
 pub use freestanding::{freestanding_target, Freestanding, FREESTANDING};
+use freestanding::TlsClient;
 pub use platform::PLATFORM_FLAG;
 pub use clif::JitProgram;
 pub(crate) mod layout;
@@ -197,9 +198,10 @@ impl JitSession {
             unbound: Vec::new(),
         };
         // the runtime library: checked once, a definition of every snippet
-        // (std.gpu excepted: the JIT/interpreter does not link the wgpu shim)
+        // (std.gpu excepted: the JIT/interpreter does not link the wgpu shim;
+        // and the TLS client of a target that runs no session)
         let gpu = std_module("gpu");
-        let files: Vec<usize> = (0..RUNTIME_LIBRARY.len()).filter(|&i| i != gpu).collect();
+        let files: Vec<usize> = (0..RUNTIME_LIBRARY.len()).filter(|&i| i != gpu && !RUNTIME_LIBRARY[i].0.starts_with(TLS13_FILES)).collect();
         let lib = runtime_library_files(&files).expect("runtime/core/list.pat");
         s.checker.check_snippet(&lib).expect("runtime/core/list.pat checks");
         s.types.merge(s.checker.take_types());
@@ -537,10 +539,14 @@ pub struct Lowered {
 }
 
 fn lower_to_mir(src: &str) -> Result<Lowered, String> {
+    lower_to_mir_for(src, &BuildOptions::default())
+}
+
+fn lower_to_mir_for(src: &str, opts: &BuildOptions) -> Result<Lowered, String> {
     let tokens = crate::lexer::lex(src).map_err(|e| format!("{}:{}: {}", e.span.line, e.span.col, e.message))?;
     let module = crate::parser::parse(tokens).map_err(|e| format!("{}:{}: {}", e.span.line, e.span.col, e.message))?;
     let hir = crate::hir::lower(&module).map_err(|e| e.message)?;
-    hir_to_mir(&hir)
+    hir_to_mir_prepared(&with_runtime_library_for(&hir, opts)?)
 }
 
 /// The runtime library written in Pat (typed MIR, milestone 4), checked
@@ -592,7 +598,22 @@ pub(crate) const RUNTIME_LIBRARY: &[(&str, &str)] = &[
     ("runtime/std/table.pat", include_str!("../../runtime/std/table.pat")),
     ("runtime/std/future.pat", include_str!("../../runtime/std/future.pat")),
     ("runtime/std/zip.pat", include_str!("../../runtime/std/zip.pat")),
+    // the TLS client of aarch64-edios: TLS13_FILES
+    ("runtime/std/tls13_der.pat", include_str!("../../runtime/std/tls13_der.pat")),
+    ("runtime/std/tls13_numbers.pat", include_str!("../../runtime/std/tls13_numbers.pat")),
+    ("runtime/std/tls13_signatures.pat", include_str!("../../runtime/std/tls13_signatures.pat")),
+    ("runtime/std/tls13_certificates.pat", include_str!("../../runtime/std/tls13_certificates.pat")),
+    ("runtime/std/tls13_chacha.pat", include_str!("../../runtime/std/tls13_chacha.pat")),
+    ("runtime/std/tls13_aes.pat", include_str!("../../runtime/std/tls13_aes.pat")),
+    ("runtime/std/tls13_x25519.pat", include_str!("../../runtime/std/tls13_x25519.pat")),
+    ("runtime/std/tls13_schedule.pat", include_str!("../../runtime/std/tls13_schedule.pat")),
+    ("runtime/std/tls13_client.pat", include_str!("../../runtime/std/tls13_client.pat")),
+    ("runtime/std/tls13.pat", include_str!("../../runtime/std/tls13.pat")),
 ];
+
+/// The TLS 1.3 client written in pat: in a program of a target that has it
+/// (`Freestanding::tls_client`), and in none that does not name its functions.
+const TLS13_FILES: &str = "runtime/std/tls13";
 
 /// Does the lowered MIR include the std.gpu module (the program names
 /// one of its names)?
@@ -1000,9 +1021,29 @@ fn module_decl(src: &str) -> (Vec<&str>, Vec<&str>) {
 
 /// The modules of a runtime/std file whose stem is not its module's name
 /// (std.csv is csv.pat and csvreader.pat; builtins.pat and fmt.pat are the
-/// prelude's and names.pat the library's own, of no module).
-const FILE_MODULES: &[(&str, &[&str])] =
-    &[("csvreader", &["csv"]), ("fspath", &["fs"]), ("gz", &["gzip", "gz"]), ("gzmem", &["gzip", "gz"]), ("floatfmt", &["str"]), ("tls", &["net"]), ("builtins", &[]), ("names", &[]), ("fmt", &[])];
+/// prelude's, names.pat and the files of TLS13_FILES the library's own, of no
+/// module).
+const FILE_MODULES: &[(&str, &[&str])] = &[
+    ("csvreader", &["csv"]),
+    ("fspath", &["fs"]),
+    ("gz", &["gzip", "gz"]),
+    ("gzmem", &["gzip", "gz"]),
+    ("floatfmt", &["str"]),
+    ("tls", &["net"]),
+    ("builtins", &[]),
+    ("names", &[]),
+    ("fmt", &[]),
+    ("tls13", &[]),
+    ("tls13_der", &[]),
+    ("tls13_numbers", &[]),
+    ("tls13_signatures", &[]),
+    ("tls13_certificates", &[]),
+    ("tls13_chacha", &[]),
+    ("tls13_aes", &[]),
+    ("tls13_x25519", &[]),
+    ("tls13_schedule", &[]),
+    ("tls13_client", &[]),
+];
 
 /// The names each std module gives `from std.X import`, read from
 /// where pat defines them: the module-level names of the runtime/std
@@ -1149,6 +1190,11 @@ fn named_words(hir: &crate::hir::HirModule) -> std::collections::HashSet<String>
 /// stdlib module whose declared names it mentions (a module named
 /// needlessly costs only its checking), with the modules those call.
 fn library_files_for(hir: &crate::hir::HirModule) -> Vec<usize> {
+    library_files_with(hir, None)
+}
+
+/// The same, with a target's TLS client for a program that has std.net's TLS.
+fn library_files_with(hir: &crate::hir::HirModule, tls_client: Option<&TlsClient>) -> Vec<usize> {
     let words = named_words(hir);
     let mut want: Vec<usize> = (0..runtime_core()).collect();
     let mut todo: Vec<usize> = (runtime_core()..RUNTIME_LIBRARY.len()).filter(|&i| module_decl(RUNTIME_LIBRARY[i].1).0.iter().any(|n| words.contains(*n))).collect();
@@ -1156,6 +1202,7 @@ fn library_files_for(hir: &crate::hir::HirModule) -> Vec<usize> {
         if !want.contains(&i) {
             want.push(i);
             todo.extend(module_decl(RUNTIME_LIBRARY[i].1).1.iter().map(|m| std_module(m)));
+            todo.extend(tls_client.filter(|_| i == std_module("tls")).map(|c| std_module(c.module)));
         }
     }
     want.sort();
@@ -1178,6 +1225,20 @@ pub(crate) fn library_domain_file(file: usize) -> bool {
     const DOMAIN: &[&str] = &["plot", "dataframe", "stats", "datetime", "json", "parquet", "process", "pty", "net", "gpu"];
     let Some(i) = usize::MAX.checked_sub(1).and_then(|m| m.checked_sub(file)) else { return false };
     RUNTIME_LIBRARY.get(i).is_some_and(|(p, _)| DOMAIN.iter().any(|d| *p == format!("runtime/std/{}.pat", d)))
+}
+
+/// Whether a span is in the TLS client's files (runtime/std/tls13*.pat),
+/// which are compiled as a program's are: LLVM chooses what is inlined. Its
+/// ciphers, inlined into one another whole, take LLVM minutes.
+pub(crate) fn tls13_file(file: usize) -> bool {
+    library_index_of_file(file).is_some_and(|i| RUNTIME_LIBRARY[i].0.starts_with(TLS13_FILES))
+}
+
+/// Whether a span is in std.crypto, which a program that has the TLS client
+/// compiles that way too: Ed25519's arithmetic, inlined whole, is half of the
+/// time that LLVM takes for such a program, and a fifth of its code.
+pub(crate) fn crypto_file(file: usize) -> bool {
+    library_index_of_file(file).is_some_and(|i| RUNTIME_LIBRARY[i].0 == "runtime/std/crypto.pat")
 }
 
 /// The name an error shows for a runtime library file's span
@@ -1587,7 +1648,7 @@ fn runtime_library() -> Result<crate::hir::HirModule, String> {
 
 /// The HIR of some of the runtime library's files.
 fn runtime_library_files(files: &[usize]) -> Result<crate::hir::HirModule, String> {
-    runtime_library_files_for(files, &std::collections::HashSet::new())
+    runtime_library_files_for(files, &std::collections::HashSet::new(), None)
 }
 
 /// The module-level names a program defines itself (functions, classes,
@@ -1631,8 +1692,9 @@ fn program_names(hir: &crate::hir::HirModule) -> std::collections::HashSet<Strin
 /// name that the program also defines (`own`) links under its qualified
 /// name, `std.<module>.<name>`, in every stdlib file: the library's
 /// uses reach the library's definition, the program's reach its own
-/// (the rule `modules::link` applies between user modules).
-fn runtime_library_files_for(files: &[usize], own: &std::collections::HashSet<String>) -> Result<crate::hir::HirModule, String> {
+/// (the rule `modules::link` applies between user modules). `tls_client`: the
+/// target's, whose functions tls.pat calls instead of its own.
+fn runtime_library_files_for(files: &[usize], own: &std::collections::HashSet<String>, tls_client: Option<&TlsClient>) -> Result<crate::hir::HirModule, String> {
     use std::collections::{HashMap, HashSet};
     let core = runtime_core();
     let mut parsed = Vec::new();
@@ -1640,7 +1702,18 @@ fn runtime_library_files_for(files: &[usize], own: &std::collections::HashSet<St
         let (name, src) = RUNTIME_LIBRARY[i];
         let err = |what: &str, m: String| format!("{}: {}: {}", name, what, m);
         let tokens = crate::lexer::lex_file(src, library_file_id(i)).map_err(|e| err("lex", e.message))?;
-        let module = crate::parser::parse(tokens).map_err(|e| err("parse", e.message))?;
+        let mut module = crate::parser::parse(tokens).map_err(|e| err("parse", e.message))?;
+        if let Some(c) = tls_client.filter(|_| i == std_module("tls")) {
+            let replaced = |name: &str| c.functions.iter().any(|(theirs, _)| *theirs == name);
+            module.stmts.retain_mut(|s| match &mut s.kind {
+                crate::ast::StmtKind::FuncDef(f) => !replaced(&f.name),
+                crate::ast::StmtKind::Extern { fns, .. } => {
+                    fns.retain(|f| !replaced(&f.name));
+                    true
+                }
+                _ => true,
+            });
+        }
         parsed.push((i, module));
     }
     // the colliding names, renamed across all the stdlib files
@@ -1663,13 +1736,16 @@ fn runtime_library_files_for(files: &[usize], own: &std::collections::HashSet<St
     for (i, module) in &parsed {
         let name = RUNTIME_LIBRARY[*i].0;
         let err = |what: &str, m: String| format!("{}: {}: {}", name, what, m);
-        if *i < core || renames.is_empty() {
+        let tls_client = tls_client.filter(|_| *i == std_module("tls"));
+        if *i < core || (renames.is_empty() && tls_client.is_none()) {
             out.stmts.extend(crate::hir::lower(module).map_err(|e| err("lower", e.message))?.stmts);
             continue;
         }
         let key = std_key(*i);
         let mut linked: HashMap<String, HashMap<String, String>> = HashMap::new();
-        linked.insert(key.clone(), renames.clone());
+        let mut names = renames.clone();
+        names.extend(tls_client.iter().flat_map(|c| c.functions).map(|(theirs, its)| (theirs.to_string(), its.to_string())));
+        linked.insert(key.clone(), names);
         let mut globals = HashSet::new();
         let mut variants = HashSet::new();
         for s in &module.stmts {
@@ -1714,11 +1790,17 @@ pub(crate) fn std_key(i: usize) -> String {
 
 /// A program with the runtime library prepended.
 pub fn with_runtime_library(hir: &crate::hir::HirModule) -> Result<crate::hir::HirModule, String> {
-    let files = library_files_for(hir);
+    with_runtime_library_for(hir, &BuildOptions::default())
+}
+
+/// The same, for the target of `opts`.
+fn with_runtime_library_for(hir: &crate::hir::HirModule, opts: &BuildOptions) -> Result<crate::hir::HirModule, String> {
+    let tls_client = opts.freestanding.as_ref().and_then(Freestanding::tls_client);
+    let files = library_files_with(hir, tls_client);
     // the library's statements precede the program's: a std module's
     // top-level bindings are bound before the program's top level runs
     // (spec/modules.md, Imports)
-    let mut out = runtime_library_files_for(&files, &program_names(hir))?;
+    let mut out = runtime_library_files_for(&files, &program_names(hir), tls_client)?;
     // the formatters call fmt.pat's: a program that formats nothing has
     // neither
     out.stmts.extend(type_formatters(hir, files.contains(&std_module("fmt")))?.stmts);
@@ -1758,7 +1840,7 @@ pub fn with_pat_std_modules(hir: &crate::hir::HirModule, stems: &[&str]) -> Resu
     }
     let files: Vec<usize> = stems.iter().map(|s| std_module(s)).filter(|i| want.contains(i)).collect();
     // before the program's statements (with_runtime_library)
-    let lib = runtime_library_files_for(&files, &program_names(hir))?.stmts;
+    let lib = runtime_library_files_for(&files, &program_names(hir), None)?.stmts;
     out.stmts.splice(0..0, lib);
     // a std module's unit variant in a pattern (`case JsonNull:`)
     let known = crate::hir::variant_names(&out);
@@ -1817,7 +1899,7 @@ pub fn with_interp_std_modules(hir: &crate::hir::HirModule) -> Result<crate::hir
         }
     };
     let mut absent = Vec::new();
-    for mut s in runtime_library_files_for(&files, &program_names(hir))?.stmts {
+    for mut s in runtime_library_files_for(&files, &program_names(hir), None)?.stmts {
         let span = s.span;
         match &mut s.kind {
             K::Extern { .. } => continue,
@@ -2102,7 +2184,7 @@ fn lower_path_to_mir(entry: &Path, opts: &BuildOptions) -> Result<Lowered, Strin
     }
     let t0 = std::time::Instant::now();
     let hir = crate::modules::link(&program).map_err(|e| e.to_string())?;
-    let hir = &with_runtime_library(&hir)?;
+    let hir = &with_runtime_library_for(&hir, opts)?;
     crate::phase_time("link and library", t0);
     // an error of the entry at its line (the caller names the entry), of
     // another module or of the library at its file and line
@@ -5300,7 +5382,7 @@ pub fn compile(src: &str, out: &Path) -> Result<(), String> {
 
 /// Compile with build options (Cranelift backend).
 pub fn compile_with(src: &str, out: &Path, opts: &BuildOptions) -> Result<(), String> {
-    let mir = lower_to_mir(src)?;
+    let mir = lower_to_mir_for(src, opts)?;
     compile_mir_with(&mir, out, opts)
 }
 
@@ -5350,7 +5432,7 @@ pub fn compile_release(src: &str, out: &Path) -> Result<(), String> {
 
 /// Compile with build options (LLVM backend).
 pub fn compile_release_with(src: &str, out: &Path, opts: &BuildOptions) -> Result<(), String> {
-    let mir = lower_to_mir(src)?;
+    let mir = lower_to_mir_for(src, opts)?;
     compile_release_mir_with(&mir, out, opts)
 }
 

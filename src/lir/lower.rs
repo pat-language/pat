@@ -780,11 +780,13 @@ fn build_program<M: Module>(
     let mut main_func: Option<&MirFunc> = None;
     // the runtime library first: its bodies are inlined into the program
     cg.library_pending = Some(Vec::new());
+    let tls13 = module.stmts.iter().any(|s| matches!(s.kind, MirStmtKind::FuncDef(_)) && crate::codegen::tls13_file(s.span.file));
     for stmt in &module.stmts {
         if let MirStmtKind::FuncDef(f) = &stmt.kind {
             if is_library_fn(&f.name) && !is_compiled(f) && !cg.reused.contains(&f.name) {
                 let fid = *cg.funcs.get(&f.name).ok_or("undeclared function")?;
-                if f.name.contains("_slow") {
+                let file = stmt.span.file;
+                if f.name.contains("_slow") || tls13 && (crate::codegen::tls13_file(file) || crate::codegen::crypto_file(file)) {
                     cg.library_slow.insert(fid.as_u32());
                 } else if crate::codegen::library_domain_file(stmt.span.file) {
                     cg.library_capped.insert(fid.as_u32());

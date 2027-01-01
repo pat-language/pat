@@ -95,6 +95,11 @@ pub const FREESTANDING: [Freestanding; 3] = [
 ];
 
 impl Freestanding {
+    /// What std.net's TLS stands on here; None without connections.
+    pub(crate) fn tls_client(&self) -> Option<&'static TlsClient> {
+        self.sections.contains(&"net").then_some(&TLS13)
+    }
+
     /// Why the target has no `what`.
     fn lacks(&self, what: &str) -> String {
         if self.platform {
@@ -362,27 +367,33 @@ const NET: &[&str] = &["accept", "close", "getsockname", "recv", "send", "strerr
 /// The library files that call them.
 const NET_FILES: &[&str] = &["runtime/std/net.pat", "runtime/std/tls.pat", "runtime/std/http.pat"];
 
-/// std.net's TLS, by the functions a program calls it by. The section `net`
-/// has no TLS: std.http, which opens its connections by the same file
-/// (runtime/std/tls.pat), is told so when it comes to an https:// URL.
-const TLS: &[&str] = &["tls_connect", "tls_upgrade", "tls_listen"];
-
-/// std.net's and std.http's calls of NET's functions, by the section's names,
-/// and tls.pat's question whether there is TLS, which http.c answers.
-fn name_net(m: &mut lir::Module, own_externs: &HashSet<&str>) {
-    if let Some(sig) = m.funcs.iter().find(|f| f.name == "__tls_there").map(|f| f.sig.clone()) {
-        let name = |n: &mut String| {
-            if n == "__tls_there" {
-                *n = "pat_tls_there".to_string();
-            }
-        };
-        for f in &mut m.funcs {
-            callees(f, name);
-        }
-        m.declare("pat_tls_there", sig);
-    }
-    name_apart(m, own_externs, &|file| NET_FILES.contains(&file), NET, |n| format!("pat_net_{}", n));
+/// A TLS client written in pat, for std.net's (runtime/std/tls.pat) on a
+/// target that mbedTLS is not for.
+pub(crate) struct TlsClient {
+    /// its file in runtime/std
+    pub module: &'static str,
+    /// the functions that tls.pat calls, each with the one that takes its
+    /// place: C's (runtime/c/tls.c), and one of tls.pat's own
+    pub functions: &'static [(&'static str, &'static str)],
 }
+
+const TLS13: TlsClient = TlsClient {
+    module: "tls13",
+    functions: &[
+        ("__c_pat_tls_client", "__sealed_client"),
+        ("__c_pat_tls_handshake", "__sealed_handshake"),
+        ("__c_pat_tls_read", "__sealed_read"),
+        ("__c_pat_tls_write", "__sealed_write"),
+        ("__c_pat_tls_fd", "__sealed_fd"),
+        ("__c_pat_tls_error", "__sealed_error"),
+        ("__c_pat_tls_last_error", "__sealed_last_error"),
+        ("__c_pat_tls_close", "__sealed_close"),
+        ("__tls_settle", "__sealed_settle"),
+    ],
+};
+
+/// What of std.net's TLS that client is not: a server.
+const TLS_SERVER: &str = "tls_listen";
 
 /// Each name of a function that `f` calls.
 fn callees(f: &mut lir::Func, mut each: impl FnMut(&mut String)) {
@@ -555,7 +566,7 @@ fn build_in(mir: &crate::mir::MirModule, out: &Path, target: &Freestanding, arch
     lir::record_sites(false);
     let mut lm = lowered?;
     if target.sections.contains(&"net") {
-        name_net(&mut lm, &own_externs);
+        name_apart(&mut lm, &own_externs, &|file| NET_FILES.contains(&file), NET, |n| format!("pat_net_{}", n));
     }
     if target.sections.contains(&"random") {
         name_apart(&mut lm, &own_externs, &|file| file == RANDOM_FILE, RANDOM, |n| format!("pat_random_{}", n));
@@ -709,7 +720,7 @@ fn check(m: &lir::Module, roots: &[&str], there: &HashSet<String>, target: &Free
         funcs.get(name)?.sites.iter().filter(|(c, _)| !ours(c)).find_map(|(c, _)| lacks(c, funcs, bad, ours, seen))
     }
     let bad = |name: &str| match funcs.get(name) {
-        Some(f) => library(f).is_some_and(|p| refused_modules(target).contains(&p) || (p == "runtime/std/tls.pat" && TLS.contains(&name.trim_end_matches("$pat")))),
+        Some(f) => library(f).is_some_and(|p| refused_modules(target).contains(&p) || (p == "runtime/std/tls.pat" && name.trim_end_matches("$pat") == TLS_SERVER)),
         None => !there.contains(name),
     };
     // every function reached from the entry points
@@ -825,7 +836,7 @@ fn feature(symbol: &str, module: Option<Option<String>>, called: Option<String>,
         (Some(m), Some(c)) => format!("{} (`{}`)", m, c),
         (Some(m), None) => m,
         (None, Some(c)) => format!("`{}`", c),
-        (None, None) if TLS.contains(&symbol.trim_end_matches("$pat")) => format!("std.net (`{}`)", symbol.trim_end_matches("$pat")),
+        (None, None) if symbol.trim_end_matches("$pat") == TLS_SERVER => format!("std.net (`{}`)", TLS_SERVER),
         (None, None) if target.platform => "the values the runtime makes (strings, lists, objects)".to_string(),
         (None, None) => format!("the runtime function `{}`", symbol),
     }
